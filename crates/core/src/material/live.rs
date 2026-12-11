@@ -332,7 +332,7 @@ impl Project {
             bars,
             segments,
             audition_patch,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -378,7 +378,7 @@ impl Project {
             ring_steps,
             segments,
             audition_patch,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 

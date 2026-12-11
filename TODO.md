@@ -8,10 +8,6 @@
 ## Dependency Overview
 
 ```text
-Stage 1 (Correctness, RT Safety & Dead-Stub Hardening — land first, zero architectural risk)
-  ├── 1A. Core, Engine & Host Hard Invariants + DSP SPOT Fixes
-  └── 1B. Dead Code, Transitional Stubs, High-Impact GUI Fixes & History-Lore Scrub
-
 Stage 2 (Core Domain & Edge-Codec Architecture — ARCHITECTURE.md Systems 1, 2, 6)
   ├── 2A. Parse-Don't-Validate Core Types & Zero-serde Edge Quarantine (cadence-formats)
   ├── 2B. Unified Sound Rack-as-Channel Model & Engine (incl. per-module bypass & per-zone mute/solo)
@@ -32,41 +28,6 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
   ├── 5A. Cross-Tile Values / LFO / Env Drag-to-Bind Modulation Wire
   └── 5B. End-User Guide (docs/guide/*) Refresh & Regenerated Screenshots
 ```
-
----
-
-## Stage 1 — Correctness, RT Safety & Dead-Stub Hardening
-
-### 1A. Core, Engine & Host Hard Invariants + DSP SPOT Fixes
-- [ ] **Fix `ConfirmAction::LoadTake` saving the wrong artifact:** `load_or_confirm_take` (`crates/app/src/perform.rs:1406`) guards unsaved take events, but `ConfirmVerb::SaveAndContinue` (`crates/app/src/input/overlays.rs:373`, `lib.rs:1403`) saves the project JSON (`Action::Save`, gated on `self.dirty()`) and discards the unsaved take. Make `Confirm` target-aware so take confirms seal/save the take rather than the project.
-- [ ] **Bound `--script` & JSONL/MCP line draining:** Replace raw `File::open` in `src/main.rs:906` with `store::read_bounded`, and enforce a total oversized-drain cap in `read_bounded_line` (`src/host/protocol.rs:1901`, also guarding `--stdio`, `--ctl`, and `src/host/mcp.rs:48`) so non-newline streams cannot loop indefinitely.
-- [ ] **Make CPAL stream error callbacks strictly RT-safe:** Remove `String` allocation and `Mutex<Option<String>>` locking from `err_fn` in `crates/engine/src/audio/runtime.rs:2188` and `crates/engine/src/audio/input.rs:706`; store atomic `failed`/`playing`/`error_code` flags immediately with lock-free status reporting.
-- [ ] **Flush denormals in `InputMeterState::peak`:** Apply `TAIL_SILENCE_FLOOR_F32` / `flush_denormal_f32` in `crates/engine/src/audio/input.rs:144` matching `mix_engine.rs:94-105`.
-- [ ] **Track `ModuleKindTag::LoFi` in `post_gate_tail_slots`:** Include `ModuleKindTag::LoFi` in `compile_zone_graph` (`crates/core/src/rack/compile.rs:349-357`) so ZOH tail state finishes before voice retirement.
-- [ ] **Prune placement references in `Edit::PutLane`:** Call `self.prune_missing_placement_refs()` on `Edit::PutLane` (`crates/core/src/material/mutate.rs:834`) matching `PutSection`, `PutInstance`, and `Remove*`.
-- [ ] **Close core/engine validation & parameter-bound SPOT drifts:**
-  - Enforce `RangeFold` span `>= 11` semitones inside `TransformOp::write_param` (`crates/core/src/material/types.rs:1269`) matching `validate.rs:1215`.
-  - Validate `MidiProfile::{id, name}` via `params::validate_entity_name` (`crates/core/src/midi_map.rs:638`) to reject whitespace-padded payloads; deduplicate inline entity-name validators in `validate.rs:1270`, `presets.rs:64`, and `rack/types.rs:766`.
-  - Align `AudioRuntime::preview_sample_spec` (`crates/engine/src/audio/runtime.rs:1120`) to SPOT `ModuleParam` ranges (`loop_xfade_ms: 0..=100`, `level: 0..=1`) with `NaN`-safe sanitization; fix `Voice` cutoff `NaN` clamping to open `20_000 Hz` (`crates/engine/src/audio/voices.rs:217,254`) with SPOT `30 Hz` lower bound.
-  - Route scattered BPM / 16th-step-duration clamps (`score.rs:204`, `dsp/env.rs:1301,1345`, `rbs/calibration.rs:251`, `audio/mod.rs:47`, `runtime.rs:1461`, `modular_voice/mod.rs:547,860`) through `cadence_core::dsp::math::{MIN_TEMPO_BPM, MAX_TEMPO_BPM, DEFAULT_TEMPO_BPM, step_seconds_at_bpm}`.
-- [ ] **Move remaining inline DSP/meter math into `cadence-core::dsp`:**
-  - Extend `crates/core/src/dsp/slice.rs` with peak+RMS window binning and remove the duplicate loop in `crates/app/src/view/sample.rs:26-65`.
-  - Move 24-bit PCM quantization and edge fade ramps out of `crates/engine/src/audio/render.rs:755,1061-1172`, ballistic RMS/phase-correlation meter math out of `mix_engine.rs:127-341` & `input.rs:144`, watchdog 1-pole decay out of `runtime.rs:291-300`, and linear interpolation out of `input.rs:511` into `cadence-core::dsp`.
-
-### 1B. Dead Code, Transitional Stubs, Quick GUI Bugs & History-Lore Scrub
-- [ ] **Delete dead code & transitional fallback stubs:**
-  - Remove empty fallback stubs in `crates/core/src/filter_patterns.rs:675-701` (`filter_env_preset`, `find_filter_groove_index`, `current_compiled_filter_grooves`, `filter_env_preset_name`, `step_filter_groove_id`) and pass explicit `FilterGrooveCatalog` / `CompileContext` into compilation and param parsing.
-  - Remove unused duplicate `Edit::SetCableAmount` (`crates/core/src/material/types.rs:908`, `mutate.rs:763`).
-  - Remove unreachable `FollowEffect::SeedAndSuspend` (`crates/app/src/commands/mod.rs:524-535`) and `App::seed_cursor_from_playhead` (`crates/app/src/follow.rs:200,231`).
-  - Remove dead `let edit_active = false; let _ = mode;` remnants (`crates/gui/src/decks/mixer.rs:925`), dead `song_props.rs:155` branch, and stale `allow(dead_code)` on `active_output_name` (`crates/engine/src/audio/runtime.rs:607`) and test-only `param_driver_pills` (`live_params.rs:519`).
-- [ ] **Fix immediate high-impact GUI & controller bugs:**
-  - Pass the **scaled** `&Theme` (with active `ui_scale` and `font_family`) to `ptr.draw_pointer_overlays(...)` in `crates/gui/src/lib.rs:385,402,482,513`.
-  - Fix `draw_tile_snap_overlay` badge fill from `translucent_tint(..., 0.94)` to `translucent_overlay(0.94)` (`crates/gui/src/chrome.rs:1345`).
-  - Scale `draw_transform_upstream_strip` gutter (`crates/gui/src/decks/pattern.rs:1031-1035`) to match `draw_notes_roll` (`:1551-1555`), and rename `draw_legacy_source_previews` (`:1338`).
-  - Add `Detail::Section` and `ParamAddress::Send` to `focused_macro_targets()` (`crates/app/src/midi/feedback.rs:112,213`), honor `coalesce` for `SectionValue`/`InstanceValue`/`SectionLength`/`SectionKey` in `nudge_control` (`crates/app/src/controls.rs:1925-2074`), fix stale `"5"` Bank shortcut strings (`catalog.rs:569,1172`, `perform.rs:926`), fix `--empty` `apply_config` `"Take disarmed"` status clobber (`crates/app/src/lib.rs:2010`), and update `crates/app/src/midi/deck_ui.rs:3` stale spec link.
-- [ ] **Scrub `AGENTS.md §1` history-lore filenames, tests, comments & CLI copy:**
-  - Rename `crates/app/tests/app_integration/edit_mode_input.rs` and update `src/main.rs:1020` CLI prompt (`(:)` → `` ` `` / `Cmd+K`).
-  - Rewrite retired/legacy lore in test names, assertions, and comments across `crates/app/src/{hints.rs:858,commands/catalog.rs:1230,file_hub/browse.rs:868,radial/builders.rs:1,state.rs:686,editing.rs:916,zones/edit.rs:187,sample_deck.rs:946,rack.rs:2256,2572}`, `crates/app/tests/{keymap_input.rs,app_integration/*}`, `crates/gui/{src/decks/mixer.rs:2127,src/chrome.rs:961,src/decks/midi.rs:1576,src/widgets/radial_halo.rs:1,src/overlays/{mod.rs:3,hud.rs:2},src/decks/instrument/{mod.rs:3,tests.rs:1307},src/pointer/tests.rs:1714,tests/pointer_hit_dispatch.rs:2294..3114}`, and `crates/engine/src/{modular_voice/tests.rs:1930,audio/tests.rs:5388}`.
 
 ---
 
@@ -111,7 +72,7 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
   - Add revision-guarded `PreviewSession` (`original_revision` check before rollback) shared across Sample, Preset, and Groove browsers.
   - Wire pointer action buttons (`Load` / `Audition` / `Save` / `Fork`), `FileHub` `1`–`5` tab hotkeys (when filter inactive) + status updates, and `InlineRename` title (`RENAME · <Entity>`) + select-all highlight.
 - [ ] **Title-priority banded fuzzy ranking in `Action Palette`:** Implement `EXACT → PREFIX → WORD_BOUNDARY → SUBSTRING → ALL_TOKENS → SUBSEQUENCE → BADGE → SUBTITLE`, register missing Lens/Form commands (`Toggle § Form Rail`, etc.), and derive all shortcut badges dynamically from live keymap bindings (fixing stale `"Assets: r"`, `"5 · G → 5"`).
-- [ ] **Clean dead `Settings` rows, `ChromeView` fields & status hygiene:** Remove dead `KeyHints` / `ChromeView::hints` and `TopBarCpu` / `ChromeView::show_dsp_cpu`, update `Startup Layout` labels to `Compose`/`Sound Design`/`Mix`/`Song Map`, sync live `Output Monitor` toggle state, replace raw JSON config keys and `[a] Add` labels with pointer-friendly copy, eliminate truncated `Devices`/`Settings` descriptions, stop truncating top-bar `AUDITION` badge, and clear/refresh stale status messages on Lens switches, `Esc` pops, and overlay opens.
+- [ ] **Clean dead `Settings` rows, `ChromeView` fields & status hygiene:** Remove dead `KeyHints` / `ChromeView::hints`, `TopBarCpu` / `ChromeView::show_dsp_cpu`, write-only `SongPropRowView::adjustable` / `SettingsRowView::adjustable`, and `PatternView::edit_mode` (rename to `phrase_bloom_active`); update `Startup Layout` labels to `Compose`/`Sound Design`/`Mix`/`Song Map`, sync live `Output Monitor` toggle state, replace raw JSON config keys and `[a] Add` labels with pointer-friendly copy, eliminate truncated `Devices`/`Settings` descriptions, stop truncating top-bar `AUDITION` badge, and clear/refresh stale status messages on Lens switches, `Esc` pops, and overlay opens.
 
 ---
 

@@ -1943,11 +1943,12 @@ impl App {
                     coarse,
                 );
                 let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
-                self.apply(Action::SetSectionValue {
+                self.apply_set_section_value_with_coalesce(
                     section,
                     address,
-                    value: Some(native),
-                })
+                    Some(native),
+                    Some(coalesce),
+                )
             }
             ControlTarget::InstanceValue { instance, address } => {
                 let cur = self
@@ -1970,11 +1971,12 @@ impl App {
                     coarse,
                 );
                 let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
-                self.apply(Action::SetInstanceValue {
+                self.apply_set_instance_value_with_coalesce(
                     instance,
                     address,
-                    value: Some(native),
-                })
+                    Some(native),
+                    Some(coalesce),
+                )
             }
             ControlTarget::Mute(channel) => self.apply(Action::SetChannelMuted {
                 channel,
@@ -2004,10 +2006,7 @@ impl App {
                 let step_bars = if coarse { 4 } else { 1 } * i64::from(direction.signum());
                 let next_steps =
                     (i64::from(sec.length_steps) + step_bars * spb).clamp(spb, 4096) as u32;
-                self.apply(Action::ResizeSection {
-                    section: section_id,
-                    length_steps: next_steps,
-                })
+                self.apply_resize_section_with_coalesce(section_id, next_steps, Some(coalesce))
             }
             ControlTarget::SectionRepeat { section, .. } => {
                 if direction >= 0 {
@@ -2067,10 +2066,7 @@ impl App {
                         })
                     }
                 };
-                self.apply(Action::SetSectionKey {
-                    section: section_id,
-                    key: next_key,
-                })
+                self.apply_set_section_key_with_coalesce(section_id, next_key, Some(coalesce))
             }
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
                 self.apply(Action::SetEffectBypass {
@@ -2528,5 +2524,143 @@ impl App {
             stage: node,
             direction: direction.clamp(-1, 1),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nudge_control_coalesces_section_value_instance_value_length_and_key() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("coalesce.json")).unwrap();
+        let inst = app
+            .project()
+            .instances
+            .iter()
+            .max_by_key(|i| i.start_step)
+            .expect("demo section instance")
+            .clone();
+        let sec_id = inst.section;
+        let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let gain_addr = ParamAddress::Channel {
+            channel: ch0,
+            param: ChannelParam::Gain,
+        };
+        let pan_addr = ParamAddress::Channel {
+            channel: ch0,
+            param: ChannelParam::Pan,
+        };
+        app.apply(Action::SetSectionValue {
+            section: sec_id,
+            address: gain_addr,
+            value: Some(0.5),
+        })
+        .unwrap();
+        app.apply(Action::SetInstanceValue {
+            instance: inst.id,
+            address: pan_addr,
+            value: Some(0.0),
+        })
+        .unwrap();
+        app.open_section_detail(inst.id, true);
+
+        let focus_target = |app: &mut App, pred: &dyn Fn(&ControlTarget) -> bool| {
+            let idx = app
+                .control_descriptors()
+                .iter()
+                .position(|c| pred(&c.target))
+                .expect("expected section control target");
+            app.control_cursor = idx;
+        };
+
+        // 1. SectionLength: 3 consecutive coalesced nudges collapse into 1 undo entry.
+        let orig_len = app.project().section(sec_id).unwrap().length_steps;
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::SectionLength(id) if *id == sec_id),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert!(app.project().section(sec_id).unwrap().length_steps > orig_len);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            app.project().section(sec_id).unwrap().length_steps,
+            orig_len,
+            "one Undo must revert all coalesced SectionLength nudges"
+        );
+
+        // 2. SectionKey: 3 consecutive coalesced nudges collapse into 1 undo entry.
+        let orig_key = app.project().section(sec_id).unwrap().conductor.key.clone();
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::SectionKey(id) if *id == sec_id),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert_ne!(
+            app.project().section(sec_id).unwrap().conductor.key,
+            orig_key
+        );
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            app.project().section(sec_id).unwrap().conductor.key,
+            orig_key,
+            "one Undo must revert all coalesced SectionKey nudges"
+        );
+
+        // 3. SectionValue: 3 consecutive coalesced nudges collapse into 1 undo entry.
+        let read_sec_val = |app: &App| {
+            app.project()
+                .section(sec_id)
+                .unwrap()
+                .values
+                .iter()
+                .find(|(a, _)| *a == gain_addr)
+                .map(|(_, v)| *v)
+        };
+        let orig_sec_val = read_sec_val(&app);
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::SectionValue { section, address } if *section == sec_id && *address == gain_addr),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert_ne!(read_sec_val(&app), orig_sec_val);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            read_sec_val(&app),
+            orig_sec_val,
+            "one Undo must revert all coalesced SectionValue nudges"
+        );
+
+        // 4. InstanceValue: 3 consecutive coalesced nudges collapse into 1 undo entry.
+        let read_inst_val = |app: &App| {
+            app.project()
+                .instance(inst.id)
+                .unwrap()
+                .values
+                .iter()
+                .find(|(a, _)| *a == pan_addr)
+                .map(|(_, v)| *v)
+        };
+        let orig_inst_val = read_inst_val(&app);
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::InstanceValue { instance, address } if *instance == inst.id && *address == pan_addr),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert_ne!(read_inst_val(&app), orig_inst_val);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            read_inst_val(&app),
+            orig_inst_val,
+            "one Undo must revert all coalesced InstanceValue nudges"
+        );
     }
 }

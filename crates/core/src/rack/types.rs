@@ -765,12 +765,7 @@ impl RackZone {
 
     pub fn set_name(&mut self, name: impl AsRef<str>) -> Result<()> {
         let trimmed = name.as_ref().trim();
-        ensure!(
-            !trimmed.is_empty()
-                && trimmed.chars().count() <= 32
-                && !trimmed.chars().any(char::is_control),
-            "Zone name must be 1..=32 printable characters"
-        );
+        crate::params::validate_entity_name(trimmed, 32, "Zone")?;
         self.name = trimmed.to_string();
         Ok(())
     }

@@ -184,7 +184,7 @@ impl App {
         self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
     }
 
-    /// Nudge a focused Rack structural zone control in `Mode::Edit` (`h`/`l` fine, `H`/`L` coarse).
+    /// Nudge a focused Rack structural zone control (fine or coarse, with undo coalescing).
     pub(crate) fn nudge_zone_control(
         &mut self,
         id: Id,

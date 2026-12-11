@@ -1304,7 +1304,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         "48 kHz Resonator log grid must emit 10 kHz reference line omitted at 9.9 kHz Nyquist"
     );
 
-    // 5. Rack Panel Filter visualizer spans full stage width with a compact top-right DRY SCOPE inset
+    // 5. Rack Panel Filter visualizer spans the full unobstructed stage width
     // and omits redundant module-kind / mode text next to `[FLT] [High-pass]` badges.
     let hp_filter = base_rack_view(
         RackTab::Panel,

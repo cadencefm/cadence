@@ -1,4 +1,4 @@
-//! Session-only unified scalar entry (`Mode::ValueInput`) and authored-point navigation.
+//! Session-only unified scalar entry (`ValueInput` overlay) and authored-point navigation.
 //!
 //! Handles exact value entry across Node Values, Instrument / Effect / Channel / Send / Zone /
 //! Score `ParamAddress` controls, Placement voice slots, Section/Instance pinned values, Rack

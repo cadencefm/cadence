@@ -54,27 +54,29 @@ pub use gain::{
     norm_to_channel_gain, nudge_channel_gain_db, pan_mono_equal_power, pan_mono_equal_power_f64,
     pan_stereo_balance, pan_stereo_balance_f64, stereo_mid_f32, stereo_mid_f64,
     stereo_ms_decode_f64, stereo_ms_encode_f64, stereo_ms_width_uncorrelated,
-    stereo_ms_width_uncorrelated_f64, CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN,
-    MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
+    stereo_ms_width_uncorrelated_f64, StereoMeterBallistics, CHANNEL_GAIN_UNITY_NORM,
+    MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
 };
 pub use lofi::{
     lofi_quantize, lofi_quantize_f64, lofi_transfer_sample, LoFiProcessor, LOFI_BYPASS_BITS,
     LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ,
 };
 pub use math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
-    db_to_meter_norm, decay_coeff_60db_ms, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms,
-    hann_fade_in, hann_fade_out, hermite4_f32, hermite4_f64, lin_to_db, lin_to_db_f64,
-    lin_to_meter_norm, log_to_norm, midi_to_hz, mix_stereo_f32, mix_stereo_f64, norm_to_log,
-    octaves_to_ratio_f32, octaves_to_ratio_f64, one_pole_coeff_ms, one_pole_decay_ms,
-    quantize_pcm_i16, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
+    apply_stereo_edge_fades, apply_stereo_fade_out, clamp_freq_hz, control_stride_last_tick,
+    control_stride_mask, db_to_lin, db_to_lin_f64, db_to_meter_norm, decay_coeff_60db_ms,
+    decay_factor_secs, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms, hann_fade_in,
+    hann_fade_out, hermite4_f32, hermite4_f64, lerp_f32, lerp_stereo_f32, lin_to_db, lin_to_db_f64,
+    lin_to_meter_norm, linear_fade_out_gain, log_to_norm, midi_to_hz, mix_stereo_f32,
+    mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64, one_pole_alpha_secs,
+    one_pole_coeff_ms, one_pole_decay_ms, peak_follower_step, quantize_pcm_i16, quantize_pcm_i24,
+    sanitize_bpm, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
     sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32, semitones_to_ratio_f64,
     smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm, BypassFader, BypassStep,
     LogSmoother, PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS,
-    CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB, FAST_RELEASE_MS, LN_100,
-    METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB, METER_SCALE_MARKS,
-    METER_ZERO_DB_NORM, NYQUIST_SAFE_RATIO, SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64,
-    TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
+    CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS,
+    LN_100, MAX_TEMPO_BPM, METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB,
+    METER_SCALE_MARKS, METER_ZERO_DB_NORM, MIN_TEMPO_BPM, NYQUIST_SAFE_RATIO, PCM_24_MAX,
+    SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use noise::{
     mix_seed, pink_tilt_db, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
@@ -104,11 +106,11 @@ pub use saturate::{
     VOICE_GUARD_KNEE,
 };
 pub use slice::{
-    compute_waveform_peaks_window, default_zero_snap_radius, detect_grid_slices,
-    detect_transient_slices, extract_trimmed_voice_buffers, fade_sample_buffers,
-    normalize_sample_buffers, reverse_sample_buffers, slice_regions, snap_to_zero_crossing,
-    trim_sample_buffers, LivePeakRecorder, TrimmedVoiceBuffers, DEFAULT_NORMALIZE_TARGET_DBFS,
-    MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
+    compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, default_zero_snap_radius,
+    detect_grid_slices, detect_transient_slices, extract_trimmed_voice_buffers,
+    fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, slice_regions,
+    snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder, TrimmedVoiceBuffers,
+    DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
 };
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all

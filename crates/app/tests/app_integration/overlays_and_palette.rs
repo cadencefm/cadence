@@ -5,9 +5,9 @@
 //!    modal `RenameInstrument` (shared 1–80 SPOT).
 //! 2. Song / Project Properties modal (`gP`): Title, Tempo (BPM), Key Root, all 13 named Scales
 //!    from `cadence_core::music::NAMED_SCALES`, Length (Bars), End Rule, Live Timing + undo/redo.
-//! 3. Unified `Mode::ValueInput`: exact numeric/unit entry across Rack Module, Effect, Rack Zone,
+//! 3. Unified `ValueInput` overlay: exact numeric/unit entry across Rack Module, Effect, Rack Zone,
 //!    Mixer Fader/Pan/Send, and Macro Dial.
-//! 4. Fuzzy Action Palette (`:` & `Ctrl+Shift+p` -> `Mode::Palette`): fuzzy match execution
+//! 4. Fuzzy Action Palette (`` ` `` & `Ctrl+K` / `Ctrl+Shift+P` -> Palette overlay): fuzzy match execution
 //!    (`"song key"`, `"preset"`, `"reverb"`, `"arm take"`, dynamic section/node/lane/instrument
 //!    entries), unmatched query status handling, and Jam mode clean return.
 
@@ -779,7 +779,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     app.set_control_cursor(cutoff_idx);
     app.press_keys(["Enter", "1"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
-    assert_eq!(app.command_line(), None, "Must NOT open Mode::Palette");
+    assert_eq!(app.command_line(), None, "Must NOT open Action Palette");
     app.press_keys([cadence_app::KeyStep::text(".75khz")])
         .unwrap();
     let vi = app.value_input_view().unwrap();

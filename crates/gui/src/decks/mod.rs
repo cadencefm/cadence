@@ -30,6 +30,9 @@ use cadence_app::view::{DeckView, FrameView, UiModeKind};
 
 /// Populate an existing `DisplayList` for one `FrameView` in logical coordinates,
 /// reusing its backing `Vec` capacities across frames.
+///
+/// Returns the frame-calibrated [`Theme`] matching `frame.chrome.ui_scale` and
+/// `frame.chrome.font_family` so subsequent overlay or GPU render stages share the same scale.
 pub fn populate_display_list(
     dl: &mut DisplayList,
     frame: &FrameView,
@@ -37,7 +40,7 @@ pub fn populate_display_list(
     logical_height: f32,
     scale_factor: f32,
     theme: &Theme,
-) {
+) -> Theme {
     populate_display_list_animated(
         dl,
         frame,
@@ -46,10 +49,13 @@ pub fn populate_display_list(
         scale_factor,
         1.0,
         theme,
-    );
+    )
 }
 
 /// Populate `dl` with explicit Capsule Radial bloom progress (`radial_bloom_t` in `[0.86, 1.0]`).
+///
+/// Returns the frame-calibrated [`Theme`] derived from `UiMetrics::for_family` for this viewport,
+/// `frame.chrome.ui_scale`, and `frame.chrome.font_family`.
 pub fn populate_display_list_animated(
     dl: &mut DisplayList,
     frame: &FrameView,
@@ -58,7 +64,7 @@ pub fn populate_display_list_animated(
     scale_factor: f32,
     radial_bloom_t: f32,
     theme: &Theme,
-) {
+) -> Theme {
     dl.reset(logical_width, logical_height, scale_factor);
     let viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
     let ui = UiMetrics::for_family(viewport, frame.chrome.ui_scale, frame.chrome.font_family);
@@ -251,6 +257,7 @@ pub fn populate_display_list_animated(
             );
         }
     }
+    active_theme
 }
 
 /// Build a fresh GPU `DisplayList` for one `FrameView` in logical coordinates.
@@ -262,7 +269,7 @@ pub fn build_display_list(
     theme: &Theme,
 ) -> DisplayList {
     let mut dl = DisplayList::new(logical_width, logical_height, scale_factor);
-    populate_display_list(
+    let _ = populate_display_list(
         &mut dl,
         frame,
         logical_width,

@@ -408,7 +408,7 @@ impl Project {
         self.compile_with_grooves(
             flags,
             live_values,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -540,7 +540,7 @@ impl Project {
         self.patch_score_sound_with_grooves(
             base,
             flags,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 

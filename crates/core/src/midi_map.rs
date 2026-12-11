@@ -635,18 +635,8 @@ impl MidiProfile {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let id = self.id.trim();
-        ensure!(
-            !id.is_empty() && id.chars().count() <= 64 && !self.id.chars().any(char::is_control),
-            "MIDI profile id must be 1..=64 printable characters"
-        );
-        let name = self.name.trim();
-        ensure!(
-            !name.is_empty()
-                && name.chars().count() <= 80
-                && !self.name.chars().any(char::is_control),
-            "MIDI profile name must be 1..=80 printable characters"
-        );
+        crate::params::validate_entity_name(&self.id, 64, "MIDI profile id")?;
+        crate::params::validate_entity_name(&self.name, 80, "MIDI profile")?;
         ensure!(
             self.pad_channel.is_none_or(|c| c <= 15),
             "MIDI profile pad_channel must be 0..=15"
@@ -784,5 +774,13 @@ mod tests {
         let mut cfg = crate::config::UserConfig::default();
         cfg.midi_mappings.push(mapping);
         assert!(cfg.validate().is_err());
+
+        let mut padded_id = MidiProfile::generic();
+        padded_id.id = format!("{}{}", " ".repeat(80), "valid");
+        assert!(padded_id.validate().is_err());
+
+        let mut padded_name = MidiProfile::generic();
+        padded_name.name = format!("{}{}", " ".repeat(100), "Valid Name");
+        assert!(padded_name.validate().is_err());
     }
 }

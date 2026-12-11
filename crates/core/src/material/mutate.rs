@@ -266,7 +266,7 @@ impl Project {
         self.apply_transaction_with_grooves(
             edits,
             flags,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -760,21 +760,6 @@ impl Project {
                 z.cables.remove(pos);
                 self.prune_stale_instrument_refs(*instrument);
             }
-            Edit::SetCableAmount {
-                instrument,
-                zone,
-                cable,
-                amount,
-            } => {
-                self.set_param(
-                    ParamAddress::Cable {
-                        instrument: *instrument,
-                        zone: *zone,
-                        cable: *cable,
-                    },
-                    *amount,
-                )?;
-            }
             Edit::PinPanelControl {
                 instrument,
                 pin,
@@ -831,7 +816,10 @@ impl Project {
                     addr.as_instrument().is_some_and(|(inst, _)| inst == *id)
                 });
             }
-            Edit::PutLane { lane } => upsert(&mut self.lanes, lane.clone(), |p| p.id),
+            Edit::PutLane { lane } => {
+                upsert(&mut self.lanes, lane.clone(), |p| p.id);
+                self.prune_missing_placement_refs();
+            }
             Edit::RemoveLane { id } => {
                 remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
                 self.ducks.retain(|d| d.source_lane != *id);

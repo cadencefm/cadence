@@ -1,6 +1,6 @@
-//! Modal overlays and floating performance HUDs: Sample Browser (with GPU waveform preview),
-//! Authoring/Workflow draft forms, ValueInput, Picker, Event Provenance, Confirm, Help,
-//! Settings, File Hub, Inspect/Assets, Tutorial, WhichKey Prefix Menus, Jam HUD, and Lane Layer HUD.
+//! Modal overlays and floating performance HUDs: Capsule Radial Halo, Sample/Preset/Groove Browsers,
+//! Song Properties, Action Palette, Authoring/Workflow draft forms, ValueInput, Picker,
+//! Event Provenance, Confirm, Help, Settings, File Hub, Inspect/Assets, Jam HUD, and Lane Layer HUD.
 mod authoring;
 mod browser;
 mod file_hub;

@@ -2291,7 +2291,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     assert!(
         dl_bank.base.texts.iter().all(|t| !t.text.contains('⌥'))
             && dl_arr.base.texts.iter().all(|t| !t.text.contains('⌥')),
-        "Arrange and Bank headers/pills must render cleanly without legacy `⌥` chord prefixes"
+        "Arrange and Bank headers/pills must render cleanly without `⌥` chord prefixes"
     );
     let mat_bounds = dl_bank
         .hits()
@@ -2332,7 +2332,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
             .texts
             .iter()
             .all(|t| !t.text.contains("Ctrl+Shift+P")),
-        "Action Palette header must omit legacy `Ctrl+Shift+P` clutter"
+        "Action Palette header must display only `` ` / Cmd+K `` without `Ctrl+Shift+P`"
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -2638,7 +2638,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
             .texts
             .iter()
             .all(|t| !t.text.contains("Bksp")),
-        "radial sub-ring must not render legacy `Bksp` hints"
+        "radial sub-ring must not render `Bksp` keyboard hints"
     );
 
     // Click `CenterBack` -> pops 1 level up while keeping pie open!
@@ -3111,7 +3111,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     assert!(
         !dl_out_wide.base.texts.iter().any(|t| t.text == "GAIN")
             && !dl_out_wide.base.texts.iter().any(|t| t.text == "SPREAD"),
-        "Rack Out visualizer must render 2D Stereo Soundstage with zero legacy GAIN/SPREAD parameter bars"
+        "Rack Out visualizer must render the 2D Stereo Soundstage without inline GAIN/SPREAD parameter bars"
     );
     let f_narrow = app.frame_view(&AudioSnapshot::default(), STATUS_LINE);
     let theme_narrow = Theme::from_id(f_narrow.chrome.theme);

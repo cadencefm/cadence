@@ -184,7 +184,6 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::RenameRackModule { .. }
         | Edit::ConnectCable { .. }
         | Edit::DisconnectCable { .. }
-        | Edit::SetCableAmount { .. }
         | Edit::PinPanelControl { .. }
         | Edit::UnpinPanelControl { .. }
         | Edit::RemoveInstrument { .. } => "instrument",

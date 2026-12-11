@@ -109,7 +109,7 @@ impl App {
                 .collect();
         }
 
-        // 1. If an Instrument, Effect, Channel, Lane, or Placement object deck is focused, map its visible Param controls!
+        // 1. If an Instrument, Effect, Channel, Lane, Placement, or Section object deck is focused, map its visible Param controls!
         if self.deck_focused()
             && matches!(
                 self.detail,
@@ -118,6 +118,7 @@ impl App {
                     | Detail::Channel(_)
                     | Detail::Lane(_)
                     | Detail::Placement(_)
+                    | Detail::Section(_)
             )
         {
             if let Detail::Instrument(inst_id) = self.detail {
@@ -209,7 +210,7 @@ impl App {
             }
         }
 
-        // 2. If Mixer is focused, map the selected channel's strip + insert params.
+        // 2. If Mixer is focused, map the selected channel's strip + send + insert params.
         if self.mixer_canvas_focused() {
             let mut out = Vec::new();
             let ch = self.selected_channel;
@@ -228,6 +229,26 @@ impl App {
                     param: ChannelParam::Pan,
                 },
             ));
+            if let ChannelRef::Channel(id) = ch {
+                for (target, _) in self.channel_send_targets(id) {
+                    let addr = ParamAddress::Send {
+                        channel: ch,
+                        target,
+                    };
+                    if addr.is_automatable() {
+                        out.push((
+                            format!(
+                                "{ch_name} Send → {}",
+                                self.channel_name(ChannelRef::Channel(target))
+                            ),
+                            addr,
+                        ));
+                        if out.len() >= 8 {
+                            return out;
+                        }
+                    }
+                }
+            }
             let inserts: &[cadence_core::mixer::EffectDevice] = match ch {
                 ChannelRef::Master => &self.doc.project().mixer.master.inserts,
                 ChannelRef::Channel(id) => self

@@ -1,6 +1,6 @@
 //! MIDI Controller Deck (`Cmd/Ctrl+D`) key handling and deck UI.
 //!
-//! Layout contract (`docs/spec/decks-and-interaction.md` §4B & §4D):
+//! Layout contract (`docs/spec/lenses-and-interaction.md` §4B & §4D):
 //! - `DEVICE & PROFILE` vertical group (rows `0..5`: `IN`, `OUT`, `Profile`, `Pads`, `Pickup`)
 //!   directly above `MAPPINGS` (`5..5 + len`).
 //! - `↑`/`↓` walks smoothly across both groups; `Tab` jumps between groups; `←`/`→` cycles values.
@@ -100,7 +100,7 @@ impl App {
         }
     }
 
-    /// Guard switching built-in profiles behind `Mode::Confirm` whenever a custom `.midi.json`
+    /// Guard switching built-in profiles behind the Confirm overlay whenever a custom `.midi.json`
     /// profile or user-learned mappings would be discarded.
     pub(crate) fn request_switch_midi_profile(&mut self, target_id: &str) -> Outcome {
         let prof = MidiProfile::by_id(target_id);
@@ -117,7 +117,7 @@ impl App {
         self.apply_builtin_midi_profile(&prof.id, false)
     }
 
-    /// Clear all user-learned MIDI mappings (called after `Mode::Confirm`).
+    /// Clear all user-learned MIDI mappings (called after Confirm).
     pub(crate) fn clear_user_midi_mappings(&mut self) -> Outcome {
         let count = self.config.midi_mappings.len();
         self.config.midi_mappings.clear();

@@ -5385,7 +5385,8 @@ fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_
         peak
     };
 
-    // At 250 ms (past the old 220 ms hardcoded gate), slow pad is still rising — must NOT release yet!
+    // At 250 ms (mid-way through the 700 ms attack, well inside the 1.0 s attack-aware gate),
+    // the slow pad is still rising and must not release yet.
     let early_peak = render_ms(&mut engine, 250);
     assert!(shared.audition_active());
     // At 800 ms (past 700 ms attack, inside 1.0 s gate), pad reaches full bloom well above early_peak!
@@ -5974,4 +5975,159 @@ fn multi_sampler_zone_root_midi_preserves_relative_sampler_pitch_offsets() {
         }),
         Some(80.0)
     );
+}
+
+#[test]
+fn input_meter_flushes_tiny_decaying_peaks_to_exact_zero() {
+    use crate::audio::input::{process_input_slice, InputMeterState};
+
+    let shared = Shared::new_arc();
+    let sr = 48_000_u32;
+    let mut state = InputMeterState::new(sr);
+
+    // Excite both channels with a short pulse so the peak follower rises cleanly.
+    let burst = [0.5_f32, -0.25_f32, 0.5, -0.25];
+    process_input_slice(&mut state, &shared, &burst, 2, sr);
+    let initial = shared.read_input_telemetry().peak;
+    assert!(initial[0] >= 0.49 && initial[1] >= 0.24);
+
+    // Feed ~4.5 seconds of silence: exponential 220 ms decay must flush cleanly to exact 0.0
+    // below TAIL_SILENCE_FLOOR_F32 without ever lingering in subnormal f32 values.
+    let silence = [0.0_f32; 512];
+    for _ in 0..850 {
+        process_input_slice(&mut state, &shared, &silence, 2, sr);
+        let p = shared.read_input_telemetry().peak;
+        assert!(!p[0].is_subnormal() && !p[1].is_subnormal());
+    }
+    assert_eq!(shared.read_input_telemetry().peak, [0.0, 0.0]);
+
+    // Sub-floor input impulses also flush immediately to exact 0.0.
+    let tiny = [1e-10_f32, -1e-10_f32];
+    process_input_slice(&mut state, &shared, &tiny, 2, sr);
+    assert_eq!(shared.read_input_telemetry().peak, [0.0, 0.0]);
+}
+
+#[test]
+fn voice_rack_bus_sanitizes_nan_cutoff_to_open_and_enforces_spot_bounds() {
+    use crate::audio::voices::Voice;
+    use cadence_core::rack::RackParam;
+
+    let (min_cut, max_cut) = RackParam::Cutoff.range();
+    assert_eq!(min_cut, 30.0);
+    assert_eq!(max_cut, 20_000.0);
+
+    let mut voice = Voice::new_inactive(48_000.0);
+    assert_eq!(voice.rack_cutoff.current(), f64::from(max_cut));
+
+    // NaN cutoff on snap_rack_bus must default to wide-open 20 kHz (bypassed), not closed.
+    voice.snap_rack_bus(1.0, 0.0, f32::NAN, 0.0, 48_000.0);
+    assert_eq!(voice.rack_cutoff.current(), f64::from(max_cut));
+    assert_eq!(voice.rack_cutoff_target_hz, f64::from(max_cut));
+    assert!(!voice.rack_svf_was_active);
+
+    // Below-range finite cutoff clamps to RackParam::Cutoff lower bound (30 Hz).
+    voice.snap_rack_bus(1.0, 0.0, 5.0, 0.0, 48_000.0);
+    assert_eq!(voice.rack_cutoff.current(), f64::from(min_cut));
+    assert_eq!(voice.rack_cutoff_target_hz, f64::from(min_cut));
+    assert!(voice.rack_svf_was_active);
+
+    // NaN cutoff on continuous retarget also defaults to wide-open 20 kHz.
+    voice.set_rack_bus_targets(1.0, 0.0, f32::NAN, 0.0);
+    assert_eq!(voice.rack_cutoff_target_hz, f64::from(max_cut));
+    assert!((voice.rack_cutoff.target() - f64::from(max_cut)).abs() < 1e-6);
+
+    // Below-range finite cutoff on continuous retarget clamps to 30 Hz.
+    voice.set_rack_bus_targets(1.0, 0.0, 1.0, 0.0);
+    assert_eq!(voice.rack_cutoff_target_hz, f64::from(min_cut));
+    assert!((voice.rack_cutoff.target() - f64::from(min_cut)).abs() < 1e-6);
+}
+
+#[test]
+fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
+    use crate::audio::runtime::build_preview_sample_zone;
+    use cadence_core::rack::{ModuleKind, SampleLoopMode};
+    use cadence_core::sampler::SamplePreview;
+    use std::sync::Arc;
+
+    let sample = synthetic_sample(256, 48_000, 440.0);
+
+    // Out-of-range finite values clamp strictly to ModuleParam SPOT bounds.
+    let mut clamped_spec = SamplePreview::full(Arc::clone(&sample));
+    clamped_spec.coarse_semitones = 120;
+    clamped_spec.fine_cents = 500.0;
+    clamped_spec.loop_mode = SampleLoopMode::Forward;
+    clamped_spec.loop_xfade_ms = 250.0;
+    clamped_spec.level = 2.0;
+    let clamped_zone = build_preview_sample_zone(&clamped_spec);
+    let ModuleKind::Sampler(smp) = &clamped_zone.modules[0].kind else {
+        panic!("expected Sampler module in preview zone");
+    };
+    assert_eq!(smp.coarse_semitones, 48);
+    assert_eq!(smp.fine_cents, 100.0);
+    assert_eq!(smp.loop_xfade_ms, 100.0);
+    assert_eq!(smp.level, 1.0);
+    assert!(!smp.one_shot);
+
+    // Non-finite inputs sanitize to clean defaults (0.0 for fine/xfade, 1.0 for level).
+    let mut nan_spec = SamplePreview::full(Arc::clone(&sample));
+    nan_spec.fine_cents = f32::NAN;
+    nan_spec.loop_xfade_ms = f32::NAN;
+    nan_spec.level = f32::NAN;
+    let nan_zone = build_preview_sample_zone(&nan_spec);
+    let ModuleKind::Sampler(nan_smp) = &nan_zone.modules[0].kind else {
+        panic!("expected Sampler module in preview zone");
+    };
+    assert_eq!(nan_smp.fine_cents, 0.0);
+    assert_eq!(nan_smp.loop_xfade_ms, 0.0);
+    assert_eq!(nan_smp.level, 1.0);
+    assert!(nan_smp.one_shot);
+}
+
+#[test]
+fn atomic_stream_error_codes_synthesize_diagnostics_without_rt_mutex() {
+    use cadence_core::runtime::AudioErrorCode;
+
+    let shared = Shared::new_arc();
+    assert_eq!(shared.last_error(), None);
+    assert_eq!(shared.input_last_error(), None);
+
+    // Output RT error callback stores only the atomic error code; control thread synthesizes text.
+    shared
+        .output
+        .error_code
+        .store(AudioErrorCode::DeviceUnavailable as u8, Ordering::Release);
+    assert_eq!(
+        shared.last_error().as_deref(),
+        AudioErrorCode::DeviceUnavailable.message()
+    );
+
+    // Input RT error callback stores only the atomic error code; control thread synthesizes text.
+    shared
+        .input
+        .error_code
+        .store(AudioErrorCode::DeviceUnavailable as u8, Ordering::Release);
+    assert_eq!(
+        shared.input_last_error().as_deref(),
+        Some("Audio input device disconnected or unavailable")
+    );
+    shared
+        .input
+        .error_code
+        .store(AudioErrorCode::BackendError as u8, Ordering::Release);
+    assert_eq!(
+        shared.input_last_error().as_deref(),
+        Some("OS audio input backend stream error")
+    );
+
+    // Explicit off-RT control-thread errors take precedence over synthesized messages.
+    shared.set_input_last_error(Some("custom open failure".into()));
+    assert_eq!(
+        shared.input_last_error().as_deref(),
+        Some("custom open failure")
+    );
+
+    // Resetting clears the atomic error code cleanly.
+    shared.set_input_last_error(None);
+    shared.reset_input_stream_state();
+    assert_eq!(shared.input_last_error(), None);
 }

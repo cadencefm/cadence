@@ -631,3 +631,81 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_chan
     assert!(has(|t| matches!(t, MidiTarget::ProjectMacro { .. })));
     let _ = ModuleKind::Vco(Default::default());
 }
+
+#[test]
+fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
+    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-focus.json")).unwrap();
+
+    // 1. Detail::Section exposes Section Conductor slots and Section/Instance value pins.
+    let inst = app.project().instances[0].clone();
+    let sec_id = inst.section;
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let ch0_gain = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Gain,
+    };
+    let ch0_pan = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Pan,
+    };
+    app.apply(Action::SetSectionValue {
+        section: sec_id,
+        address: ch0_gain,
+        value: Some(0.8),
+    })
+    .unwrap();
+    app.apply(Action::SetInstanceValue {
+        instance: inst.id,
+        address: ch0_pan,
+        value: Some(-0.25),
+    })
+    .unwrap();
+    app.open_section_detail(inst.id, true);
+    let sec_targets = app.focused_macro_targets();
+    assert!(
+        sec_targets.iter().any(|(_, a)| matches!(
+            a,
+            ParamAddress::Section {
+                section,
+                ..
+            } if *section == sec_id
+        )),
+        "Detail::Section must expose section conductor targets: {sec_targets:?}"
+    );
+    assert!(
+        sec_targets.iter().any(|(_, a)| *a == ch0_gain),
+        "Detail::Section must expose section value pin targets: {sec_targets:?}"
+    );
+    assert!(
+        sec_targets.iter().any(|(_, a)| *a == ch0_pan),
+        "Detail::Section must expose instance value pin targets: {sec_targets:?}"
+    );
+
+    // 2. Mixer focus exposes ParamAddress::Send alongside Gain and Pan for channels with sends.
+    let ret_id = app
+        .project()
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.kind == cadence_core::mixer::ChannelKind::Return)
+        .expect("demo Return channel")
+        .id;
+    let src_id = app.project().mixer.channels[0].id;
+    app.apply(Action::SetChannelSend {
+        channel: src_id,
+        target: ret_id,
+        amount: Some(0.45),
+    })
+    .unwrap();
+    app.show_workspace(Workspace::Mixer);
+    app.selected_channel = ChannelRef::Channel(src_id);
+    let mix_targets = app.focused_macro_targets();
+    assert!(
+        mix_targets.iter().any(|(_, a)| *a
+            == ParamAddress::Send {
+                channel: ChannelRef::Channel(src_id),
+                target: ret_id,
+            }),
+        "Mixer focus must include channel send targets: {mix_targets:?}"
+    );
+}

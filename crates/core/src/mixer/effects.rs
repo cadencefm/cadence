@@ -2,9 +2,7 @@
 
 use super::validate::validate_name;
 use super::{EffectParam, EffectParamDescriptor, ParameterUnit};
-use crate::filter_patterns::{
-    step_filter_groove_id, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,
-};
+use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{nudge_log, nudge_quantized};
 use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
@@ -619,7 +617,7 @@ impl EffectDevice {
     }
 
     pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
-        self.nudge_native_inner(param, direction, coarse, step_filter_groove_id)
+        self.nudge_native_inner(param, direction, coarse, FilterGrooveCatalog::step_slot_id)
     }
 
     pub fn nudge_native_with(

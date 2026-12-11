@@ -973,11 +973,13 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
                 zone: 1,
                 cable: PatchCable::new(cable_in_id, 3, lofi_id, InPort::In, 0.75),
             },
-            Edit::SetCableAmount {
-                instrument: rack_id,
-                zone: 1,
-                cable: cable_in_id,
-                amount: 1.25,
+            Edit::SetParam {
+                address: ParamAddress::Cable {
+                    instrument: rack_id,
+                    zone: 1,
+                    cable: cable_in_id,
+                },
+                value: 1.25,
             },
             Edit::PinPanelControl {
                 instrument: rack_id,
@@ -7266,4 +7268,55 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     let (s16_f, e16_f) = score_follow.step_ranges[16];
     assert_eq!(e16_f - s16_f, 1);
     assert_eq!(score_follow.events[s16_f as usize].midi, 60);
+}
+
+#[test]
+fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
+    let mut p = Project::demo();
+    let lane = p.lanes[0].clone();
+    let pl_id = lane.placements[0].id;
+    let val_node_id = 9001;
+    let mod_id = 9002;
+    let target = ParamAddress::Placement {
+        placement: pl_id,
+        slot: VoiceSlotParam::Dynamics,
+    };
+    p.apply_transaction(&[
+        Edit::PutNode {
+            node: Node::named(
+                val_node_id,
+                "PlDyn",
+                NodeBody::Values {
+                    unit: ValueUnit::Normalized,
+                    period: 16,
+                    mode: ValueMode::Hold,
+                    points: vec![ValuePoint {
+                        step: 0,
+                        value: 0.75,
+                    }],
+                },
+            ),
+        },
+        Edit::PutModulation {
+            modulation: Modulation {
+                id: mod_id,
+                name: "PlMod".into(),
+                target,
+                node: val_node_id,
+            },
+        },
+    ])
+    .unwrap();
+    assert!(p.modulations.iter().any(|m| m.target == target));
+
+    let mut stripped_lane = lane;
+    stripped_lane.placements.retain(|pl| pl.id != pl_id);
+    p.apply_transaction(&[Edit::PutLane {
+        lane: stripped_lane,
+    }])
+    .unwrap();
+    assert!(
+        !p.modulations.iter().any(|m| m.target == target),
+        "PutLane dropping a placement must prune dangling ParamAddress::Placement references"
+    );
 }

@@ -2253,7 +2253,7 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
 
-        // 4. Contextual `r` rename on Panel module pill, Quick Pin label, `J/K` pin reorder in Edit mode, and pinned badge!
+        // 4. Contextual `r` rename on Panel module pill, Quick Pin label, pin reorder, and pinned badge!
         let lead_id = app.doc.project().instruments[0].id;
         app.open_instrument(lead_id).unwrap();
         app.rack_ui.panel_slot = 0;
@@ -2429,7 +2429,7 @@ mod tests {
         app.press_keys(["Enter"]).unwrap();
         assert_eq!(app.instrument(lead_id).unwrap().channel, alt_bus_id);
 
-        // 7. `Shift+X` on Rack opens Mode::Confirm with dependent summary and deletes instrument + dependents atomically!
+        // 7. `Shift+X` on Rack opens Confirm with dependent summary and deletes instrument + dependents atomically!
         let lane_count_before = app.doc.project().lanes.len();
         app.press_keys(["X"]).unwrap();
         assert_eq!(app.mode_name(), "CONFIRM");
@@ -2570,7 +2570,7 @@ mod tests {
         assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
         assert!(
             app.status.contains("Drag port→port patch") && !app.status.contains("hjkl"),
-            "Patchbay tab status must advertise modeless drag patching without hjkl, got: {}",
+            "Patchbay tab status must advertise direct drag patching, got: {}",
             app.status
         );
         assert!(
@@ -2584,7 +2584,7 @@ mod tests {
         let summary = app.describe_patchbay_cable(&zone, cable_id);
         assert!(
             summary.contains("E/Dbl-Click amt") && !summary.contains("hjkl"),
-            "Patchbay cable summary must include 'E/Dbl-Click amt' without hjkl, got: {summary}"
+            "Patchbay cable summary must include 'E/Dbl-Click amt' for direct value entry, got: {summary}"
         );
     }
 }

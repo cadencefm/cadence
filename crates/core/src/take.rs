@@ -1275,7 +1275,7 @@ impl Take {
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
         self.compile_with_grooves(
             tail_bars,
-            crate::filter_patterns::current_compiled_filter_grooves(),
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 

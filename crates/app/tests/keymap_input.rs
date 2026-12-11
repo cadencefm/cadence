@@ -120,7 +120,7 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
 }
 
 #[test]
-fn modeless_studio_across_all_27_scopes_and_retired_vim_keys_never_mutate() {
+fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     let (_dir, mut app) = full_scope_app();
 
     let derived_id = app
@@ -232,19 +232,19 @@ fn modeless_studio_across_all_27_scopes_and_retired_vim_keys_never_mutate() {
             assert_eq!(
                 app.mode_name(),
                 "STUDIO",
-                "{label}: retired navigation key {code:?} must not enter a modal"
+                "{label}: unbound motion key {code:?} must stay in STUDIO"
             );
             assert_eq!(app.revision(), rev_before, "{label}: {code:?} mutated rev");
             assert_eq!(serde_json::to_string(app.project()).unwrap(), proj_before);
             assert_eq!(serde_json::to_string(&app.config()).unwrap(), cfg_before);
         }
 
-        // `e` opens Exact Value Entry (or properties sheet when no scalar is focused), never `EDIT`.
+        // `e` opens Exact Value Entry (or properties sheet when no scalar is focused), staying modeless.
         app.press_keys(["e"]).unwrap();
         assert_ne!(
             app.mode_name(),
             "EDIT",
-            "{label}: `e` must never enter retired modal EDIT mode"
+            "{label}: `e` must stay modeless and never report EDIT"
         );
         if app.mode_name() != "STUDIO" {
             app.press_keys(["Esc"]).unwrap();
@@ -391,7 +391,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(app.focused_deck_kind(), focused_a);
 
-    // 2. Action Palette summoners: `` ` ``, `Ctrl+K`, `Ctrl+Shift+P` (legacy `:` Vim Ex-mode is unbound).
+    // 2. Action Palette summoners: `` ` ``, `Ctrl+K`, `Ctrl+Shift+P` (`:` stays unbound).
     for step in ["`", "Ctrl+k", "Ctrl+Shift+P"] {
         app.press_keys([step]).unwrap();
         assert_eq!(app.mode_name(), "PALETTE", "{step} must summon PALETTE");
@@ -399,7 +399,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
         assert_eq!(app.mode_name(), "STUDIO");
     }
     app.press_keys([":"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO", "legacy `:` must stay unbound");
+    assert_eq!(app.mode_name(), "STUDIO", "`:` must stay unbound");
 
     // 3. Full CUA shortcuts (`Ctrl+F` & `Ctrl+O` File Hub, `Ctrl+Shift+S` Save As, `Ctrl+Shift+E` Export,
     //    `Ctrl+N` Create, `Ctrl+Shift+N` New Project, `Ctrl+,` Settings, `Ctrl+I` Song Props,

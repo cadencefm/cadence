@@ -10,7 +10,7 @@ mod composition;
 pub mod effect;
 mod graph;
 mod instrument;
-mod live_params;
+pub(crate) mod live_params;
 mod macros;
 mod midi;
 mod mixer;

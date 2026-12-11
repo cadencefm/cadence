@@ -1,5 +1,5 @@
 //! Floating performance HUDs & inspection overlays: Jam HUD, Lane Layer HUD,
-//! Event Provenance Inspection, Inspect/Assets text viewer, and Tutorial.
+//! Event Provenance Inspection, and Inspect/Assets text viewer.
 use super::{
     draw_modal_sheet, draw_vertical_scrollbar, scroll_window_clamped, SCROLLBAR_RESERVE_PX,
 };

@@ -2973,7 +2973,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
 }
 
 #[test]
-fn own_section_block_preserves_negative_pickup_and_edit_mode_slides_into_pickup() {
+fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pickup() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 6 }).unwrap(); // 96 steps
     placed_synth(
@@ -3034,7 +3034,7 @@ fn own_section_block_preserves_negative_pickup_and_edit_mode_slides_into_pickup(
     assert_eq!(
         app.project().sections[0].items[0].start_step(),
         -4,
-        "sliding a section block left in Edit mode must create a negative-start pickup"
+        "sliding a section block left via pointer drag must create a negative-start pickup"
     );
     let shared_pickup_id = app.project().sections[0].items[0].id();
     let score_before = app.project().compile().unwrap();
@@ -3829,7 +3829,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 }
 
 #[test]
-fn detail_lane_edit_mode_j_k_reorders_chain_and_refuses_shared_transforms() {
+fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     use cadence_app::ControlTarget;
 
     let mut app = empty_app();

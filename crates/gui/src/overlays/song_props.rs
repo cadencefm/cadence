@@ -152,11 +152,6 @@ pub(super) fn draw_song_properties(
 
                         let val_rect =
                             Rect::new(right.x + 8.0, right.y + 4.0, right.w - 8.0, right.h - 8.0);
-                        let val_text = if editing_row && row.adjustable {
-                            format!("◀ {} ▶", row.value)
-                        } else {
-                            row.value.clone()
-                        };
                         let (vbg, vborder, vfg) = if editing_row {
                             theme.pill_colors(theme.accent.edit, true)
                         } else if row.selected {
@@ -179,7 +174,7 @@ pub(super) fn draw_song_properties(
                         let max_val = ((val_rect.w - 12.0) / small_cw).max(8.0) as usize;
                         dl.text(
                             val_rect.inset(6.0, 0.0),
-                            trim_label(&val_text, max_val),
+                            trim_label(&row.value, max_val),
                             theme.font.small,
                             true,
                             vfg,

@@ -1,4 +1,4 @@
-//! Unified Element & Per-Parameter Bind Radial builders across all schema v2 domain entities.
+//! Unified Element & Per-Parameter Bind Radial builders across all domain entities.
 
 use super::{
     dynamic_petal_tag, BranchPatternPreset, NoteSculptField, PatternNoteTweak,

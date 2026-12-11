@@ -382,26 +382,21 @@ impl WindowGpu {
         pointer: Option<(&mut PointerController, &mut App)>,
     ) -> Theme {
         let (logical_w, logical_h, scale) = self.viewport_info();
-        let active_theme = Theme::from_id(frame.chrome.theme);
         let (bloom_t, animating) = self
             .radial_bloom
             .sync(frame.overlay.as_ref(), Instant::now());
         self.bloom_animating = animating;
-        populate_display_list_animated(
+        let scaled_theme = populate_live_scene(
             &mut self.display_list,
             frame,
             logical_w,
             logical_h,
             scale,
             bloom_t,
-            &active_theme,
+            pointer,
         );
         self.hits_valid = true;
-        if let Some((ptr, app)) = pointer {
-            ptr.sync_hover_with_app(app, frame, self.display_list.hits());
-            ptr.draw_pointer_overlays(&mut self.display_list, &active_theme);
-        }
-        active_theme
+        scaled_theme
     }
 
     fn render_with_pointer(
@@ -479,45 +474,45 @@ impl WindowGpu {
             self.renderer.resize(&self.device, phys_w, phys_h);
         }
 
-        let active_theme = Theme::from_id(frame.chrome.theme);
+        let base_theme = Theme::from_id(frame.chrome.theme);
         let render_result = if has_override {
             // Keep offscreen override captures isolated so the live window's HitMap is untouched.
             let mut offscreen_dl = DisplayList::new(logical_w, logical_h, scale);
-            populate_display_list(
+            let scaled_theme = populate_display_list(
                 &mut offscreen_dl,
                 frame,
                 logical_w,
                 logical_h,
                 scale,
-                &active_theme,
+                &base_theme,
             );
             self.renderer.render(
                 &self.device,
                 &self.queue,
                 &target_view,
                 &offscreen_dl,
-                &active_theme,
+                &scaled_theme,
             )
         } else {
-            populate_display_list(
+            let scaled_theme = populate_display_list(
                 &mut self.display_list,
                 frame,
                 logical_w,
                 logical_h,
                 scale,
-                &active_theme,
+                &base_theme,
             );
             self.hits_valid = true;
             if let Some(ptr) = pointer {
                 ptr.sync_hover(self.display_list.hits());
-                ptr.draw_pointer_overlays(&mut self.display_list, &active_theme);
+                ptr.draw_pointer_overlays(&mut self.display_list, &scaled_theme);
             }
             self.renderer.render(
                 &self.device,
                 &self.queue,
                 &target_view,
                 &self.display_list,
-                &active_theme,
+                &scaled_theme,
             )
         };
         if resized_temporarily {
@@ -552,6 +547,32 @@ enum SurfacePresentResult {
     Occluded,
     ValidationError,
     RenderError(anyhow::Error),
+}
+
+fn populate_live_scene(
+    dl: &mut DisplayList,
+    frame: &cadence_app::view::FrameView,
+    logical_w: f32,
+    logical_h: f32,
+    scale: f32,
+    bloom_t: f32,
+    pointer: Option<(&mut PointerController, &mut App)>,
+) -> Theme {
+    let base_theme = Theme::from_id(frame.chrome.theme);
+    let scaled_theme = populate_display_list_animated(
+        dl,
+        frame,
+        logical_w,
+        logical_h,
+        scale,
+        bloom_t,
+        &base_theme,
+    );
+    if let Some((ptr, app)) = pointer {
+        ptr.sync_hover_with_app(app, frame, dl.hits());
+        ptr.draw_pointer_overlays(dl, &scaled_theme);
+    }
+    scaled_theme
 }
 
 impl FrameCapture for WindowGpu {
@@ -1732,5 +1753,118 @@ mod tests {
         assert!(!runner.app.has_pending_or_active_audition());
         assert_eq!(runner.evaluate_audio_activity(&silent), (false, true));
         assert!(runner.redraw_needed);
+    }
+
+    #[test]
+    fn populate_live_scene_passes_scaled_theme_and_font_family_to_pointer_overlays() {
+        use crate::hit::{ChromeHit, HitTarget};
+        use crate::metrics::{FontFamily, UiMetrics};
+        use cadence_app::layout::DeckKind;
+
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("gui-live-scale.json")).unwrap();
+        let mut frame = app.frame_view(&AudioSnapshot::default(), "Test · 48 kHz");
+        frame.chrome.ui_scale = 1.50;
+        frame.chrome.font_family = FontFamily::JetBrainsMono;
+
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let expected_ui = UiMetrics::for_family(viewport, 1.50, FontFamily::JetBrainsMono);
+        let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);
+        let mut ptr = PointerController::new();
+
+        let scaled_theme = populate_live_scene(
+            &mut dl,
+            &frame,
+            viewport.w,
+            viewport.h,
+            1.0,
+            1.0,
+            Some((&mut ptr, &mut app)),
+        );
+        assert!((scaled_theme.ui_scale() - 1.50).abs() < 1e-5);
+        assert_eq!(scaled_theme.font, expected_ui.font);
+        assert_eq!(scaled_theme.font.family, FontFamily::JetBrainsMono.label());
+
+        // Start a tile-header drag to trigger the live tile-snap pointer overlay.
+        let rack_tile = frame
+            .decks
+            .iter()
+            .find(|d| d.kind == DeckKind::Instrument)
+            .expect("Instrument tile in Compose layout")
+            .id;
+        let rack_hdr = dl
+            .hits()
+            .find_target(HitTarget::Chrome(ChromeHit::TileHeader(rack_tile)))
+            .expect("Rack tile header hit target")
+            .bounds;
+        let arrange_body = dl
+            .hits()
+            .entries()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.target,
+                    HitTarget::Chrome(ChromeHit::DeckBody {
+                        kind: DeckKind::Arrange,
+                        ..
+                    })
+                )
+            })
+            .expect("Arrange tile body hit target")
+            .bounds;
+        let start = [rack_hdr.x + 28.0, rack_hdr.center()[1]];
+        let over_right = [arrange_body.right() - 24.0, arrange_body.center()[1]];
+        ptr.handle_event(
+            PointerEvent::ButtonDown {
+                x: start[0],
+                y: start[1],
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+        ptr.handle_event(
+            PointerEvent::Move {
+                x: over_right[0],
+                y: over_right[1],
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+
+        let scaled_theme2 = populate_live_scene(
+            &mut dl,
+            &frame,
+            viewport.w,
+            viewport.h,
+            1.0,
+            1.0,
+            Some((&mut ptr, &mut app)),
+        );
+        assert_eq!(scaled_theme2.font, expected_ui.font);
+        let snap_run = dl
+            .base_float
+            .texts
+            .iter()
+            .find(|t| t.text.contains("SNAP"))
+            .expect("live tile-snap badge text in base_float layer");
+        assert!(
+            (snap_run.size - expected_ui.font.small).abs() < 1e-4,
+            "pointer overlay text must render at scaled 150% font size ({}), got {}",
+            expected_ui.font.small,
+            snap_run.size
+        );
+        assert!(
+            dl.base_float.quads.iter().any(|q| {
+                (q.rect[0] - snap_run.rect.x).abs() < 1.0
+                    && (q.rect[1] - snap_run.rect.y).abs() < 1.0
+                    && q.color_top[3] >= 0.90
+            }),
+            "tile-snap badge panel must use opaque-grade overlay alpha (~0.94)"
+        );
     }
 }

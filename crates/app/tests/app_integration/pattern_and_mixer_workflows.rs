@@ -1607,7 +1607,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     app.press_keys(["X"]).unwrap();
     assert!(
         app.in_confirm_mode(),
-        "deleting a channel with inserts & routed child must open Mode::Confirm"
+        "deleting a channel with inserts & routed child must open Confirm overlay"
     );
     app.press_keys(["y"]).unwrap();
     assert!(app.channel(group_id).is_none());
@@ -3112,7 +3112,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 5. `Esc` out of `Mode::Confirm` clears stale confirmation prompt to `"Cancelled"`.
+    // 5. `Esc` out of Confirm overlay clears stale confirmation prompt to `"Cancelled"`.
     app.press_keys(["1", "X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["Esc"]).unwrap();

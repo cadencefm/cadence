@@ -61,19 +61,9 @@ impl InstrumentPreset {
             "Unsupported instrument preset version {}; expected {INSTRUMENT_PRESET_VERSION}",
             self.version
         );
-        ensure!(
-            !self.name.trim().is_empty()
-                && self.name.chars().count() <= 80
-                && !self.name.chars().any(char::is_control),
-            "Preset name must contain 1–80 printable characters"
-        );
+        crate::params::validate_entity_name(&self.name, 80, "Preset")?;
         if let Some(cat) = &self.category {
-            ensure!(
-                !cat.trim().is_empty()
-                    && cat.chars().count() <= 48
-                    && !cat.chars().any(char::is_control),
-                "Preset category must contain 1–48 printable characters"
-            );
+            crate::params::validate_entity_name(cat, 48, "Preset category")?;
         }
         self.patch.validate()
     }

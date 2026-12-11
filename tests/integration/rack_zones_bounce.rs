@@ -1178,7 +1178,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert_eq!(parsed.category.as_deref(), Some("Modular"));
     assert_eq!(parsed.patch, orig_patch);
 
-    // 4. Assets overlay (`Mode::Assets`) `r` triggers Action::ReloadSamples!
+    // 4. Assets overlay `r` triggers Action::ReloadSamples!
     app.open_palette_view("Inspect Sample Assets");
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "ASSETS");

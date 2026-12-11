@@ -570,7 +570,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     })
     .unwrap();
 
-    // Signal Graph deck: 5 columns, hjkl walks columns/nodes, Enter jumps directly into deck!
+    // Signal Graph deck: 5 columns; pointer selection + Enter jumps directly into the selected deck!
     app.open_deck(DeckKind::Graph).unwrap();
     assert!(app.graph_focused());
     let fv_g = app.frame_view(&snap, "silent");

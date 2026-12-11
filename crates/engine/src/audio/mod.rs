@@ -44,12 +44,10 @@ pub(super) fn bpm_for_step(score: &ScoreWindow, abs_step: u64) -> f64 {
         Some(slot) => score.bpm_at(slot),
         None => score.bpm,
     };
-    if raw.is_finite() && raw >= 1.0 {
-        raw
-    } else if score.bpm.is_finite() && score.bpm >= 1.0 {
-        score.bpm
+    if raw.is_finite() && raw > 0.0 {
+        cadence_core::dsp::sanitize_bpm(raw)
     } else {
-        120.0
+        cadence_core::dsp::sanitize_bpm(score.bpm)
     }
 }
 

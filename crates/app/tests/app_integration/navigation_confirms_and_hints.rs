@@ -322,7 +322,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
-        "Palette DiscardTake must guard unsaved take behind Mode::Confirm"
+        "Palette DiscardTake must guard unsaved take behind Confirm overlay"
     );
     app.press_keys(["Esc"]).unwrap();
     assert!(app.current_take().is_some(), "Esc preserves take");
@@ -355,7 +355,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. `X` on Arrange Section enters Mode::Confirm with section name & bar range.
+    // 3. `X` on Arrange Section opens Confirm overlay with section name & bar range.
     app.press_keys(["1"]).unwrap();
     let sec = app.project().sections[0].clone();
     app.arrange_ui_mut().step = app.project().instances_of(sec.id)[0].start_step;
@@ -373,7 +373,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     app.apply(Action::Undo).unwrap();
     assert!(app.project().sections.iter().any(|s| s.id == sec.id));
 
-    // 4. `X` on Detail::Effect enters Mode::Confirm reporting dependent mod/macro counts!
+    // 4. `X` on Detail::Effect opens Confirm overlay reporting dependent mod/macro counts!
     let delay_id = app
         .project()
         .mixer
@@ -969,7 +969,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 4. LoadTake via FileHub prompts Mode::Confirm when an unsaved take has events.
+    // 4. LoadTake via FileHub prompts Confirm overlay when an unsaved take has events.
     let saved_take = PathBuf::from("/virtual/saved.take.jsonl");
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
@@ -1006,7 +1006,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
 }
 
 #[test]
-fn midi_learn_escape_cancels_with_oled_feedback_in_normal_and_edit_modes() {
+fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     use cadence_core::midi_map::MidiFeedback;
 
     let (mut app, _) = memory_app(Project::demo());

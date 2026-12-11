@@ -2,8 +2,8 @@
 //! and drift-tolerant software input monitoring.
 use super::shared::*;
 use cadence_core::dsp::{
-    control_stride_mask, one_pole_decay_ms, sanitize_sample, sanitize_sample_rate, stereo_mid_f32,
-    PeakHold,
+    control_stride_mask, lerp_stereo_f32, one_pole_decay_ms, peak_follower_step, sanitize_sample,
+    sanitize_sample_rate, stereo_mid_f32, PeakHold,
 };
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode, MAX_AUDIO_SAMPLE_RATE,
@@ -141,7 +141,7 @@ impl InputMeterState {
             if a >= INPUT_CLIP_THRESHOLD {
                 self.clipped = true;
             }
-            self.peak[ch] = (self.peak[ch] * self.decay_coeff).max(a);
+            self.peak[ch] = peak_follower_step(self.peak[ch], a, self.decay_coeff);
             self.peak_hold[ch].observe(
                 a,
                 self.peak[ch],
@@ -509,10 +509,7 @@ impl InputMonitorDrain {
             }
 
             let t = self.frac.clamp(0.0, 1.0) as f32;
-            let sample = [
-                self.prev_frame[0] + (self.next_frame[0] - self.prev_frame[0]) * t,
-                self.prev_frame[1] + (self.next_frame[1] - self.prev_frame[1]) * t,
-            ];
+            let sample = lerp_stereo_f32(self.prev_frame, self.next_frame, t);
             if !starved {
                 self.frac += step;
             }
@@ -695,15 +692,23 @@ pub(super) fn build_input_stream_for_format(
                     process_input_slice(&mut state, &data_shared, data, channels, sample_rate);
                 },
                 move |err| {
+                    use cadence_core::runtime::AudioErrorCode;
+                    let code = match err {
+                        cpal::StreamError::DeviceNotAvailable => AudioErrorCode::DeviceUnavailable,
+                        _ => AudioErrorCode::BackendError,
+                    };
                     err_shared
                         .input
-                        .status
-                        .store(AudioInputStatus::Failed as u8, Ordering::Release);
+                        .error_code
+                        .store(code as u8, Ordering::Release);
                     err_shared
                         .input
                         .monitoring_active
                         .store(false, Ordering::Release);
-                    err_shared.set_input_last_error(Some(format!("Audio input error: {err}")));
+                    err_shared
+                        .input
+                        .status
+                        .store(AudioInputStatus::Failed as u8, Ordering::Release);
                 },
                 None,
             )

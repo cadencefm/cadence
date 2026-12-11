@@ -807,7 +807,7 @@ mod tests {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
         // Make document dirty so any accidental fallthrough to `load_or_confirm_project`
-        // would close FileHub and open `Mode::Confirm(ConfirmAction::Open(_))`.
+        // would close FileHub and open `ActiveOverlay::Confirm(ConfirmAction::Open(_))`.
         app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
         assert!(app.dirty(), "project must be dirty before opening FileHub");
 

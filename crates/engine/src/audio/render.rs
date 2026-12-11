@@ -3,8 +3,11 @@ use super::engine::Engine;
 use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
-use cadence_core::dsp::{quantize_pcm_i16, sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
-use cadence_core::filter_patterns::{current_compiled_filter_grooves, CompiledFilterPattern};
+use cadence_core::dsp::{
+    apply_stereo_edge_fades, linear_fade_out_gain, quantize_pcm_i16, quantize_pcm_i24,
+    sanitize_sample, AUDIO_SUB_BLOCK_FRAMES, PCM_24_MAX,
+};
+use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::Project;
 use cadence_core::mixer::{ChannelRef, EffectKind, LiveFlags, MAX_MIXER_CHANNELS};
 use cadence_core::runtime::{
@@ -732,6 +735,20 @@ fn render_schedule_segments_inner(
     )
 }
 
+#[inline]
+fn end_fade_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 200).max(1)
+}
+
+#[inline]
+fn end_fade_gain(index: u64, total_frames: u64, fade_frames: usize) -> f32 {
+    if fade_frames == 0 || total_frames.saturating_sub(index) > fade_frames as u64 {
+        return 1.0;
+    }
+    let rem_after = total_frames.saturating_sub(index).saturating_sub(1) as usize;
+    linear_fade_out_gain(fade_frames.saturating_sub(rem_after), fade_frames)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_schedule_validated(
     schedule: &[(u64, &ScoreWindow)],
@@ -752,7 +769,7 @@ fn render_schedule_validated(
         engine.snap_controls_to_current_step();
     }
     let mut upcoming = schedule.iter().skip(1).zip(subsequent_samples).peekable();
-    let fade_frames = (sample_rate as u64 / 200).max(1);
+    let fade_frames = end_fade_frames(sample_rate);
     let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
     let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
     let mut output = RenderSignalAccumulator::default();
@@ -777,11 +794,7 @@ fn render_schedule_validated(
         };
         for &raw in &block[..rendered] {
             let stereo = raw.map(sanitize_sample);
-            let fade = if frames - index <= fade_frames {
-                (frames - index - 1) as f32 / fade_frames as f32
-            } else {
-                1.0
-            };
+            let fade = end_fade_gain(index, frames, fade_frames);
             // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
             let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
             sink(stereo, pcm)?;
@@ -893,7 +906,7 @@ pub fn render_stems_with_samples_report(
     steps: u64,
     sample_rate: u32,
 ) -> Result<StemExportSummary> {
-    let grooves = current_compiled_filter_grooves();
+    let grooves = FilterGrooveCatalog::empty_compiled();
     render_stems_inner(
         project,
         flags,
@@ -1059,18 +1072,14 @@ pub fn write_stereo_wav_16bit(
 ) -> Result<RenderSignalReport> {
     let total = frames.len() as u64;
     let fade_frames = if apply_end_fade {
-        (sample_rate as u64 / 200).max(1)
+        end_fade_frames(sample_rate)
     } else {
         0
     };
     write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, total, |writer| {
         let mut stats = RenderSignalAccumulator::default();
         for (idx, &stereo) in frames.iter().enumerate() {
-            let fade = if fade_frames > 0 && total - (idx as u64) <= fade_frames {
-                (total - (idx as u64) - 1) as f32 / fade_frames as f32
-            } else {
-                1.0
-            };
+            let fade = end_fade_gain(idx as u64, total, fade_frames);
             let pcm = stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
             writer.write_sample(pcm[0])?;
             writer.write_sample(pcm[1])?;
@@ -1091,8 +1100,6 @@ pub struct RecordedWavStats {
     pub full_scale_samples: u64,
 }
 
-const PCM_24_MAX: f64 = 8_388_607.0;
-
 /// Atomically write stereo 32-bit float frames to a 24-bit signed PCM WAV file,
 /// clamping strictly to `[-1.0, 1.0]` at the final `i24` quantization boundary.
 pub fn write_stereo_wav_24bit(
@@ -1110,8 +1117,7 @@ pub fn write_stereo_wav_24bit(
         let mut full_scale = 0_u64;
         for &stereo in frames {
             for (ch, s) in stereo.into_iter().enumerate() {
-                let clamped = f64::from(sanitize_sample(s).clamp(-1.0, 1.0));
-                let quant = (clamped * PCM_24_MAX).round() as i32;
+                let quant = quantize_pcm_i24(s);
                 let norm = f64::from(quant).abs() / PCM_24_MAX;
                 peak[ch] = peak[ch].max(norm);
                 if quant.unsigned_abs() >= PCM_24_MAX as u32 {
@@ -1159,17 +1165,7 @@ pub fn finalize_recording_wav(
 
     // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
     let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
-    if ramp > 0 {
-        let len = processed.len();
-        for i in 0..ramp {
-            let g = i as f32 / ramp as f32;
-            processed[i][0] *= g;
-            processed[i][1] *= g;
-            let tail = len - 1 - i;
-            processed[tail][0] *= g;
-            processed[tail][1] *= g;
-        }
-    }
+    apply_stereo_edge_fades(&mut processed, ramp, ramp);
     write_stereo_wav_24bit(dest, sample_rate, &processed)
 }
 

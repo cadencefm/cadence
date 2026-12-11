@@ -269,7 +269,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
 fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_colon_hygiene() {
     let mut app = demo_app();
 
-    // 1. Legacy `:` Vim Ex-mode is unbound in Studio mode, while `` ` `` opens
+    // 1. `:` stays unbound in Studio mode, while `` ` `` opens
     //    `ACTION PALETTE  ·  ` / Cmd+K`.
     app.press_keys([":"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");

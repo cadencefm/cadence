@@ -905,12 +905,6 @@ pub enum Edit {
         zone: u16,
         cable: u16,
     },
-    SetCableAmount {
-        instrument: Id,
-        zone: u16,
-        cable: u16,
-        amount: f32,
-    },
     PinPanelControl {
         instrument: Id,
         pin: PanelPin,
@@ -1274,8 +1268,8 @@ impl TransformOp {
             ) => {
                 let next_low = value.round() as u8;
                 anyhow::ensure!(
-                    next_low <= *high_midi,
-                    "RangeFold low_midi ({next_low}) cannot exceed high_midi ({})",
+                    next_low <= *high_midi && (*high_midi - next_low) >= 11,
+                    "RangeFold low_midi ({next_low}) must leave at least one octave below high_midi ({})",
                     *high_midi
                 );
                 *low_midi = next_low;
@@ -1289,8 +1283,8 @@ impl TransformOp {
             ) => {
                 let next_high = value.round() as u8;
                 anyhow::ensure!(
-                    *low_midi <= next_high,
-                    "RangeFold high_midi ({next_high}) cannot fall below low_midi ({})",
+                    *low_midi <= next_high && (next_high - *low_midi) >= 11,
+                    "RangeFold high_midi ({next_high}) must leave at least one octave above low_midi ({})",
                     *low_midi
                 );
                 *high_midi = next_high;
@@ -2040,8 +2034,16 @@ mod tests {
             low_midi: 36,
             high_midi: 48,
         };
-        fold.write_param(NodeParam::RangeLow, 40.0).unwrap();
+        assert!(
+            fold.write_param(NodeParam::RangeLow, 40.0).is_err(),
+            "RangeFold span below one octave (< 11 semitones) must fail"
+        );
         fold.write_param(NodeParam::RangeHigh, 60.0).unwrap();
+        fold.write_param(NodeParam::RangeLow, 40.0).unwrap();
+        assert!(
+            fold.write_param(NodeParam::RangeHigh, 50.0).is_err(),
+            "RangeFold high_midi within 10 semitones of low_midi must fail"
+        );
         assert_eq!(fold.read_param(NodeParam::RangeLow), Some(40.0));
         assert_eq!(fold.read_param(NodeParam::RangeHigh), Some(60.0));
 

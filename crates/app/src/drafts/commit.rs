@@ -204,7 +204,7 @@ impl App {
         (addr.is_automatable() && self.doc.project().validate_address(addr).is_ok()).then_some(addr)
     }
 
-    /// Commit a validated [`DraftSubmission`] from `Mode::Authoring`, atomically
+    /// Commit a validated [`DraftSubmission`] from the authoring overlay, atomically
     /// materializing any inline side-input nodes in the same transaction as the parent node.
     pub(crate) fn commit_authoring(&mut self, mut submission: DraftSubmission) -> Result<Outcome> {
         if let Some(site) = submission.wrap {

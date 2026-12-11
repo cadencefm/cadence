@@ -515,25 +515,12 @@ impl App {
     }
 
     /// Single point of truth for compact driver pills (`LIVE`, `M1`, Mod name, `§Section`, `‡Section`, `Ctrl:Lane`)
-    /// surfaced on controlled parameter rows across Rack, Channel, Effect, Lane, and Placement decks.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn param_driver_pills(&self, address: ParamAddress) -> Vec<String> {
-        self.param_driver_pills_inner(address, None)
-    }
-
-    /// Cached sibling of [`App::param_driver_pills`] avoiding repeated per-instrument node graph walks.
+    /// surfaced on controlled parameter rows across Rack, Channel, Effect, Lane, and Placement decks,
+    /// caching per-instrument node graph walks across rows in `cache`.
     pub(crate) fn param_driver_pills_cached(
         &self,
         address: ParamAddress,
         cache: &mut LiveParamCache,
-    ) -> Vec<String> {
-        self.param_driver_pills_inner(address, Some(cache))
-    }
-
-    fn param_driver_pills_inner(
-        &self,
-        address: ParamAddress,
-        cache: Option<&mut LiveParamCache>,
     ) -> Vec<String> {
         let project = self.project();
         let mut pills = Vec::new();
@@ -583,19 +570,12 @@ impl App {
         }
 
         if let Some((inst_id, inst_param)) = address.as_instrument() {
-            if let Some(cache) = cache {
-                let map = cache
-                    .inst_ctrl_pills
-                    .entry(inst_id)
-                    .or_insert_with(|| self.collect_instrument_control_pills(inst_id));
-                if let Some(ctrl_pills) = map.get(&inst_param) {
-                    pills.extend(ctrl_pills.iter().cloned());
-                }
-            } else {
-                let map = self.collect_instrument_control_pills(inst_id);
-                if let Some(ctrl_pills) = map.get(&inst_param) {
-                    pills.extend(ctrl_pills.iter().cloned());
-                }
+            let map = cache
+                .inst_ctrl_pills
+                .entry(inst_id)
+                .or_insert_with(|| self.collect_instrument_control_pills(inst_id));
+            if let Some(ctrl_pills) = map.get(&inst_param) {
+                pills.extend(ctrl_pills.iter().cloned());
             }
         }
 

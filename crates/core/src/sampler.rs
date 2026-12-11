@@ -206,7 +206,9 @@ impl SamplePreview {
     pub fn full(sample: Arc<SampleData>) -> Self {
         let frames = sample.frames;
         let root_midi = sample.meta.root_midi.min(127);
-        let fine_cents = sample.meta.fine_cents.clamp(-100.0, 100.0);
+        let (fine_min, fine_max) = crate::rack::ModuleParam::Fine.range();
+        let fine_cents =
+            crate::dsp::sanitize_clamp_f32(sample.meta.fine_cents, fine_min, fine_max, 0.0);
         Self {
             sample,
             sample_start: 0,

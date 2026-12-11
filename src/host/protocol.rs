@@ -1887,16 +1887,23 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
 pub const MAX_REQUEST_BYTES: usize = 65_536;
 const STDIO_QUEUE_CAPACITY: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestLine {
     Eof,
     Complete,
     Oversized,
 }
 
+/// Maximum total bytes drained after exceeding `max_bytes` while searching for `\n`
+/// before aborting an unbounded frame with an `InvalidData` I/O error.
+pub const MAX_OVERSIZED_DRAIN_BYTES: usize = 4 * 1024 * 1024;
+
 /// Read one newline-delimited frame bounded to `max_bytes`.
 ///
-/// When `drain_oversized` is true, bytes past `max_bytes` are discarded until the
-/// terminating `\n` (or EOF) so streaming JSONL sessions recover on the next line.
+/// When `drain_oversized` is true, bytes past `max_bytes` are discarded up to
+/// `max_bytes.saturating_mul(64).min(MAX_OVERSIZED_DRAIN_BYTES)` until the terminating
+/// `\n` (or EOF) so streaming JSONL sessions recover on the next line while terminating
+/// cleanly with an error on unbounded non-newline streams.
 /// When false, returns [`RequestLine::Oversized`] immediately without waiting for `\n`.
 pub fn read_bounded_line<R: BufRead>(
     input: &mut R,
@@ -1905,8 +1912,10 @@ pub fn read_bounded_line<R: BufRead>(
     drain_oversized: bool,
 ) -> io::Result<RequestLine> {
     line.clear();
+    let drain_cap = max_bytes.saturating_mul(64).min(MAX_OVERSIZED_DRAIN_BYTES);
     let mut saw_bytes = false;
     let mut oversized = false;
+    let mut drained_bytes: usize = 0;
     loop {
         let available = input.fill_buf()?;
         if available.is_empty() {
@@ -1925,13 +1934,17 @@ pub fn read_bounded_line<R: BufRead>(
             if length <= max_bytes.saturating_sub(line.len()) {
                 line.extend_from_slice(&available[..length]);
             } else {
+                let overflow = length.saturating_sub(max_bytes.saturating_sub(line.len()));
                 oversized = true;
                 line.clear();
                 if !drain_oversized {
                     input.consume(length + usize::from(newline.is_some()));
                     return Ok(RequestLine::Oversized);
                 }
+                drained_bytes = drained_bytes.saturating_add(overflow);
             }
+        } else {
+            drained_bytes = drained_bytes.saturating_add(length);
         }
         input.consume(length + usize::from(newline.is_some()));
         if newline.is_some() {
@@ -1940,6 +1953,14 @@ pub fn read_bounded_line<R: BufRead>(
             } else {
                 RequestLine::Complete
             });
+        }
+        if oversized && drained_bytes > drain_cap {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "oversized frame exceeded {drain_cap}-byte drain limit without terminating newline"
+                ),
+            ));
         }
     }
 }
@@ -2398,5 +2419,55 @@ mod tests {
         assert_eq!(resp["ok"], false);
         assert!(!busy.load(Ordering::Acquire));
         let _ = std::fs::remove_file(&ear);
+    }
+
+    #[test]
+    fn read_bounded_line_aborts_unbounded_non_newline_stream_and_recovers_bounded_oversized() {
+        use std::io::{BufReader, Cursor, Read};
+
+        struct ChunkedRepeat {
+            byte: u8,
+            chunk: usize,
+        }
+        impl Read for ChunkedRepeat {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = buf.len().min(self.chunk);
+                buf[..n].fill(self.byte);
+                Ok(n)
+            }
+        }
+
+        // 1. Infinite single-buffer non-newline stream terminates cleanly with InvalidData.
+        let mut line = Vec::new();
+        let mut infinite = BufReader::new(io::repeat(b'x'));
+        let err = read_bounded_line(&mut infinite, &mut line, 64, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("drain limit"), "unexpected: {err}");
+
+        // 2. Small-chunk unbounded non-newline stream terminates promptly once past drain cap.
+        let mut chunked = BufReader::with_capacity(
+            16,
+            ChunkedRepeat {
+                byte: b'y',
+                chunk: 16,
+            },
+        );
+        let err = read_bounded_line(&mut chunked, &mut line, 64, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // 3. Moderately oversized frame with terminating `\n` inside drain cap recovers on next line.
+        let mut data = vec![b'z'; 96];
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"ok\":true}\n");
+        let mut cursor = BufReader::new(Cursor::new(data));
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut line, 64, true).unwrap(),
+            RequestLine::Oversized
+        );
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut line, 64, true).unwrap(),
+            RequestLine::Complete
+        );
+        assert_eq!(line, b"{\"ok\":true}");
     }
 }

@@ -1009,4 +1009,15 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn serve_mcp_io_aborts_on_unbounded_non_newline_stream() {
+        let reader = std::io::BufReader::new(std::io::repeat(b'x'));
+        let mut writer = Vec::new();
+        let err = serve_mcp_io(None, None, reader, &mut writer).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("drain limit"),
+            "expected bounded drain error from MCP loop, got: {err:#}"
+        );
+    }
 }

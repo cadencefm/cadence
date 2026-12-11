@@ -280,7 +280,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
     .unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().name, "LeadRow");
 
-    // 4. `d` standalone Fork and `Q → f → g` (or Palette) Mode::Inspect from `Pattern`.
+    // 4. `d` standalone Fork and `Q → f → g` (or Palette) Inspect overlay from `Pattern`.
     let node_count = app.project().nodes.len();
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["2", "d"]).unwrap();
@@ -499,7 +499,7 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
 }
 
 #[test]
-fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all() {
+fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("follow_and_live.json"));
 

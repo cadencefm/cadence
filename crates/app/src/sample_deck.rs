@@ -943,7 +943,7 @@ impl App {
         }
     }
 
-    /// Scalar adjustment (`h`/`l` fine, `H`/`L` coarse in `Mode::Edit`) on the Sample deck.
+    /// Scalar adjustment (fine or coarse, with undo coalescing) on the Sample deck.
     pub(crate) fn nudge_sample_deck(
         &mut self,
         dir: i8,

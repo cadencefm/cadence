@@ -8,9 +8,9 @@ mod nodes;
 
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
-    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f32,
-    smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, CHOKE_MS,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate,
+    smooth_step_f32, smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator,
+    CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
@@ -266,7 +266,7 @@ impl ModularVoice {
             active: false,
             released: true,
             sample_rate: sr,
-            bpm: 120.0,
+            bpm: DEFAULT_TEMPO_BPM,
             age: 0,
             gate_frames: None,
             voice_settings: VoiceSettings::default(),
@@ -544,11 +544,7 @@ impl ModularVoice {
         let same_topology = self.active && self.matches_topology(graph);
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
-        self.bpm = if bpm.is_finite() {
-            bpm.clamp(20.0, 300.0)
-        } else {
-            120.0
-        };
+        self.bpm = sanitize_bpm(bpm);
         self.smoothing = one_pole_coeff_ms(5.0, sr);
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
@@ -859,7 +855,7 @@ impl ModularVoice {
     #[inline]
     pub fn set_bpm(&mut self, bpm: f64) {
         if bpm.is_finite() {
-            self.bpm = bpm.clamp(20.0, 300.0);
+            self.bpm = sanitize_bpm(bpm);
         }
     }
 

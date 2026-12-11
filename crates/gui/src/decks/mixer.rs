@@ -511,7 +511,6 @@ pub fn draw_mixer_with_scroll(
                 rect,
                 ch,
                 focused,
-                mode,
                 active_slot,
                 chip_follow,
                 visible_chip_rows,
@@ -561,7 +560,6 @@ pub fn draw_mixer_with_scroll(
                     mrect,
                     master,
                     focused,
-                    mode,
                     active_slot,
                     chip_follow,
                     visible_chip_rows,
@@ -604,8 +602,6 @@ pub fn draw_mixer_with_scroll(
                     detail_follow_selection,
                     view.detail_scroll,
                     visible_chip_rows,
-                    focused,
-                    mode,
                     theme,
                 );
             }
@@ -918,14 +914,8 @@ fn draw_console_telemetry_bar(
     detail_follow_selection: bool,
     prev_detail_scroll: usize,
     visible_rows: usize,
-    focused: bool,
-    mode: UiModeKind,
     theme: &Theme,
 ) {
-    let _ = mode;
-    let edit_active = false;
-    let slot_accent = theme.accent.focus;
-    let slot_glow = theme.glow.focus_border;
     dl.fill(
         Rect::new(area.x, area.y, area.w, 1.0),
         theme.border.hairline,
@@ -967,7 +957,6 @@ fn draw_console_telemetry_bar(
         Some(eff_pan) => format!(" (live {eff_pan})"),
         None => String::new(),
     };
-    let _ = (focused_slot, focused, slot_accent, slot_glow, edit_active);
 
     let cw = theme.char_width(theme.font.small - 0.5);
     let scroll_badge_w = scroll_badge
@@ -1025,7 +1014,6 @@ fn draw_strip_chip_bay(
     prev_detail_scroll: usize,
     visible_rows: usize,
     deck_focused: bool,
-    mode: UiModeKind,
     theme: &Theme,
 ) {
     if bay.is_empty() || visible_rows == 0 || rows.is_empty() {
@@ -1036,8 +1024,6 @@ fn draw_strip_chip_bay(
         .flatten();
     let scroll =
         mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll);
-    let _ = mode;
-    let edit_active = false;
     let slot_accent = theme.accent.focus;
     let font = (theme.font.small - 2.0).max(8.5);
     let cw = theme.char_width(font);
@@ -1052,7 +1038,7 @@ fn draw_strip_chip_bay(
             let is_active = deck_focused && focused_slot == Some(row.slot);
             let chip_accent = if is_active { slot_accent } else { row.accent };
             let (bg, border, _) = if is_active {
-                theme.pill_colors(chip_accent, edit_active)
+                theme.pill_colors(chip_accent, false)
             } else {
                 (
                     theme.surface.recessed,
@@ -1202,14 +1188,12 @@ fn draw_strip(
     rect: Rect,
     ch: &MixerChannelView,
     deck_focused: bool,
-    mode: UiModeKind,
     focused_slot: Option<MixerSlot>,
     chip_follow: bool,
     visible_chip_rows: usize,
     chip_scroll: usize,
     theme: &Theme,
 ) {
-    let _ = mode;
     let slot_accent = theme.accent.focus;
     let slot_glow = theme.glow.focus_border.max(0.24);
     let fader_focused = deck_focused && focused_slot == Some(MixerSlot::Fader);
@@ -1303,7 +1287,6 @@ fn draw_strip(
             chip_scroll,
             effective_chip_rows,
             deck_focused,
-            mode,
             theme,
         );
     }
@@ -2124,7 +2107,7 @@ mod tests {
         );
         assert!(
             !texts2.iter().any(|t| t.starts_with("ROW: ")),
-            "legacy ROW: cursor badge must be retired from Mixer footer"
+            "Mixer footer telemetry bar must stay single-line without a `ROW: ` cursor badge"
         );
 
         // Verify zero horizontal Master drift and zero vertical detail bounce between empty Ch00 and 9-row Ch05!
@@ -2182,7 +2165,7 @@ mod tests {
             solo_audition: false,
         };
 
-        // 1. Standard 112px strip shows dB scale labels (`-12`, `-24`, `-48`) AND Audio empty-state hint (`w add send`).
+        // 1. Standard 112px strip shows dB scale labels (`-12`, `-24`, `-48`) and the empty-strip `+ fx · snd` hint.
         let mut dl_wide = DisplayList::new(620.0, 460.0, 1.0);
         draw_mixer(
             &mut dl_wide,

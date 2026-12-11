@@ -15,8 +15,6 @@ mod common;
 mod deck_workflow;
 #[path = "app_integration/devices_audio_deck.rs"]
 mod devices_audio_deck;
-#[path = "app_integration/edit_mode_input.rs"]
-mod edit_mode_input;
 #[path = "app_integration/file_hub_and_assets.rs"]
 mod file_hub_and_assets;
 #[path = "app_integration/follow_workflow.rs"]
@@ -53,6 +51,8 @@ mod search_and_help;
 mod sections_and_live_values;
 #[path = "app_integration/signal_graph.rs"]
 mod signal_graph;
+#[path = "app_integration/studio_sculpt_and_orbit.rs"]
+mod studio_sculpt_and_orbit;
 #[path = "app_integration/take_workflow.rs"]
 mod take_workflow;
 #[path = "app_integration/transport_workflow.rs"]

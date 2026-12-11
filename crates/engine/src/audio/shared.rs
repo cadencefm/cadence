@@ -575,10 +575,11 @@ pub(super) struct SharedControlPlane {
     pub(super) monitor_ring: Box<[[AtomicU32; 2]]>,
     pub(super) project_slot: AtomicBoxSlot<ProjectPublication>,
     pub(super) audition_slot: AtomicBoxSlot<Option<AuditionRequest>>,
-    /// Off-RT-only diagnostic message (CPAL error callback or open/restart error).
-    /// NEVER touched from the audio render callback thread.
+    /// Off-RT-only diagnostic message (control-thread open/restart error or fallback warning).
+    /// NEVER touched from any audio render or stream error callback thread.
     pub(super) last_error: Mutex<Option<String>>,
-    /// Off-RT-only diagnostic message for the audio input stream.
+    /// Off-RT-only diagnostic message for control-thread audio input open/configure errors.
+    /// NEVER touched from any audio input or stream error callback thread.
     pub(super) input_last_error: Mutex<Option<String>>,
     /// Off-RT-only mirror of `(sample_rate, [(device_id, tag)])` currently prepared for
     /// the live `MixerEngine`. NEVER touched from the audio render callback thread.
@@ -616,6 +617,7 @@ pub(super) struct SharedOutputRt {
 #[repr(C, align(128))]
 pub(super) struct SharedInputRt {
     pub(super) status: AtomicU8,
+    pub(super) error_code: AtomicU8,
     pub(super) monitoring_active: AtomicBool,
     pub(super) clipped: AtomicBool,
     pub(super) clear_meters: AtomicBool,
@@ -784,7 +786,7 @@ impl Shared {
             output: SharedOutputRt {
                 step_position: AtomicU64::new(0),
                 next_step: AtomicU64::new(0),
-                active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
+                active_bpm_bits: AtomicU64::new(cadence_core::dsp::DEFAULT_TEMPO_BPM.to_bits()),
                 wave_write: AtomicUsize::new(0),
                 peak: AtomicU32::new(0.0_f32.to_bits()),
                 peak_left: AtomicU32::new(0.0_f32.to_bits()),
@@ -808,6 +810,7 @@ impl Shared {
             tap_spsc: SharedSpscCursors::new(),
             input: SharedInputRt {
                 status: AtomicU8::new(AudioInputStatus::Inactive as u8),
+                error_code: AtomicU8::new(AudioErrorCode::None as u8),
                 monitoring_active: AtomicBool::new(false),
                 clipped: AtomicBool::new(false),
                 clear_meters: AtomicBool::new(false),
@@ -835,12 +838,25 @@ impl Shared {
         *guard = message;
     }
 
-    /// Off-RT only: clone the last recorded stream/device diagnostic, if any.
+    /// Off-RT only: return the last recorded stream/device diagnostic, synthesizing a
+    /// descriptive message from the lock-free atomic `output.error_code` when set by an
+    /// RT callback without an explicit off-RT message.
     pub(super) fn last_error(&self) -> Option<String> {
-        self.last_error
+        let code = AudioErrorCode::from_u8(self.output.error_code.load(Ordering::Acquire));
+        if self.failed.load(Ordering::Acquire) {
+            if let Some(msg) = code.message() {
+                return Some(msg.to_owned());
+            }
+        }
+        if let Some(err) = self
+            .last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+        {
+            return Some(err);
+        }
+        code.message().map(str::to_owned)
     }
 
     /// Off-RT only: record or clear the human-readable audio input stream diagnostic.
@@ -852,12 +868,27 @@ impl Shared {
         *guard = message;
     }
 
-    /// Off-RT only: clone the last recorded audio input stream diagnostic, if any.
+    /// Off-RT only: return the last recorded audio input stream diagnostic, synthesizing a
+    /// descriptive message from the lock-free atomic `input.error_code` when set by an
+    /// RT callback without an explicit off-RT message.
     pub(super) fn input_last_error(&self) -> Option<String> {
-        self.input_last_error
+        if let Some(err) = self
+            .input_last_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+        {
+            return Some(err);
+        }
+        let code = AudioErrorCode::from_u8(self.input.error_code.load(Ordering::Acquire));
+        match code {
+            AudioErrorCode::None => None,
+            AudioErrorCode::DeviceUnavailable => {
+                Some("Audio input device disconnected or unavailable".into())
+            }
+            AudioErrorCode::BackendError => Some("OS audio input backend stream error".into()),
+            AudioErrorCode::OverloadCircuitBreaker => code.message().map(str::to_owned),
+        }
     }
 
     /// Lock-free atomic snapshot of live hardware audio input metering, monitoring,
@@ -904,6 +935,9 @@ impl Shared {
         self.input
             .status
             .store(AudioInputStatus::Inactive as u8, Ordering::Release);
+        self.input
+            .error_code
+            .store(AudioErrorCode::None as u8, Ordering::Release);
         self.input.sample_rate.store(0, Ordering::Relaxed);
         self.input.channels.store(0, Ordering::Relaxed);
         self.input.buffer_frames.store(0, Ordering::Relaxed);

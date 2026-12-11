@@ -1298,12 +1298,7 @@ impl RhythmicEnv {
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
 
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
+        let step_sec = crate::dsp::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
@@ -1342,12 +1337,7 @@ impl RhythmicEnv {
         let len =
             usize::from(compiled.length).clamp(1, crate::filter_patterns::MAX_FILTER_ENV_STEPS);
         let pps = points_per_step.max(1);
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
+        let step_sec = crate::dsp::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {

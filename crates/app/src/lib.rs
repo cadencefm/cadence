@@ -1400,14 +1400,9 @@ impl App {
                 }),
             ),
             ConfirmAction::ImportExternal(_) => ("Import", None),
-            ConfirmAction::LoadTake(_) if dirty => (
-                "Discard & Load",
-                Some(if untitled {
-                    "Save As…"
-                } else {
-                    "Save & Load"
-                }),
-            ),
+            ConfirmAction::LoadTake(_) if self.has_unsaved_take_events() => {
+                ("Discard Take & Load", Some("Save Take & Load"))
+            }
             ConfirmAction::LoadTake(_) => ("Load Take", None),
             ConfirmAction::DeleteChannel(_)
             | ConfirmAction::DeleteEffect(_)
@@ -1468,20 +1463,12 @@ impl App {
                 };
                 ("UNSAVED MATERIAL", msg)
             }
-            ConfirmAction::LoadTake(_) if self.dirty() && self.doc.is_untitled() => (
+            ConfirmAction::LoadTake(_) if self.has_unsaved_take_events() => (
                 "UNSAVED TAKE",
-                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before loading this take."
+                "Current take has unsaved events.\nSave the take before loading, or discard it and load?"
                     .into(),
             ),
-            ConfirmAction::LoadTake(_) if self.dirty() => (
-                "UNSAVED TAKE",
-                "Unsaved changes will be lost.\nSave before loading this take, or seal & load?"
-                    .into(),
-            ),
-            ConfirmAction::LoadTake(_) => (
-                "UNSAVED TAKE",
-                "Seal the active take and load the selected take?".into(),
-            ),
+            ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
             ConfirmAction::DeleteChannel(_) => (
                 "DELETE CHANNEL",
                 "y / Enter delete channel and reroute dependents · Esc cancel".into(),
@@ -2005,10 +1992,10 @@ impl App {
         if !self.assets.custom_presets {
             self.reload_presets();
         }
+        let prev_status = self.status.clone();
         self.follow
             .set_enabled(cfg.default_follow == FollowMode::Active);
         let _ = self.set_take_armed(cfg.auto_record_takes);
-        let prev_status = self.status.clone();
         if cfg.default_preset != 1 {
             self.apply_layout_preset(cfg.default_preset);
         }

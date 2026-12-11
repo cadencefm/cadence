@@ -1,12 +1,11 @@
 //! GPU Unified Eurorack Modular Instrument Deck (`Rack`):
-//! - Header + mode tabs (`Panel | Patchbay | Zones`), active zone badge, channel output badge,
-//!   and contextual shortcut hints.
+//! - Header + mode tabs (`Panel | Patchbay | Zones`), active zone badge, and channel output badge.
 //! - `Panel`: scrollable horizontal module pill strip (`Quick` pins + zone modules) + dedicated
 //!   live GPU visualizers for all 12 `ModuleVisualView` variants (`PinnedOverview`, `Vco`,
 //!   `Sampler`, `Noise`, `Env`, `Lfo`, `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`) + control list.
 //! - `Patchbay`: multi-column Eurorack node-and-cable graph delegated strictly to
 //!   [`crate::decks::cable_graph`] (SPOT) with semantic cable colors, inline attenuverter pills,
-//!   ASCII `"z-1"` dashed feedback cables, selected-cable halo, and footer summary + live scope.
+//!   ASCII `"z-1"` dashed feedback cables, selected-cable halo, and footer selection summary.
 //! - `Zones`: scrollable horizontal Zone pill strip + 2D Key × Velocity map with 1:1 chromatic
 //!   piano strip + live dry oscilloscope + zone/voice/rack control list.
 //!
@@ -174,7 +173,7 @@ fn draw_rack_deck(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone) + hints.
+    // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone).
     let (tab_bar, body) = area.split_top(deck_tab_bar_height(theme));
     draw_rack_mode_bar(dl, tab_bar, rack, focused, mode, theme);
 

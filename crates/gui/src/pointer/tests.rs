@@ -1711,7 +1711,7 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
         "expected >= 4 visible BankHit::MaterialRow targets, got {:?}",
         mat_rows_before
     );
-    // Pick a lower visible row (`pos >= 3`) that previously triggered `centered_window_start` scroll jumps!
+    // Pick a lower visible row (`pos >= 3`) to verify click selection keeps the material list scroll anchored.
     let &(clicked_idx, clicked_rect) = mat_rows_before
         .get(3)
         .unwrap_or_else(|| mat_rows_before.last().unwrap());

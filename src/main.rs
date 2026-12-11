@@ -12,11 +12,13 @@ use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
-    fs::File,
     io::{self, BufReader},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Maximum JSONL `--script` file size (16 MiB) to bound memory before replay.
+const MAX_SCRIPT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -904,9 +906,9 @@ fn run() -> Result<()> {
     }
     let _session_lock = session_lock;
     if let Some(path) = &args.script {
-        let reader = BufReader::new(
-            File::open(path).with_context(|| format!("opening script {}", path.display()))?,
-        );
+        let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_BYTES)
+            .with_context(|| format!("reading script {}", path.display()))?;
+        let reader = BufReader::new(io::Cursor::new(bytes));
         host::process_requests(&mut app, reader, io::stdout().lock(), None)?;
     }
     if let Some(path) = &args.key_script {
@@ -1017,7 +1019,7 @@ fn run() -> Result<()> {
     }
 
     if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
+        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (` / Cmd+K) to inspect or repair.", app.sample_issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
     app.set_audio_inventory(engine.enumerate_inventory());

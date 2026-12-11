@@ -1187,6 +1187,15 @@ impl App {
     }
 
     fn commit_section_update(&mut self, section: Section, label: String) -> Result<Outcome> {
+        self.commit_section_update_coalesced(section, label, None)
+    }
+
+    fn commit_section_update_coalesced(
+        &mut self,
+        section: Section,
+        label: String,
+        coalesce: Option<(document::CoalesceKey, bool)>,
+    ) -> Result<Outcome> {
         let last_end = self
             .doc
             .project()
@@ -1197,7 +1206,10 @@ impl App {
             });
         let mut edits = self.grow_song_to(last_end);
         edits.push(Edit::PutSection { section });
-        self.commit(edits, label)
+        match coalesce {
+            Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
+            None => self.commit(edits, label),
+        }
     }
 
     pub(super) fn apply_rename_section(&mut self, section_id: Id, name: String) -> Result<Outcome> {
@@ -1227,6 +1239,15 @@ impl App {
         section_id: Id,
         length_steps: u32,
     ) -> Result<Outcome> {
+        self.apply_resize_section_with_coalesce(section_id, length_steps, None)
+    }
+
+    pub(crate) fn apply_resize_section_with_coalesce(
+        &mut self,
+        section_id: Id,
+        length_steps: u32,
+        coalesce: Option<bool>,
+    ) -> Result<Outcome> {
         ensure!(length_steps > 0, "Section length must be at least 1 bar");
         let mut section = self
             .doc
@@ -1245,7 +1266,11 @@ impl App {
             section.name,
             length_steps.div_ceil(sec_spb)
         );
-        let out = self.commit_section_update(section, label)?;
+        let out = self.commit_section_update_coalesced(
+            section,
+            label,
+            coalesce.map(|merge| (document::CoalesceKey::SectionLength(section_id), merge)),
+        )?;
         if self.arrange_canvas_focused() && self.selected_lane.is_some() {
             self.select_at_cursor();
         }
@@ -1256,6 +1281,15 @@ impl App {
         &mut self,
         section_id: Id,
         key: Option<cadence_core::material::Key>,
+    ) -> Result<Outcome> {
+        self.apply_set_section_key_with_coalesce(section_id, key, None)
+    }
+
+    pub(crate) fn apply_set_section_key_with_coalesce(
+        &mut self,
+        section_id: Id,
+        key: Option<cadence_core::material::Key>,
+        coalesce: Option<bool>,
     ) -> Result<Outcome> {
         let mut section = self
             .doc
@@ -1273,7 +1307,11 @@ impl App {
             ),
             None => format!("{} key → Song", section.name),
         };
-        self.commit_section_update(section, label)
+        self.commit_section_update_coalesced(
+            section,
+            label,
+            coalesce.map(|merge| (document::CoalesceKey::SectionKey(section_id), merge)),
+        )
     }
 
     pub(super) fn apply_set_section_harmony(
@@ -1386,6 +1424,16 @@ impl App {
         address: ParamAddress,
         value: Option<f32>,
     ) -> Result<Outcome> {
+        self.apply_set_section_value_with_coalesce(section_id, address, value, None)
+    }
+
+    pub(crate) fn apply_set_section_value_with_coalesce(
+        &mut self,
+        section_id: Id,
+        address: ParamAddress,
+        value: Option<f32>,
+        coalesce: Option<bool>,
+    ) -> Result<Outcome> {
         let project = self.doc.project();
         let sec_name = project
             .section(section_id)
@@ -1398,14 +1446,23 @@ impl App {
             Some(v) => format!("{sec_name} · {param_label} → {v:.3}"),
             None => format!("Cleared {sec_name} · {param_label}"),
         };
-        self.commit(
-            vec![Edit::SetSectionValue {
-                section: section_id,
-                address,
-                value,
-            }],
-            label,
-        )
+        let edits = vec![Edit::SetSectionValue {
+            section: section_id,
+            address,
+            value,
+        }];
+        match coalesce {
+            Some(merge) => self.commit_coalesced(
+                edits,
+                label,
+                document::CoalesceKey::SectionValue {
+                    section: section_id,
+                    address,
+                },
+                merge,
+            ),
+            None => self.commit(edits, label),
+        }
     }
 
     pub(super) fn apply_set_instance_conductor(
@@ -1438,6 +1495,16 @@ impl App {
         address: ParamAddress,
         value: Option<f32>,
     ) -> Result<Outcome> {
+        self.apply_set_instance_value_with_coalesce(instance_id, address, value, None)
+    }
+
+    pub(crate) fn apply_set_instance_value_with_coalesce(
+        &mut self,
+        instance_id: Id,
+        address: ParamAddress,
+        value: Option<f32>,
+        coalesce: Option<bool>,
+    ) -> Result<Outcome> {
         let project = self.doc.project();
         let instance = project
             .instances
@@ -1454,14 +1521,23 @@ impl App {
             Some(v) => format!("This {sec_name} · {param_label} → {v:.3}"),
             None => format!("Cleared this {sec_name} · {param_label}"),
         };
-        self.commit(
-            vec![Edit::SetInstanceValue {
-                instance: instance_id,
-                address,
-                value,
-            }],
-            label,
-        )
+        let edits = vec![Edit::SetInstanceValue {
+            instance: instance_id,
+            address,
+            value,
+        }];
+        match coalesce {
+            Some(merge) => self.commit_coalesced(
+                edits,
+                label,
+                document::CoalesceKey::InstanceValue {
+                    instance: instance_id,
+                    address,
+                },
+                merge,
+            ),
+            None => self.commit(edits, label),
+        }
     }
 
     pub(super) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {

@@ -3,9 +3,9 @@
 //! independent of frontend, filesystem, and audio-device APIs.
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
-    one_pole_decay_ms, pan_stereo_balance, sanitize_frame, sanitize_sample, smooth_step_f32,
-    Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter, PeakHold, Reverb, RhythmicFilter,
-    StereoEffect, AUDIO_SUB_BLOCK_FRAMES, TAIL_SILENCE_FLOOR_F32,
+    one_pole_decay_ms, pan_stereo_balance, peak_follower_step, sanitize_frame, sanitize_sample,
+    smooth_step_f32, Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter, PeakHold, Reverb,
+    RhythmicFilter, StereoEffect, StereoMeterBallistics, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::mixer::{
     ChannelKind, ChannelParam, ChannelRef, CompiledMixerTarget, EffectKind, EffectKindTag,
@@ -58,11 +58,7 @@ struct MeterState {
     output: [f32; 2],
     output_hold: [PeakHold; 2],
     output_max: [f32; 2],
-    out_sq: [f64; 2],
-    out_lr: f64,
-    render_sum_sq: [f64; 2],
-    render_sum_lr: f64,
-    render_frames: u64,
+    ballistics: StereoMeterBallistics,
     hot: bool,
     clipped: bool,
 }
@@ -91,18 +87,8 @@ impl MeterState {
             } else {
                 0.0
             };
-            let next_in = (self.input[channel] * decay).max(before);
-            self.input[channel] = if next_in < TAIL_SILENCE_FLOOR_F32 {
-                0.0
-            } else {
-                next_in
-            };
-            let next_out = (self.output[channel] * decay).max(after);
-            self.output[channel] = if next_out < TAIL_SILENCE_FLOOR_F32 {
-                0.0
-            } else {
-                next_out
-            };
+            self.input[channel] = peak_follower_step(self.input[channel], before, decay);
+            self.output[channel] = peak_follower_step(self.output[channel], after, decay);
 
             self.input_hold[channel].observe(
                 before,
@@ -124,139 +110,27 @@ impl MeterState {
             self.hot |= before > 1.0 || after > 1.0;
             self.clipped |= !finite || (is_master && after > 1.0);
         }
-        // Cap instantaneous energy accumulation at ±1e6 (+120 dBFS) so astronomical
-        // finite spikes neither overflow nor hold the ballistic RMS meter pegged for minutes.
-        const METER_SAMPLE_CAP: f64 = 1.0e6;
-        let l64 = if output[0].is_finite() {
-            f64::from(output[0]).clamp(-METER_SAMPLE_CAP, METER_SAMPLE_CAP)
-        } else {
-            0.0
-        };
-        let r64 = if output[1].is_finite() {
-            f64::from(output[1]).clamp(-METER_SAMPLE_CAP, METER_SAMPLE_CAP)
-        } else {
-            0.0
-        };
-        let decay64 = if decay.is_finite() {
-            f64::from(decay).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let sq_decay = decay64 * decay64;
-        let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
-        let sq_floor = f64::from(TAIL_SILENCE_FLOOR_F32) * f64::from(TAIL_SILENCE_FLOOR_F32);
-        let prev_sq_l = if self.out_sq[0].is_finite() {
-            self.out_sq[0].max(0.0)
-        } else {
-            0.0
-        };
-        let prev_sq_r = if self.out_sq[1].is_finite() {
-            self.out_sq[1].max(0.0)
-        } else {
-            0.0
-        };
-        let prev_lr = if self.out_lr.is_finite() {
-            self.out_lr
-        } else {
-            0.0
-        };
-        let next_sq_l = prev_sq_l * sq_decay + l64 * l64 * alpha;
-        let next_sq_r = prev_sq_r * sq_decay + r64 * r64 * alpha;
-        let next_lr = prev_lr * sq_decay + l64 * r64 * alpha;
-        self.out_sq[0] = if !next_sq_l.is_finite() || next_sq_l < sq_floor {
-            0.0
-        } else {
-            next_sq_l
-        };
-        self.out_sq[1] = if !next_sq_r.is_finite() || next_sq_r < sq_floor {
-            0.0
-        } else {
-            next_sq_r
-        };
-        self.out_lr = if !next_lr.is_finite() || next_lr.abs() < sq_floor {
-            0.0
-        } else {
-            next_lr
-        };
-        let next_sum_l = self.render_sum_sq[0] + l64 * l64;
-        let next_sum_r = self.render_sum_sq[1] + r64 * r64;
-        let next_sum_lr = self.render_sum_lr + l64 * r64;
-        if next_sum_l.is_finite() && next_sum_r.is_finite() && next_sum_lr.is_finite() {
-            self.render_sum_sq[0] = next_sum_l;
-            self.render_sum_sq[1] = next_sum_r;
-            self.render_sum_lr = next_sum_lr;
-        }
-        self.render_frames = self.render_frames.saturating_add(1);
+        self.ballistics.observe(output, decay);
     }
 
     #[inline]
     fn output_rms(&self) -> [f32; 2] {
-        let sanitize_rms = |sq: f64| -> f32 {
-            if !sq.is_finite() || sq <= 0.0 {
-                0.0
-            } else {
-                sq.sqrt().min(f64::from(f32::MAX)) as f32
-            }
-        };
-        [sanitize_rms(self.out_sq[0]), sanitize_rms(self.out_sq[1])]
+        self.ballistics.rms()
     }
 
     #[inline]
     fn stereo_correlation(&self) -> f32 {
-        if !self.out_sq[0].is_finite() || !self.out_sq[1].is_finite() || !self.out_lr.is_finite() {
-            return 0.0;
-        }
-        let denom = self.out_sq[0].max(0.0).sqrt() * self.out_sq[1].max(0.0).sqrt();
-        if !denom.is_finite() || denom <= 1e-12 {
-            0.0
-        } else {
-            let corr = (self.out_lr / denom).clamp(-1.0, 1.0);
-            if corr.is_finite() {
-                corr as f32
-            } else {
-                0.0
-            }
-        }
+        self.ballistics.correlation()
     }
 
     #[inline]
     fn render_output_rms(&self) -> [f32; 2] {
-        if self.render_frames == 0 {
-            return [0.0, 0.0];
-        }
-        let inv = 1.0 / self.render_frames as f64;
-        let sanitize_rms = |sum_sq: f64| -> f32 {
-            if !sum_sq.is_finite() || sum_sq <= 0.0 {
-                0.0
-            } else {
-                (sum_sq * inv).sqrt().min(f64::from(f32::MAX)) as f32
-            }
-        };
-        [
-            sanitize_rms(self.render_sum_sq[0]),
-            sanitize_rms(self.render_sum_sq[1]),
-        ]
+        self.ballistics.render_rms()
     }
 
     #[inline]
     fn render_stereo_correlation(&self) -> f32 {
-        if !self.render_sum_sq[0].is_finite()
-            || !self.render_sum_sq[1].is_finite()
-            || !self.render_sum_lr.is_finite()
-        {
-            return 0.0;
-        }
-        let denom = self.render_sum_sq[0].max(0.0).sqrt() * self.render_sum_sq[1].max(0.0).sqrt();
-        if !denom.is_finite() || denom <= 1e-18 {
-            0.0
-        } else {
-            let corr = (self.render_sum_lr / denom).clamp(-1.0, 1.0);
-            if corr.is_finite() {
-                corr as f32
-            } else {
-                0.0
-            }
-        }
+        self.ballistics.render_correlation()
     }
 
     #[inline]
@@ -265,9 +139,7 @@ impl MeterState {
             && self.input[1] == 0.0
             && self.output[0] == 0.0
             && self.output[1] == 0.0
-            && self.out_sq[0] == 0.0
-            && self.out_sq[1] == 0.0
-            && self.out_lr == 0.0
+            && self.ballistics.is_settled_zero()
             && self.input_hold[0].value() == 0.0
             && self.input_hold[1].value() == 0.0
             && self.output_hold[0].value() == 0.0
@@ -282,37 +154,14 @@ impl MeterState {
         hold_frames: u32,
         hold_decay: f32,
     ) {
-        self.render_frames = self.render_frames.saturating_add(frames as u64);
+        self.ballistics.add_silent_render_frames(frames);
         if self.is_settled_zero() {
             return;
         }
-        let decay64 = if decay.is_finite() {
-            f64::from(decay).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let sq_decay = decay64 * decay64;
-        let sq_floor = f64::from(TAIL_SILENCE_FLOOR_F32) * f64::from(TAIL_SILENCE_FLOOR_F32);
         for _ in 0..frames {
             for channel in 0..2 {
-                let next_in = self.input[channel] * decay;
-                self.input[channel] = if next_in < TAIL_SILENCE_FLOOR_F32 {
-                    0.0
-                } else {
-                    next_in
-                };
-                let next_out = self.output[channel] * decay;
-                self.output[channel] = if next_out < TAIL_SILENCE_FLOOR_F32 {
-                    0.0
-                } else {
-                    next_out
-                };
-                let next_sq = self.out_sq[channel] * sq_decay;
-                self.out_sq[channel] = if !next_sq.is_finite() || next_sq < sq_floor {
-                    0.0
-                } else {
-                    next_sq
-                };
+                self.input[channel] = peak_follower_step(self.input[channel], 0.0, decay);
+                self.output[channel] = peak_follower_step(self.output[channel], 0.0, decay);
                 self.input_hold[channel].observe(
                     0.0,
                     self.input[channel],
@@ -328,12 +177,7 @@ impl MeterState {
                     PeakHold::DEFAULT_ZERO_FLOOR,
                 );
             }
-            let next_lr = self.out_lr * sq_decay;
-            self.out_lr = if !next_lr.is_finite() || next_lr.abs() < sq_floor {
-                0.0
-            } else {
-                next_lr
-            };
+            self.ballistics.observe_silent_frame(decay);
             if self.is_settled_zero() {
                 break;
             }

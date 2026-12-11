@@ -1183,7 +1183,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`w` must toggle invert on selected user mapping"
     );
 
-    // Switching built-in Profile while user mappings exist triggers `Mode::Confirm`!
+    // Switching built-in Profile while user mappings exist triggers Confirm overlay!
     app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
         row: 2,
         activate: true,
@@ -1193,7 +1193,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
-        "Switching built-in Profile with user mappings must open Mode::Confirm"
+        "Switching built-in Profile with user mappings must open Confirm overlay"
     );
     keys(&mut app, ["Esc"]);
     assert_eq!(app.mode_name(), "STUDIO");
@@ -1251,7 +1251,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "apply_config must reload custom .midi.json mappings automatically"
     );
 
-    // 7. `X` opens Mode::Confirm to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
+    // 7. `X` opens Confirm overlay to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
     keys(&mut app, ["X"]);
     assert_eq!(app.mode_name(), "CONFIRM");
     keys(&mut app, ["y"]);

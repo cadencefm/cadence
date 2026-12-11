@@ -7,7 +7,7 @@ use crate::sample_deck::{
 use crate::state::SampleWaveformCache;
 use crate::SampleToolbarField;
 use cadence_core::dsp::{
-    compute_waveform_peaks_window, sanitize_sample, slice_regions, stereo_mid_f32,
+    compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, slice_regions,
 };
 use cadence_core::material::Id;
 use cadence_core::music::note_name;
@@ -20,49 +20,6 @@ use std::sync::Arc;
 
 const WAVEFORM_DETAIL_BINS: usize = 512;
 const WAVEFORM_OVERVIEW_BINS: usize = 160;
-
-/// Compute `(min, max)` peak bins and parallel RMS envelope bins in one single pass
-/// over `[start_frame, end_frame)` using `cadence_core::dsp::stereo_mid_f32`.
-fn compute_waveform_peaks_and_rms_window(
-    left: &[f32],
-    right: Option<&[f32]>,
-    start_frame: usize,
-    end_frame: usize,
-    max_bins: usize,
-) -> (Vec<(f32, f32)>, Vec<f32>) {
-    let total = left.len();
-    if total == 0 || max_bins == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
-    let span = end - start;
-    let bins = max_bins.min(span).max(1);
-    let mut peaks = Vec::with_capacity(bins);
-    let mut rms_bins = Vec::with_capacity(bins);
-    for b in 0..bins {
-        let s = start + b * span / bins;
-        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
-        let mut lo = 0.0_f32;
-        let mut hi = 0.0_f32;
-        let mut sum_sq = 0.0_f64;
-        for i in s..e {
-            let l = left.get(i).copied().unwrap_or(0.0);
-            let mono = match right {
-                Some(r) => stereo_mid_f32([l, r.get(i).copied().unwrap_or(l)]),
-                None => sanitize_sample(l),
-            };
-            lo = lo.min(mono);
-            hi = hi.max(mono);
-            let mf = f64::from(mono);
-            sum_sq += mf * mf;
-        }
-        let rms = (sum_sq / (e - s).max(1) as f64).sqrt().clamp(0.0, 1.0) as f32;
-        peaks.push((lo, hi));
-        rms_bins.push(rms);
-    }
-    (peaks, rms_bins)
-}
 
 fn format_duration_short(frames: usize, sample_rate: u32) -> String {
     if sample_rate == 0 {

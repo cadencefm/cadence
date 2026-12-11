@@ -1927,8 +1927,9 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
 #[test]
 fn drive_node_parallel_mix_stays_phase_aligned_across_sample_rates() {
     let bank: SampleBank = Vec::new();
-    // High-frequency sine VCO (MIDI 119 ~= 7902 Hz, right in the old comb-notch band at 44.1/48 kHz)
-    // through DriveNode(drive=0.0, mix=0.5, tone_hz=18000 Hz) must stay flat without a comb notch.
+    // High-frequency sine VCO (MIDI 119 ~= 7902 Hz, where unaligned oversampled dry/wet paths
+    // would create a comb notch at 44.1/48 kHz) through DriveNode(drive=0.0, mix=0.5, tone_hz=18000 Hz)
+    // must stay phase-aligned without a comb notch.
     let dry_zone = build_zone(
         vec![
             RackModule::new(

@@ -188,7 +188,7 @@ impl Draft {
         }
     }
 
-    /// Construct a standalone Bank node creation draft pre-selected to a `Mode::Create`
+    /// Construct a standalone Bank node creation draft pre-selected to a Create overlay
     /// shortcut key (`n`, `r`, `d`, `v`, `s`, `g`, `e`) and positioned on `DraftField::Name`
     /// with a unique default Bank name ready for `Enter` or `Ctrl+Enter`.
     pub(crate) fn new_node_for_key(choice: char, project: &Project) -> Option<Self> {

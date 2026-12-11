@@ -126,7 +126,7 @@ impl PointerMods {
         }
     }
 
-    /// Fine-precision scale factor (`0.2` when `Shift` is held, `1.0` otherwise).
+    /// Fine-precision scale factor (`0.1` when `Shift` is held, `1.0` otherwise).
     #[inline]
     pub const fn precision_scale(self) -> f32 {
         if self.shift {

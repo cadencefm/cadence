@@ -1,5 +1,5 @@
 //! Session viewport following never changes the musical editing coordinates.
-use super::{App, EditScope, KeyEvent, Workspace};
+use super::{App, EditScope, KeyEvent};
 use cadence_core::follow::{arrange_page, FollowMode, FollowPage, PageOrigin};
 use cadence_core::material::{Edit, Id, Project, MAX_BARS};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
@@ -197,17 +197,6 @@ impl App {
         }
     }
 
-    pub(super) fn seed_cursor_from_playhead(&mut self) {
-        let deck = match self.focused_canvas() {
-            Some(Workspace::Arrange) => Some(crate::layout::DeckKind::Arrange),
-            Some(Workspace::Pattern) => Some(crate::layout::DeckKind::Pattern),
-            Some(Workspace::Mixer) | None => None,
-        };
-        if let Some(d) = deck {
-            self.seed_cursor_from_playhead_for_deck(d);
-        }
-    }
-
     /// Editing and moving suspend Follow, except in Jam: there the keyboard is
     /// an instrument, so the view keeps following the performance, even through
     /// a typed Action.
@@ -225,13 +214,9 @@ impl App {
         let Some(intent) = self.resolve_workspace_intent(key) else {
             return;
         };
-        match intent.follow_effect(ws, self.evaluated_arrange_canvas(), self.value_canvas()) {
+        match intent.follow_effect(ws) {
             crate::commands::FollowEffect::Keep => {}
             crate::commands::FollowEffect::Suspend => self.suspend_follow(),
-            crate::commands::FollowEffect::SeedAndSuspend => {
-                self.seed_cursor_from_playhead();
-                self.suspend_follow();
-            }
         }
     }
 

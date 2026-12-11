@@ -202,7 +202,7 @@ impl ScoreWindow {
     }
 
     pub fn step_seconds(&self) -> f64 {
-        60.0 / (self.bpm.max(1.0) * 4.0)
+        crate::dsp::step_seconds_at_bpm(self.bpm)
     }
 
     /// Effective tempo in BPM at `step_slot` (`self.step_bpm` when present, otherwise `self.bpm`).

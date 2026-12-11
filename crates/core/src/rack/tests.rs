@@ -473,6 +473,26 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     assert!(g_out.out_env_gated);
     assert!(!g_chain.out_env_gated);
     assert!(!g_dia.out_env_gated);
+
+    // 5. Post-VCA LoFi module is tracked in post_gate_tail_slots so ZOH tail settles cleanly.
+    let z_lofi = make_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Vca", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(3, "Env", ModuleKind::Env(EnvModule::default())),
+            RackModule::new(4, "LoFi", ModuleKind::LoFi(LoFiModule::default())),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+            PatchCable::new(3, 2, 4, InPort::In, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let g_lofi = compile_zone_graph(&z_lofi).unwrap();
+    let lofi_slot = g_lofi.slot_for_module(4).unwrap() as u8;
+    assert!(g_lofi.post_gate_tail_slots.contains(&lofi_slot));
 }
 
 #[test]

@@ -320,7 +320,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 (view.source_previews.len() as f32 * strip_h + 4.0).min(content_area.h * 0.28);
             let (preview_area, rest) = content_area.split_top(total_h);
             content_area = rest;
-            draw_legacy_source_previews(dl, preview_area, &view.source_previews, strip_h, theme);
+            draw_compact_source_previews(dl, preview_area, &view.source_previews, strip_h, theme);
         }
 
         // Downstream consumer chips strip when viewing a Values pattern driving Macros/Mods/P-locks/Filter Env.
@@ -1027,12 +1027,11 @@ fn draw_transform_upstream_strip(
         if raw_plot.is_empty() {
             return;
         }
-        // Align step grid horizontally with the Notes pitch gutter directly below (`48px` melodic, up to `82px` kit).
+        // Align step grid horizontally with the Notes pitch gutter directly below.
         let align_gutter = match &view.content {
-            PatternContentView::Notes { zone_labels, .. } if !zone_labels.is_empty() => {
-                82.0_f32.min((area.w * 0.28).max(48.0))
+            PatternContentView::Notes { zone_labels, .. } => {
+                notes_pitch_gutter_width(area.w, !zone_labels.is_empty(), theme)
             }
-            PatternContentView::Notes { .. } => 48.0,
             _ => 0.0,
         };
         let gutter_inner = (align_gutter - 6.0).max(0.0);
@@ -1335,7 +1334,7 @@ fn draw_transform_controls_bar(
     });
 }
 
-fn draw_legacy_source_previews(
+fn draw_compact_source_previews(
     dl: &mut DisplayList,
     preview_area: Rect,
     previews: &[cadence_app::view::SourcePreviewStrip],
@@ -1527,6 +1526,15 @@ fn compact_scale_header(
     trim_label(&format!("{root_note} {scale_short_name}"), max_chars)
 }
 
+/// Shared horizontal pitch-gutter width for `Notes` piano rolls and aligned upstream strips.
+fn notes_pitch_gutter_width(area_w: f32, has_zones: bool, theme: &Theme) -> f32 {
+    if has_zones {
+        theme.scale_px(82.0).min((area_w * 0.28).max(48.0))
+    } else {
+        theme.scale_px(48.0).clamp(40.0, 72.0)
+    }
+}
+
 fn draw_notes_roll(
     dl: &mut DisplayList,
     area: Rect,
@@ -1548,11 +1556,7 @@ fn draw_notes_roll(
         pitch_scroll,
     } = *data;
     let has_zones = !zone_labels.is_empty();
-    let gutter_w = if has_zones {
-        theme.scale_px(82.0).min((area.w * 0.28).max(48.0))
-    } else {
-        theme.scale_px(48.0).clamp(40.0, 72.0)
-    };
+    let gutter_w = notes_pitch_gutter_width(area.w, has_zones, theme);
     let voice_bar_h = if area.h >= 120.0 {
         theme.scale_px(22.0).clamp(18.0, 30.0)
     } else {
@@ -4554,5 +4558,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn notes_pitch_gutter_width_scales_proportionally_across_ui_scales() {
+        use crate::metrics::{FontFamily, UiMetrics};
+
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let theme_at = |scale: f32| {
+            let ui = UiMetrics::for_family(viewport, scale, FontFamily::default());
+            Theme::cadence_dark().with_font_tokens(ui.font)
+        };
+
+        let t85 = theme_at(0.85);
+        let t100 = theme_at(1.00);
+        let t150 = theme_at(1.50);
+
+        let area_w = 640.0;
+        let melodic_85 = notes_pitch_gutter_width(area_w, false, &t85);
+        let melodic_100 = notes_pitch_gutter_width(area_w, false, &t100);
+        let melodic_150 = notes_pitch_gutter_width(area_w, false, &t150);
+        assert_eq!(melodic_85, 41.0);
+        assert_eq!(melodic_100, 48.0);
+        assert_eq!(melodic_150, 72.0);
+        assert!(melodic_85 < melodic_100 && melodic_100 < melodic_150);
+
+        let kit_85 = notes_pitch_gutter_width(area_w, true, &t85);
+        let kit_100 = notes_pitch_gutter_width(area_w, true, &t100);
+        let kit_150 = notes_pitch_gutter_width(area_w, true, &t150);
+        assert_eq!(kit_85, 70.0);
+        assert_eq!(kit_100, 82.0);
+        assert_eq!(kit_150, 123.0);
+        assert!(kit_85 < kit_100 && kit_100 < kit_150);
     }
 }

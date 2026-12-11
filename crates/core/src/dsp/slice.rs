@@ -329,6 +329,45 @@ pub fn fade_sample_buffers(
     Ok((new_left, new_right))
 }
 
+/// Compute `(min, max)` mono-summed peak bins and per-bin RMS envelopes over `[start_frame, end_frame)`
+/// for zoomed waveform rendering at any zoom level.
+pub fn compute_waveform_peaks_and_rms_window(
+    left: &[f32],
+    right: Option<&[f32]>,
+    start_frame: usize,
+    end_frame: usize,
+    max_bins: usize,
+) -> (Vec<(f32, f32)>, Vec<f32>) {
+    let total = left.len();
+    if total == 0 || max_bins == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let start = start_frame.min(total.saturating_sub(1));
+    let end = end_frame.clamp(start + 1, total);
+    let span = end - start;
+    let bins = max_bins.min(span).max(1);
+    let mut peaks = Vec::with_capacity(bins);
+    let mut rms = Vec::with_capacity(bins);
+    for b in 0..bins {
+        let s = start + b * span / bins;
+        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
+        let mut lo = 0.0_f32;
+        let mut hi = 0.0_f32;
+        let mut sum_sq = 0.0_f64;
+        for i in s..e {
+            let mono = mono_sample(left, right, i);
+            lo = lo.min(mono);
+            hi = hi.max(mono);
+            let m = f64::from(mono);
+            sum_sq += m * m;
+        }
+        peaks.push((lo, hi));
+        let mean_sq = sum_sq / (e - s).max(1) as f64;
+        rms.push((mean_sq.sqrt() as f32).clamp(0.0, 1.0));
+    }
+    (peaks, rms)
+}
+
 /// Compute `(min, max)` mono-summed peak bins over the frame range `[start_frame, end_frame)`
 /// for crisp zoomed waveform rendering at any zoom level.
 pub fn compute_waveform_peaks_window(
@@ -338,28 +377,7 @@ pub fn compute_waveform_peaks_window(
     end_frame: usize,
     max_bins: usize,
 ) -> Vec<(f32, f32)> {
-    let total = left.len();
-    if total == 0 || max_bins == 0 {
-        return Vec::new();
-    }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
-    let span = end - start;
-    let bins = max_bins.min(span).max(1);
-    let mut peaks = Vec::with_capacity(bins);
-    for b in 0..bins {
-        let s = start + b * span / bins;
-        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
-        let mut lo = 0.0_f32;
-        let mut hi = 0.0_f32;
-        for i in s..e {
-            let mono = mono_sample(left, right, i);
-            lo = lo.min(mono);
-            hi = hi.max(mono);
-        }
-        peaks.push((lo, hi));
-    }
-    peaks
+    compute_waveform_peaks_and_rms_window(left, right, start_frame, end_frame, max_bins).0
 }
 
 #[inline]

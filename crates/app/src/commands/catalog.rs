@@ -566,7 +566,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open Bank Launchpad",
         "Focus workspace deck",
         "deck bank clips launchpad material",
-        "5 · G → W",
+        "G → W",
         StaticPaletteOp::GoDeck(DeckKind::Bank),
     ),
     cmd(
@@ -1169,7 +1169,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "LAUNCHPAD",
-        keys: "5 (Bank) · V Launch ↔ Material · Click/Enter launch (Shift+Enter now) · C add · W/S mute/solo · X release · A audition",
+        keys: "G → W (Bank) · V Launch ↔ Material · Click/Enter launch (Shift+Enter now) · C add · W/S mute/solo · X release · A audition",
         summary: "Row-oriented Launchpad (lanes=rows, launchable nodes=cards, top SECTIONS pills open Section Orbit or trigger section jumps)",
     },
     HelpEntry {
@@ -1227,7 +1227,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn normal_bindings_have_zero_same_specificity_collisions_and_zero_vim_nav_keys() {
+    fn normal_bindings_have_zero_same_specificity_collisions_and_stay_modeless() {
         for &scope in NormalScope::ALL {
             let mut seen_normal: Vec<(KeyCode, u8, NormalVerb)> = Vec::new();
             for b in NORMAL_BINDINGS {
@@ -1247,8 +1247,9 @@ mod tests {
                 seen_normal.push((b.key, spec, b.verb));
             }
 
-            // Verify zero workspace `hjkl`, `;`, or arrow navigation keys exist in modeless Studio.
-            for retired in [
+            // Studio workspace navigation is direct pointer + leader driven, leaving
+            // cursor-motion keys unbound across all Normal scopes.
+            for unbound in [
                 KeyCode::Char('h'),
                 KeyCode::Char('j'),
                 KeyCode::Char('k'),
@@ -1260,8 +1261,8 @@ mod tests {
                 KeyCode::Down,
             ] {
                 assert!(
-                    resolve_normal_binding(scope, retired).is_none(),
-                    "Retired navigation key {retired:?} must not be bound in workspace scope {scope:?}"
+                    resolve_normal_binding(scope, unbound).is_none(),
+                    "Cursor-motion key {unbound:?} must stay unbound in workspace scope {scope:?}"
                 );
             }
         }
@@ -1423,7 +1424,7 @@ mod tests {
         for entry in HELP_ENTRIES {
             assert!(
                 !entry.keys.contains("hjkl") && !entry.keys.contains("e EDIT"),
-                "HELP_ENTRIES[{}] contains retired modal/hjkl token: {}",
+                "HELP_ENTRIES[{}] must advertise only active Studio shortcuts: {}",
                 entry.category,
                 entry.keys
             );

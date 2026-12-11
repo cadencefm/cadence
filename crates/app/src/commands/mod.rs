@@ -521,18 +521,11 @@ pub(crate) enum CommandIntent {
 pub(crate) enum FollowEffect {
     Keep,
     Suspend,
-    #[allow(dead_code)]
-    SeedAndSuspend,
 }
 
 impl CommandIntent {
     /// Authoritative Follow-suspension policy derived directly from the resolved [`CommandIntent`].
-    pub(crate) fn follow_effect(
-        self,
-        ws: Workspace,
-        _evaluated_arrange: bool,
-        _value_canvas: bool,
-    ) -> FollowEffect {
+    pub(crate) fn follow_effect(self, ws: Workspace) -> FollowEffect {
         if ws == Workspace::Mixer {
             return FollowEffect::Keep;
         }

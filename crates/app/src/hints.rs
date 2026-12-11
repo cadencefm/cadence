@@ -855,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_and_modal_hints_contain_zero_legacy_vim_navigation_or_edit_mode_tokens() {
+    fn workspace_hints_advertise_modeless_studio_controls() {
         for &scope in NormalScope::ALL {
             for (keys, desc) in normal_hints_for_scope(scope, NormalHintFlags::default()) {
                 assert!(
@@ -863,11 +863,11 @@ mod tests {
                         && !keys.contains("j/k")
                         && !keys.contains("h/l")
                         && !keys.contains(';'),
-                    "Scope {scope:?} hint ({keys:?}, {desc:?}) contains retired navigation token"
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) must stay pointer- and chord-driven"
                 );
                 assert_ne!(
                     desc, "edit",
-                    "Scope {scope:?} hint ({keys:?}, {desc:?}) advertises retired modal edit toggle"
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) must remain modeless"
                 );
             }
         }

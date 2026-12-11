@@ -865,7 +865,7 @@ mod tests {
         let preview = peek_file_preview(&io, &path, FileEntryKind::Project);
         assert!(
             preview.contains(&format!("{expected_nodes} nodes")),
-            "FileHub preview must count 'nodes' instead of retired 'patterns': {preview}"
+            "FileHub preview must report node count: {preview}"
         );
     }
 }

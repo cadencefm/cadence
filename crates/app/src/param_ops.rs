@@ -693,7 +693,7 @@ impl App {
         }
     }
 
-    /// Human-readable accepted units hint for unified `Mode::ValueInput` exact entry
+    /// Human-readable accepted units hint for unified `ValueInput` exact entry
     /// across all 12 `ParamAddress` variants.
     pub(crate) fn param_units_hint(&self, address: ParamAddress) -> &'static str {
         match address {
@@ -928,7 +928,7 @@ impl App {
         norm.clamp(0.0, 1.0)
     }
 
-    /// Title, subtitle badge, and current display readout for unified `Mode::ValueInput` on `address`.
+    /// Title, subtitle badge, and current display readout for unified `ValueInput` on `address`.
     pub(crate) fn param_value_input_meta(&self, address: ParamAddress) -> (String, String, String) {
         let full_label = self.param_label(address);
         let badge = Self::param_badge(address).to_string();

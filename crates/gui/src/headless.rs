@@ -140,7 +140,7 @@ impl HeadlessGpu {
 
     /// Render `frame` into RGBA8 `(width * height * 4)` without test-only glyph assertions.
     pub fn render_frame_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
-        populate_display_list(
+        let scaled_theme = populate_display_list(
             &mut self.display_list,
             frame,
             self.width as f32,
@@ -153,7 +153,7 @@ impl HeadlessGpu {
             &self.queue,
             &self.target_view,
             &self.display_list,
-            theme,
+            &scaled_theme,
         )?;
         self.readback_rgba8()
     }
@@ -161,7 +161,7 @@ impl HeadlessGpu {
     /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip` (`clip_depth() == 1`),
     /// non-empty base layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
     pub fn render_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
-        populate_display_list(
+        let scaled_theme = populate_display_list(
             &mut self.display_list,
             frame,
             self.width as f32,
@@ -195,7 +195,7 @@ impl HeadlessGpu {
             &self.queue,
             &self.target_view,
             &self.display_list,
-            theme,
+            &scaled_theme,
         )?;
         self.readback_rgba8()
     }

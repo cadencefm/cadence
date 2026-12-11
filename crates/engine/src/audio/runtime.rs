@@ -8,9 +8,14 @@ use super::input::{build_input_stream_for_format, resolve_input_stream};
 use super::input::{process_input_slice, InputMeterState};
 use super::shared::*;
 use super::*;
-use cadence_core::dsp::{hann_fade_out, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_core::dsp::{
+    decay_factor_secs, hann_fade_out, one_pole_alpha_secs, sanitize_bpm, sanitize_clamp_f32,
+    sanitize_sample, smooth_step_f64, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
+};
 use cadence_core::mixer::MAX_EFFECT_DEVICES;
-use cadence_core::rack::{compile_zone_graph, ModuleKind, RackPatch, RackZone, SampleLoopMode};
+use cadence_core::rack::{
+    compile_zone_graph, ModuleKind, ModuleParam, RackPatch, RackZone, SampleLoopMode,
+};
 use cadence_core::runtime::{
     default_auto_buffer_frames, sort_sample_bank, AudioErrorCode, AudioInputRequest,
     AudioInputStatus, AudioInventory, AudioStreamRequest, CaptureArmSpec, CapturePhase,
@@ -36,6 +41,8 @@ const OVERLOAD_SEVERE_MULTIPLIER: u32 = 4;
 const OVERLOAD_ACTIVE_PEAK_THRESHOLD: f32 = 1e-4;
 /// Smoothing time constant (`120 ms`) for callback CPU load EMA.
 const WATCHDOG_EMA_TAU_SEC: f64 = 0.12;
+/// Exponential decay time constant (`600 ms`) for recent peak callback CPU load.
+const WATCHDOG_PEAK_DECAY_TAU_SEC: f64 = 0.6;
 
 /// Compute the click-free overload fade-out length in frames scaled to `sample_rate` Hz,
 /// bounded by [`OVERLOAD_FADE_BUF_CAPACITY`].
@@ -288,15 +295,15 @@ impl CallbackWatchdog {
             self.peak_hold_secs = 1.0;
             self.initialized = true;
         } else {
-            let alpha = (1.0 - (-budget_secs / WATCHDOG_EMA_TAU_SEC).exp()).clamp(1e-4, 1.0);
-            self.ema_load += (ratio - self.ema_load) * alpha;
+            let alpha = one_pole_alpha_secs(budget_secs, WATCHDOG_EMA_TAU_SEC).max(1e-4);
+            smooth_step_f64(&mut self.ema_load, ratio, alpha);
             if ratio >= self.peak_load {
                 self.peak_load = ratio;
                 self.peak_hold_secs = 1.0;
             } else if self.peak_hold_secs > 0.0 {
                 self.peak_hold_secs = (self.peak_hold_secs - budget_secs).max(0.0);
             } else {
-                let decay = (-budget_secs / 0.6).exp();
+                let decay = decay_factor_secs(budget_secs, WATCHDOG_PEAK_DECAY_TAU_SEC);
                 self.peak_load = (self.peak_load * decay).max(self.ema_load);
             }
         }
@@ -598,13 +605,46 @@ impl Default for SnapshotCache {
     }
 }
 
+/// Build a validated preview [`RackZone`] from a [`cadence_core::sampler::SamplePreview`]
+/// using `cadence-core` [`ModuleParam`] bounds and NaN-safe clamping.
+pub(super) fn build_preview_sample_zone(spec: &cadence_core::sampler::SamplePreview) -> RackZone {
+    let mut zone = RackZone::blank_sample(1, "Preview");
+    let root = spec.root_midi.min(127);
+    let frames = spec.sample.frames;
+    zone.root_midi = root;
+    let (coarse_lo, coarse_hi) = ModuleParam::CoarseTune.range();
+    let (fine_lo, fine_hi) = ModuleParam::Fine.range();
+    let (xfade_lo, xfade_hi) = ModuleParam::LoopXfade.range();
+    let (level_lo, level_hi) = ModuleParam::Level.range();
+    if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
+        smp.root_midi = root;
+        smp.coarse_semitones = spec
+            .coarse_semitones
+            .clamp(coarse_lo as i16, coarse_hi as i16);
+        smp.fine_cents = sanitize_clamp_f32(spec.fine_cents, fine_lo, fine_hi, 0.0);
+        smp.sample_start = spec.sample_start.min(frames.saturating_sub(1));
+        smp.sample_end = if spec.sample_end == 0 {
+            frames
+        } else {
+            spec.sample_end
+                .clamp(smp.sample_start.saturating_add(1).min(frames), frames)
+        };
+        smp.loop_mode = spec.loop_mode;
+        smp.loop_start = spec.loop_start.min(frames.saturating_sub(1));
+        smp.loop_end = spec.loop_end.min(frames);
+        smp.loop_xfade_ms = sanitize_clamp_f32(spec.loop_xfade_ms, xfade_lo, xfade_hi, 0.0);
+        smp.one_shot = spec.loop_mode == SampleLoopMode::Off;
+        smp.level = sanitize_clamp_f32(spec.level, level_lo, level_hi, 1.0);
+    }
+    zone
+}
+
 /// Owns the device stream or the paced silent renderer.
 pub struct AudioRuntime {
     shared: Arc<Shared>,
     snapshot_cache: Mutex<SnapshotCache>,
     description: String,
     active_request: AudioStreamRequest,
-    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     active_output_name: Option<String>,
     #[cfg_attr(not(feature = "audio"), allow(dead_code))]
     active_output_is_default: bool,
@@ -781,11 +821,7 @@ impl AudioRuntime {
     /// Last off-RT stream error or diagnostic warning, falling back to the latched
     /// atomic [`AudioErrorCode`] message when overloaded or failed.
     pub fn last_error(&self) -> Option<String> {
-        if let Some(err) = self.shared.last_error() {
-            return Some(err);
-        }
-        let code = AudioErrorCode::from_u8(self.shared.output.error_code.load(Ordering::Acquire));
-        code.message().map(str::to_owned)
+        self.shared.last_error()
     }
 
     /// Immediately silence all ringing voices and FX tails at the current step and
@@ -1111,28 +1147,7 @@ impl AudioRuntime {
     /// Preview a sample region, slice, or custom pitch/loop spec off-timeline through
     /// the lock-free audition voice.
     pub fn preview_sample_spec(&self, spec: cadence_core::sampler::SamplePreview) {
-        let mut zone = RackZone::blank_sample(1, "Preview");
-        let root = spec.root_midi.min(127);
-        let frames = spec.sample.frames;
-        zone.root_midi = root;
-        if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
-            smp.root_midi = root;
-            smp.coarse_semitones = spec.coarse_semitones.clamp(-48, 48);
-            smp.fine_cents = spec.fine_cents.clamp(-100.0, 100.0);
-            smp.sample_start = spec.sample_start.min(frames.saturating_sub(1));
-            smp.sample_end = if spec.sample_end == 0 {
-                frames
-            } else {
-                spec.sample_end
-                    .clamp(smp.sample_start.saturating_add(1).min(frames), frames)
-            };
-            smp.loop_mode = spec.loop_mode;
-            smp.loop_start = spec.loop_start.min(frames.saturating_sub(1));
-            smp.loop_end = spec.loop_end.min(frames);
-            smp.loop_xfade_ms = spec.loop_xfade_ms.clamp(0.0, 250.0);
-            smp.one_shot = spec.loop_mode == SampleLoopMode::Off;
-            smp.level = spec.level.clamp(0.0, 2.0);
-        }
+        let zone = build_preview_sample_zone(&spec);
         if let Ok(graph) = compile_zone_graph(&zone) {
             self.publish_audition(AuditionKind::Sample {
                 sample: spec.sample,
@@ -1457,12 +1472,9 @@ impl AudioRuntime {
 
     /// Current effective step tempo in BPM published atomically by the audio engine.
     pub fn active_bpm(&self) -> f64 {
-        let bpm = f64::from_bits(self.shared.output.active_bpm_bits.load(Ordering::Acquire));
-        if bpm.is_finite() && bpm >= 1.0 {
-            bpm
-        } else {
-            120.0
-        }
+        sanitize_bpm(f64::from_bits(
+            self.shared.output.active_bpm_bits.load(Ordering::Acquire),
+        ))
     }
 
     /// Configure the optional CPAL audio input device, channel mode, and software
@@ -1516,6 +1528,10 @@ impl AudioRuntime {
 
         if self.silent_mode {
             self.active_input_name = Some(requested_name);
+            self.shared
+                .input
+                .error_code
+                .store(AudioErrorCode::None as u8, Ordering::Release);
             self.shared.set_input_last_error(None);
             return Ok(());
         }
@@ -1566,6 +1582,10 @@ impl AudioRuntime {
                             self.shared.reset_input_stream_state();
                             self.shared
                                 .input
+                                .error_code
+                                .store(AudioErrorCode::BackendError as u8, Ordering::Release);
+                            self.shared
+                                .input
                                 .status
                                 .store(AudioInputStatus::Failed as u8, Ordering::Release);
                             self.shared.set_input_last_error(Some(msg));
@@ -1579,6 +1599,10 @@ impl AudioRuntime {
                     self.stop_input_stream();
                     self.shared
                         .input
+                        .error_code
+                        .store(AudioErrorCode::DeviceUnavailable as u8, Ordering::Release);
+                    self.shared
+                        .input
                         .status
                         .store(AudioInputStatus::Failed as u8, Ordering::Release);
                     self.shared.set_input_last_error(Some(msg));
@@ -1590,6 +1614,10 @@ impl AudioRuntime {
         #[cfg(not(feature = "audio"))]
         {
             self.active_input_name = Some(requested_name);
+            self.shared
+                .input
+                .error_code
+                .store(AudioErrorCode::None as u8, Ordering::Release);
             self.shared.set_input_last_error(None);
             Ok(())
         }
@@ -2185,7 +2213,6 @@ where
                 cpal::StreamError::DeviceNotAvailable => AudioErrorCode::DeviceUnavailable,
                 _ => AudioErrorCode::BackendError,
             };
-            err_shared.set_last_error(Some(error.to_string()));
             err_shared
                 .output
                 .error_code

@@ -371,13 +371,23 @@ impl App {
         }
         match binding.verb {
             ConfirmVerb::SaveAndContinue => {
+                if matches!(action, ConfirmAction::LoadTake(_)) {
+                    if !self.has_unsaved_take_events() {
+                        return Ok(Outcome::default());
+                    }
+                    self.overlays.take_confirm();
+                    self.finish_active_take()?;
+                    let mut out = self.apply(Action::SaveTake { path: None })?;
+                    let next = self.execute_confirmed_action(action)?;
+                    out.merge(next);
+                    return Ok(out);
+                }
                 let supports_save = matches!(
                     action,
                     ConfirmAction::Quit
                         | ConfirmAction::New(_)
                         | ConfirmAction::Open(_)
                         | ConfirmAction::ImportExternal(_)
-                        | ConfirmAction::LoadTake(_)
                 );
                 if !(supports_save && self.dirty()) {
                     return Ok(Outcome::default());

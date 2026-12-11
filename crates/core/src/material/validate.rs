@@ -1141,12 +1141,7 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
             *VELOCITY_SCALE.end()
         ),
         TransformOp::Control { target } => {
-            ensure!(
-                !target.trim().is_empty()
-                    && target.chars().count() <= MAX_NAME_LEN
-                    && !target.chars().any(char::is_control),
-                "Control target name requires 1..={MAX_NAME_LEN} printable characters"
-            );
+            crate::params::validate_entity_name(target, MAX_NAME_LEN, "Control target")?;
         }
         TransformOp::NotesFromValues {
             degree_offset,
@@ -1268,13 +1263,7 @@ fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Re
 }
 
 fn valid_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.trim().is_empty()
-            && name.chars().count() <= MAX_NAME_LEN
-            && !name.chars().any(char::is_control),
-        "Names require 1..={MAX_NAME_LEN} printable characters"
-    );
-    Ok(())
+    crate::params::validate_entity_name(name, MAX_NAME_LEN, "Entity")
 }
 
 fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<()> {

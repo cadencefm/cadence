@@ -599,7 +599,7 @@ impl App {
 
     // ─── Save / Export Groove to Multi-Groove Bank (`filter_grooves.json`) ──
 
-    /// Open unified `Mode::ValueInput` prompt to save the active Filter's groove into
+    /// Open unified `ValueInput` prompt to save the active Filter's groove into
     /// `<asset_base>/presets/filter_grooves.json`.
     pub(crate) fn begin_save_active_filter_groove(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {

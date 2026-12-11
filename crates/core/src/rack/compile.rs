@@ -350,6 +350,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
                 ops[dst_idx].kind,
                 ModuleKindTag::Filter
                     | ModuleKindTag::Drive
+                    | ModuleKindTag::LoFi
                     | ModuleKindTag::Resonator
                     | ModuleKindTag::Out
             ) {

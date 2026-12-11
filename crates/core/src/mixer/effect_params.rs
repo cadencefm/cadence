@@ -4,9 +4,7 @@ use super::{DelayMode, DriveMode, EffectKind};
 use crate::dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
-use crate::filter_patterns::{
-    filter_env_preset_name, find_filter_groove_index, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,
-};
+use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
     format_choice_index, format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token,
     parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
@@ -298,7 +296,7 @@ impl EffectParam {
     }
 
     pub fn format_native(self, v: f32) -> String {
-        self.format_native_inner(v, filter_env_preset_name)
+        self.format_native_inner(v, |idx| FilterEnvPreset::neutral(idx).name)
     }
 
     pub fn format_native_with(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
@@ -344,7 +342,7 @@ impl EffectParam {
     }
 
     pub fn parse_value_native(self, input: &str) -> Result<f32> {
-        self.parse_value_native_inner(input, find_filter_groove_index)
+        self.parse_value_native_inner(input, |_| None)
     }
 
     pub fn parse_value_native_with(

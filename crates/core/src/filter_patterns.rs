@@ -542,12 +542,23 @@ impl FilterGrooveCatalog {
             .unwrap_or_else(CompiledFilterPattern::neutral)
     }
 
+    /// Empty compiled groove bank when compiling without an external groove catalog.
+    pub fn empty_compiled() -> Arc<[CompiledFilterPattern]> {
+        Arc::from([])
+    }
+
+    /// Step a raw groove slot index (`0..=127`) by `delta` when no catalog is loaded.
+    #[inline]
+    pub fn step_slot_id(current_id: u8, delta: isize) -> u8 {
+        let max = (FILTER_ENV_PATTERN_COUNT - 1) as isize;
+        (isize::from(current_id) + delta).clamp(0, max) as u8
+    }
+
     /// Step from `current_id` by `delta` strictly across the catalog's loaded groove IDs
     /// (clamped to first/last loaded groove; falls back to `0..=127` when catalog is empty).
     pub fn step_id(&self, current_id: u8, delta: isize) -> u8 {
         if self.grooves.is_empty() {
-            return (isize::from(current_id) + delta)
-                .clamp(0, (FILTER_ENV_PATTERN_COUNT - 1) as isize) as u8;
+            return Self::step_slot_id(current_id, delta);
         }
         if delta == 0 {
             return current_id;
@@ -670,34 +681,6 @@ impl CompiledFilterPattern {
     pub fn preview_envelope(&self, song_step_16th: f64, bpm: f64, decay_ms: f32) -> (usize, f32) {
         crate::dsp::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
     }
-}
-
-/// Empty compiled groove bank fallback for standalone stateless compilation without
-/// an externally loaded [`FilterGrooveCatalog`].
-pub fn current_compiled_filter_grooves() -> Arc<[CompiledFilterPattern]> {
-    Arc::from([])
-}
-
-/// Look up a rhythmic filter groove (`0..=127`) without an external catalog, returning
-/// the neutral 1-step pulse fallback.
-pub fn filter_env_preset(id: u8) -> FilterEnvPreset {
-    FilterEnvPreset::neutral(id)
-}
-
-/// Display name for a rhythmic filter groove slot (`0..=127`) without an external catalog.
-pub fn filter_env_preset_name(id: u8) -> String {
-    FilterEnvPreset::neutral(id).name
-}
-
-/// Stateless name search without an external catalog (always `None`).
-pub fn find_filter_groove_index(_query: &str) -> Option<u8> {
-    None
-}
-
-/// Stateless step across groove slot indices (`0..=127`) without an external catalog.
-pub fn step_filter_groove_id(current_id: u8, delta: isize) -> u8 {
-    let max = (FILTER_ENV_PATTERN_COUNT - 1) as isize;
-    (isize::from(current_id) + delta).clamp(0, max) as u8
 }
 
 #[cfg(test)]

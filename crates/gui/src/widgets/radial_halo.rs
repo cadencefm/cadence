@@ -1,4 +1,4 @@
-//! Unified GPU Capsule Radial Menu renderer (`;`, `Right-Click`, `g`, `t`, `z`, `v`, bind sub-rings).
+//! Unified GPU Capsule Radial Menu renderer (`Q`, `Right-Click`, `g`, `t`, `z`, `v`, bind sub-rings).
 //!
 //! Renders `<= 8` capsule petals clockwise from `12 o'clock` (`-FRAC_PI_2`) around a hollow focal
 //! center, relaxing pairwise capsule AABB collisions, clamping safely inside the viewport with a

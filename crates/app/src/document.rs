@@ -110,6 +110,16 @@ pub(super) enum CoalesceKey {
     SongFeel,
     SongBars,
     SongTiming,
+    SectionValue {
+        section: Id,
+        address: ParamAddress,
+    },
+    InstanceValue {
+        instance: Id,
+        address: ParamAddress,
+    },
+    SectionLength(Id),
+    SectionKey(Id),
     NodeStep {
         node: Id,
         scope: EditScope,

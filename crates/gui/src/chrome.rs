@@ -956,12 +956,13 @@ pub fn deck_frame_header_rect_scaled(area: Rect, ui_scale: f32) -> Rect {
         .0
 }
 
-/// Draw a deck's outer panel + header strip, returning the inner content `Rect`.
+/// Draw a deck's outer `CardShell` panel + header strip, returning the inner content `Rect`.
 ///
-/// Mode signaling is applied centrally here so every deck shares identical visual grammar:
-/// - `NORMAL`: `accent` (cyan), `1.5px` border, subtle `focus_border` glow.
-/// - `EDIT`: `theme.accent.edit` (amber), `2.0px` glowing border (`edit_border`).
-/// - `JAM`: `theme.accent.jam` (electric violet/magenta), `2.2px` glowing border (`jam_border`).
+/// Focus and mode signaling are applied centrally here so every deck shares identical visual grammar:
+/// - Unfocused tiles rest on a neutral `theme.border.hairline` border and `theme.surface.header` strip.
+/// - Focused `Normal` tiles highlight with `accent` (`theme.subtle_border(accent)` border + soft header tint).
+/// - Focused `Compose` tiles elevate with `theme.accent.edit` (amber) border and stronger header tint.
+/// - Focused `Jam` tiles elevate with `theme.accent.jam` (violet/magenta) border and stronger header tint.
 pub fn draw_deck_frame(
     dl: &mut DisplayList,
     area: Rect,
@@ -1330,9 +1331,10 @@ pub fn draw_tile_snap_overlay(
     dl.panel(preview_rect, fill, border, theme.radii.panel, 2.0, 0.28);
 
     let label = zone.label();
-    let badge_w = (label.chars().count() as f32 * theme.char_width(theme.font.small) + 22.0)
-        .min((preview_rect.w - 16.0).max(0.0));
-    let badge_h = 24.0_f32.min((preview_rect.h - 12.0).max(0.0));
+    let badge_w = (label.chars().count() as f32 * theme.char_width(theme.font.small)
+        + theme.scale_px(22.0))
+    .min((preview_rect.w - 16.0).max(0.0));
+    let badge_h = theme.scale_px(24.0).min((preview_rect.h - 12.0).max(0.0));
     if badge_w >= 48.0 && badge_h >= 16.0 {
         let badge = Rect::new(
             preview_rect.x + (preview_rect.w - badge_w) * 0.5,
@@ -1342,7 +1344,7 @@ pub fn draw_tile_snap_overlay(
         );
         dl.panel(
             badge,
-            theme.translucent_tint(theme.surface.header, 0.94),
+            theme.translucent_overlay(0.94),
             border,
             theme.radii.badge,
             1.2,

@@ -683,7 +683,7 @@ pub struct TakeSession {
     pub bar_scroll_offset: Option<usize>,
     pub mark_start: Option<usize>,
     pub mark_end: Option<usize>,
-    /// Active Vim-style visual anchor bar in the Take deck (`v`).
+    /// Active range-selection anchor bar in the Take deck (`v`).
     pub visual_anchor: Option<usize>,
     /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
     pub armed: bool,

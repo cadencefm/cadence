@@ -328,3 +328,156 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
     let parsed_take = Take::from_jsonl_bytes(&raw, false).unwrap();
     assert!(parsed_take.end_step >= 16);
 }
+
+#[test]
+fn confirm_load_take_save_and_continue_saves_current_take_without_touching_project() {
+    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::params::ParamAddress;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let project_path = PathBuf::from("/virtual/project.json");
+    let mut app = App::new_with_host_io(
+        Project::demo(),
+        project_path.clone(),
+        Arc::clone(&io) as Arc<dyn cadence_app::HostIo>,
+    )
+    .unwrap();
+
+    // Create a saved target take on disk (with 1 live event at Pan = 0.25).
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let pan_addr = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Pan,
+    };
+    let target_take_path = PathBuf::from("/virtual/target.take.jsonl");
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::LiveValue {
+        target: pan_addr,
+        value: Some(0.25),
+    })
+    .unwrap();
+    app.advance(8);
+    app.apply(Action::Stop).unwrap();
+    app.apply(Action::SaveTake {
+        path: Some(target_take_path.clone()),
+    })
+    .unwrap();
+    assert!(
+        !app.dirty(),
+        "live values & take saves must not dirty project"
+    );
+
+    // Record a second unsaved take with a distinct live value (Pan = 0.85) while project stays clean!
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::LiveValue {
+        target: pan_addr,
+        value: Some(0.85),
+    })
+    .unwrap();
+    app.advance(16);
+    app.apply(Action::Stop).unwrap();
+    assert!(
+        !app.dirty(),
+        "project must remain clean to prove LoadTake SaveAndContinue does not gate on project dirty"
+    );
+
+    // Request loading target take via file dialog -> Confirm must guard the unsaved take.
+    app.apply_file_dialog_result(
+        cadence_app::FileDialogRequest::OpenProject,
+        target_take_path.clone(),
+    )
+    .unwrap();
+    match snap_view(&app).overlay {
+        Some(OverlayView::Confirm {
+            title,
+            confirm_label,
+            save_label,
+            ..
+        }) => {
+            assert_eq!(title, "UNSAVED TAKE");
+            assert_eq!(confirm_label, "Discard Take & Load");
+            assert_eq!(save_label, Some("Save Take & Load"));
+        }
+        other => panic!("expected UNSAVED TAKE Confirm overlay, got {other:?}"),
+    }
+
+    // Confirm with `s` (SaveAndContinue): saves the unsaved take to takes/, leaves project untouched, loads target take.
+    app.press_keys(["s"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(
+        io.read_file(&project_path).is_none(),
+        "SaveAndContinue for LoadTake must never write project JSON"
+    );
+    let auto_saved_takes: Vec<PathBuf> = io
+        .file_paths()
+        .into_iter()
+        .filter(|p| p.starts_with("/virtual/takes") && p.to_string_lossy().ends_with(".take.jsonl"))
+        .collect();
+    assert_eq!(
+        auto_saved_takes.len(),
+        1,
+        "unsaved take must be saved into takes/: {auto_saved_takes:?}"
+    );
+    let saved_bytes = io.read_file(&auto_saved_takes[0]).unwrap();
+    let saved_take = Take::from_jsonl_bytes(&saved_bytes, false).unwrap();
+    assert!(
+        !saved_take.events.is_empty(),
+        "saved take must retain the recorded unsaved performance events"
+    );
+    assert_eq!(
+        app.last_sealed_take_path(),
+        Some(target_take_path.as_path()),
+        "target take must be loaded after saving the unsaved take"
+    );
+    assert_eq!(app.current_take().unwrap().end_step, 8);
+
+    // Also verify when the project is dirty & untitled, SaveAndContinue saves the take without opening Save As for project.
+    app.apply(Action::New {
+        title: Some("Untitled Jam".into()),
+    })
+    .unwrap();
+    app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
+    assert!(app.dirty());
+    let master_pan = ParamAddress::Channel {
+        channel: ChannelRef::Master,
+        param: ChannelParam::Pan,
+    };
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::LiveValue {
+        target: master_pan,
+        value: Some(0.65),
+    })
+    .unwrap();
+    app.advance(12);
+    app.apply_file_dialog_result(
+        cadence_app::FileDialogRequest::OpenProject,
+        target_take_path.clone(),
+    )
+    .unwrap();
+    app.press_keys(["s"]).unwrap();
+    assert_eq!(
+        app.mode_name(),
+        "STUDIO",
+        "untitled dirty project must not hijack LoadTake SaveAndContinue into FileHub Save As"
+    );
+    assert!(app.dirty(), "project dirty flag must remain untouched");
+    assert_eq!(app.project().bpm, 135.0);
+    assert_eq!(
+        app.last_sealed_take_path(),
+        Some(target_take_path.as_path())
+    );
+}
+
+#[test]
+fn apply_config_preserves_initial_status_when_auto_record_takes_is_disabled() {
+    let mut app = App::new_in_memory(Project::empty(), PathBuf::from("blank.json")).unwrap();
+    app.set_status("Blank workspace ready");
+    let cfg = cadence_core::config::UserConfig {
+        auto_record_takes: false,
+        ..Default::default()
+    };
+    app.apply_config(cfg);
+    assert_eq!(app.status(), "Blank workspace ready");
+}

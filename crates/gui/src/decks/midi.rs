@@ -1573,7 +1573,7 @@ fn draw_inspector_panel(
         );
     });
 
-    // Footer action cue bar aligned with modal Edit grammar.
+    // Footer action cue bar with row position counter.
     let total_rows = view.device_rows.len() + view.mappings.len();
     let pos_text = format!("{}/{}", view.cursor + 1, total_rows.max(1));
     let (hint_left, pos_right) = footer.split_right(52.0);

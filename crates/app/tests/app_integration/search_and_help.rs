@@ -402,7 +402,7 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         !all_help.contains("Alt+hjkl")
             && !all_help.contains("Alt+Backspace")
             && !all_help.contains("e EDIT"),
-        "HELP_ENTRIES must document only modeless Studio & active Alt live-performance chords"
+        "HELP_ENTRIES must document only active Studio & Alt live-performance chords"
     );
 
     // Help overlay entries advertise only valid keyboard shortcuts.

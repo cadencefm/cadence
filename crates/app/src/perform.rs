@@ -923,7 +923,7 @@ impl App {
             .last_launch(lane)
             .filter(|e| self.node(e.node).is_some())
             .or_else(|| self.lane(lane).and_then(|l| l.launch.first().copied()))
-            .context("This lane has no launch slots; press C in Bank (5) to add one")?;
+            .context("This lane has no launch slots; add one in Bank (G → W)")?;
         self.launch(lane, entry, at)
     }
 
@@ -1406,7 +1406,8 @@ impl App {
     pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
         if self.has_unsaved_take_events() {
             self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
-            self.status = "Unsaved take · y / Enter seal & load new take · Esc cancel".into();
+            self.status =
+                "Unsaved take · s save take & load · y / Enter discard & load · Esc cancel".into();
             return Ok(Outcome::default());
         }
         let out = self.apply(Action::LoadTake { path })?;
@@ -2011,8 +2012,9 @@ mod tests {
         assert_eq!(app.channel(channel.id).unwrap().strip.pan, written);
         assert_eq!(app.revision(), revision);
         assert_eq!(app.evaluate_live_param_at(address, 0.0), Some(ridden));
+        let mut live_cache = crate::view::live_params::LiveParamCache::default();
         assert!(app
-            .param_driver_pills(address)
+            .param_driver_pills_cached(address, &mut live_cache)
             .contains(&"LIVE".to_string()));
 
         // Reset releases it; a second reset is the ordinary reset to the default.
@@ -2020,7 +2022,7 @@ mod tests {
         assert_eq!(app.live.live_value(target), None);
         assert_eq!(app.revision(), revision);
         assert!(!app
-            .param_driver_pills(address)
+            .param_driver_pills_cached(address, &mut live_cache)
             .contains(&"LIVE".to_string()));
 
         // A channel's gain curve scales its fader, so the fader stays an ordinary edit.
