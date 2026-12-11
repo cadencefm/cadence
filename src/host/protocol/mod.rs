@@ -4,17 +4,24 @@
 //! incoming lines over a channel so the host ticks `observe_transport` every
 //! ~16 ms while idle, landing pending changes and extending the ring window
 //! automatically without waiting for another stdin line.
+pub mod state_json;
+pub mod wire;
+
 use super::{
     apply_outcome_with_hooks, settle_browser_with_hooks, HeadlessOutcomeHooks, OutcomeHooks,
 };
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::{Action, App, KeySequence, Outcome};
+use cadence_app::{Action, App, InspectionReport, KeySequence, Outcome};
 use cadence_core::dsp::{lin_to_db_f64, resample_stereo};
 use cadence_core::mixer::{LiveFlags, RackRef};
-use cadence_core::runtime::AudioSnapshot;
+use cadence_core::runtime::{
+    AudioErrorCode, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
+};
 use cadence_engine::audio::{
     render_schedule_f32, write_stereo_wav_16bit, AudioRuntime, AudioTapHandle,
 };
+use cadence_formats::dto::rack::EffectKindDto;
+use cadence_formats::dto::RackRefDto;
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -359,9 +366,17 @@ pub struct HostRequest {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub compact: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "wire::opt_action_serde"
+    )]
     pub action: Option<Action>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "wire::opt_key_sequence_serde"
+    )]
     pub keys: Option<KeySequence>,
     #[serde(default)]
     pub meters: bool,
@@ -546,7 +561,7 @@ fn rack_meters_json(app: &App, snapshot: &AudioSnapshot) -> Vec<serde_json::Valu
                 RackRef::Rack(id) => app.project().rack(id).map_or("Rack", |r| r.name.as_str()),
             };
             serde_json::json!({
-                "rack": m.rack,
+                "rack": RackRefDto::from(m.rack),
                 "name": name,
                 "input_peak": m.input_peak,
                 "input_peak_hold": m.input_peak_hold,
@@ -577,10 +592,45 @@ fn effect_meters_json(snapshot: &AudioSnapshot) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn audio_stream_status_slug(status: AudioStreamStatus) -> &'static str {
+    match status {
+        AudioStreamStatus::Silent => "silent",
+        AudioStreamStatus::Running => "running",
+        AudioStreamStatus::Overloaded => "overloaded",
+        AudioStreamStatus::Failed => "failed",
+    }
+}
+
+fn audio_error_code_slug(code: AudioErrorCode) -> &'static str {
+    match code {
+        AudioErrorCode::None => "none",
+        AudioErrorCode::DeviceUnavailable => "device_unavailable",
+        AudioErrorCode::BackendError => "backend_error",
+        AudioErrorCode::OverloadCircuitBreaker => "overload_circuit_breaker",
+    }
+}
+
+fn audio_input_status_slug(status: AudioInputStatus) -> &'static str {
+    match status {
+        AudioInputStatus::Inactive => "inactive",
+        AudioInputStatus::Running => "running",
+        AudioInputStatus::Failed => "failed",
+    }
+}
+
+fn capture_phase_slug(phase: CapturePhase) -> &'static str {
+    match phase {
+        CapturePhase::Idle => "idle",
+        CapturePhase::Armed => "armed",
+        CapturePhase::Recording => "recording",
+        CapturePhase::Finishing => "finishing",
+    }
+}
+
 fn audio_health_json(snapshot: &AudioSnapshot, audio: Option<&AudioRuntime>) -> serde_json::Value {
     let h = snapshot.health;
     serde_json::json!({
-        "status": h.status,
+        "status": audio_stream_status_slug(h.status),
         "cpu_load": h.cpu_load,
         "peak_cpu_load": h.peak_cpu_load,
         "xrun_count": h.xrun_count,
@@ -594,7 +644,7 @@ fn audio_health_json(snapshot: &AudioSnapshot, audio: Option<&AudioRuntime>) -> 
         "format": h.format_label(),
         "overloaded": h.overloaded,
         "failed": h.failed,
-        "error_code": h.error_code,
+        "error_code": audio_error_code_slug(h.error_code),
         "description": audio.map(AudioRuntime::description),
         "last_error": audio.and_then(AudioRuntime::last_error),
     })
@@ -603,7 +653,7 @@ fn audio_health_json(snapshot: &AudioSnapshot, audio: Option<&AudioRuntime>) -> 
 fn audio_input_json(snapshot: &AudioSnapshot) -> serde_json::Value {
     let inp = snapshot.input;
     serde_json::json!({
-        "status": inp.status,
+        "status": audio_input_status_slug(inp.status),
         "sample_rate": inp.sample_rate,
         "channels": inp.channels,
         "buffer_frames": inp.buffer_frames,
@@ -614,7 +664,7 @@ fn audio_input_json(snapshot: &AudioSnapshot) -> serde_json::Value {
         "mode": inp.mode.slug(),
         "monitor_mode": inp.monitor_mode.slug(),
         "monitoring": inp.monitoring,
-        "capture_phase": inp.capture_phase,
+        "capture_phase": capture_phase_slug(inp.capture_phase),
         "captured_frames": inp.captured_frames,
         "dropped_frames": inp.dropped_frames,
     })
@@ -834,7 +884,7 @@ fn execute_listen_bars(
 /// Wire/disk JSON serializer for [`cadence_engine::audio::RenderRackReport`].
 #[derive(Serialize)]
 pub struct RenderRackReportDto<'a> {
-    pub rack: cadence_core::mixer::RackRef,
+    pub rack: RackRefDto,
     pub name: &'a str,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
@@ -847,7 +897,7 @@ pub struct RenderRackReportDto<'a> {
 impl<'a> From<&'a cadence_engine::audio::RenderRackReport> for RenderRackReportDto<'a> {
     fn from(r: &'a cadence_engine::audio::RenderRackReport) -> Self {
         Self {
-            rack: r.rack,
+            rack: RackRefDto::from(r.rack),
             name: &r.name,
             input_peak_hold: r.input_peak_hold,
             output_peak_hold: r.output_peak_hold,
@@ -863,8 +913,8 @@ impl<'a> From<&'a cadence_engine::audio::RenderRackReport> for RenderRackReportD
 #[derive(Serialize)]
 pub struct RenderEffectReportDto {
     pub device_id: u64,
-    pub rack: cadence_core::mixer::RackRef,
-    pub kind: cadence_core::mixer::EffectKind,
+    pub rack: RackRefDto,
+    pub kind: EffectKindDto,
     pub max_gr_db: f32,
     pub avg_gr_db: f32,
 }
@@ -873,8 +923,8 @@ impl From<&cadence_engine::audio::RenderEffectReport> for RenderEffectReportDto 
     fn from(fx: &cadence_engine::audio::RenderEffectReport) -> Self {
         Self {
             device_id: fx.device_id,
-            rack: fx.rack,
-            kind: fx.kind,
+            rack: RackRefDto::from(fx.rack),
+            kind: EffectKindDto::from(fx.kind),
             max_gr_db: fx.max_gr_db,
             avg_gr_db: fx.avg_gr_db,
         }
@@ -968,7 +1018,7 @@ fn has_fatal_side_effect(outcome: &Outcome) -> bool {
 struct StateResponseOptions {
     id: Option<serde_json::Value>,
     compact: bool,
-    inspection: Option<serde_json::Value>,
+    inspection: Option<InspectionReport>,
     prefer_model_bpm: bool,
     had_export: bool,
     had_fatal_side_effect: bool,
@@ -1021,15 +1071,15 @@ fn finish_state_response(
     };
 
     let mut response = if opts.compact {
-        app.compact_state_response_json(opts.id, opts.inspection)
+        state_json::compact_state_response_json(app, opts.id, opts.inspection.as_ref())
     } else {
-        app.full_state_response_json(opts.id, opts.inspection)
+        state_json::full_state_response_json(app, opts.id, opts.inspection.as_ref())
     };
     if let Some((keys_sent, quit)) = opts.keys_meta {
         response["keys_sent"] = serde_json::json!(keys_sent);
         response["quit"] = serde_json::json!(quit);
         response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = serde_json::json!(app.workspace());
+        response["workspace"] = state_json::workspace_json(app.workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     if let Some((report, quit)) = opts.pointer_meta {
@@ -1041,7 +1091,7 @@ fn finish_state_response(
         });
         response["quit"] = serde_json::json!(quit);
         response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = serde_json::json!(app.workspace());
+        response["workspace"] = state_json::workspace_json(app.workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     response["active_bpm"] = serde_json::json!(effective_bpm(
@@ -1374,7 +1424,7 @@ pub fn execute_host_request(
                         "height": captured.height,
                         "scale": captured.scale,
                         "mode": app.mode_name(),
-                        "workspace": app.workspace(),
+                        "workspace": state_json::workspace_json(app.workspace()),
                         "focused_deck": focused_deck_label(app),
                         "status": app.status(),
                     },
@@ -1398,7 +1448,7 @@ pub fn execute_host_request(
         let mut audio_reconfigured = false;
         let mut host_error: Option<String> = None;
         let mut had_fatal_side_effect = false;
-        let mut last_inspection: Option<serde_json::Value> = None;
+        let mut last_inspection: Option<InspectionReport> = None;
         let mut had_export = false;
 
         for (idx, &decoded) in keys.decoded().iter().enumerate() {

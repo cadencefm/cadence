@@ -68,7 +68,12 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
             events: Vec::new(),
         },
     ));
-    std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+    cadence_formats::project::save_document(
+        &path,
+        &other,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
     a.apply(Action::Load { path }).unwrap();
     a.apply(Action::Undo).unwrap();
     a.apply(Action::CreateNode {
@@ -89,7 +94,12 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let path = folder.path().join("same-ids.json");
     let mut other = a.project().clone();
     other.title = "Other project".into();
-    std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+    cadence_formats::project::save_document(
+        &path,
+        &other,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
     hold_note(&mut a);
     let load = a.apply(Action::Load { path: path.clone() }).unwrap();
     assert!(load.changed && load.project_boundary);

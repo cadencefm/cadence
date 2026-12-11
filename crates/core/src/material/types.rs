@@ -8,7 +8,6 @@ use crate::params::{
 };
 use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
 use anyhow::{bail, Result};
-use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
 pub(super) const MAX_DERIVED_OFFSET: u32 = 1_048_576;
@@ -46,8 +45,7 @@ pub const SHIFT_STEPS: RangeInclusive<i32> = -64..=64;
 
 pub type Id = u64;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub version: u32,
     pub title: String,
@@ -59,11 +57,9 @@ pub struct Project {
     /// The harmony every lane follows: a degree curve added to degree notes where they
     /// enter a chain, read at the song step they sound at. A chain that contains
     /// `TransformOp::Follow` does not also take this one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harmony: Option<Id>,
     /// The feel every lane plays with: swing on the song's 16th grid, applied after the
     /// chain. A chain with `TransformOp::Swing` does not also take this one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
     pub nodes: Vec<Node>,
     /// All user Sound Racks (`Voice`, `Bus`, `Return`).
@@ -78,10 +74,8 @@ pub struct Project {
     pub ducks: Vec<Duck>,
     pub modulations: Vec<Modulation>,
     /// Assignable Project Macros 1–8 (`index` in `0..8`), omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroControl>,
     /// Launch and live-edit timing defaults.
-    #[serde(default, skip_serializing_if = "LiveTiming::is_default")]
     pub timing: LiveTiming,
     /// What song playback does at the end: loop, stop or continue.
     pub end: EndRule,
@@ -89,11 +83,9 @@ pub struct Project {
 
 /// One addressable musical node in the shared material graph: a source (`Notes`, `Rhythm`,
 /// `Values`, `SeededValues`, `Euclidean`), a transform (`Apply`), or a `Variation`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub id: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub body: NodeBody,
 }
@@ -131,15 +123,13 @@ impl Node {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueUnit {
     Degrees,
     Normalized,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ValuePoint {
     pub step: u32,
     pub value: f32,
@@ -155,8 +145,7 @@ crate::define_choice_enum! {
 }
 
 /// Transform operation applied inside [`NodeBody::Apply`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TransformOp {
     /// Shifts degree-pitched notes by a side degree curve (`main: Notes`, `side[0]: Values(Degrees)`).
     Follow,
@@ -200,18 +189,12 @@ pub enum TransformOp {
     Stack,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// Definition body of a [`Node`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeBody {
     /// Sparse list of authored [`NoteEvent`]s over `length_steps` 16th-steps.
     Notes {
         length_steps: u32,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         events: Vec<NoteEvent>,
     },
     /// Literal boolean rhythm trigger grid (`1..=MAX_LITERAL_STEPS`).
@@ -240,30 +223,22 @@ pub enum NodeBody {
     /// Retained transform over one `main` input node and zero or more `side` input nodes.
     Apply {
         op: TransformOp,
-        #[serde(default, skip_serializing_if = "is_false")]
         bypassed: bool,
         main: Id,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         side: Vec<Id>,
     },
     /// Sparse per-step variation over a `base` node, replacing only steps in `changes`.
-    Variation {
-        base: Id,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        changes: Vec<StepChange>,
-    },
+    Variation { base: Id, changes: Vec<StepChange> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", content = "unit", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeType {
     Notes,
     Rhythm,
     Values(ValueUnit),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeValue {
     Notes(Vec<NoteEvent>),
     Rhythm(bool),
@@ -316,8 +291,7 @@ impl std::str::FromStr for PhaseMode {
 }
 
 /// A key: a root note and the scale built on it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
     pub root_midi: u8,
     pub scale: Vec<i8>,
@@ -325,18 +299,12 @@ pub struct Key {
 
 /// Optional conductor-level context overrides carried by a [`Section`] or [`SectionInstance`].
 /// Conductor slots resolve by time (`Song -> Section -> Instance`, nearest wins).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConductorSlots {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Key>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harmony: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_signature: Option<TimeSignature>,
 }
 
@@ -371,14 +339,10 @@ impl ConductorSlots {
 /// Optional voice-level context carried by a [`Lane`] or [`Placement`].
 /// `transpose` adds (`lane + placement`), `dynamics` multiplies (`lane * placement`),
 /// and `feel` overrides the conductor feel (`placement -> lane -> conductor`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VoiceSlots {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transpose: Option<i16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamics: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
 }
 
@@ -409,13 +373,7 @@ impl VoiceSlots {
 }
 
 /// How a [`Placement`] resolves Conductor context (`key`, `harmony`, and `feel`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(
-    tag = "mode",
-    content = "instance",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ContextMode {
     /// Read the conductor at each event's own song step (default on the Song sheet).
     #[default]
@@ -442,13 +400,10 @@ impl ContextMode {
 }
 
 /// A launchable node slot on a [`Lane`]: a node ID with its phase clock and offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Launchable {
     pub node: Id,
-    #[serde(default)]
     pub phase: PhaseMode,
-    #[serde(default, skip_serializing_if = "offset_is_zero")]
     pub offset_steps: i32,
 }
 
@@ -462,8 +417,7 @@ impl Launchable {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
     pub id: Id,
     pub node: Id,
@@ -471,31 +425,22 @@ pub struct Placement {
     /// signed inside a section or instance (negative for pickups).
     pub start_step: i32,
     pub length_steps: u32,
-    #[serde(default)]
     pub phase: PhaseMode,
-    #[serde(default, skip_serializing_if = "offset_is_zero")]
     pub offset_steps: i32,
-    #[serde(default, skip_serializing_if = "ContextMode::is_follow")]
     pub context: ContextMode,
-    #[serde(default, skip_serializing_if = "VoiceSlots::is_empty")]
     pub voice: VoiceSlots,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<StepChange>,
 }
 
 /// One voice line in the arrangement: names its target Voice Rack, carries voice context slots,
 /// launchable nodes, and song-sheet placements.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lane {
     pub id: Id,
     pub name: String,
     pub rack: Id,
-    #[serde(default, skip_serializing_if = "VoiceSlots::is_empty")]
     pub voice: VoiceSlots,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch: Vec<Launchable>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placements: Vec<Placement>,
 }
 
@@ -511,19 +456,14 @@ pub enum NodeOverrideScope {
 /// A named stretch of music, defined once and placed on the song as instances.
 /// Carries conductor context, pinned section parameter values, scoped material
 /// node overrides, and lane items.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub id: Id,
     pub name: String,
     pub length_steps: u32,
-    #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
     pub conductor: ConductorSlots,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(ParamRef, f32)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_overrides: Vec<(Id, Id)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
 }
 
@@ -545,8 +485,7 @@ impl Section {
 
 /// One entry on a section or instance sheet: either a placed node or explicit silence
 /// that covers lower sheets on its lane.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Play {
         lane: Id,
@@ -558,10 +497,6 @@ pub enum Item {
         start_step: i32,
         length_steps: u32,
     },
-}
-
-fn offset_is_zero(offset: &i32) -> bool {
-    *offset == 0
 }
 
 impl Item {
@@ -694,19 +629,14 @@ impl Item {
 
 /// One placing of a section on the song, with optional instance-local conductor,
 /// section-value, material node, and item overrides.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SectionInstance {
     pub id: Id,
     pub section: Id,
     pub start_step: u32,
-    #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
     pub conductor: ConductorSlots,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(ParamRef, f32)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_overrides: Vec<(Id, Id)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Item>,
 }
 
@@ -726,8 +656,7 @@ impl SectionInstance {
 }
 
 /// Global value-curve modulation driving any automatable [`ParamRef`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Modulation {
     pub id: Id,
     pub name: String,
@@ -735,7 +664,7 @@ pub struct Modulation {
     pub node: Id,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EventOrigin {
     pub song_step: u32,
     pub lane: Id,
@@ -746,20 +675,20 @@ pub struct EventOrigin {
     pub local_exception: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreviewStep {
     pub time: i64,
     pub value: NodeValue,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Consumer {
     pub kind: String,
     pub id: Id,
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlacementSample {
     pub lane: Id,
     pub placement: Id,
@@ -774,8 +703,7 @@ pub struct PlacementSample {
 
 /// Persistent edits only. Platform IO and transport remain application actions.
 /// IDs are supplied by the session allocator and never recycle through undo.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     PutNode {
         node: Node,
@@ -785,13 +713,11 @@ pub enum Edit {
     },
     RenameNode {
         id: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
     SetNote {
         node: Id,
         step: u32,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         events: Vec<NoteEvent>,
     },
     SetRhythm {
@@ -811,13 +737,11 @@ pub enum Edit {
     ForkNode {
         source: Id,
         id: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
     FreezeNode {
         source: Id,
         id: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         start: i64,
         length: usize,
@@ -825,7 +749,6 @@ pub enum Edit {
     SetVariationStep {
         node: Id,
         step: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         events: Option<Vec<NoteEvent>>,
     },
     SetNodeBypass {
@@ -837,11 +760,8 @@ pub enum Edit {
     },
     UpdateRackMeta {
         id: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<RackRef>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         sends: Option<Vec<RackSend>>,
     },
     UpdateRackVoice {
@@ -851,7 +771,6 @@ pub enum Edit {
     AddRackZone {
         rack: Id,
         zone: RackZone,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
     RemoveRackZone {
@@ -908,7 +827,6 @@ pub enum Edit {
     PinPanelControl {
         rack: Id,
         pin: PanelPin,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
     UnpinPanelControl {
@@ -946,7 +864,6 @@ pub enum Edit {
     SetException {
         placement: Id,
         step: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         events: Option<Vec<NoteEvent>>,
     },
     PutSection {
@@ -966,33 +883,28 @@ pub enum Edit {
     SetSectionValue {
         section: Id,
         address: ParamRef,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
     SetInstanceValue {
         instance: Id,
         address: ParamRef,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
     /// Substitute `target` with `replacement` across every visit of `section` (`None` clears).
     SetSectionNodeOverride {
         section: Id,
         target: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         replacement: Option<Id>,
     },
     /// Substitute `target` with `replacement` inside one visit `instance` (`None` clears).
     SetInstanceNodeOverride {
         instance: Id,
         target: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         replacement: Option<Id>,
     },
     AddEffect {
         rack: RackRef,
         device: EffectDevice,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
     RemoveEffect {
@@ -1001,16 +913,12 @@ pub enum Edit {
     MoveEffect {
         device: Id,
         target_rack: RackRef,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         target_slot: Option<usize>,
     },
     UpdateEffect {
         device: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         bypassed: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<EffectKind>,
     },
     AddRackModulator {
@@ -1024,11 +932,8 @@ pub enum Edit {
     UpdateRackModulator {
         rack: RackRef,
         modulator: u16,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         bypassed: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_lane: Option<Option<Id>>,
     },
     AddRackModLink {
@@ -1067,12 +972,10 @@ pub enum Edit {
     },
     /// Set or clear the harmony every lane follows.
     SetHarmony {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<Id>,
     },
     /// Set or clear the feel every lane plays with.
     SetFeel {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f32>,
     },
     SetEndRule {
@@ -2164,10 +2067,6 @@ mod tests {
         );
         assert!(!node.is_named());
         assert_eq!(node.display_name(), "Control cutoff");
-        let node_json = serde_json::to_string(&node).unwrap();
-        assert!(!node_json.contains("name"));
-        assert!(!node_json.contains("bypassed"));
-        assert_eq!(serde_json::from_str::<Node>(&node_json).unwrap(), node);
 
         let mut sec = Section::new(30, "Chorus", 64);
         sec.conductor.tempo = Some(128.0);
@@ -2179,8 +2078,7 @@ mod tests {
             },
             2.0,
         ));
-        let sec_json = serde_json::to_string(&sec).unwrap();
-        assert_eq!(serde_json::from_str::<Section>(&sec_json).unwrap(), sec);
+        assert_eq!(sec.values.len(), 1);
 
         let edit = Edit::SetSectionValue {
             section: 30,
@@ -2190,7 +2088,6 @@ mod tests {
             },
             value: Some(0.75),
         };
-        let edit_json = serde_json::to_string(&edit).unwrap();
-        assert_eq!(serde_json::from_str::<Edit>(&edit_json).unwrap(), edit);
+        assert!(matches!(edit, Edit::SetSectionValue { section: 30, .. }));
     }
 }

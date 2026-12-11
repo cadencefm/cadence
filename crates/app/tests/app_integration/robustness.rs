@@ -411,7 +411,6 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
 #[test]
 fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     use cadence_core::{
-        music::NoteEvent,
         params::{apply_rack_modulation, InstrumentParam},
         rack::{ModuleKind, ModuleParam, RackPatch},
     };
@@ -446,14 +445,6 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     assert!((rack.read_param_normalized(attack_p, 1000).unwrap() - 1.0).abs() < 1e-5);
     assert!((rack.read_param_normalized(decay_p, 1000).unwrap() - 1.0).abs() < 1e-5);
     assert!((rack.read_param_normalized(release_p, 1000).unwrap() - 1.0).abs() < 1e-5);
-
-    // NoteEvent round-trips cleanly and rejects unknown provenance fields on deserialize
-    let event = NoteEvent::degree(0, 1);
-    let json = serde_json::to_string(&event).unwrap();
-    let parsed: NoteEvent = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed, event);
-    let bad_json = r#"{"step":0,"degree":1,"velocity":0.8,"gate":0.75,"unknown_provenance":42}"#;
-    assert!(serde_json::from_str::<NoteEvent>(bad_json).is_err());
 
     // Coalesced pointer parameter drag updates collapse into ONE undo step
     let dir = tempfile::tempdir().unwrap();

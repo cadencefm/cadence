@@ -8,8 +8,6 @@ description = "Frontend-neutral modeless session controller, authoring drafts, a
 [dependencies]
 anyhow.workspace = true
 cadence-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 cadence-formats.workspace = true

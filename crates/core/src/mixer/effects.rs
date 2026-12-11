@@ -5,7 +5,6 @@ use super::{EffectParam, EffectParamDescriptor};
 use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
 crate::define_choice_enum! {
     /// Stereo routing topology for [`DelayPatch`] and [`crate::dsp::Delay`].
@@ -184,8 +183,7 @@ macro_rules! impl_effect_patch {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DelayPatch {
     pub mode: DelayMode,
     pub steps: f32,
@@ -211,8 +209,7 @@ impl_effect_patch!(DelayPatch, "Delay", {
     f32    Mix       => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqPatch {
     pub hpf_hz: f32,
     pub low_db: f32,
@@ -244,8 +241,7 @@ impl_effect_patch!(EqPatch, "EQ", {
     f32 High    => high_db,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChorusPatch {
     pub rate_hz: f32,
     pub depth: f32,
@@ -271,8 +267,7 @@ impl_effect_patch!(ChorusPatch, "Chorus", {
     f32 Mix   => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrivePatch {
     pub mode: DriveMode,
     pub drive: f32,
@@ -304,8 +299,7 @@ impl_effect_patch!(DrivePatch, "Drive", {
     f32    Mix       => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReverbPatch {
     pub size: f32,
     pub decay_seconds: f32,
@@ -342,8 +336,7 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
 /// bound project `Node`) and smooth parameter automation.
 ///
 /// When `env_amount == 0.0` (default), behaves identically to a static studio filter.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterPatch {
     pub mode: FilterMode,
     pub cutoff_hz: f32,
@@ -354,7 +347,6 @@ pub struct FilterPatch {
     pub env_pattern: u8,
     /// Optional project `Node` ID (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or
     /// transforms thereof) driving the filter's rhythmic envelope directly from authored material.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_node_id: Option<u64>,
     /// Bipolar rhythmic envelope depth in octaves (`-4.0..=+4.0`). `0.0` = static filter.
     pub env_amount: f32,
@@ -391,8 +383,7 @@ impl_effect_patch!(FilterPatch, "Filter", {
 
 /// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
 /// makeup gain, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompressorPatch {
     pub threshold_db: f32,
     pub ratio: f32,
@@ -426,8 +417,7 @@ impl_effect_patch!(CompressorPatch, "Compressor", {
 
 /// Zero-allocation stereo-linked lookahead brickwall peak limiter with input drive,
 /// configurable release, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimiterPatch {
     pub ceiling_db: f32,
     pub input_drive_db: f32,
@@ -453,13 +443,7 @@ impl_effect_patch!(LimiterPatch, "Limiter", {
     f32 Mix        => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    content = "patch",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EffectKind {
     Delay(DelayPatch),
     Reverb(ReverbPatch),
@@ -494,8 +478,7 @@ impl EffectKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EffectDevice {
     pub id: u64,
     pub name: String,

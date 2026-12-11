@@ -405,34 +405,227 @@ impl App {
             }
         }
     }
+}
 
-    pub fn inspect_assets(&self) -> serde_json::Value {
-        serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select a Voice Rack, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
+/// Structured read-only report of project sample asset readiness and repair guidance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetsInspection {
+    pub ready: bool,
+    pub issues: Vec<SampleIssue>,
+    pub required: Vec<SampleIssue>,
+    pub repair: &'static str,
+}
+
+/// Structured read-only inspection of a material node and active workspace selection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeInspection {
+    pub node: Option<Node>,
+    pub period: Option<u64>,
+    pub dependencies: Option<Vec<Id>>,
+    pub consumers: Option<Vec<Consumer>>,
+    pub preview: Option<std::result::Result<Vec<cadence_core::material::PreviewStep>, String>>,
+    pub placement: Option<Placement>,
+    pub lane: Option<Lane>,
+    pub rack: Option<Rack>,
+    pub scope: EditScope,
+    pub modulations: Vec<Modulation>,
+    pub ducks: Vec<Duck>,
+    pub required_rack_ids: Vec<Id>,
+}
+
+/// Pure Rust typed inspection payload emitted by [`Action::Inspect`], [`Action::InspectAssets`],
+/// and [`Action::InspectArrangementEvent`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum InspectionReport {
+    Assets(AssetsInspection),
+    Node(Box<NodeInspection>),
+    ArrangementEvent(Box<cadence_core::arrangement_view::ArrangementInspection>),
+}
+
+impl InspectionReport {
+    /// Format a concise human-readable multi-line breakdown for the in-app Inspect overlay.
+    pub fn format_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        match self {
+            Self::Assets(assets) => {
+                lines.push(format!(
+                    "Status: {} · {} issue(s) ({} required)",
+                    if assets.ready {
+                        "READY"
+                    } else {
+                        "MISSING SAMPLES"
+                    },
+                    assets.issues.len(),
+                    assets.required.len(),
+                ));
+                if assets.issues.is_empty() {
+                    lines.push("All referenced project samples are loaded.".into());
+                } else {
+                    lines.push(String::new());
+                    lines.push("Issues:".into());
+                    for issue in &assets.issues {
+                        let zone = issue
+                            .zone_id
+                            .map(|z| format!(" zone #{z}"))
+                            .unwrap_or_default();
+                        let path = issue.path.as_deref().unwrap_or("<unassigned>");
+                        lines.push(format!(
+                            "  • {} (#{}{zone}) · {path}: {}",
+                            issue.rack_name, issue.rack_id, issue.message
+                        ));
+                    }
+                    lines.push(String::new());
+                    lines.push(format!("Repair: {}", assets.repair));
+                }
+            }
+            Self::Node(info) => {
+                if let Some(node) = &info.node {
+                    lines.push(format!(
+                        "Node: {} (#{}) · {}",
+                        node.display_name(),
+                        node.id,
+                        node.body.label()
+                    ));
+                } else {
+                    lines.push("Node: (none selected)".into());
+                }
+                if let Some(period) = info.period {
+                    lines.push(format!("Period: {period} steps"));
+                }
+                if let Some(deps) = &info.dependencies {
+                    if deps.is_empty() {
+                        lines.push("Dependencies: none".into());
+                    } else {
+                        let list = deps
+                            .iter()
+                            .map(|id| format!("#{id}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        lines.push(format!("Dependencies: {list}"));
+                    }
+                }
+                if let Some(consumers) = &info.consumers {
+                    if consumers.is_empty() {
+                        lines.push("Consumers: none".into());
+                    } else {
+                        let list = consumers
+                            .iter()
+                            .map(|c| format!("{} {} (#{})", c.kind, c.name, c.id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        lines.push(format!("Consumers: {list}"));
+                    }
+                }
+                if let Some(lane) = &info.lane {
+                    lines.push(format!(
+                        "Lane: {} (#{}) → Rack #{}",
+                        lane.name, lane.id, lane.rack
+                    ));
+                }
+                if let Some(pl) = &info.placement {
+                    lines.push(format!(
+                        "Placement: #{} · node #{} · start {} · len {} · {:?}",
+                        pl.id, pl.node, pl.start_step, pl.length_steps, pl.phase
+                    ));
+                }
+                if let Some(rack) = &info.rack {
+                    lines.push(format!(
+                        "Rack: {} (#{}) · {:?} · {} FX",
+                        rack.name,
+                        rack.id,
+                        rack.role,
+                        rack.chain.len()
+                    ));
+                }
+                lines.push(format!("Scope: {:?}", info.scope));
+                lines.push(format!(
+                    "Project Links: {} modulation(s) · {} duck(s) · {} required rack(s)",
+                    info.modulations.len(),
+                    info.ducks.len(),
+                    info.required_rack_ids.len()
+                ));
+                if let Some(preview) = &info.preview {
+                    lines.push(String::new());
+                    match preview {
+                        Ok(steps) => {
+                            lines.push(format!("Preview ({} steps):", steps.len()));
+                            for step in steps {
+                                lines.push(format!("  step {:>4}: {:?}", step.time, step.value));
+                            }
+                        }
+                        Err(err) => lines.push(format!("Preview error: {err}")),
+                    }
+                }
+            }
+            Self::ArrangementEvent(insp) => {
+                lines.push(format!(
+                    "Event: placement #{} · step {} · sub {} · tone {} · MIDI {}",
+                    insp.note.key.placement,
+                    insp.note.key.song_step,
+                    insp.note.key.sub_step,
+                    insp.note.key.tone,
+                    insp.note.midi
+                ));
+                lines.push(format!(
+                    "  lane #{} · rack #{} · vel {:.2} · gate {:.2} · offset {:.3}",
+                    insp.note.lane,
+                    insp.note.rack,
+                    insp.note.velocity,
+                    insp.note.gate,
+                    insp.note.offset
+                ));
+                for src in &insp.sources {
+                    lines.push(format!(
+                        "  {}node #{} [{}] step {}/{}: {:?}",
+                        "  ".repeat(src.depth),
+                        src.node,
+                        src.role,
+                        src.step,
+                        src.period,
+                        src.value
+                    ));
+                }
+            }
+        }
+        lines
+    }
+}
+
+impl App {
+    pub fn inspect_assets(&self) -> AssetsInspection {
+        AssetsInspection {
+            ready: self.ready(),
+            issues: self.sample_issues().to_vec(),
+            required: self.required_sample_issues().into_iter().cloned().collect(),
+            repair: "Select a Voice Rack, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)",
+        }
     }
 
-    pub fn inspect(&self, node: Option<Id>) -> serde_json::Value {
+    pub fn inspect(&self, node: Option<Id>) -> NodeInspection {
         let id = node.or(self.selected_node);
-        let material = id.and_then(|id| self.node(id));
+        let material = id.and_then(|id| self.node(id).cloned());
         let preview = id.map(|id| {
             self.doc
                 .project()
                 .preview_node(id, self.cursor as i64, 16)
                 .map_err(|e| e.to_string())
         });
-        serde_json::json!({
-            "node": material,
-            "period": id.and_then(|id| self.doc.project().node_period(id).ok()),
-            "dependencies": id.and_then(|id| self.doc.project().dependencies(id).ok()),
-            "consumers": id.map(|id| self.consumers(id)),
-            "preview": preview,
-            "placement": self.selected_placement.and_then(|id| self.placement(id).map(|(_, p)| p)),
-            "lane": self.selected_lane.and_then(|id| self.lane(id)),
-            "rack": self.selected_rack_object(),
-            "scope": self.scope,
-            "modulations": self.doc.project().modulations,
-            "ducks": self.doc.project().ducks,
-            "required_rack_ids": self.doc.compiled().required_rack_ids,
-        })
+        NodeInspection {
+            node: material,
+            period: id.and_then(|id| self.doc.project().node_period(id).ok()),
+            dependencies: id.and_then(|id| self.doc.project().dependencies(id).ok()),
+            consumers: id.map(|id| self.consumers(id)),
+            preview,
+            placement: self
+                .selected_placement
+                .and_then(|id| self.placement(id).map(|(_, p)| p.clone())),
+            lane: self.selected_lane.and_then(|id| self.lane(id).cloned()),
+            rack: self.selected_rack_object().cloned(),
+            scope: self.scope,
+            modulations: self.doc.project().modulations.clone(),
+            ducks: self.doc.project().ducks.clone(),
+            required_rack_ids: self.doc.compiled().required_rack_ids.clone(),
+        }
     }
 
     /// Cue song step `step` (preserving active overrides and ringing voices/tails).

@@ -13,98 +13,6 @@ use crate::sampler::{
     SampleMetadata, SampleSlice, MAX_SAMPLE_SLICES,
 };
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
-
-fn default_vco_waveform() -> Waveform {
-    Waveform::Saw
-}
-fn default_half() -> f32 {
-    0.5
-}
-fn default_vco_level() -> f32 {
-    0.75
-}
-fn default_fixed_hz() -> f32 {
-    440.0
-}
-fn default_one_u8() -> u8 {
-    1
-}
-fn default_unison_detune() -> f32 {
-    12.0
-}
-fn default_unison_width() -> f32 {
-    0.7
-}
-fn default_root_midi() -> u8 {
-    60
-}
-fn default_loop_xfade() -> f32 {
-    4.0
-}
-fn default_true() -> bool {
-    true
-}
-fn default_one() -> f32 {
-    1.0
-}
-fn default_noise_hp() -> f32 {
-    20.0
-}
-fn default_noise_lp() -> f32 {
-    20_000.0
-}
-fn default_noise_level() -> f32 {
-    0.5
-}
-fn default_env_attack() -> f32 {
-    4.0
-}
-fn default_env_decay() -> f32 {
-    250.0
-}
-fn default_env_sustain() -> f32 {
-    0.7
-}
-fn default_env_release() -> f32 {
-    180.0
-}
-fn default_burst_spacing() -> f32 {
-    10.0
-}
-fn default_lfo_rate() -> f32 {
-    1.0
-}
-fn default_lfo_div() -> f32 {
-    16.0
-}
-fn default_filter_cutoff() -> f32 {
-    7_000.0
-}
-fn default_filter_res() -> f32 {
-    0.12
-}
-fn default_drive_amount() -> f32 {
-    0.35
-}
-fn default_drive_tone() -> f32 {
-    12_000.0
-}
-fn default_lofi_bits() -> f32 {
-    12.0
-}
-fn default_lofi_rate() -> f32 {
-    16_000.0
-}
-fn default_resonator_decay() -> f32 {
-    900.0
-}
-fn default_resonator_brightness() -> f32 {
-    0.65
-}
-fn default_resonator_position() -> f32 {
-    0.35
-}
 
 crate::define_choice_enum! {
     /// Discriminant tag for the 11 modular Eurorack [`ModuleKind`] variants.
@@ -117,7 +25,6 @@ crate::define_choice_enum! {
         Filter => ("filter", "Filter", ["flt", "vcf"]),
         Vca => ("vca", "VCA", ["amp", "ring", "ringmod"]),
         Drive => ("drive", "Drive", ["drv", "sat", "saturator", "dist", "fold"]),
-        #[serde(rename = "lofi")]
         LoFi => ("lofi", "Lo-Fi", ["lo_fi", "lfi", "crush", "bitcrush", "bitcrusher"]),
         Resonator => ("resonator", "Resonator", ["res", "modal", "rings", "plate"]),
         Out => ("out", "Out", ["output"]),
@@ -341,30 +248,18 @@ impl ModuleKindTag {
 
 /// Bandlimited PolyBLEP/PolyBLAMP VCO with unison (1..=7), optional fixed-frequency mode,
 /// start phase, through-zero linear FM (`FmIn`), pitch CV (`PitchCv`), and PWM (`PwCv`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VcoModule {
-    #[serde(default = "default_vco_waveform")]
     pub waveform: Waveform,
-    #[serde(default)]
     pub tune_semitones: f32,
-    #[serde(default)]
     pub fine_cents: f32,
-    #[serde(default = "default_half")]
     pub pulse_width: f32,
-    #[serde(default)]
     pub phase_deg: f32,
-    #[serde(default = "default_vco_level")]
     pub level: f32,
-    #[serde(default)]
     pub pitch_tracking: PitchTracking,
-    #[serde(default = "default_fixed_hz")]
     pub fixed_hz: f32,
-    #[serde(default = "default_one_u8")]
     pub unison_voices: u8,
-    #[serde(default = "default_unison_detune")]
     pub unison_detune_cents: f32,
-    #[serde(default = "default_unison_width")]
     pub unison_width: f32,
 }
 
@@ -552,36 +447,22 @@ impl SamplerParams {
 }
 
 /// First-class modular stereo sample player accepting audio-rate `PitchCv` and external `TrigIn`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SamplerModule {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default = "default_root_midi")]
     pub root_midi: u8,
-    #[serde(default)]
     pub coarse_semitones: i16,
-    #[serde(default)]
     pub fine_cents: f32,
-    #[serde(default)]
     pub sample_start: usize,
     /// `0` means play to the end of the loaded sample.
-    #[serde(default)]
     pub sample_end: usize,
-    #[serde(default)]
     pub loop_mode: SampleLoopMode,
-    #[serde(default)]
     pub loop_start: usize,
-    #[serde(default)]
     pub loop_end: usize,
-    #[serde(default = "default_loop_xfade")]
     pub loop_xfade_ms: f32,
-    #[serde(default = "default_true")]
     pub one_shot: bool,
-    #[serde(default = "default_one")]
     pub level: f32,
     /// Optional slice / cue markers (sorted ascending by frame), synced from/to RIFF `cue `/`labl`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slices: Vec<SampleSlice>,
 }
 
@@ -739,16 +620,11 @@ impl SamplerModule {
 }
 
 /// White/Pink noise generator with independent high-pass and low-pass band shaping.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoiseModule {
-    #[serde(default)]
     pub color: NoiseColor,
-    #[serde(default = "default_noise_hp")]
     pub highpass_hz: f32,
-    #[serde(default = "default_noise_lp")]
     pub lowpass_hz: f32,
-    #[serde(default = "default_noise_level")]
     pub level: f32,
 }
 
@@ -764,28 +640,17 @@ impl Default for NoiseModule {
 }
 
 /// Composable ADSR / Hold-Decay envelope generator with pre-delay and multi-burst retriggering.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvModule {
-    #[serde(default)]
     pub mode: EnvMode,
-    #[serde(default = "default_env_attack")]
     pub attack_ms: f32,
-    #[serde(default)]
     pub hold_ms: f32,
-    #[serde(default = "default_env_decay")]
     pub decay_ms: f32,
-    #[serde(default = "default_env_sustain")]
     pub sustain: f32,
-    #[serde(default = "default_env_release")]
     pub release_ms: f32,
-    #[serde(default)]
     pub trigger_mode: TriggerMode,
-    #[serde(default)]
     pub delay_ms: f32,
-    #[serde(default = "default_one_u8")]
     pub bursts: u8,
-    #[serde(default = "default_burst_spacing")]
     pub burst_spacing_ms: f32,
 }
 
@@ -826,20 +691,13 @@ impl EnvModule {
 }
 
 /// Tempo-syncable multi-shape LFO (`bipolar = true` outputs `[-1, 1]`, `false` outputs `[0, 1]`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LfoModule {
-    #[serde(default)]
     pub shape: LfoShape,
-    #[serde(default = "default_lfo_rate")]
     pub rate_hz: f32,
-    #[serde(default)]
     pub sync: bool,
-    #[serde(default = "default_lfo_div")]
     pub division_steps: f32,
-    #[serde(default = "default_true")]
     pub retrigger: bool,
-    #[serde(default = "default_true")]
     pub bipolar: bool,
 }
 
@@ -933,22 +791,14 @@ impl LfoModule {
 
 /// Multi-mode ZDF filter (`LowPass`, `BandPass`, `HighPass`, `AcidLowPass`, `LowPass6`)
 /// with pre-drive, key tracking, velocity/Acid accent modulation, and parallel dry/wet mix.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterModule {
-    #[serde(default)]
     pub mode: FilterMode,
-    #[serde(default = "default_filter_cutoff")]
     pub cutoff_hz: f32,
-    #[serde(default = "default_filter_res")]
     pub resonance: f32,
-    #[serde(default)]
     pub drive: f32,
-    #[serde(default)]
     pub key_tracking: f32,
-    #[serde(default)]
     pub vel_amount: f32,
-    #[serde(default = "default_one")]
     pub mix: f32,
 }
 
@@ -972,12 +822,9 @@ impl Default for FilterModule {
 ///   With `bias = 0.0`, an `Env -> Vca.Cv` acts as an amp envelope and a `Vco -> Vca.Cv`
 ///   acts as a 4-quadrant audio-rate Ring Modulator.
 /// - When `Cv` has no incoming cables: `output = in * gain` (passes cleanly when unpatched).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VcaModule {
-    #[serde(default = "default_one")]
     pub gain: f32,
-    #[serde(default)]
     pub bias: f32,
 }
 
@@ -992,20 +839,13 @@ impl Default for VcaModule {
 
 /// Multi-mode waveshaper (`Tape`, `HardClip`, `Fold`) with bipolar asymmetry, tone LPF,
 /// output trim, and dry/wet mix, backed directly by `crate::dsp::saturate`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriveModule {
-    #[serde(default)]
     pub mode: DriveMode,
-    #[serde(default = "default_drive_amount")]
     pub drive: f32,
-    #[serde(default)]
     pub asymmetry: f32,
-    #[serde(default = "default_drive_tone")]
     pub tone_hz: f32,
-    #[serde(default)]
     pub output_db: f32,
-    #[serde(default = "default_one")]
     pub mix: f32,
 }
 
@@ -1038,14 +878,10 @@ impl DriveModule {
 }
 
 /// Lo-Fi bit-depth quantizer (`2..=24` bits) and sample-rate clock decimator (`500..=48000 Hz`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoFiModule {
-    #[serde(default = "default_lofi_bits")]
     pub bits: f32,
-    #[serde(default = "default_lofi_rate")]
     pub rate_hz: f32,
-    #[serde(default = "default_one")]
     pub mix: f32,
 }
 
@@ -1062,28 +898,17 @@ impl Default for LoFiModule {
 /// Physical 32-mode modal resonator (`String`, `Bar`, `Membrane`, `Plate`) excited by `In`,
 /// with chromatic or fixed pitch (`PitchCv`), continuous `brightness` modulation (`Cv`),
 /// spatial strike `position`, inharmonic `structure`, and `-60 dB` RT60 `decay_ms`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResonatorModule {
-    #[serde(default)]
     pub mode: ResonatorMode,
-    #[serde(default)]
     pub pitch_tracking: PitchTracking,
-    #[serde(default)]
     pub tune_semitones: f32,
-    #[serde(default)]
     pub fine_cents: f32,
-    #[serde(default = "default_fixed_hz")]
     pub fixed_hz: f32,
-    #[serde(default = "default_half")]
     pub structure: f32,
-    #[serde(default = "default_resonator_decay")]
     pub decay_ms: f32,
-    #[serde(default = "default_resonator_brightness")]
     pub brightness: f32,
-    #[serde(default = "default_resonator_position")]
     pub position: f32,
-    #[serde(default = "default_one")]
     pub mix: f32,
 }
 
@@ -1111,14 +936,10 @@ pub const OUT_MAX_GAIN_DB: f32 = 12.0;
 
 /// Terminal zone output module (DC block + voice safety guard + stereo gain/pan/spread).
 /// Exactly one `OutModule` is required per [`crate::rack::RackZone`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutModule {
-    #[serde(default)]
     pub gain_db: f32,
-    #[serde(default)]
     pub pan: f32,
-    #[serde(default)]
     pub spread: f32,
 }
 
@@ -1133,8 +954,7 @@ impl Default for OutModule {
 }
 
 /// The 11 orthogonal Eurorack module kinds composing every Cadence instrument zone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ModuleKind {
     Vco(VcoModule),
     Sampler(SamplerModule),
@@ -1144,7 +964,6 @@ pub enum ModuleKind {
     Filter(FilterModule),
     Vca(VcaModule),
     Drive(DriveModule),
-    #[serde(rename = "lofi")]
     LoFi(LoFiModule),
     Resonator(ResonatorModule),
     Out(OutModule),
@@ -1747,7 +1566,7 @@ mod tests {
     use super::*;
     use crate::params::ChoiceEnum;
 
-    fn assert_choice_contract<T: ChoiceEnum + std::fmt::Debug + serde::Serialize>() {
+    fn assert_choice_contract<T: ChoiceEnum + std::fmt::Debug>() {
         let n = T::ALL.len();
         assert!(n > 0);
         for (i, &v) in T::ALL.iter().enumerate() {
@@ -1759,10 +1578,6 @@ mod tests {
             assert_eq!(v.cycle(n as i32), v);
             assert_eq!(v.cycle(-(n as i32)), v);
             assert_eq!(v.cycle(1).cycle(-1), v);
-            assert_eq!(
-                serde_json::to_string(&v).unwrap(),
-                format!("\"{}\"", v.slug())
-            );
         }
         assert_eq!(T::from_index(n + 99), T::ALL[n - 1]);
         assert_eq!(T::ALL[0].cycle(-1), T::ALL[n - 1]);
@@ -1771,7 +1586,7 @@ mod tests {
     }
 
     #[test]
-    fn choice_enums_preserve_serde_wire_names_and_aliases() {
+    fn choice_enums_preserve_slugs_and_aliases() {
         assert_choice_contract::<ModuleKindTag>();
         assert_choice_contract::<SampleLoopMode>();
         assert_choice_contract::<EnvMode>();
@@ -1781,10 +1596,7 @@ mod tests {
             ModuleKindTag::parse("bitcrusher"),
             Some(ModuleKindTag::LoFi)
         );
-        assert_eq!(
-            serde_json::to_string(&ModuleKindTag::LoFi).unwrap(),
-            "\"lofi\""
-        );
+        assert_eq!(ModuleKindTag::LoFi.slug(), "lofi");
         assert_eq!(SampleLoopMode::parse("oneshot"), Some(SampleLoopMode::Off));
         assert_eq!(SampleLoopMode::parse("fwd"), Some(SampleLoopMode::Forward));
         assert_eq!(SampleLoopMode::parse("pp"), Some(SampleLoopMode::PingPong));
@@ -1793,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn sampler_params_spot_delegation_and_flat_serde_contract() {
+    fn sampler_params_spot_delegation_preserves_fields() {
         let mut module = SamplerModule {
             path: Some("drums/kick.wav".into()),
             root_midi: 48,
@@ -1812,16 +1624,6 @@ mod tests {
                 SampleSlice::new(2000, None),
             ],
         };
-
-        // Flat wire JSON format and strict `deny_unknown_fields` preserved.
-        let json = serde_json::to_string(&module).unwrap();
-        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(val["path"], "drums/kick.wav");
-        assert_eq!(val["root_midi"], 48);
-        assert_eq!(val["loop_mode"], "ping_pong");
-        let roundtrip: SamplerModule = serde_json::from_str(&json).unwrap();
-        assert_eq!(roundtrip, module);
-        assert!(serde_json::from_str::<SamplerModule>(r#"{"unknown_field": 1}"#).is_err());
 
         // `SamplerParams` Copy snapshot & region extraction.
         let mut p: SamplerParams = module.params();

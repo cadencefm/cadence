@@ -12,8 +12,7 @@ use cadence_core::params::{parse_midi_note, ParamRef};
 use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackZone, MAX_ZONES};
 use cadence_core::sampler::SampleLoopMode;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BounceScope {
     Lane(Id),
     Node(Id),
@@ -26,8 +25,7 @@ pub enum BounceScope {
 }
 
 /// Destination for a resampled WAV bounce.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum BounceTarget {
     /// Create a brand-new Sampler Sound Rack (plus optional trigger Lane).
     #[default]
@@ -35,11 +33,8 @@ pub enum BounceTarget {
     /// Load the bounced WAV directly into an existing or newly created Rack zone's Sampler module.
     RackZone {
         rack: Id,
-        #[serde(default)]
         zone_index: Option<usize>,
-        #[serde(default)]
         midi: Option<u8>,
-        #[serde(default)]
         zone_name: Option<String>,
     },
 }

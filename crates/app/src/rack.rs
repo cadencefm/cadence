@@ -21,8 +21,7 @@ cadence_core::define_choice_enum! {
 
 /// Focused stage along a Sound Rack's stereo chain (`Overview`, inline `Effect`,
 /// inline `Modulator`, or full `Out` strip).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "focus", content = "id", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RackChainFocus {
     #[default]
     Overview,

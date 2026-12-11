@@ -11,7 +11,6 @@ use crate::playback::{
     PlaybackRequest, PlaybackScope,
 };
 use anyhow::{ensure, Result};
-use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 
 pub const PATTERN_PAGE_STEPS: usize = 16;
@@ -26,15 +25,14 @@ crate::define_choice_enum! {
         Suspended => ("suspended", "Follow suspended"),
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageOrigin {
     Editing,
     Transport,
     /// Last observed Song-use clock; no currently active use supplies a marker.
     Held,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FollowPage {
     /// First visible step, in the queried song/source/local coordinate domain.
     pub start: usize,

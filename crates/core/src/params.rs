@@ -20,7 +20,6 @@ use crate::rack::{
 };
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::RangeInclusive;
 
@@ -86,8 +85,8 @@ pub trait ChoiceEnum: Copy + Eq + Sized + 'static {
     }
 }
 
-/// Define a closed `#[repr(u8)]` choice enum with `serde(rename_all = "snake_case")`,
-/// a [`crate::params::ChoiceEnum`] implementation, and idiomatic inherent methods
+/// Define a closed `#[repr(u8)]` choice enum with
+/// a [`crate::params::ChoiceEnum`] implementation and idiomatic inherent methods
 /// (`ALL`, `slug`, `label`, `to_index`, `from_index`, `parse`, `cycle`).
 ///
 /// Use `enum Name { ... }` for `pub const ALL: &'static [Self]`, or
@@ -104,8 +103,7 @@ macro_rules! define_choice_enum {
             ),+
         }
     ) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         $(#[$enum_meta])*
         $vis enum $name {
@@ -265,8 +263,7 @@ macro_rules! define_choice_enum {
 }
 
 /// Authored parameter target for instruments (controls, modulations, macros, and panel pins).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InstrumentParam {
     Rack {
         param: RackParam,
@@ -759,8 +756,7 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
 }
 
 /// Dispatch and persistence class of a [`ParamRef`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AddressClass {
     /// Sound-only parameter (rack, mixer, effect): heard at once without score recompilation.
     Sound,
@@ -1321,8 +1317,7 @@ pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
 }
 
 /// Closed universal identifier for every addressable domain entity in a Cadence [`crate::material::Project`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "entity", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntityRef {
     Song,
     Section(u64),
@@ -1972,8 +1967,7 @@ fn module_param_taper(param: ModuleParam) -> ParamTaper {
 
 /// Unified native-value parameter address for `Edit::SetParam`, `Modulation`s,
 /// Macros, section values, MIDI Learn, live values, and UI controls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParamRef {
     Rack {
         rack: u64,
@@ -2862,27 +2856,8 @@ mod tests {
         assert_choice_contract::<crate::rack::OutPort>();
         assert_eq!(ValueMode::Hold.toggle(), ValueMode::Ramp);
         assert_eq!(ValueMode::Ramp.toggle(), ValueMode::Hold);
-        assert_eq!(serde_json::to_string(&ValueMode::Hold).unwrap(), "\"hold\"");
-        assert_eq!(serde_json::to_string(&ValueMode::Ramp).unwrap(), "\"ramp\"");
-        // Verify serde wire format matches slug() on every ChoiceEnum.
-        for &mode in crate::rack::FilterMode::ALL {
-            assert_eq!(
-                serde_json::to_string(&mode).unwrap(),
-                format!("\"{}\"", mode.slug())
-            );
-        }
-        for &mode in &crate::mixer::DelayMode::ALL {
-            assert_eq!(
-                serde_json::to_string(&mode).unwrap(),
-                format!("\"{}\"", mode.slug())
-            );
-        }
-        for &mode in &crate::mixer::DriveMode::ALL {
-            assert_eq!(
-                serde_json::to_string(&mode).unwrap(),
-                format!("\"{}\"", mode.slug())
-            );
-        }
+        assert_eq!(ValueMode::Hold.slug(), "hold");
+        assert_eq!(ValueMode::Ramp.slug(), "ramp");
     }
 
     #[test]

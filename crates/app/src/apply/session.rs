@@ -1,10 +1,10 @@
-//! Project document lifecycle, sample reloading, export, and structured JSON request responses.
+//! Project document lifecycle, sample reloading, export, and revision-checked execution.
 use crate::*;
 
 impl App {
     pub(super) fn apply_inspect_assets(&self) -> Outcome {
         Outcome {
-            inspection: Some(self.inspect_assets()),
+            inspection: Some(InspectionReport::Assets(self.inspect_assets())),
             ..Outcome::default()
         }
     }
@@ -199,103 +199,19 @@ impl App {
         })
     }
 
-    /// Full structured state JSON for standard `--script`, `--stdio`, and `--ctl` responses.
-    pub fn full_state_response_json(
-        &self,
-        id: Option<serde_json::Value>,
-        inspection: Option<serde_json::Value>,
-    ) -> serde_json::Value {
-        serde_json::json!({
-            "id": id,
-            "ok": true,
-            "revision": self.doc.revision(),
-            "mode": self.mode_name(),
-            "message": self.status,
-            "status": self.status,
-            "dirty": self.dirty(),
-            "bpm": self.doc.project().bpm,
-            "time_signature": self.doc.project().time_signature.label(),
-            "project": self.doc.project(),
-            "flags": self.doc.flags(),
-            "selection": {
-                "workspace": self.workspace(),
-                "arrange_view": self.arrange_ui.view,
-                "arrange_step": self.arrange_ui.step,
-                "event": self.selected_arrangement_event().map(|n| n.key),
-                "node": self.selected_node,
-                "lane": self.selected_lane,
-                "placement": self.selected_placement,
-                "rack": self.selected_rack,
-                "scope": self.scope,
-                "deck": {
-                    "target": self.detail,
-                    "visible": self.deck_visible(),
-                    "pinned": self.deck_pinned(),
-                    "zoomed": self.deck_zoomed(),
-                }
-            },
-            "inspection": inspection,
-            "ready": self.ready(),
-            "sample_issues": self.assets.issues,
-            "required_sample_issues": self.required_sample_issues(),
-            "audition": self.audition_node(),
-            "follow": self.follow_mode(),
-            "live": self.live_state_json(),
-        })
-    }
-
-    /// Lightweight response JSON omitting the full `Project` / `LiveFlags` dump for fast polling.
-    pub fn compact_state_response_json(
-        &self,
-        id: Option<serde_json::Value>,
-        inspection: Option<serde_json::Value>,
-    ) -> serde_json::Value {
-        let mut reply = serde_json::json!({
-            "id": id,
-            "ok": true,
-            "revision": self.doc.revision(),
-            "mode": self.mode_name(),
-            "playing": self.live.playing,
-            "step": self.transport.step,
-            "bpm": self.doc.project().bpm,
-            "time_signature": self.doc.project().time_signature.label(),
-            "status": self.status,
-            "message": self.status,
-            "dirty": self.dirty(),
-            "ready": self.ready(),
-            "rack_meters": serde_json::json!([]),
-            "effect_meters": serde_json::json!([]),
-        });
-        if let Some(insp) = inspection {
-            reply["inspection"] = insp;
+    /// Apply an [`Action`] after verifying an optional expected document revision.
+    pub fn apply_checked(
+        &mut self,
+        expected_revision: Option<u64>,
+        action: Action,
+    ) -> Result<Outcome> {
+        if let Some(revision) = expected_revision {
+            ensure!(
+                revision == self.doc.revision(),
+                "Revision conflict: expected {revision}, current {}",
+                self.doc.revision()
+            );
         }
-        reply
-    }
-
-    pub fn execute_request(&mut self, request: Request) -> (serde_json::Value, Outcome) {
-        let result = (|| {
-            if let Some(revision) = request.expected_revision {
-                ensure!(
-                    revision == self.doc.revision(),
-                    "Revision conflict: expected {revision}, current {}",
-                    self.doc.revision()
-                );
-            }
-            self.apply(request.action)
-        })();
-        match result {
-            Ok(out) => {
-                let reply = if request.compact {
-                    self.compact_state_response_json(request.id, out.inspection.clone())
-                } else {
-                    self.full_state_response_json(request.id, out.inspection.clone())
-                };
-                (reply, out)
-            }
-            Err(error) => (
-                serde_json::json!({"id":request.id,"ok":false,"revision":self.doc.revision(),"error":format!("{error:#}")}),
-                Outcome::default(),
-            ),
-        }
+        self.apply(action)
     }
 }

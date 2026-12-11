@@ -656,24 +656,18 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert_eq!(tl.voice.transpose, Some(-12));
     assert!((tl.voice.dynamics.unwrap() - 0.65).abs() < 1e-4);
 
-    // Serde roundtrip with omitted optional fields defaults to empty VoiceSlots.
-    let json_omitted = serde_json::json!({
-        "op": "placed_lane",
-        "name": "DefaultPlaced",
-        "sound": { "template": "synth" },
-        "length_steps": 1,
-        "events": [{
-            "step": 0,
-            "degree": 1,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": { "turn": 1, "every": 1 }
-        }],
-        "start_step": 0,
-        "duration_steps": 16
-    });
-    let action_omitted: Action = serde_json::from_value(json_omitted).unwrap();
-    a.apply(action_omitted).unwrap();
+    // Default VoiceSlots on PlacedLane produces empty lane voice slots.
+    a.apply(Action::PlacedLane {
+        name: "DefaultPlaced".into(),
+        sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        length_steps: 1,
+        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+        start_step: 0,
+        duration_steps: Some(16),
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
     let dl = a
         .project()
         .lanes

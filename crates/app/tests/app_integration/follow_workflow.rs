@@ -1,5 +1,5 @@
 use crate::common::demo_app;
-use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope, PointerOp, Request};
+use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope, PointerOp};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
@@ -53,13 +53,8 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
     assert_eq!(a.revision(), 0);
     assert_eq!(a.project(), &project);
     assert!(!a.dirty());
-    let (reply, _) = a.execute_request(Request {
-        id: None,
-        expected_revision: Some(0),
-        compact: false,
-        action: Action::GetState,
-    });
-    assert_eq!(reply["follow"], "active");
+    a.apply_checked(Some(0), Action::GetState).unwrap();
+    assert_eq!(a.follow_mode(), FollowMode::Active);
 }
 
 #[test]

@@ -3,7 +3,6 @@
 //! (including inverted `min > max` mappings) via unified `ParamRef`.
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Maximum number of assignable Project Macros per project (`M1..M8`, indexed `0..8`).
@@ -20,8 +19,7 @@ pub const MAX_MACRO_NAME_LEN: usize = 32;
 /// `min` and `max` are normalized `0.0..=1.0` bounds and explicitly allow
 /// inverted mappings (`min > max`) so one macro sweep can open one parameter
 /// while closing another simultaneously.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MacroBinding {
     pub target: ParamRef,
     pub min: f32,
@@ -65,13 +63,11 @@ impl MacroBinding {
 
 /// One assignable Project Macro (`index` in `0..8`) with a normalized `0.0..=1.0`
 /// knob position and up to [`MAX_MACRO_BINDINGS`] multi-target parameter mappings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MacroControl {
     pub index: u8,
     pub name: String,
     pub value: f32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<MacroBinding>,
 }
 

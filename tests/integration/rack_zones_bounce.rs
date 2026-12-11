@@ -1158,8 +1158,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         saved_file.exists(),
         "Save Preset must write <asset_base>/presets/<slug>.preset.json"
     );
-    let parsed: cadence_core::presets::RackPreset =
-        serde_json::from_slice(&std::fs::read(&saved_file).unwrap()).unwrap();
+    let parsed = cadence_formats::presets::load_preset(&saved_file).unwrap();
     assert_eq!(parsed.name, "MyCustomLead");
     assert_eq!(parsed.category.as_deref(), Some("Modular"));
     assert_eq!(parsed.patch, orig_patch);

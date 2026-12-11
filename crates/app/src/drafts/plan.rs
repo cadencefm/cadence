@@ -24,7 +24,6 @@ use cadence_core::mixer::{
 };
 use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::rack::RackTemplate;
-use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowKind {
@@ -141,15 +140,12 @@ pub enum ReturnChoice {
     New { name: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundChoice {
     Template(RackTemplate),
     Preset(String),
     Sampler {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
     Folder {

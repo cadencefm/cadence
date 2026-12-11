@@ -14,7 +14,6 @@ use crate::params::ParamRef;
 use crate::score::ScoreWindow;
 use crate::timeline::Segment;
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,23 +22,19 @@ pub const MAX_TAKE_BYTES: u64 = 32 * 1024 * 1024;
 /// Upper bound on in-memory events when recording without a byte-bounded persistence sink.
 const MAX_IN_MEMORY_TAKE_EVENTS: usize = 65_536;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct TakeHeader {
     pub take: u32,
     pub title: String,
     pub start_step: u64,
     pub active: Vec<Override>,
     pub project: Box<Project>,
-    #[serde(default, skip_serializing_if = "LiveFlags::is_empty")]
     pub flags: LiveFlags,
     /// The timeline segment active when the take started, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment: Option<Segment>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TakeChange {
     Launch {
         lane: Id,
@@ -56,7 +51,6 @@ pub enum TakeChange {
     /// A live value for any valid parameter address, or its release back to written/driven state.
     LiveValue {
         target: ParamRef,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
     /// Song edits applied to the document as it stood.
@@ -73,8 +67,7 @@ pub enum TakeChange {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct TakeEvent {
     pub at: u64,
     pub label: String,

@@ -7,15 +7,13 @@ use super::{
     Edit, Id, NodeType, Project, MAX_DERIVED_OFFSET, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES,
 };
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const MAX_BOUNDARY_BARS: u32 = 64;
 pub const MAX_LATE_TOLERANCE: u32 = 4;
 
 /// Where a live change lands on the playing clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "at", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     Now,
     Beat,
@@ -29,8 +27,7 @@ pub enum Boundary {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditTiming {
     /// Song edits made while playing are heard on the next step.
     #[default]
@@ -39,8 +36,7 @@ pub enum EditTiming {
     Launch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveTiming {
     pub launch: Boundary,
     pub edits: EditTiming,

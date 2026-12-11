@@ -23,9 +23,6 @@ fn empty_workspace_has_a_real_horizon_and_no_phony_racks() {
     assert!(prepared.racks.is_empty());
     assert_eq!(prepared.bars(), 256);
     assert!(prepared.racks.is_empty() && prepared.required_rack_ids.is_empty());
-    let reopened: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
-    assert_eq!(reopened, p);
-    assert_eq!(reopened.compile().unwrap(), prepared);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Hybrid key and typed-action replay scripts: executable construction examples
 //! and headless replay harnesses.
+use super::protocol::{state_json, wire};
 use super::{apply_outcome, replay_view_keys, settle_browser};
 use anyhow::{ensure, Context, Result};
 use cadence_app::{Action, App, KeySequence};
@@ -26,11 +27,11 @@ const MAX_KEY_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 pub struct ScriptStep {
     #[serde(default)]
     pub label: String,
-    #[serde(default)]
+    #[serde(default, with = "wire::opt_action_serde")]
     pub action: Option<Action>,
-    #[serde(default)]
+    #[serde(default, with = "wire::vec_action_serde")]
     pub actions: Vec<Action>,
-    #[serde(default)]
+    #[serde(default, with = "wire::key_sequence_serde")]
     pub keys: KeySequence,
     #[serde(default)]
     pub expect: BTreeMap<String, serde_json::Value>,
@@ -109,7 +110,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                 app.advance(steps);
             }
         }
-        let live = app.live_state_json();
+        let live = state_json::live_state_json(app);
         let default_snapshot = AudioSnapshot::default();
         let active_bpm = app.active_bpm(&default_snapshot);
         let active_time_signature = app.active_time_signature_label(&default_snapshot);
@@ -149,10 +150,10 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "active": live["active"].as_array().map_or(0, Vec::len),
             "pending": live["pending"].as_array().map_or(0, Vec::len),
             "launchables": app.project().lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
-            "workspace": app.workspace(),
+            "workspace": state_json::workspace_json(app.workspace()),
             "quit": quit,
         });
-        let project = serde_json::to_value(app.project())?;
+        let project = state_json::project_to_json(app.project())?;
         for (key, value) in step.expect {
             let actual = if key.starts_with('/') {
                 project.pointer(&key)

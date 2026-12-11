@@ -11,7 +11,6 @@ use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use crate::music::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
@@ -24,8 +23,7 @@ pub const MAX_VISIBLE_NOTES: usize =
 
 /// Identity of one evaluated chord voice in one placement occurrence.
 /// A chord edit can change the pitch occupying a tone slot; this is not a saved ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EventKey {
     pub placement: Id,
     pub song_step: u32,
@@ -35,15 +33,14 @@ pub struct EventKey {
     pub tone: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArrangementRequest {
     pub start_step: u32,
     pub step_count: usize,
     pub lane: Option<Id>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementNote {
     pub key: EventKey,
     /// Fractional sub-step onset inside `key.song_step` (`0.0 <= offset < 1.0`).
@@ -75,7 +72,7 @@ impl ArrangementNote {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArrangementLane {
     pub id: Id,
     pub rack: Id,
@@ -85,7 +82,7 @@ pub struct ArrangementLane {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementProjection {
     pub start_step: u32,
     /// Requested span clipped at the finite song's end.
@@ -94,7 +91,7 @@ pub struct ArrangementProjection {
     pub notes: Vec<ArrangementNote>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SourcePoint {
     pub node: Id,
     pub parent: Option<Id>,
@@ -112,7 +109,7 @@ pub struct SourcePoint {
     pub reference_only: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementInspection {
     pub note: ArrangementNote,
     pub sources: Vec<SourcePoint>,

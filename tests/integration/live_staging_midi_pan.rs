@@ -1217,9 +1217,9 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         persisted_cfg.midi_profile_path.as_deref(),
         Some(custom_path.as_path())
     );
-    // Clean round-trip via serde JSON + reload into fresh App via HostIo.
-    let cfg_json = serde_json::to_string(&persisted_cfg).unwrap();
-    let cfg_back: cadence_core::config::UserConfig = serde_json::from_str(&cfg_json).unwrap();
+    // Clean round-trip via cadence-formats config codec + reload into fresh App via HostIo.
+    let cfg_bytes = cadence_formats::config::write_user_config_json(&persisted_cfg).unwrap();
+    let cfg_back = cadence_formats::config::parse_user_config_json(&cfg_bytes).unwrap();
     assert_eq!(cfg_back.midi_profile_path, persisted_cfg.midi_profile_path);
     let mut reloaded = App::new_with_host_io(
         Project::demo(),

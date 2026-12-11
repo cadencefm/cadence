@@ -2286,70 +2286,6 @@ fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
     p.validate().unwrap();
 }
 
-#[test]
-fn a_note_is_written_with_a_degree_or_a_midi_note_and_never_both() {
-    let degree: NoteEvent =
-        serde_json::from_str(r#"{"step":0,"degree":3,"accidental":-1,"velocity":0.8,"gate":0.75}"#)
-            .unwrap();
-    assert_eq!(
-        degree.pitch,
-        Pitch::Degree {
-            degree: 3,
-            accidental: -1
-        }
-    );
-    let natural: NoteEvent =
-        serde_json::from_str(r#"{"step":1,"degree":3,"velocity":0.8,"gate":0.75}"#).unwrap();
-    assert_eq!(
-        natural.pitch,
-        Pitch::degree(3),
-        "the accidental may be left out"
-    );
-    assert!(
-        serde_json::to_value(&natural)
-            .unwrap()
-            .get("accidental")
-            .is_none(),
-        "natural degree notes must omit default accidental=0 on serialize"
-    );
-
-    let fixed: NoteEvent = serde_json::from_str(
-        r#"{"step":2,"midi":36,"velocity":0.9,"gate":0.5,
-            "chord":[{"midi":42,"velocity":0.7,"gate":0.5}]}"#,
-    )
-    .unwrap();
-    assert_eq!(fixed.pitch, Pitch::Midi(36));
-    assert_eq!(fixed.chord[0].pitch, Pitch::Midi(42));
-    let written = serde_json::to_value(&fixed).unwrap();
-    assert_eq!(written["midi"], 36);
-    assert!(written.get("degree").is_none() && written.get("accidental").is_none());
-    assert!(written.get("offset").is_none());
-    assert!(written.get("condition").is_none());
-    assert!(written.get("probability").is_none());
-    assert!(written.get("retrigger").is_none());
-    assert_eq!(serde_json::from_value::<NoteEvent>(written).unwrap(), fixed);
-    assert_eq!(
-        serde_json::from_value::<NoteEvent>(serde_json::to_value(&degree).unwrap()).unwrap(),
-        degree
-    );
-
-    let both = serde_json::from_str::<NoteEvent>(
-        r#"{"step":0,"degree":1,"midi":36,"velocity":0.8,"gate":0.75}"#,
-    )
-    .unwrap_err();
-    assert!(both.to_string().contains("not both"), "{both}");
-    let neither =
-        serde_json::from_str::<NoteEvent>(r#"{"step":0,"velocity":0.8,"gate":0.75}"#).unwrap_err();
-    assert!(
-        neither.to_string().contains("needs a `degree`"),
-        "{neither}"
-    );
-    let unknown = serde_json::from_str::<NoteEvent>(
-        r#"{"step":0,"degree":1,"pitch":1,"velocity":0.8,"gate":0.75}"#,
-    );
-    assert!(unknown.is_err(), "unknown fields are still refused");
-}
-
 /// Two bars of a literal Notes node placed on one lane of a default synth.
 fn one_lane_song(length_steps: u32, events: Vec<NoteEvent>) -> Project {
     let mut p = Project::empty();
@@ -3630,15 +3566,6 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
         assert_eq!(sounding(&live, step), sounding(&score, step), "step {step}");
     }
 
-    // The file keeps items and overrides, and writes neither field when it is empty.
-    let json = serde_json::to_string(&p).unwrap();
-    assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
-    let first = serde_json::to_value(&p.instances[0]).unwrap();
-    assert!(first.get("overrides").is_none(), "{first}");
-    let ov = &serde_json::to_value(&p.instances[1]).unwrap()["overrides"][0];
-    assert_eq!(ov["kind"], "play");
-    assert_eq!(ov["placement"]["node"], 3);
-
     // An override is checked like an item, is found by its ID, and goes with its lane,
     // its node and its instance.
     assert!(p.node_in_use(3));
@@ -3830,15 +3757,10 @@ fn silence_items_validate_block_lower_sheets_and_emit_no_events() {
             "rest of second chorus sounds at {step}"
         );
     }
-
-    // Serde round-trip preserves Silence tag.
-    let json = serde_json::to_string(&inst_silence).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Project>(&json).unwrap(),
-        inst_silence
-    );
-    let ov = &serde_json::to_value(&inst_silence.instances[1]).unwrap()["overrides"][0];
-    assert_eq!(ov["kind"], "silence");
+    assert!(matches!(
+        inst_silence.instances[1].overrides[0],
+        Item::Silence { .. }
+    ));
 
     // Validation catches zero length, duplicate ID, missing lane, and signed overlap.
     let mut bad_len = p.clone();

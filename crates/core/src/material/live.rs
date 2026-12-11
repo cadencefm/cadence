@@ -15,7 +15,6 @@ use crate::rack::RackPatch;
 use crate::score::{LiveWindow, ScoreWindow};
 use crate::timeline::Segment;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 pub const LIVE_RING_BARS: usize = 64;
@@ -24,8 +23,7 @@ pub const LIVE_RING_STEPS: u64 = 1024;
 pub const AUDITION_RACK_ID: Id = u64::MAX - 1;
 
 /// A lane playing a node by value since `anchor` (the transport step it landed on).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Override {
     pub lane: Id,
     pub entry: Launchable,

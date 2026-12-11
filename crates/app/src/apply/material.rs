@@ -147,7 +147,9 @@ impl App {
             .or_else(|| self.selected_arrangement_event().map(|n| n.key))
             .context("Select an evaluated note event")?;
         Ok(Outcome {
-            inspection: Some(serde_json::to_value(self.inspect_arrangement_key(key)?)?),
+            inspection: Some(InspectionReport::ArrangementEvent(Box::new(
+                self.inspect_arrangement_key(key)?,
+            ))),
             ..Outcome::default()
         })
     }

@@ -8,14 +8,12 @@ use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
 use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
 use crate::score::ScoreWindow;
 use anyhow::{bail, Result};
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleIssue {
     pub rack_id: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub zone_id: Option<u16>,
     pub rack_name: String,
     pub path: Option<String>,

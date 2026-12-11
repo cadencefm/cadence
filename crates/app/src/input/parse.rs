@@ -256,33 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_strokes_modifiers_and_extra_fields() {
+    fn rejects_unknown_strokes_and_modifiers() {
         assert!(parse_key_stroke("").is_err());
         assert!(parse_key_stroke("Entr").is_err());
         assert!(parse_key_stroke("ga").is_err());
         assert!(parse_key_stroke("Foo+a").is_err());
         assert!(parse_key_stroke("Ctrl+").is_err());
         assert!(parse_key_stroke("\n").is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"["Entr"]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"text":"hi","extra":1}]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"key":"z","bad":1}]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"text":"a\nb"}]"#).is_err());
-    }
-
-    #[test]
-    fn serde_round_trips_strokes_text_and_events() {
-        let json = r#"["g","a","<","(",{"text":"Hi!"},"Enter",{"key":"z","kind":"press"},{"key":"z","kind":"release"}]"#;
-        let seq: KeySequence = serde_json::from_str(json).unwrap();
-        assert_eq!(seq.len(), 10);
-        assert!(!seq.decoded()[0].sustain);
-        assert!(seq.decoded()[8].sustain);
-        assert_eq!(seq.decoded()[8].event.kind, KeyEventKind::Press);
-        assert!(seq.decoded()[9].sustain);
-        assert_eq!(seq.decoded()[9].event.kind, KeyEventKind::Release);
-
-        let serialized = serde_json::to_string(&seq).unwrap();
-        let reparsed: KeySequence = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(reparsed, seq);
     }
 
     #[test]

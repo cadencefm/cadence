@@ -23,7 +23,6 @@ use crate::rack::types::{
 };
 use crate::sampler::SampleLoopMode;
 use anyhow::{anyhow, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
 pub const LFO_DIVISIONS: &[f32] = &[
     0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
@@ -47,8 +46,7 @@ macro_rules! define_rack_params {
         ),+ $(,)?
     ) => {
         /// Rack-wide output bus parameters shared across all zones of a [`RackPatch`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum RackParam {
             $( $variant, )+
@@ -262,8 +260,7 @@ macro_rules! define_zone_params {
         ),+ $(,)?
     ) => {
         /// Zone-level mix and voice-allocation parameters on a [`RackZone`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum ZoneParam {
             $( $variant, )+
@@ -633,8 +630,7 @@ macro_rules! define_module_params {
         ),+ $(,)?
     ) => {
         /// Self-describing parameter identifier across all 11 Eurorack [`crate::rack::ModuleKind`]s.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum ModuleParam {
             $( $variant, )+

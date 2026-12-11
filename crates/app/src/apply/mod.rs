@@ -61,7 +61,7 @@ impl App {
             Action::SaveBundle { dir } => self.apply_save_bundle(dir),
             Action::SavePreset { rack, path } => self.apply_save_preset(rack, path),
             Action::Inspect { node } => Ok(Outcome {
-                inspection: Some(self.inspect(node)),
+                inspection: Some(InspectionReport::Node(Box::new(self.inspect(node)))),
                 ..Outcome::default()
             }),
             Action::SelectNode { node } => {

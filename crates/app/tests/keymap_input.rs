@@ -207,8 +207,8 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
             "{label}: STUDIO hints must be non-empty"
         );
         let rev_before = app.revision();
-        let proj_before = serde_json::to_string(app.project()).unwrap();
-        let cfg_before = serde_json::to_string(&app.config()).unwrap();
+        let proj_before = app.project().clone();
+        let cfg_before = app.config().clone();
         for (code, mods) in [
             (KeyCode::Char('h'), KeyModifiers::NONE),
             (KeyCode::Char('j'), KeyModifiers::NONE),
@@ -233,8 +233,8 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
                 "{label}: unbound motion key {code:?} must stay in STUDIO"
             );
             assert_eq!(app.revision(), rev_before, "{label}: {code:?} mutated rev");
-            assert_eq!(serde_json::to_string(app.project()).unwrap(), proj_before);
-            assert_eq!(serde_json::to_string(&app.config()).unwrap(), cfg_before);
+            assert_eq!(app.project(), &proj_before);
+            assert_eq!(app.config(), &cfg_before);
         }
 
         // `e` opens Exact Value Entry (or properties sheet when no scalar is focused), staying modeless.

@@ -8,19 +8,16 @@ use crate::config::UserConfig;
 use crate::rack::{RackPatch, RackTemplate};
 use crate::store;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Maximum external preset JSON file size (512 KiB — safely bounded for 32-zone Racks).
 pub const MAX_PRESET_BYTES: u64 = 512 * 1024;
 
 /// Standalone editable instrument preset document for a [`RackPatch`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackPreset {
     pub version: u32,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     pub patch: RackPatch,
 }

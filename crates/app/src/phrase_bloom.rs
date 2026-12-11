@@ -18,7 +18,6 @@ use cadence_core::music::{
     DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS, TICKS_PER_BEAT,
     TICKS_PER_STEP,
 };
-use serde::{Deserialize, Serialize};
 
 /// Minimum span duration in `960 PPQ` ticks (`0.05` step = `12` ticks).
 pub const MIN_PHRASE_DUR_TICKS: u32 = 12;
@@ -108,8 +107,7 @@ pub const COMPOSE_PETAL_SPECS: [ComposePetalSpec; 10] = [
 ];
 
 /// Chord voicing preset / operation shared between `c` in `Phrase Bloom` and the `;` Note Radial.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhraseVoicingOp {
     Single,
     Triad,

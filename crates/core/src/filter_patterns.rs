@@ -16,7 +16,6 @@
 use crate::material::{Id, Node, NodeBody, TransformOp, ValuePoint, ValueUnit};
 use crate::params::ValueMode;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,33 +35,6 @@ pub fn is_filter_groove_bank_path(path: &Path) -> bool {
     lower == "filter_grooves.json"
         || lower.ends_with(".grooves.json")
         || (lower.ends_with(".json") && lower.contains("filter_groove"))
-}
-
-mod serde_steps {
-    use super::MAX_FILTER_ENV_STEPS;
-    use serde::{de, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(
-        steps: &[u8; MAX_FILTER_ENV_STEPS],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        steps.as_slice().serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<[u8; MAX_FILTER_ENV_STEPS], D::Error> {
-        let vec = <Vec<u8> as serde::Deserialize>::deserialize(deserializer)?;
-        if vec.len() > MAX_FILTER_ENV_STEPS {
-            return Err(de::Error::invalid_length(
-                vec.len(),
-                &"at most 64 filter envelope steps",
-            ));
-        }
-        let mut out = [0u8; MAX_FILTER_ENV_STEPS];
-        out[..vec.len()].copy_from_slice(&vec);
-        Ok(out)
-    }
 }
 
 /// Strip an optional leading numeric slot prefix (`"08 Dotted Bounce"` -> `"Dotted Bounce"`).
@@ -111,8 +83,7 @@ pub fn upsert_groove(grooves: &mut Vec<FilterEnvPreset>, groove: FilterEnvPreset
 }
 
 /// One rhythmic envelope groove definition loaded from external `filter_grooves.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterEnvPreset {
     pub id: u8,
     pub name: String,
@@ -516,8 +487,7 @@ impl FilterGrooveCatalog {
 
 /// Fixed-size zero-allocation trigger grid consumed on the real-time audio thread
 /// (either copied from an external groove bank snapshot or compiled from any project `Pattern`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompiledFilterPattern {
     /// Steps per 4/4 bar (`8`, `16`, or `32`).
     pub resolution: u8,
@@ -526,7 +496,6 @@ pub struct CompiledFilterPattern {
     /// Smooth sweep slew vs. snappy trigger attack.
     pub smooth_attack: bool,
     /// Velocity slots (`0` = rest/decay, `1..=127` = trigger level).
-    #[serde(with = "serde_steps")]
     pub steps: [u8; MAX_FILTER_ENV_STEPS],
 }
 

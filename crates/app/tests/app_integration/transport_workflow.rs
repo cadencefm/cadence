@@ -1,6 +1,6 @@
 use crate::common::{demo_app, empty_app, hermetic_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound, Request};
+use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound};
 use cadence_core::{
     live::Change,
     material::{Launchable, PhaseMode, Project, VoiceSlots},
@@ -96,15 +96,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         let out = match path {
             0 => a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap(),
             1 => a.apply(Action::Stop).unwrap(),
-            _ => {
-                a.execute_request(Request {
-                    id: None,
-                    expected_revision: Some(revision),
-                    compact: false,
-                    action: Action::Stop,
-                })
-                .1
-            }
+            _ => a.apply_checked(Some(revision), Action::Stop).unwrap(),
         };
         assert_eq!(
             out.transport,

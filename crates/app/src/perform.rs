@@ -9,7 +9,49 @@ use cadence_core::material::{
 use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::MidiMessage;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Pending quantized live change summary projected by [`App::live_state`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LivePendingItem {
+    pub id: u64,
+    pub at: u64,
+    pub label: String,
+}
+
+/// Active audition session summary projected by [`App::live_state`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveAuditionSummary {
+    pub node: Id,
+    pub rack: Id,
+    pub anchor: u64,
+    pub length: usize,
+    pub solo: bool,
+}
+
+/// Active take recording summary projected by [`App::live_state`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveTakeSummary {
+    pub path: Option<PathBuf>,
+    pub start_step: u64,
+    pub changes: usize,
+}
+
+/// Pure Rust snapshot of live performance, pending changes, audition, and take recording state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveStateSnapshot {
+    pub playing: bool,
+    pub step: u64,
+    pub next_step: u64,
+    pub sequence: u64,
+    pub active: Vec<cadence_core::material::Override>,
+    pub live_values: Vec<(ParamRef, f32)>,
+    pub pending: Vec<LivePendingItem>,
+    pub audition: Option<LiveAuditionSummary>,
+    pub take_armed: bool,
+    pub take: Option<LiveTakeSummary>,
+}
 
 /// Keys that open each lane's layer in Jam and on Alt, in lane order.
 pub const LANE_KEYS: [char; 10] = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
@@ -1444,38 +1486,39 @@ impl App {
         Ok(Outcome::default())
     }
 
-    /// Live state for structured clients and script expectations.
-    pub fn live_state_json(&self) -> serde_json::Value {
+    /// Pure Rust snapshot of live performance, pending changes, audition, and take recording state.
+    pub fn live_state(&self) -> LiveStateSnapshot {
         let live = &self.live;
-        serde_json::json!({
-            "playing": self.live.playing,
-            "step": self.transport.step,
-            "next_step": self.live.next_step,
-            "sequence": live.sequence,
-            "active": live.active(),
-            "live_values": live.live_values().iter().map(|(target, value)| serde_json::json!({
-                "target": target,
-                "value": value,
-            })).collect::<Vec<_>>(),
-            "pending": live.pending.iter().map(|p| serde_json::json!({
-                "id": p.id,
-                "at": p.at,
-                "label": p.label,
-            })).collect::<Vec<_>>(),
-            "audition": live.audition.map(|a| serde_json::json!({
-                "node": a.node,
-                "rack": a.rack,
-                "anchor": a.anchor,
-                "length": a.length,
-                "solo": a.solo,
-            })),
-            "take_armed": self.takes.armed,
-            "take": self.takes.active.as_ref().map(|t| serde_json::json!({
-                "path": t.path,
-                "start_step": t.start_step(),
-                "changes": t.len(),
-            })),
-        })
+        LiveStateSnapshot {
+            playing: self.live.playing,
+            step: self.transport.step,
+            next_step: self.live.next_step,
+            sequence: live.sequence,
+            active: live.active().to_vec(),
+            live_values: live.live_values().to_vec(),
+            pending: live
+                .pending
+                .iter()
+                .map(|p| LivePendingItem {
+                    id: p.id,
+                    at: p.at,
+                    label: p.label.clone(),
+                })
+                .collect(),
+            audition: live.audition.map(|a| LiveAuditionSummary {
+                node: a.node,
+                rack: a.rack,
+                anchor: a.anchor,
+                length: a.length,
+                solo: a.solo,
+            }),
+            take_armed: self.takes.armed,
+            take: self.takes.active.as_ref().map(|t| LiveTakeSummary {
+                path: t.path.clone(),
+                start_step: t.start_step(),
+                changes: t.len(),
+            }),
+        }
     }
 
     /// A short, specific label for a single edit.
@@ -1759,8 +1802,7 @@ impl App {
 }
 
 /// How a staged change finishes.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageChoice {
     Fire,
     Discard,
@@ -1913,19 +1955,17 @@ mod tests {
             .expect("macro driver")
             .node;
 
-        // Ride a driven macro and verify live_state_json.
+        // Ride a driven macro and verify live_state snapshot.
         app.apply(Action::LiveValue {
             target: macro_target,
             value: Some(0.4),
         })
         .unwrap();
         assert_eq!(app.live.live_value(macro_target), Some(0.4));
-        let reported = &app.live_state_json()["live_values"][0];
-        assert_eq!(
-            reported["target"],
-            serde_json::json!({ "kind": "macro", "index": 0 })
-        );
-        assert!((reported["value"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        let snap = app.live_state();
+        assert_eq!(snap.live_values.len(), 1);
+        assert_eq!(snap.live_values[0].0, macro_target);
+        assert!((snap.live_values[0].1 - 0.4).abs() < 1e-6);
 
         // Non-destructive Keep inserts a breakpoint on the driving curve and releases live value.
         app.apply(Action::KeepLiveValue {

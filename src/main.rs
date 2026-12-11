@@ -445,7 +445,7 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
             expected_revision,
             compact,
         } => {
-            let action: Action = serde_json::from_str(&json)
+            let action = cadence::host::protocol::wire::parse_action_json(&json)
                 .with_context(|| format!("Parsing Action JSON '{json}'"))?;
             HostRequest {
                 expected_revision,
@@ -924,8 +924,15 @@ fn run() -> Result<()> {
             serde_json::json!({
                 "valid": true,
                 "ready": app.ready(),
-                "sample_issues": app.sample_issues(),
-                "control_warnings": control_warnings,
+                "sample_issues": app
+                    .sample_issues()
+                    .iter()
+                    .map(cadence_formats::dto::inspect::SampleIssueDto::from)
+                    .collect::<Vec<_>>(),
+                "control_warnings": control_warnings
+                    .iter()
+                    .map(cadence_formats::dto::inspect::ControlWarningDto::from)
+                    .collect::<Vec<_>>(),
                 "title": app.project().title,
                 "bpm": app.project().bpm,
                 "time_signature": app.project().time_signature.label(),

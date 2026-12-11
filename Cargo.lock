@@ -484,8 +484,6 @@ dependencies = [
  "cadence-core",
  "cadence-formats",
  "hound",
- "serde",
- "serde_json",
  "tempfile",
 ]
 
@@ -495,8 +493,6 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "hound",
- "serde",
- "serde_json",
  "symphonia",
  "tempfile",
  "wavicle",

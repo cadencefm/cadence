@@ -1002,12 +1002,9 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         &cadence::host::HostRequest {
             compact: true,
             keys: Some(
-                serde_json::from_value(serde_json::json!([
-                    "Ctrl+j",
-                    { "key": "z", "kind": "press" },
-                    { "key": "z", "kind": "release" },
-                    "Esc"
-                ]))
+                cadence::host::protocol::wire::parse_key_sequence_json(
+                    r#"["Ctrl+j",{"key":"z","kind":"press"},{"key":"z","kind":"release"},"Esc"]"#,
+                )
                 .unwrap(),
             ),
             ..cadence::host::HostRequest::default()

@@ -13,10 +13,8 @@ use crate::params::{
 };
 use crate::rack::FilterMode;
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterUnit {
     SixteenthSteps,
     Ratio,
@@ -58,8 +56,7 @@ macro_rules! define_effect_params {
             )
         ),+ $(,)?
     ) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum EffectParam {
             $( $variant, )+
@@ -610,7 +607,7 @@ impl EffectParam {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EffectParamDescriptor {
     pub param: EffectParam,
     pub native_value: f32,

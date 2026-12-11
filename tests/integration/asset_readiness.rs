@@ -34,7 +34,12 @@ fn sampled_project(path: &str) -> Project {
     app.project().clone()
 }
 fn save(project: &Project, path: &Path) {
-    fs::write(path, serde_json::to_vec_pretty(project).unwrap()).unwrap();
+    cadence_formats::project::save_document(
+        path,
+        project,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
 }
 fn tone(path: &Path) {
     common::write_sine_wav(path, 1, 8_000, 800, 220.0, 0.61);

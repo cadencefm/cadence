@@ -7,11 +7,9 @@ description = "Pure musical domain model, composable DSP, evaluation, timeline, 
 
 [dependencies]
 anyhow.workspace = true
-serde.workspace = true
 symphonia.workspace = true
 wavicle.workspace = true
 
 [dev-dependencies]
 hound.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true

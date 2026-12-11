@@ -869,13 +869,12 @@ impl App {
     }
 
     pub(crate) fn inspect_overlay_lines(&self) -> Vec<String> {
-        let value = if self.show_assets() {
-            self.inspect_assets()
+        let report = if self.show_assets() {
+            crate::InspectionReport::Assets(self.inspect_assets())
         } else {
-            self.inspect(None)
+            crate::InspectionReport::Node(Box::new(self.inspect(None)))
         };
-        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-        text.lines().map(str::to_owned).collect()
+        report.format_lines()
     }
 
     pub(crate) fn build_radial_halo_view(

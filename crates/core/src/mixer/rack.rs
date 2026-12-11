@@ -9,18 +9,11 @@ use crate::filter_patterns::FilterGrooveCatalog;
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Stable reference to any Sound Rack in a project: a user Rack (`Voice`, `Bus`, or `Return`)
 /// by nonzero ID, or the singular terminal `Master` Rack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "id",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RackRef {
     Rack(u64),
     Master,
@@ -63,10 +56,6 @@ impl RackRef {
             _ => None,
         }
     }
-}
-
-fn default_out_target() -> RackRef {
-    RackRef::Master
 }
 
 crate::define_choice_enum! {
@@ -123,19 +112,10 @@ impl RackRole {
 }
 
 /// One parallel send tap from a `Voice` or `Bus` Rack to a `Return` Rack.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackSend {
     pub target: u64,
     pub amount: f32,
-}
-
-fn is_master_ref(r: &RackRef) -> bool {
-    r.is_master()
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 crate::define_choice_enum! {
@@ -166,8 +146,7 @@ impl RackModKindTag {
 
 /// Rack-level control-rate modulator kind (`Lfo` or `Env`) running on any Sound [`Rack`]
 /// (`Voice`, `Bus`, `Return`, or `Master`) to modulate stereo `chain` effects, `OutStrip`, or sends.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RackModKind {
     Lfo(LfoModule),
     Env(EnvModule),
@@ -267,17 +246,14 @@ impl RackModKind {
 }
 
 /// One rack-level modulation generator (`Lfo` or `Env`) owned by any Sound [`Rack`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackModulator {
     pub id: u16,
     pub name: String,
     pub kind: RackModKind,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub bypassed: bool,
     /// Optional trigger Lane ID (drives `Env` note-on / retrigger, or phase-retriggers `Lfo`).
     /// When `None`, triggers from any note entering this Rack (or routed into this Bus/Return).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_lane: Option<u64>,
 }
 
@@ -304,8 +280,7 @@ impl RackModulator {
 }
 
 /// Destination parameter on the same Sound [`Rack`] driven by a [`RackModLink`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RackModTarget {
     Out { param: OutParam },
     Send { target: u64 },
@@ -323,8 +298,7 @@ impl RackModTarget {
 }
 
 /// One bipolar modulation link from a [`RackModulator`] to a parameter on the same [`Rack`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackModLink {
     pub id: u16,
     pub from_mod: u16,
@@ -382,14 +356,11 @@ impl RackModLink {
 }
 
 /// Mandatory terminal output strip on every Sound [`Rack`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutStrip {
     pub gain: f32,
     pub pan: f32,
-    #[serde(default = "default_out_target", skip_serializing_if = "is_master_ref")]
     pub output: RackRef,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<RackSend>,
 }
 
@@ -420,26 +391,20 @@ impl OutStrip {
 
 /// Unified Sound Rack: every voice instrument, submix bus, parallel FX return, and the
 /// terminal Master strip shares one signal architecture terminating in [`OutStrip`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rack {
     pub id: u64,
     pub name: String,
     pub role: RackRole,
     /// Polyphonic/monophonic modular voice graph (present iff `role == RackRole::Voice`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<RackPatch>,
     /// Ordered rack-level stereo studio processors running pre-`out`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<EffectDevice>,
     /// Rack-level control-rate modulators (`Lfo` / `Env`) animating `chain`, `out`, or `sends`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modulators: Vec<RackModulator>,
     /// Bipolar links routing [`Self::modulators`] to same-Rack parameters.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mod_links: Vec<RackModLink>,
     /// Mandatory terminal output strip (console fader, stereo balance, routing target, sends).
-    #[serde(default)]
     pub out: OutStrip,
 }
 
@@ -620,8 +585,7 @@ pub fn normalize_duck_recovery_ms(ms: f32) -> f32 {
     ((ms - DUCK_RECOVERY_MIN_MS) / (DUCK_RECOVERY_MAX_MS - DUCK_RECOVERY_MIN_MS)).clamp(0.0, 1.0)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Duck {
     pub id: u64,
     pub name: String,
@@ -688,8 +652,7 @@ impl OutParam {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MixerParamTarget {
     Out {
         rack: RackRef,
@@ -820,8 +783,7 @@ impl CompiledMixerTarget {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixerBreakpoint {
     pub step: u32,
     pub value: f32,

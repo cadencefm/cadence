@@ -22,11 +22,6 @@ fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() 
     assert!((EffectParam::Decay.denormalize(decay) - 0.85).abs() < 1e-5);
     let damping = EffectParam::Damping.parse_value("4.2kHz").unwrap();
     assert!((EffectParam::Damping.denormalize(damping) - 4200.0).abs() < 0.01);
-    let encoded = serde_json::to_string(&verb).unwrap();
-    assert_eq!(
-        serde_json::from_str::<EffectDevice>(&encoded).unwrap(),
-        verb
-    );
 }
 
 #[test]
@@ -127,7 +122,7 @@ fn bus_to_bus_routing_allows_dags_and_rejects_cycles() {
 }
 
 #[test]
-fn delay_and_drive_modes_roundtrip_serde_params_parsing_and_nudging() {
+fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     for (i, &m) in DelayMode::ALL.iter().enumerate() {
         assert_eq!(m.to_index(), i);
         assert_eq!(DelayMode::from_index(i), m);

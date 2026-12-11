@@ -401,13 +401,21 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
 
     // 1. Serde defaults & round-trip: PatchCable omitting `from_port` defaults to OutPort::Out,
     //    and RackPatch round-trips FM topology losslessly.
-    let mut cable_val = serde_json::to_value(base_rack.zones[0].cables[3]).unwrap();
+    let mut cable_val = serde_json::to_value(cadence_formats::dto::rack::PatchCableDto::from(
+        base_rack.zones[0].cables[3],
+    ))
+    .unwrap();
     cable_val.as_object_mut().unwrap().remove("from_port");
     let decoded_cable: PatchCable =
-        serde_json::from_value(cable_val).expect("PatchCable JSON without from_port");
+        serde_json::from_value::<cadence_formats::dto::rack::PatchCableDto>(cable_val)
+            .expect("PatchCable JSON without from_port")
+            .into();
     assert_eq!(decoded_cable, base_rack.zones[0].cables[3]);
-    let json = serde_json::to_string(&base_rack).unwrap();
-    let decoded_rack: RackPatch = serde_json::from_str(&json).unwrap();
+    let json =
+        serde_json::to_string(&cadence_formats::dto::rack::RackPatchDto::from(&base_rack)).unwrap();
+    let decoded_rack = RackPatch::from(
+        serde_json::from_str::<cadence_formats::dto::rack::RackPatchDto>(&json).unwrap(),
+    );
     assert_eq!(decoded_rack, base_rack);
 
     // 2. `InPort::FmIn` & `InstrumentParam::Cable` metadata, aliases, pinned shorthand, automatability.

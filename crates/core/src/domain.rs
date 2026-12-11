@@ -11,13 +11,11 @@ use crate::dsp::math::{
 use crate::music::{DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use crate::params::validate_entity_name;
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Deref;
 
 /// Validated musical tempo in beats per minute (`20.0..=300.0`, strictly finite).
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f64", into = "f64")]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Bpm(f64);
 
 impl Default for Bpm {
@@ -102,8 +100,7 @@ impl fmt::Display for Bpm {
 }
 
 /// Validated normalized note velocity (`0.0..=1.0`, strictly finite).
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f32", into = "f32")]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Velocity(f32);
 
 impl Default for Velocity {
@@ -179,8 +176,7 @@ impl fmt::Display for Velocity {
 }
 
 /// Validated authored note gate length in 16th-note steps (`0.05..=64.0`, strictly finite).
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f32", into = "f32")]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct NoteGate(f32);
 
 impl Default for NoteGate {
@@ -250,8 +246,7 @@ impl fmt::Display for NoteGate {
 
 /// Validated human-authored entity name: non-empty after trimming, at most `MAX_CHARS`
 /// Unicode scalar values (preventing unbounded whitespace padding), and free of control chars.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityName<const MAX_CHARS: usize = 120>(String);
 
 impl<const MAX_CHARS: usize> EntityName<MAX_CHARS> {
@@ -347,17 +342,13 @@ mod tests {
         assert_eq!(Bpm::clamped(5.0), Bpm::MIN);
         assert_eq!(Bpm::clamped(999.0), Bpm::MAX);
         assert!((Bpm::DEFAULT.step_seconds() - 0.125).abs() < 1e-12);
-
-        let bpm = Bpm::new(124.5).unwrap();
-        let json = serde_json::to_string(&bpm).unwrap();
-        assert_eq!(json, "124.5");
-        assert_eq!(serde_json::from_str::<Bpm>(&json).unwrap(), bpm);
-        assert!(serde_json::from_str::<Bpm>("5.0").is_err());
-        assert!(serde_json::from_str::<Bpm>("500.0").is_err());
+        assert_eq!(Bpm::new(124.5).unwrap().as_f64(), 124.5);
+        assert!(Bpm::try_from(5.0).is_err());
+        assert!(Bpm::try_from(500.0).is_err());
     }
 
     #[test]
-    fn velocity_and_note_gate_enforce_bounds_and_reject_invalid_json() {
+    fn velocity_and_note_gate_enforce_bounds() {
         assert_eq!(Velocity::DEFAULT.as_f32(), 0.8);
         assert!(Velocity::new(-0.01).is_err());
         assert!(Velocity::new(1.01).is_err());
@@ -365,26 +356,18 @@ mod tests {
         assert_eq!(Velocity::clamped(f32::NAN), Velocity::DEFAULT);
         assert_eq!(Velocity::from_midi_u7(127).to_midi_u7(), 127);
         assert_eq!(Velocity::from_midi_u7(0).to_midi_u7(), 0);
-        assert!(serde_json::from_str::<Velocity>("1.5").is_err());
-        assert!(serde_json::from_str::<Velocity>("-0.1").is_err());
-        let vel = Velocity::new(0.75).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Velocity>(&serde_json::to_string(&vel).unwrap()).unwrap(),
-            vel
-        );
+        assert!(Velocity::try_from(1.5).is_err());
+        assert!(Velocity::try_from(-0.1).is_err());
+        assert_eq!(Velocity::new(0.75).unwrap().as_f32(), 0.75);
 
         assert_eq!(NoteGate::DEFAULT.as_f32(), 0.75);
         assert!(NoteGate::new(0.01).is_err());
         assert!(NoteGate::new(65.0).is_err());
         assert!(NoteGate::new(f32::INFINITY).is_err());
         assert_eq!(NoteGate::clamped(f32::NAN), NoteGate::DEFAULT);
-        assert!(serde_json::from_str::<NoteGate>("0.0").is_err());
-        assert!(serde_json::from_str::<NoteGate>("99.0").is_err());
-        let gate = NoteGate::new(1.5).unwrap();
-        assert_eq!(
-            serde_json::from_str::<NoteGate>(&serde_json::to_string(&gate).unwrap()).unwrap(),
-            gate
-        );
+        assert!(NoteGate::try_from(0.0).is_err());
+        assert!(NoteGate::try_from(99.0).is_err());
+        assert_eq!(NoteGate::new(1.5).unwrap().as_f32(), 1.5);
     }
 
     #[test]
@@ -397,11 +380,7 @@ mod tests {
         assert!(MacroName::new("   ", "Macro").is_err());
         assert!(MacroName::new("Bad\nName", "Macro").is_err());
         assert!(MacroName::new(format!("{}x", " ".repeat(32)), "Macro").is_err());
-
-        let json = serde_json::to_string(&name).unwrap();
-        assert_eq!(json, "\"Acid 303\"");
-        assert_eq!(serde_json::from_str::<MixerName>(&json).unwrap(), name);
-        assert!(serde_json::from_str::<MacroName>("\"   \"").is_err());
-        assert!(serde_json::from_str::<MacroName>(&format!("\"{}\"", "a".repeat(33))).is_err());
+        assert!(MacroName::try_from("   ".to_string()).is_err());
+        assert!(MacroName::try_from("a".repeat(33)).is_err());
     }
 }

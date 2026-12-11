@@ -5,6 +5,7 @@
 //! pure in-memory Rust.
 
 pub mod config;
+pub mod inspect;
 pub mod project;
 pub mod rack;
 pub mod take;

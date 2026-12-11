@@ -6,7 +6,6 @@
 use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_VOICE_RACKS};
 use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
-use serde::Serialize;
 use std::sync::Arc;
 
 pub type SampleBank = Vec<(ModuleSampleKey, Arc<SampleData>)>;
@@ -124,8 +123,7 @@ pub struct AudioInputRequest {
 }
 
 /// Coarse status of the optional hardware audio input stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioInputStatus {
     /// No audio input device selected or stream closed.
@@ -157,8 +155,7 @@ impl AudioInputStatus {
 
 /// Lock-free capture gate phase published atomically between output transport,
 /// input callback, and host recorder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CapturePhase {
     #[default]
@@ -207,7 +204,7 @@ pub struct CaptureArmSpec {
 
 /// Lock-free live audio input metering, monitoring, and capture gate telemetry
 /// published on [`AudioSnapshot`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AudioInputTelemetry {
     pub status: AudioInputStatus,
     pub sample_rate: u32,
@@ -307,8 +304,7 @@ pub struct AudioStreamRequest {
 }
 
 /// Coarse health state of the live audio engine stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioStreamStatus {
     /// No active hardware device (e.g. `--silent` clock or test snapshot).
@@ -343,8 +339,7 @@ impl AudioStreamStatus {
 }
 
 /// Fixed lock-free error category stored in audio-thread atomics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioErrorCode {
     #[default]
@@ -377,7 +372,7 @@ impl AudioErrorCode {
 }
 
 /// Lock-free live audio stream health & callback budget telemetry published on [`AudioSnapshot`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AudioHealth {
     pub status: AudioStreamStatus,
     /// Smoothed EMA ratio of callback execution time to buffer period (`0.0..`, `1.0` = 100%).
@@ -995,8 +990,7 @@ impl AudioSnapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MidiMessage {
     NoteOn {
         channel: u8,

@@ -79,20 +79,19 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
     assert!(app.playing());
     app.press_keys(["Shift+Enter"]).unwrap();
-    let queued_state = app.live_state_json();
+    let queued_state = app.live_state();
     assert!(
-        queued_state["pending"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|p| p["at"] == 0)),
-        "Shift+Enter must schedule at step 0 (Boundary::Now): {queued_state}"
+        queued_state.pending.iter().any(|p| p.at == 0),
+        "Shift+Enter must schedule at step 0 (Boundary::Now): {queued_state:?}"
     );
     app.apply(Action::Advance { steps: 1 }).unwrap();
-    let live_state = app.live_state_json();
+    let live_state = app.live_state();
     assert!(
-        live_state["active"].as_array().is_some_and(|arr| arr
+        live_state
+            .active
             .iter()
-            .any(|o| o["lane"] == lane0_id && o["entry"]["node"] == entry.node)),
-        "Shift+Enter must land an immediate live override: {live_state}"
+            .any(|o| o.lane == lane0_id && o.entry.node == entry.node),
+        "Shift+Enter must land an immediate live override: {live_state:?}"
     );
     app.press_keys(["Home"]).unwrap();
 
@@ -553,7 +552,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
     // 2. `Backspace` cancels a queued lane launch AND `T → s → x` cancels all pending live changes.
     app.apply(Action::Play { playing: true }).unwrap();
     app.advance(4);
-    let pending_base = app.live_state_json()["pending"].as_array().unwrap().len();
+    let pending_base = app.live_state().pending.len();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
     let entry0 = app.project().lanes[0].launch[0];
@@ -564,13 +563,10 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
         at: None,
     })
     .unwrap();
-    assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
-        pending_base + 1
-    );
+    assert_eq!(app.live_state().pending.len(), pending_base + 1);
     app.press_keys(["Backspace"]).unwrap();
     assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
+        app.live_state().pending.len(),
         pending_base,
         "Backspace must cancel queued lane launches"
     );
@@ -588,13 +584,10 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
         at: None,
     })
     .unwrap();
-    assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
-        pending_base + 2
-    );
+    assert_eq!(app.live_state().pending.len(), pending_base + 2);
     app.press_keys(["t", "s", "x"]).unwrap();
     assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
+        app.live_state().pending.len(),
         pending_base,
         "T → s → x must cancel all pending live changes"
     );

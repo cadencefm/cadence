@@ -2,7 +2,6 @@
 //!
 //! Pure types only: notes, chord tones, step conditions, scales, pitch helpers, and end rules.
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
 /// Exact rational quarter-note pulse resolution (`960 PPQ`: divisible by 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32).
 pub const TICKS_PER_BEAT: u32 = 960;
@@ -62,36 +61,10 @@ pub fn format_tick_duration(ticks: u32) -> String {
 /// Musical meter in 16th-note step units (`denominator ∈ {2, 4, 8, 16}`,
 /// `1 <= numerator <= 32`, `steps_per_bar <= MAX_STEPS_PER_BAR`).
 ///
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TimeSignatureWire {
-    numerator: u8,
-    denominator: u8,
-}
-
-impl TryFrom<TimeSignatureWire> for TimeSignature {
-    type Error = anyhow::Error;
-
-    fn try_from(raw: TimeSignatureWire) -> Result<Self> {
-        Self::new(raw.numerator, raw.denominator)
-    }
-}
-
-impl From<TimeSignature> for TimeSignatureWire {
-    #[inline]
-    fn from(ts: TimeSignature) -> Self {
-        Self {
-            numerator: ts.numerator,
-            denominator: ts.denominator,
-        }
-    }
-}
-
 /// Compound `/8` meters (`6/8`, `9/8`, `12/8`, ...) group beats by dotted quarter
 /// (`6` sixteenth steps per beat); simple meters and odd `/8` meters (`3/8`, `5/8`, `7/8`)
 /// group beats by `16 / denominator` steps per beat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "TimeSignatureWire", into = "TimeSignatureWire")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TimeSignature {
     numerator: u8,
     denominator: u8,
@@ -317,8 +290,7 @@ impl EndRule {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepCondition {
     pub turn: u8,
     pub every: u8,
@@ -492,133 +464,17 @@ impl Pitch {
     }
 }
 
-/// How a pitch is written in a project file, flat beside the note's other fields: a `degree`
-/// with an optional `accidental`, or a `midi` note.
-struct PitchFields {
-    degree: Option<i16>,
-    accidental: Option<i8>,
-    midi: Option<u8>,
-}
-
-impl From<Pitch> for PitchFields {
-    fn from(pitch: Pitch) -> Self {
-        match pitch {
-            Pitch::Degree { degree, accidental } => Self {
-                degree: Some(degree),
-                accidental: (accidental != 0).then_some(accidental),
-                midi: None,
-            },
-            Pitch::Midi(midi) => Self {
-                degree: None,
-                accidental: None,
-                midi: Some(midi),
-            },
-        }
-    }
-}
-
-impl TryFrom<PitchFields> for Pitch {
-    type Error = String;
-    fn try_from(fields: PitchFields) -> std::result::Result<Self, String> {
-        match (fields.degree, fields.accidental, fields.midi) {
-            (Some(degree), accidental, None) => Ok(Self::Degree {
-                degree,
-                accidental: accidental.unwrap_or(0),
-            }),
-            (None, None, Some(midi)) => Ok(Self::Midi(midi)),
-            (None, _, None) => Err("a note needs a `degree` or a `midi` note".into()),
-            _ => Err("a note has either a `degree` or a `midi` note, not both".into()),
-        }
-    }
-}
-
 /// Additional stacked chord voice on a polyphonic [`NoteEvent`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "ChordToneFile", into = "ChordToneFile")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChordTone {
     pub pitch: Pitch,
     pub velocity: f32,
     pub gate: f32,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChordToneFile {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    degree: Option<i16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accidental: Option<i8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    midi: Option<u8>,
-    velocity: f32,
-    gate: f32,
-}
-
-impl From<ChordTone> for ChordToneFile {
-    fn from(tone: ChordTone) -> Self {
-        let PitchFields {
-            degree,
-            accidental,
-            midi,
-        } = tone.pitch.into();
-        Self {
-            degree,
-            accidental,
-            midi,
-            velocity: tone.velocity,
-            gate: tone.gate,
-        }
-    }
-}
-
-impl TryFrom<ChordToneFile> for ChordTone {
-    type Error = String;
-    fn try_from(file: ChordToneFile) -> std::result::Result<Self, String> {
-        Ok(Self {
-            pitch: PitchFields {
-                degree: file.degree,
-                accidental: file.accidental,
-                midi: file.midi,
-            }
-            .try_into()?,
-            velocity: file.velocity,
-            gate: file.gate,
-        })
-    }
-}
-
-fn offset_is_default(offset: &f32) -> bool {
-    *offset == 0.0
-}
-
-fn default_velocity() -> f32 {
-    DEFAULT_VELOCITY
-}
-
-fn default_gate() -> f32 {
-    DEFAULT_GATE
-}
-
-fn default_probability() -> f32 {
-    1.0
-}
-
-fn probability_is_default(probability: &f32) -> bool {
-    *probability == 1.0
-}
-
-fn default_retrigger() -> u8 {
-    1
-}
-
-fn retrigger_is_default(retrigger: &u8) -> bool {
-    *retrigger == 1
-}
-
 /// One authored musical note event inside a `Notes` node, a `Variation` step change,
 /// or a placement exception.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "NoteEventFile", into = "NoteEventFile")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NoteEvent {
     pub step: u32,
     /// Sub-step position inside the 16th-note slot (`0.0 <= offset < 1.0`).
@@ -635,83 +491,6 @@ pub struct NoteEvent {
     /// Evenly spaced sub-span retriggers (`1..=8`, default `1`).
     pub retrigger: u8,
     pub chord: Vec<ChordTone>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoteEventFile {
-    step: u32,
-    #[serde(default, skip_serializing_if = "offset_is_default")]
-    offset: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    degree: Option<i16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accidental: Option<i8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    midi: Option<u8>,
-    #[serde(default = "default_velocity")]
-    velocity: f32,
-    #[serde(default = "default_gate")]
-    gate: f32,
-    #[serde(default, skip_serializing_if = "StepCondition::is_always")]
-    condition: StepCondition,
-    #[serde(
-        default = "default_probability",
-        skip_serializing_if = "probability_is_default"
-    )]
-    probability: f32,
-    #[serde(
-        default = "default_retrigger",
-        skip_serializing_if = "retrigger_is_default"
-    )]
-    retrigger: u8,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    chord: Vec<ChordTone>,
-}
-
-impl From<NoteEvent> for NoteEventFile {
-    fn from(event: NoteEvent) -> Self {
-        let PitchFields {
-            degree,
-            accidental,
-            midi,
-        } = event.pitch.into();
-        Self {
-            step: event.step,
-            offset: event.offset,
-            degree,
-            accidental,
-            midi,
-            velocity: event.velocity,
-            gate: event.gate,
-            condition: event.condition,
-            probability: event.probability,
-            retrigger: event.retrigger,
-            chord: event.chord,
-        }
-    }
-}
-
-impl TryFrom<NoteEventFile> for NoteEvent {
-    type Error = String;
-    fn try_from(file: NoteEventFile) -> std::result::Result<Self, String> {
-        Ok(Self {
-            step: file.step,
-            offset: file.offset,
-            pitch: PitchFields {
-                degree: file.degree,
-                accidental: file.accidental,
-                midi: file.midi,
-            }
-            .try_into()?,
-            velocity: file.velocity,
-            gate: file.gate,
-            condition: file.condition,
-            probability: file.probability,
-            retrigger: file.retrigger,
-            chord: file.chord,
-        })
-    }
 }
 
 impl Default for NoteEvent {
@@ -789,11 +568,9 @@ impl NoteEvent {
 
 /// Explicit replacement for one step in a `Variation` node or `Placement.exceptions`.
 /// An empty `events` vector represents an explicit rest on that step.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StepChange {
     pub step: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<NoteEvent>,
 }
 
@@ -1061,8 +838,7 @@ pub fn note_name_in_key(midi: u8, prefers_flats: bool) -> String {
 }
 
 /// Consonant triad quality for Neo-Riemannian Tonnetz transformations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriadQuality {
     Major,
     Minor,
@@ -1087,8 +863,7 @@ impl TriadQuality {
 }
 
 /// Atomic Neo-Riemannian Tonnetz involution (`P`, `L`, `R`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NeoRiemannianOp {
     /// Parallel: preserves root & 5th, moves 3rd by ±1 semitone (`C <-> Cm`).
     Parallel,
@@ -1111,7 +886,7 @@ impl NeoRiemannianOp {
 
 /// Pitch-class Major or Minor triad (`root_pc ∈ 0..12`) supporting exact Neo-Riemannian
 /// `P`, `L`, `R` involutions and parsimonious voice-leading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Triad {
     pub root_pc: u8,
     pub quality: TriadQuality,
@@ -1367,8 +1142,7 @@ pub fn transform_midi_chord_plr(notes: &[u8], op: NeoRiemannianOp) -> Option<Vec
 }
 
 /// Recognized chord quality returned by [`analyze_chord`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChordQuality {
     Single,
     Power,
@@ -1998,20 +1772,12 @@ mod tests {
     }
 
     #[test]
-    fn note_event_serialization_skips_defaults_and_roundtrips() {
+    fn note_event_builders_and_validation_enforce_bounds() {
         let plain = NoteEvent::degree(4, 3);
-        let json = serde_json::to_string(&plain).unwrap();
-        assert!(!json.contains("offset"));
-        assert!(!json.contains("condition"));
-        assert!(!json.contains("probability"));
-        assert!(!json.contains("retrigger"));
-        assert!(!json.contains("chord"));
-        assert_eq!(serde_json::from_str::<NoteEvent>(&json).unwrap(), plain);
+        assert!(plain.validate().is_ok());
 
-        let minimal_midi = r#"{"step":2,"midi":36}"#;
-        let parsed: NoteEvent = serde_json::from_str(minimal_midi).unwrap();
-        assert_eq!(parsed, NoteEvent::midi(2, 36));
-        assert!(parsed.validate().is_ok());
+        let midi = NoteEvent::midi(2, 36);
+        assert!(midi.validate().is_ok());
 
         let rich = NoteEvent::note(
             7,
@@ -2031,20 +1797,8 @@ mod tests {
             velocity: 0.7,
             gate: 1.5,
         }]);
-        let rich_json = serde_json::to_string(&rich).unwrap();
-        assert_eq!(serde_json::from_str::<NoteEvent>(&rich_json).unwrap(), rich);
         assert!(rich.validate().is_ok());
 
-        // Rejects unknown fields and conflicting pitch specs.
-        assert!(
-            serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"extra":true}"#).is_err()
-        );
-        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"midi":60}"#).is_err());
-        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0}"#).is_err());
-    }
-
-    #[test]
-    fn note_event_validation_checks_bounds_and_step_change_roundtrips() {
         assert!(NoteEvent::degree(0, 1)
             .with_offset(-0.01)
             .validate()
@@ -2071,12 +1825,6 @@ mod tests {
 
         let rest = StepChange::rest(3);
         assert!(rest.is_rest());
-        let rest_json = serde_json::to_string(&rest).unwrap();
-        assert_eq!(rest_json, r#"{"step":3}"#);
-        assert_eq!(
-            serde_json::from_str::<StepChange>(&rest_json).unwrap(),
-            rest
-        );
 
         let change = StepChange::events(
             5,
@@ -2086,11 +1834,6 @@ mod tests {
             ],
         );
         assert!(!change.is_rest());
-        let change_json = serde_json::to_string(&change).unwrap();
-        assert_eq!(
-            serde_json::from_str::<StepChange>(&change_json).unwrap(),
-            change
-        );
     }
 
     #[test]
@@ -2208,27 +1951,13 @@ mod tests {
     }
 
     #[test]
-    fn time_signature_enforces_invariants_on_construction_and_deserialization() {
+    fn time_signature_enforces_invariants_on_construction() {
         let ts = TimeSignature::new(7, 8).unwrap();
         assert_eq!(ts.numerator(), 7);
         assert_eq!(ts.denominator(), 8);
         assert_eq!(ts.steps_per_bar(), 14);
-        let json = serde_json::to_string(&ts).unwrap();
-        assert_eq!(serde_json::from_str::<TimeSignature>(&json).unwrap(), ts);
-
-        // Parse-don't-validate: invalid meters and unknown fields fail at deserialization time.
-        assert!(
-            serde_json::from_str::<TimeSignature>(r#"{"numerator":0,"denominator":4}"#).is_err()
-        );
-        assert!(
-            serde_json::from_str::<TimeSignature>(r#"{"numerator":4,"denominator":3}"#).is_err()
-        );
-        assert!(
-            serde_json::from_str::<TimeSignature>(r#"{"numerator":17,"denominator":4}"#).is_err()
-        );
-        assert!(serde_json::from_str::<TimeSignature>(
-            r#"{"numerator":4,"denominator":4,"extra":1}"#
-        )
-        .is_err());
+        assert!(TimeSignature::new(0, 4).is_err());
+        assert!(TimeSignature::new(4, 3).is_err());
+        assert!(TimeSignature::new(17, 4).is_err());
     }
 }

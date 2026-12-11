@@ -4,7 +4,6 @@
 //! key events or [`KeyStep`] lists into these types before handing them to `App`.
 use crate::input::{format_key_stroke, parse_key_stroke};
 use anyhow::{bail, Result};
-use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,8 +73,7 @@ impl BitAnd for KeyModifiers {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KeyEventKind {
     #[default]
     Press,
@@ -117,19 +115,14 @@ impl KeyEvent {
 /// - `"Enter"`, `"Esc"`, `"Alt+l"`, `"Ctrl+Shift+p"` → named key or `+`-separated chord
 /// - `{ "text": "Shared Ground" }` → literal character presses typed verbatim
 /// - `{ "key": "z", "kind": "press" | "repeat" | "release" }` → explicit sustained key event
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyStep {
     /// A single literal character or `+`-separated named key / chord.
     Stroke(String),
     /// A literal run of printable characters pressed in order.
     Text { text: String },
     /// An explicit key event with `press`, `repeat`, or `release` semantics.
-    Event {
-        key: String,
-        #[serde(default)]
-        kind: KeyEventKind,
-    },
+    Event { key: String, kind: KeyEventKind },
 }
 
 impl KeyStep {
@@ -173,8 +166,7 @@ pub struct DecodedKey {
 ///
 /// Deserializes from a JSON array of [`KeyStep`] items and validates every stroke strictly at
 /// decode time.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<KeyStep>", into = "Vec<KeyStep>")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeySequence(pub Vec<DecodedKey>);
 
 impl KeySequence {

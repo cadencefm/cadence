@@ -9,7 +9,6 @@ use crate::rack::modules::{
 use crate::rack::params::ModuleParam;
 use crate::sampler::{parse_filename_midi, ParamDescriptor, SampleData, SampleMetadata};
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
@@ -138,7 +137,6 @@ crate::define_choice_enum! {
         BandPass => ("band_pass", "Band-pass", ["1", "bp", "bandpass"]),
         HighPass => ("high_pass", "High-pass", ["2", "hp", "highpass"]),
         AcidLowPass => ("acid_low_pass", "Acid LP", ["3", "acid", "303", "acid_lp", "acidlp"]),
-        #[serde(rename = "low_pass_6")]
         LowPass6 => ("low_pass_6", "LP 6dB", ["4", "lp6", "lp_6", "lp6db", "lp_6db", "lowpass6", "low_pass6", "1pole", "one_pole", "6db"]),
     }
 }
@@ -302,39 +300,17 @@ crate::define_choice_enum! {
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn default_one() -> f32 {
-    1.0
-}
-
 fn default_cutoff() -> f32 {
     20_000.0
 }
 
-fn default_out_port() -> OutPort {
-    OutPort::Out
-}
-
 /// Per-zone polyphony, legato, glide, pitch-tracking, and oscillator phase-reset settings.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VoiceSettings {
-    #[serde(default)]
     pub voice_mode: VoiceMode,
-    #[serde(default)]
     pub legato: bool,
-    #[serde(default)]
     pub glide_ms: f32,
-    #[serde(default)]
     pub pitch_tracking: PitchTracking,
-    #[serde(default = "default_true")]
     pub phase_reset: bool,
 }
 
@@ -367,12 +343,10 @@ impl VoiceSettings {
 }
 
 /// Directed audio/CV patch cable with inline bipolar attenuverter `amount`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatchCable {
     pub id: u16,
     pub from_module: u16,
-    #[serde(default = "default_out_port")]
     pub from_port: OutPort,
     pub to_module: u16,
     pub to_port: InPort,
@@ -394,11 +368,9 @@ impl PatchCable {
 }
 
 /// One curated quick-control pinned to the Rack's top-level Performance Panel.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelPin {
     pub target: InstrumentParam,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
 }
 
@@ -445,13 +417,11 @@ impl PanelPin {
 }
 
 /// One Eurorack module instance inside a [`RackZone`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackModule {
     pub id: u16,
     pub name: String,
     pub kind: ModuleKind,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub bypassed: bool,
 }
 
@@ -481,32 +451,22 @@ impl RackModule {
 }
 
 /// One key/velocity-split zone inside a [`RackPatch`] containing a modular patchbay.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackZone {
     pub id: u16,
     pub name: String,
     pub low_midi: u8,
     pub high_midi: u8,
     pub root_midi: u8,
-    #[serde(default)]
     pub low_vel: f32,
-    #[serde(default = "default_one")]
     pub high_vel: f32,
-    #[serde(default)]
     pub gain_db: f32,
-    #[serde(default)]
     pub pan: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choke_group: Option<u8>,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub muted: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
-    #[serde(default)]
     pub voice: VoiceSettings,
     pub modules: Vec<RackModule>,
-    #[serde(default)]
     pub cables: Vec<PatchCable>,
 }
 
@@ -1041,23 +1001,15 @@ impl RackZone {
 ///
 /// Single-sound synths and samplers are 1-zone Racks; drum kits and multisamples
 /// are N-zone Racks with key/velocity splits and choke groups.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackPatch {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kit_name: String,
     pub zones: Vec<RackZone>,
-    #[serde(default)]
     pub gain_db: f32,
-    #[serde(default)]
     pub pan: f32,
-    #[serde(default)]
     pub tune_semitones: f32,
-    #[serde(default = "default_cutoff")]
     pub cutoff_hz: f32,
-    #[serde(default)]
     pub resonance: f32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panel_pins: Vec<PanelPin>,
 }
 

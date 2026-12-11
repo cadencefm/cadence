@@ -2,14 +2,11 @@ use super::*;
 use crate::params::InstrumentParam;
 
 #[test]
-fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
-    // FilterMode: serde JSON matches slug(), and both "low_pass_6" and "low_pass6" parse cleanly.
+fn shared_enums_roundtrip_slug_label_and_parse_aliases() {
+    // FilterMode: both "low_pass_6" and "low_pass6" parse cleanly.
     for (i, &mode) in FilterMode::ALL.iter().enumerate() {
         assert_eq!(mode.to_index(), i);
         assert_eq!(FilterMode::from_index(i), mode);
-        let json = serde_json::to_string(&mode).unwrap();
-        assert_eq!(json, format!("\"{}\"", mode.slug()));
-        assert_eq!(serde_json::from_str::<FilterMode>(&json).unwrap(), mode);
         assert_eq!(FilterMode::parse(mode.slug()), Some(mode));
         assert_eq!(FilterMode::parse(mode.label()), Some(mode));
         assert_eq!(FilterMode::parse(&i.to_string()), Some(mode));
@@ -26,9 +23,6 @@ fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
     for (i, &rm) in ResonatorMode::ALL.iter().enumerate() {
         assert_eq!(rm.to_index(), i);
         assert_eq!(ResonatorMode::from_index(i), rm);
-        let json = serde_json::to_string(&rm).unwrap();
-        assert_eq!(json, format!("\"{}\"", rm.slug()));
-        assert_eq!(serde_json::from_str::<ResonatorMode>(&json).unwrap(), rm);
         assert_eq!(ResonatorMode::parse(rm.slug()), Some(rm));
         assert_eq!(ResonatorMode::parse(rm.label()), Some(rm));
     }
@@ -58,13 +52,11 @@ fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
     }
     for &tag in ModuleKindTag::ALL {
         assert_eq!(ModuleKindTag::parse(tag.slug()), Some(tag));
-        let json = serde_json::to_string(&tag).unwrap();
-        assert_eq!(json, format!("\"{}\"", tag.slug()));
     }
 }
 
 #[test]
-fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
+fn all_templates_and_demo_racks_validate_and_compile() {
     let racks = [
         ("default_synth", RackPatch::default_synth()),
         ("default_sampler", RackPatch::default_sampler()),
@@ -78,10 +70,6 @@ fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
     for (name, rack) in racks {
         rack.validate()
             .unwrap_or_else(|e| panic!("{name} failed validate: {e:#}"));
-        let json = serde_json::to_string_pretty(&rack).unwrap();
-        let parsed: RackPatch = serde_json::from_str(&json)
-            .unwrap_or_else(|e| panic!("{name} failed JSON roundtrip: {e:#}"));
-        assert_eq!(parsed, rack, "{name} JSON roundtrip mismatch");
         for zone in &rack.zones {
             let graph = compile_zone_graph(zone)
                 .unwrap_or_else(|e| panic!("{name} zone '{}' failed compile: {e:#}", zone.name));

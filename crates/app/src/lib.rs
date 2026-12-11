@@ -17,7 +17,6 @@ use cadence_core::rack::{
 use cadence_core::runtime::{SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -90,7 +89,7 @@ mod verbs;
 pub mod view;
 mod zones;
 
-pub use action::{Action, ChainSite, PlacedSound, Request, SampleEditOp};
+pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserEntryView, BrowserView};
@@ -115,11 +114,14 @@ pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySeq
 pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
-pub use perform::{StageChoice, LANE_KEYS, SECTION_KEYS};
+pub use perform::{
+    LiveAuditionSummary, LivePendingItem, LiveStateSnapshot, LiveTakeSummary, StageChoice,
+    LANE_KEYS, SECTION_KEYS,
+};
 pub use picker::PickerView;
 pub use pointer::{BankPane, PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
-pub use preview::AUDITION_STOP_HINT;
+pub use preview::{AssetsInspection, InspectionReport, NodeInspection, AUDITION_STOP_HINT};
 pub use rack::{RackChainFocus, RackTab};
 pub use radial::{
     cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
@@ -150,47 +152,41 @@ use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
 /// it is written to where it is played.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GraphMode {
     #[default]
     Signal,
     Composition,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Workspace {
     #[default]
     Arrange,
     Pattern,
     Mixer,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus {
     Library,
     #[default]
     Canvas,
     Inspector,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "scope", content = "id", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditScope {
     #[default]
     Definition,
     Placement(Id),
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ObjectStageMode {
     #[default]
     Orbit,
     Roll,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Detail {
     #[default]
     None,
@@ -202,8 +198,7 @@ pub enum Detail {
 }
 
 /// Focused interactive slot within the selected rack strip on the Mixer deck.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "slot", content = "index", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MixerSlot {
     #[default]
     Fader,
@@ -269,8 +264,7 @@ pub(crate) struct Navigation {
     rack_ui: RackUiState,
     query: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct RackNoteOn {
     pub rack_id: Id,
     pub midi: u8,
@@ -278,8 +272,7 @@ pub struct RackNoteOn {
     pub sustain: bool,
     pub lane_id: Option<Id>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct RackNoteOff {
     pub rack_id: Id,
     pub midi: u8,
@@ -347,7 +340,7 @@ pub struct Outcome {
     pub clear_mixer_meters: Option<Option<RackRef>>,
     pub export: Option<ExportRequest>,
     pub bounce: Option<BounceRequest>,
-    pub inspection: Option<serde_json::Value>,
+    pub inspection: Option<InspectionReport>,
     pub quit: bool,
     /// True when the user explicitly confirmed `"Discard & Quit"`, instructing the host
     /// to clear any crash-recovery autosave snapshot before exiting.

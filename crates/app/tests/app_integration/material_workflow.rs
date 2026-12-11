@@ -3,7 +3,7 @@ use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
     workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
-    Focus, PlacedSound, PointerOp, RackTab, Request, Workspace,
+    Focus, InspectionReport, PlacedSound, PointerOp, RackTab, Workspace,
 };
 use cadence_core::{
     material::{
@@ -103,20 +103,17 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
     assert!(result.is_err());
     assert_eq!(app.project(), &initial);
     assert_eq!(app.revision(), 0);
-    let (reply, out) = app.execute_request(Request {
-        id: None,
-        expected_revision: Some(1),
-        compact: false,
-        action: Action::CreateNode {
+    let err = app.apply_checked(
+        Some(1),
+        Action::CreateNode {
             name: Some("stale".into()),
             body: NodeBody::Notes {
                 length_steps: 4,
                 events: Vec::new(),
             },
         },
-    });
-    assert_eq!(reply["ok"], false);
-    assert!(!out.changed);
+    );
+    assert!(err.is_err());
     assert_eq!(app.project(), &initial);
 }
 #[test]
@@ -756,14 +753,11 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
     let score = app.project().clone();
     let revision = app.revision();
     let inspect = app.apply(Action::InspectAssets).unwrap();
-    assert_eq!(
-        inspect.inspection.unwrap()["issues"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(app.inspect_assets()["issues"].as_array().unwrap().len(), 1);
+    let Some(InspectionReport::Assets(report)) = inspect.inspection else {
+        panic!("expected Assets inspection report");
+    };
+    assert_eq!(report.issues.len(), 1);
+    assert_eq!(app.inspect_assets().issues.len(), 1);
     let out = app.apply(Action::ReloadSamples).unwrap();
     assert!(out.samples_changed);
     assert_eq!(app.project(), &score);

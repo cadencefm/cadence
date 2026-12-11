@@ -3,7 +3,6 @@
 //! loop & slice metadata codec, shared `ParamDescriptor`, and fast fuzzy `SampleLibrary` index.
 
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
@@ -27,11 +26,9 @@ const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RIFF_CUE_POINTS: usize = 4_096;
 
 /// One slice / cue marker inside an audio sample (frame offset + optional RIFF `labl` name).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleSlice {
     pub frame: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
 

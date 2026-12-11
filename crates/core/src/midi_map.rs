@@ -3,32 +3,19 @@
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
 /// Incoming MIDI source selector for a `MidiMapping`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiSource {
     /// Control Change (`channel: None` matches any MIDI channel 0..15).
-    Cc {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-        cc: u8,
-    },
+    Cc { channel: Option<u8>, cc: u8 },
     /// Note On/Off trigger (e.g. controller pad).
-    Note {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-        note: u8,
-    },
+    Note { channel: Option<u8>, note: u8 },
     /// 14-bit Pitch Bend wheel/strip.
-    PitchBend {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-    },
+    PitchBend { channel: Option<u8> },
 }
 
 impl MidiSource {
@@ -134,8 +121,7 @@ impl MidiValueMode {
 }
 
 /// Transport & navigation actions bindable to hardware buttons or encoders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiTransportAction {
     PlayPause,
     Stop,
@@ -180,8 +166,7 @@ impl MidiTransportAction {
 }
 
 /// Destination target inside Cadence controlled by a `MidiMapping`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiTarget {
     /// Fixed explicit parameter address (Rack, Zone, Module, Cable, Channel, Send, Effect,
     /// Macro, Node, Lane, Song, or Section).
@@ -266,32 +251,17 @@ impl MidiTarget {
     }
 }
 
-fn default_one() -> f32 {
-    1.0
-}
-
-fn default_true() -> bool {
-    true
-}
-
 /// One persisted MIDI controller binding.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MidiMapping {
     pub id: u64,
-    #[serde(default)]
     pub label: String,
     pub source: MidiSource,
-    #[serde(default)]
     pub mode: MidiValueMode,
     pub target: MidiTarget,
-    #[serde(default)]
     pub min: f32,
-    #[serde(default = "default_one")]
     pub max: f32,
-    #[serde(default)]
     pub invert: bool,
-    #[serde(default = "default_true")]
     pub pickup: bool,
 }
 
@@ -372,8 +342,7 @@ crate::define_choice_enum! {
 }
 
 /// Hardware feedback wire protocol selected by a `MidiProfile` (zero hardcoded UI logic).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FeedbackProtocol {
     /// Do not transmit MIDI feedback messages.
     #[default]
@@ -427,18 +396,13 @@ pub enum MidiFeedback {
 }
 
 /// Reusable, serializable controller device profile.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MidiProfile {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub feedback: FeedbackProtocol,
-    #[serde(default)]
     pub pad_channel: Option<u8>,
-    #[serde(default = "default_pad_notes")]
     pub pad_notes: [u8; 8],
-    #[serde(default)]
     pub mappings: Vec<MidiMapping>,
 }
 

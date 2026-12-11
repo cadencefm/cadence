@@ -690,17 +690,15 @@ fn unified_sound_choice_and_rack_template_creation() {
     assert!(by_name("Kit909").has_samplers());
     assert_eq!(by_name("StrKit").zones.len(), 2);
 
-    // Serde roundtrip of unified SoundChoice inside Action::CreateRack.
+    // Unified SoundChoice inside Action::CreateRack loads preset cleanly.
     let action = Action::CreateRack {
-        name: "SerdeKit".into(),
+        name: "PresetKit".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Preset("tr-808".into())),
     };
-    let json = serde_json::to_string(&action).unwrap();
-    let roundtrip: Action = serde_json::from_str(&json).unwrap();
-    app.apply(roundtrip).unwrap();
+    app.apply(action).unwrap();
     assert!(app.project().voice_racks().any(|r| {
-        r.name == "SerdeKit" && r.voice.as_ref().is_some_and(|p| p.zones.len() == 16)
+        r.name == "PresetKit" && r.voice.as_ref().is_some_and(|p| p.zones.len() == 16)
     }));
 }
 

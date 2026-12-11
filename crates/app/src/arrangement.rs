@@ -11,8 +11,7 @@ pub(super) struct CachedArrangementInspection {
     result: std::result::Result<ArrangementInspection, String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArrangeView {
     #[default]
     Placements,

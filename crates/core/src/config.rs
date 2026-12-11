@@ -8,7 +8,6 @@ use crate::runtime::{
     MIN_AUDIO_BUFFER_FRAMES, MIN_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_SAMPLE_RATE,
 };
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
@@ -56,108 +55,78 @@ crate::define_choice_enum! {
 }
 
 /// Global user preferences persisted between sessions.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UserConfig {
     /// Active semantic GPU theme.
     pub theme: ThemeId,
     /// Active embedded monospace font family (`Intel One Mono` default, `JetBrains Mono`).
-    #[serde(default)]
     pub font_family: FontFamily,
     /// Continuous logical UI typography and chrome scale factor (`0.85..=1.50`).
-    #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
     /// Startup deck layout preset (`1` Compose, `2` Perform, `3` Sound, `4` Mix).
     pub default_preset: u8,
     /// Default viewport follow behavior on startup.
     pub default_follow: FollowMode,
     /// Automatically arm live take recording when playback starts (`tr` toggles live).
-    #[serde(default)]
     pub auto_record_takes: bool,
     /// Show the Final Output oscilloscope/meter strip by default.
     pub show_output_monitor: bool,
     /// Show the compact DSP CPU load pill in the top chrome bar alongside `FINAL`.
-    #[serde(default = "default_true")]
     pub show_top_bar_cpu: bool,
     /// Visibility policy for the compact stereo meter bar beside `FINAL` (`Auto`, `Always`, `Off`).
-    #[serde(default)]
     pub top_bar_meter: TopBarMeterMode,
     /// Show compact vertical stereo level meter pills inside Arrange lane gutters.
-    #[serde(default)]
     pub show_arrange_lane_meters: bool,
     /// Show contextual keyboard hints in the footer chrome bar.
-    #[serde(default = "default_true")]
     pub show_key_hints: bool,
     /// Default tempo for newly created (`--empty` / `:new`) projects (`20.0..=300.0`).
     pub default_bpm: f64,
     /// Default musical key root MIDI note (`24..=84`, e.g. `62` = D4, `53` = F3).
     pub default_root_midi: u8,
     /// Default musical scale ID for newly created projects (`cadence_core::music::NAMED_SCALES`).
-    #[serde(default = "default_scale")]
     pub default_scale: String,
     /// Preferred audio output device name (`None` = System Default, follows OS switches).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_device: Option<String>,
     /// Preferred audio input device name (`None` = inactive; no OS mic stream opened).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_input_device: Option<String>,
     /// Channel routing applied to hardware audio input frames (`Stereo`, `MonoLeft`, `MonoRight`).
-    #[serde(default)]
     pub audio_input_mode: AudioInputMode,
     /// Software live input monitoring policy (`Off`, `Auto`, `On`).
-    #[serde(default)]
     pub audio_input_monitor: InputMonitorMode,
     /// Manual audio recording latency trim in milliseconds (`-250.0..=250.0`) applied on top of
     /// hardware input + output buffer compensation.
-    #[serde(default)]
     pub audio_input_latency_ms: f32,
     /// Preferred audio output sample rate in Hz (`None` = Device Default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sample_rate: Option<u32>,
     /// Preferred audio callback buffer size in frames (`None` = Auto safe default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_buffer_size: Option<u32>,
     /// Preferred MIDI input port name substring (auto-connected on startup if present).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_in_port: Option<String>,
     /// Preferred MIDI output port name substring for LED/OLED feedback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_out_port: Option<String>,
     /// Active built-in controller profile ID (`"generic"`, `"standard_cc"`, `"minilab3_daw"`).
-    #[serde(default = "default_midi_profile")]
     pub midi_profile: String,
     /// Optional path to a custom `.midi.json` controller profile (overrides `midi_profile` when set).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_profile_path: Option<PathBuf>,
     /// Enable soft-pickup takeover for absolute MIDI knobs/faders.
-    #[serde(default = "default_true")]
     pub midi_pickup: bool,
     /// Default performance pad behavior (`notes`, `sections`, `mutes`).
-    #[serde(default)]
     pub midi_pad_mode: MidiPadMode,
     /// User-learned MIDI controller mappings persisted globally across sessions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_mappings: Vec<MidiMapping>,
     /// Most-recently-used project & `.rbs` paths for the File Hub.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_projects: Vec<PathBuf>,
     /// Additional user-configured sample search directories (scanned alongside defaults).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sample_dirs: Vec<String>,
     /// Additional user-configured external preset search directories (scanned alongside defaults).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preset_dirs: Vec<String>,
     /// Persisted non-maximized logical window width (`800..=7680`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_width: Option<u32>,
     /// Persisted non-maximized logical window height (`520..=4320`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_height: Option<u32>,
     /// Whether the GUI window was maximized when last closed.
-    #[serde(default)]
     pub window_maximized: bool,
     /// Whether the GUI window was in native borderless fullscreen when last closed.
-    #[serde(default)]
     pub window_fullscreen: bool,
 }
 
@@ -167,14 +136,6 @@ fn default_midi_profile() -> String {
 
 fn default_scale() -> String {
     "minor".into()
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_ui_scale() -> f32 {
-    UI_SCALE_DEFAULT
 }
 
 impl Default for UserConfig {

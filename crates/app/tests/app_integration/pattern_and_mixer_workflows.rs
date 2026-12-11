@@ -7,7 +7,6 @@ use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckVi
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
-    Request,
 };
 use cadence_core::material::{
     ArpMode, Boundary, Edit, EditTiming, Node, NodeBody, NodeType, NodeValue, PhaseMode, Project,
@@ -2041,17 +2040,15 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     })
     .unwrap();
     let fx_id = app.project().master.chain.last().unwrap().id;
-    let (reply, _) = app.execute_request(Request {
-        id: Some("mv".into()),
-        expected_revision: None,
-        compact: false,
-        action: Action::MoveEffect {
+    app.apply_checked(
+        None,
+        Action::MoveEffect {
             device: fx_id,
             rack: RackRef::Rack(bus_id),
             position: 0,
         },
-    });
-    assert_eq!(reply["ok"], true);
+    )
+    .unwrap();
     assert!(app
         .rack(bus_id)
         .unwrap()

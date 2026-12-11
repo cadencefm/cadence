@@ -822,3 +822,257 @@ fn factory_filter_grooves_validate_roundtrip_nodes_and_fallback_on_corrupt_roots
     assert!(resolved.contains(7));
     assert_eq!(resolved.warnings().len(), 1);
 }
+
+#[test]
+fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
+    use cadence_core::material::{Edit, Item};
+    use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice};
+    use cadence_core::music::{ChordTone, Pitch, StepChange, StepCondition, TimeSignature};
+    use cadence_core::params::{ChoiceEnum, ValueMode};
+    use cadence_core::rack::{
+        EnvMode, FilterMode, ModuleKindTag, ResonatorMode, SampleLoopMode, SamplerModule,
+    };
+    use cadence_core::sampler::SampleSlice;
+    use cadence_formats::dto::project::{NodeDto, SectionDto, SectionInstanceDto};
+    use cadence_formats::dto::rack::{EffectDeviceDto, RackPatchDto, SamplerModuleDto};
+    use cadence_formats::dto::{ChoiceDto, NoteEventDto, StepChangeDto, TimeSignatureDto};
+
+    // 1. NoteEventDto: skips defaults, enforces degree XOR midi, rejects unknown fields.
+    let plain = NoteEvent::degree(4, 3);
+    let plain_json = serde_json::to_string(&NoteEventDto::from(&plain)).unwrap();
+    assert!(!plain_json.contains("offset"));
+    assert!(!plain_json.contains("condition"));
+    assert!(!plain_json.contains("probability"));
+    assert!(!plain_json.contains("retrigger"));
+    assert!(!plain_json.contains("chord"));
+    assert!(!plain_json.contains("accidental"));
+    let parsed_plain: NoteEvent = serde_json::from_str::<NoteEventDto>(&plain_json)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(parsed_plain, plain);
+
+    let minimal_midi: NoteEvent = serde_json::from_str::<NoteEventDto>(r#"{"step":2,"midi":36}"#)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(minimal_midi, NoteEvent::midi(2, 36));
+
+    let rich = NoteEvent::note(
+        7,
+        Pitch::Degree {
+            degree: 5,
+            accidental: -1,
+        },
+    )
+    .with_offset(0.5)
+    .with_velocity(0.95)
+    .with_gate(2.0)
+    .with_condition(StepCondition { turn: 2, every: 4 })
+    .with_probability(0.6)
+    .with_retrigger(3)
+    .with_chord(vec![ChordTone {
+        pitch: Pitch::degree(7),
+        velocity: 0.7,
+        gate: 1.5,
+    }]);
+    let rich_json = serde_json::to_string(&NoteEventDto::from(&rich)).unwrap();
+    let rich_back: NoteEvent = serde_json::from_str::<NoteEventDto>(&rich_json)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(rich_back, rich);
+
+    assert!(serde_json::from_str::<NoteEventDto>(r#"{"step":0,"degree":1,"extra":true}"#).is_err());
+    let both_dto: NoteEventDto =
+        serde_json::from_str(r#"{"step":0,"degree":1,"midi":60}"#).unwrap();
+    assert!(NoteEvent::try_from(both_dto).is_err());
+    let neither_dto: NoteEventDto = serde_json::from_str(r#"{"step":0}"#).unwrap();
+    assert!(NoteEvent::try_from(neither_dto).is_err());
+
+    // 2. StepChangeDto & TimeSignatureDto bounds.
+    let rest = StepChange::rest(3);
+    let rest_json = serde_json::to_string(&StepChangeDto::from(&rest)).unwrap();
+    assert_eq!(rest_json, r#"{"step":3}"#);
+    assert_eq!(
+        StepChange::try_from(serde_json::from_str::<StepChangeDto>(&rest_json).unwrap()).unwrap(),
+        rest
+    );
+    let change = StepChange::events(
+        5,
+        vec![
+            NoteEvent::degree(5, 1),
+            NoteEvent::degree(5, 3).with_offset(0.5),
+        ],
+    );
+    let change_json = serde_json::to_string(&StepChangeDto::from(&change)).unwrap();
+    assert_eq!(
+        StepChange::try_from(serde_json::from_str::<StepChangeDto>(&change_json).unwrap()).unwrap(),
+        change
+    );
+
+    let ts = TimeSignature::new(7, 8).unwrap();
+    let ts_json = serde_json::to_string(&TimeSignatureDto::from(ts)).unwrap();
+    assert_eq!(
+        TimeSignature::try_from(serde_json::from_str::<TimeSignatureDto>(&ts_json).unwrap())
+            .unwrap(),
+        ts
+    );
+    for bad in [
+        r#"{"numerator":0,"denominator":4}"#,
+        r#"{"numerator":4,"denominator":3}"#,
+        r#"{"numerator":17,"denominator":4}"#,
+    ] {
+        let dto: TimeSignatureDto = serde_json::from_str(bad).unwrap();
+        assert!(TimeSignature::try_from(dto).is_err());
+    }
+    assert!(serde_json::from_str::<TimeSignatureDto>(
+        r#"{"numerator":4,"denominator":4,"extra":1}"#
+    )
+    .is_err());
+
+    // 3. ChoiceDto wire format matches ChoiceEnum::slug() across enums.
+    fn assert_choice_json<T: ChoiceEnum + std::fmt::Debug>() {
+        for &v in T::ALL {
+            let json = serde_json::to_string(&ChoiceDto(v)).unwrap();
+            assert_eq!(json, format!("\"{}\"", v.slug()));
+            assert_eq!(serde_json::from_str::<ChoiceDto<T>>(&json).unwrap().0, v);
+        }
+    }
+    assert_choice_json::<ValueMode>();
+    assert_choice_json::<FilterMode>();
+    assert_choice_json::<ResonatorMode>();
+    assert_choice_json::<DelayMode>();
+    assert_choice_json::<DriveMode>();
+    assert_choice_json::<ModuleKindTag>();
+    assert_choice_json::<SampleLoopMode>();
+    assert_choice_json::<EnvMode>();
+    assert_eq!(
+        serde_json::to_string(&ChoiceDto(ModuleKindTag::LoFi)).unwrap(),
+        "\"lofi\""
+    );
+    assert_eq!(
+        serde_json::to_string(&ChoiceDto(FilterMode::LowPass6)).unwrap(),
+        "\"low_pass_6\""
+    );
+
+    // 4. SamplerModuleDto flat JSON + deny_unknown_fields + RackPatch templates & demos.
+    let sampler = SamplerModule {
+        path: Some("drums/kick.wav".into()),
+        root_midi: 48,
+        coarse_semitones: -5,
+        fine_cents: 12.5,
+        sample_start: 100,
+        sample_end: 4000,
+        loop_mode: SampleLoopMode::PingPong,
+        loop_start: 500,
+        loop_end: 3000,
+        loop_xfade_ms: 8.5,
+        one_shot: false,
+        level: 0.85,
+        slices: vec![
+            SampleSlice::new(100, Some("Hit 1".into())),
+            SampleSlice::new(2000, None),
+        ],
+    };
+    let s_json = serde_json::to_string(&SamplerModuleDto::from(&sampler)).unwrap();
+    let s_val: Value = serde_json::from_str(&s_json).unwrap();
+    assert_eq!(s_val["path"], "drums/kick.wav");
+    assert_eq!(s_val["root_midi"], 48);
+    assert_eq!(s_val["loop_mode"], "ping_pong");
+    let s_back = SamplerModule::from(serde_json::from_str::<SamplerModuleDto>(&s_json).unwrap());
+    assert_eq!(s_back, sampler);
+    assert!(serde_json::from_str::<SamplerModuleDto>(r#"{"unknown_field": 1}"#).is_err());
+
+    for rack in [
+        RackPatch::default_synth(),
+        RackPatch::default_sampler(),
+        RackPatch::default_kit(),
+        RackPatch::blank_modular(),
+        RackPatch::acid_303(),
+    ] {
+        let json = serde_json::to_string_pretty(&RackPatchDto::from(&rack)).unwrap();
+        let parsed = RackPatch::from(serde_json::from_str::<RackPatchDto>(&json).unwrap());
+        assert_eq!(parsed, rack);
+    }
+
+    // 5. EffectDeviceDto, NodeDto, SectionDto, EditDto, SectionInstanceDto compact JSON.
+    let verb = EffectDevice::reverb(7);
+    let verb_json = serde_json::to_string(&EffectDeviceDto::from(&verb)).unwrap();
+    assert_eq!(
+        EffectDevice::from(serde_json::from_str::<EffectDeviceDto>(&verb_json).unwrap()),
+        verb
+    );
+
+    let anon = Node::new(
+        7,
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            bypassed: false,
+            main: 1,
+            side: vec![2],
+        },
+    );
+    let node_json = serde_json::to_string(&NodeDto::from(&anon)).unwrap();
+    assert!(!node_json.contains("name"));
+    assert!(!node_json.contains("bypassed"));
+    assert_eq!(
+        Node::try_from(serde_json::from_str::<NodeDto>(&node_json).unwrap()).unwrap(),
+        anon
+    );
+
+    let mut sec = Section::new(30, "Chorus", 64);
+    sec.conductor.tempo = Some(128.0);
+    sec.conductor.feel = Some(0.0);
+    sec.values.push((
+        ParamRef::Node {
+            node: 7,
+            param: NodeParam::ArpRate,
+        },
+        2.0,
+    ));
+    let sec_json = serde_json::to_string(&SectionDto::from(&sec)).unwrap();
+    assert_eq!(
+        Section::try_from(serde_json::from_str::<SectionDto>(&sec_json).unwrap()).unwrap(),
+        sec
+    );
+
+    let edit = Edit::SetSectionValue {
+        section: 30,
+        address: ParamRef::Lane {
+            lane: 3,
+            slot: VoiceSlotParam::Dynamics,
+        },
+        value: Some(0.75),
+    };
+    let edit_json = serde_json::to_string(&EditDto::from(&edit)).unwrap();
+    assert_eq!(
+        Edit::try_from(serde_json::from_str::<EditDto>(&edit_json).unwrap()).unwrap(),
+        edit
+    );
+
+    let empty_inst = SectionInstance::new(40, 30, 0);
+    let empty_inst_val = serde_json::to_value(SectionInstanceDto::from(&empty_inst)).unwrap();
+    assert!(empty_inst_val.get("overrides").is_none());
+
+    let mut play_inst = SectionInstance::new(41, 30, 32);
+    play_inst.overrides.push(Item::Play {
+        lane: 20,
+        placement: Placement::new(70, 3, 0, 16),
+    });
+    let play_val = serde_json::to_value(SectionInstanceDto::from(&play_inst)).unwrap();
+    assert_eq!(play_val["overrides"][0]["kind"], "play");
+    assert_eq!(play_val["overrides"][0]["placement"]["node"], 3);
+
+    let mut silence_inst = SectionInstance::new(42, 30, 64);
+    silence_inst.overrides.push(Item::Silence {
+        id: 71,
+        lane: 20,
+        start_step: 0,
+        length_steps: 16,
+    });
+    let silence_val = serde_json::to_value(SectionInstanceDto::from(&silence_inst)).unwrap();
+    assert_eq!(silence_val["overrides"][0]["kind"], "silence");
+}

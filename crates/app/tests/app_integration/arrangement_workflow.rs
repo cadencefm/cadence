@@ -1,7 +1,7 @@
 use crate::common::{demo_app, empty_app};
 use cadence_app::{
     pointer::PointerOp, workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind,
-    EditScope, Focus, PlacedSound, Request, Workspace,
+    EditScope, Focus, InspectionReport, PlacedSound, Workspace,
 };
 use cadence_core::{
     arrangement_view::EventKey,
@@ -187,17 +187,19 @@ fn view_menu_commands_and_typed_queries_are_observational() {
         view: ArrangeView::Overview,
     })
     .unwrap();
-    let (response, _) = a.execute_request(Request {
-        id: None,
-        expected_revision: Some(0),
-        compact: false,
-        action: Action::InspectArrangementEvent {
-            event: Some(key(43, 0)),
-        },
-    });
-    assert_eq!(response["ok"], true);
-    assert_eq!(response["inspection"]["note"]["pattern_time"], 24);
-    assert_eq!(response["selection"]["arrange_view"], "overview");
+    let outcome = a
+        .apply_checked(
+            Some(0),
+            Action::InspectArrangementEvent {
+                event: Some(key(43, 0)),
+            },
+        )
+        .unwrap();
+    let Some(InspectionReport::ArrangementEvent(insp)) = outcome.inspection else {
+        panic!("expected ArrangementEvent inspection");
+    };
+    assert_eq!(insp.note.pattern_time, 24);
+    assert_eq!(a.arrange_ui().view, ArrangeView::Overview);
     assert_eq!(a.project(), &original);
     assert_eq!(a.revision(), 0);
     assert!(!a.dirty());
@@ -591,16 +593,18 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     };
     assert_eq!(lanes_heard(&score).len(), 2);
 
-    // The same thing through the typed action, as the control socket sends it.
-    let request: Request = serde_json::from_str(&format!(
-        r#"{{"id":"p","action":{{"op":"placed_lane","name":"Clap",
-            "sound":{{"rack":{kit}}},
-            "length_steps":1,
-            "events":[{{"step":0,"degree":1,"accidental":0,"velocity":0.8,"gate":0.75,
-                        "condition":{{"turn":1,"every":1}}}}]}}}}"#
-    ))
+    // The same thing through the typed action targeting an existing rack.
+    app.apply(Action::PlacedLane {
+        name: "Clap".into(),
+        sound: PlacedSound::Rack(kit),
+        length_steps: 1,
+        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(0.75)],
+        start_step: 0,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
+    })
     .unwrap();
-    app.apply(request.action).unwrap();
     let names: Vec<_> = app
         .project()
         .lanes
@@ -609,20 +613,6 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         .collect();
     assert_eq!(names, ["Kick", "Hats", "Clap", "Bass"]);
     assert_eq!(app.project().racks.len(), racks);
-
-    // A new sound is written with `PlacedSound::New`.
-    let request: Request = serde_json::from_str(
-        r#"{"id":"n","action":{"op":"placed_lane","name":"Bass","sound":{"template":"synth"},
-            "length_steps":4,"events":[]}}"#,
-    )
-    .unwrap();
-    assert!(matches!(
-        request.action,
-        Action::PlacedLane {
-            sound: PlacedSound::New(_),
-            ..
-        }
-    ));
 
     let missing = app
         .apply(Action::PlacedLane {
@@ -4989,10 +4979,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         muted: true,
     })
     .unwrap();
-    assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
-        3
-    );
+    assert_eq!(app.live_state().pending.len(), 3);
     assert!(!app.overriding());
 
     // Mute Lead's rack and solo Bass's rack mid-bar: must take effect immediately on
@@ -5024,7 +5011,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         .flags
         .rack_solo(RackRef::Rack(bass_rack)));
     assert_eq!(
-        app.live_state_json()["pending"].as_array().unwrap().len(),
+        app.live_state().pending.len(),
         3,
         "rack mute/solo must leave all queued bar-boundary changes pending"
     );
@@ -5060,10 +5047,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     // Crossing step 16 lands the queued launch, section jump, and lane mute while keeping
     // the immediate rack mute/solo intact.
     app.advance(13);
-    assert!(app.live_state_json()["pending"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(app.live_state().pending.is_empty());
     assert!(app.overriding());
     assert!(
         app.song_step_heard() >= 64,

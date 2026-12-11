@@ -7,8 +7,8 @@
 //! screenshots.
 use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
-    read_bounded_line, HostRequest, ListenRequest, PointerAction, PointerButton, PointerRequest,
-    RequestLine, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
+    read_bounded_line, wire, HostRequest, ListenRequest, PointerAction, PointerButton,
+    PointerRequest, RequestLine, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
 };
 use anyhow::{bail, Context, Result};
 use cadence_app::{Action, KeySequence};
@@ -501,6 +501,7 @@ struct McpMetersArgs {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpKeysArgs {
+    #[serde(with = "wire::key_sequence_serde")]
     keys: KeySequence,
     #[serde(default)]
     expected_revision: Option<u64>,
@@ -562,6 +563,7 @@ struct McpScreenshotArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpActionArgs {
+    #[serde(with = "wire::action_serde")]
     action: Action,
     #[serde(default)]
     expected_revision: Option<u64>,

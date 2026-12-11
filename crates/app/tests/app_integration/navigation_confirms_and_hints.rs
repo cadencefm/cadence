@@ -989,14 +989,10 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 5. RPC response JSON reports `app.dirty()` accurately.
-    let (resp, _) = app.execute_request(cadence_app::Request {
-        id: None,
-        expected_revision: None,
-        compact: true,
-        action: Action::InspectAssets,
-    });
-    assert_eq!(resp["dirty"], serde_json::json!(app.dirty()));
+    // 5. InspectAssets runs cleanly without clearing dirty state.
+    let was_dirty = app.dirty();
+    app.apply(Action::InspectAssets).unwrap();
+    assert_eq!(app.dirty(), was_dirty);
 }
 
 #[test]

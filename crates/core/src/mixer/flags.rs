@@ -2,28 +2,17 @@
 
 use super::RackRef;
 use anyhow::{bail, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
 
 /// Live mute and solo flags for lanes and Sound Racks.
 ///
 /// Saved with the project as you left them, never undone, never a song revision.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveFlags {
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub muted_lanes: BTreeSet<u64>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub solo_lanes: BTreeSet<u64>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub muted_racks: BTreeSet<u64>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub solo_racks: BTreeSet<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub master_muted: bool,
 }
 

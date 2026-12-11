@@ -4,7 +4,7 @@
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
 use cadence_app::{
-    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound, Request,
+    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound,
 };
 use cadence_core::material::{
     Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
@@ -472,13 +472,17 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     .unwrap();
     let swing = app.placement(placement).unwrap().1.node;
 
-    // Between the swing and the motif, written the way the control socket sends it.
-    let request: Request = serde_json::from_str(&format!(
-        r#"{{"id":"w","action":{{"op":"wrap","site":{{"node":{swing}}},
-            "transform":{{"op":"chance","probability":0.5,"seed":7}}}}}}"#
-    ))
+    // Between the swing and the motif, targeting the intermediate node directly.
+    app.apply(Action::Wrap {
+        site: ChainSite::Node(swing),
+        transform: TransformOp::Chance {
+            probability: 0.5,
+            seed: 7,
+        },
+        side: Vec::new(),
+        name: None,
+    })
     .unwrap();
-    app.apply(request.action).unwrap();
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Chance 50%", "Swing 30%"]

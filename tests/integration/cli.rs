@@ -115,7 +115,11 @@ fn script_conflicts_and_invalid_edits_preserve_the_last_valid_revision() {
     saved_expected.bpm = 128.0;
     assert_eq!(load_project(&saved).unwrap(), saved_expected);
     assert_eq!(
-        serde_json::from_value::<Project>(lines[3]["project"].clone()).unwrap(),
+        cadence_formats::project::parse_document_json(
+            &serde_json::to_vec(&lines[3]["project"]).unwrap()
+        )
+        .unwrap()
+        .0,
         expected
     );
 }
@@ -214,7 +218,11 @@ fn stdio_play_and_pause_report_live_transport_without_changing_the_score() {
         assert_eq!(response["ok"], true);
         assert_eq!(response["revision"], 0);
         assert_eq!(
-            serde_json::from_value::<Project>(response["project"].clone()).unwrap(),
+            cadence_formats::project::parse_document_json(
+                &serde_json::to_vec(&response["project"]).unwrap()
+            )
+            .unwrap()
+            .0,
             Project::demo()
         );
         response

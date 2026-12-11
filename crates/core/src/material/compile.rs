@@ -24,8 +24,7 @@ use std::sync::Arc;
 
 /// Structured diagnostic category emitted by [`Project::check_control_warnings`] for non-bypassed
 /// `TransformOp::Control` stages.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlWarningKind {
     DuplicateTarget { resolved: String },
     ExceedsMaxLinks { limit: usize },
@@ -34,19 +33,15 @@ pub enum ControlWarningKind {
 }
 
 /// One structured diagnostic record returned by [`Project::check_control_warnings`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlWarning {
     pub lane_id: Id,
     pub lane_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<Id>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
     pub rack_id: Id,
     pub rack_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    #[serde(flatten)]
     pub kind: ControlWarningKind,
     pub message: String,
 }
