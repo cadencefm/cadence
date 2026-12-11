@@ -5512,10 +5512,74 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     );
     assert!((crate::mixer::EffectParam::Mix.parse_value("35").unwrap() - 0.35).abs() < 1e-6);
 
-    // Compilation stays resilient (ignores bad/ambiguous targets) and caps per-event locks at MAX_LINKS.
-    let score = p.compile().unwrap();
-    let ev = &score.step_events(0)[0];
-    assert_eq!(usize::from(ev.lock_len), MAX_LINKS);
+    // A hit with an extra unique destination must never reach playback partly applied.
+    let live = |song: &Project| {
+        let flags = LiveFlags::default();
+        song.compile_live_steps_with_audition(
+            &flags,
+            0,
+            4,
+            &[LiveSegment {
+                from: 0,
+                song,
+                flags: &flags,
+                active: &[],
+                timeline: Some(crate::timeline::Segment::new(0, 0, None, song.end)),
+                audition: None,
+                live_values: &[],
+            }],
+            None,
+        )
+    };
+    for result in [p.compile(), live(&p)] {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("maximum of {MAX_LINKS} per-note controls")),
+            "{error}"
+        );
+        assert!(error.contains("z2.Osc A.detune"), "{error}");
+    }
+
+    // Reusing an existing target at capacity keeps the downstream value. Unresolved
+    // and ambiguous names do not consume slots.
+    p.nodes.push(Node::named(
+        3,
+        "Final cutoff",
+        NodeBody::Values {
+            period: 4,
+            unit: ValueUnit::Normalized,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.25,
+            }],
+        },
+    ));
+    let NodeBody::Apply { op, side, .. } = &mut p.node_mut(head).unwrap().body else {
+        panic!("expected the last control stage");
+    };
+    *op = TransformOp::Control {
+        target: "cutoff".into(),
+    };
+    side[0] = 3;
+    let target = resolve_control_for_rack("cutoff", p.racks[0].voice_patch().unwrap()).unwrap();
+    for score in [p.compile().unwrap(), live(&p).unwrap()] {
+        let ev = &score.step_events(0)[0];
+        assert_eq!(usize::from(ev.lock_len), MAX_LINKS);
+        let resolved = score.event_locks(ev);
+        assert_eq!(
+            resolved.iter().filter(|lock| lock.target == target).count(),
+            1
+        );
+        assert_eq!(
+            resolved
+                .iter()
+                .find(|lock| lock.target == target)
+                .unwrap()
+                .value,
+            0.25
+        );
+    }
 }
 
 #[test]

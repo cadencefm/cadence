@@ -1,7 +1,7 @@
 //! Flat executable score (`ScoreWindow`) shared by real-time playback,
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
-use crate::material::{EventOrigin, Id};
+use crate::material::{EventOrigin, Id, MAX_LINKS};
 use crate::mixer::{
     validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
     MixerParamTarget, MixerState, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
@@ -583,6 +583,11 @@ impl ScoreWindow {
                     "Score event chord tone out of bounds"
                 );
             }
+            ensure!(
+                usize::from(ev.lock_len) <= MAX_LINKS,
+                "Score event has {} per-note controls, exceeding the maximum of {MAX_LINKS}",
+                ev.lock_len
+            );
             let lock_end = (ev.lock_start as usize).checked_add(usize::from(ev.lock_len));
             ensure!(
                 lock_end.is_some_and(|e| e <= self.locks.len()),
@@ -690,6 +695,25 @@ mod tests {
 
         score.master.out.gain = f32::NAN;
         assert!(score.validate().is_err());
+    }
+
+    #[test]
+    fn per_hit_lock_count_is_bounded_even_when_the_score_table_is_larger() {
+        let mut score = crate::material::Project::demo().compile().unwrap();
+        let lock = ParamLock {
+            target: InstrumentParam::Rack {
+                param: crate::rack::RackParam::Gain,
+            },
+            value: 0.5,
+        };
+        let first = score.locks.len();
+        score.locks.extend(std::iter::repeat_n(lock, MAX_LINKS + 1));
+        score.events[0].lock_start = first as u32;
+        score.events[0].lock_len = MAX_LINKS as u16;
+        score.validate().unwrap();
+        score.events[0].lock_len += 1;
+        let error = score.validate().unwrap_err().to_string();
+        assert!(error.contains("per-note controls"), "{error}");
     }
 
     #[test]

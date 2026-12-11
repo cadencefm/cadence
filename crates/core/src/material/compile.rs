@@ -1097,32 +1097,35 @@ impl ScoreBuilder {
             format!("Resolved node {} at step {}", origin.node, origin.song_step)
         })?;
 
-        // Resolve per-note `TransformOp::Control` locks against this Voice Rack's patch,
-        // keeping at most `MAX_LINKS` unique targets and cleanly ignoring unresolved/ambiguous names.
-        let lock_start = self.locks.len() as u32;
+        // Resolve against the receiving patch. Only distinct targets count against the
+        // per-hit budget. A downstream stage always wins when it addresses the same control.
+        let first_lock = self.locks.len();
         if !controls.is_empty() {
-            if let Some(voice) = self.racks[index].rack.voice_patch() {
-                let mut resolved_locks: Vec<ParamLock> =
-                    Vec::with_capacity(controls.len().min(MAX_LINKS));
-                for (name, val) in controls {
-                    if let Ok(target) = resolve_control_for_rack(&name, voice) {
-                        let clamped = val.clamp(0.0, 1.0);
-                        if let Some(existing) =
-                            resolved_locks.iter_mut().find(|l| l.target == target)
-                        {
-                            existing.value = clamped;
-                        } else if resolved_locks.len() < MAX_LINKS {
-                            resolved_locks.push(ParamLock {
-                                target,
-                                value: clamped,
-                            });
-                        }
-                    }
+            let voice = self.racks[index]
+                .voice()
+                .context("Control target must be a voice rack")?;
+            for (name, value) in controls {
+                let Ok(target) = resolve_control_for_rack(&name, voice) else {
+                    // Unresolved and ambiguous names are reported by check_control_warnings.
+                    continue;
+                };
+                let resolved = &mut self.locks[first_lock..];
+                if let Some(existing) = resolved.iter_mut().find(|lock| lock.target == target) {
+                    existing.value = value;
+                } else {
+                    ensure!(
+                        resolved.len() < MAX_LINKS,
+                        "Lane {} node {} at step {} exceeds maximum of {MAX_LINKS} per-note controls at '{name}'",
+                        origin.lane, origin.node, origin.song_step
+                    );
+                    self.locks.push(ParamLock { target, value });
                 }
-                self.locks.extend(resolved_locks);
             }
         }
-        let lock_len = (self.locks.len() as u32 - lock_start) as u16;
+        let lock_start =
+            u32::try_from(first_lock).context("Score lock table exceeds address range")?;
+        let lock_len = u16::try_from(self.locks.len() - first_lock)
+            .context("Score event lock count exceeds address range")?;
 
         let midi = ctx.midi_of(event.pitch);
         let mut chord = [crate::score::ResolvedChordTone::default(); crate::music::MAX_CHORD_TONES];
