@@ -1162,12 +1162,17 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     app.press_keys(["Esc"]).unwrap();
 
     let first_lane_name = app.project().lanes[0].name.clone();
+    let first_lane_rack = app.project().lanes[0].rack;
     app.press_keys([
         cadence_app::KeyStep::text(format!("`Inspect Lane: {first_lane_name}")),
         "Enter".into(),
     ])
     .unwrap();
-    assert!(matches!(app.detail(), cadence_app::Detail::Lane(_)));
+    assert_eq!(
+        app.detail(),
+        cadence_app::Detail::Rack(RackRef::Rack(first_lane_rack))
+    );
+    assert_eq!(app.selected_lane(), Some(app.project().lanes[0].id));
 
     app.press_keys([
         cadence_app::KeyStep::text(format!("`Open Lane: {first_lane_name}")),

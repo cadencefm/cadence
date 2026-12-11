@@ -659,17 +659,17 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
 }
 
 #[test]
-fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
+fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     let mut a = demo_app();
     a.press_keys(["1"]).unwrap();
     // Bass lane: one placement from bar 5 (step 64).
     let bass_lane = a.project().lanes[1].id;
     a.set_arrange_cursor(Some(bass_lane), 64);
     a.press_keys(["Enter"]).unwrap();
-    let Detail::Placement(id) = a.detail() else {
-        panic!("Enter opens the placement deck, got {:?}", a.detail())
-    };
-    assert!(a.deck_focused());
+    let id = a
+        .selected_placement()
+        .expect("Enter selects the placement and focuses its Material Rack");
+    assert!(a.pattern_canvas_focused());
     let node_of = |a: &App| a.placement(id).unwrap().1.node;
     let original = node_of(&a);
     let others: Vec<_> = a
@@ -681,7 +681,9 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .cloned()
         .collect();
 
-    a.press_keys(["r"]).unwrap();
+    // Open the placement replace picker from Score's inline contextual bar op.
+    a.apply_pointer_op(PointerOp::OpenPlacementReplacePicker { placement_id: id })
+        .unwrap();
     assert_eq!(a.mode_name(), "PICK");
     let view = a.picker_view().unwrap();
     assert!(
@@ -692,7 +694,6 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         view.items.first().is_some_and(|(_, _, current)| *current),
         "the current node is listed first, ahead of its relatives"
     );
-    // Pick another node by name; positions follow relation to the current node.
     let (motif, motif_name) = {
         let first = &a.project().nodes[0];
         (first.id, first.display_name())
@@ -717,6 +718,9 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
     a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(node_of(&a), original);
 
+    // Forking the placement on Score produces a unique fork node without touching siblings.
+    a.press_keys(["1"]).unwrap();
+    a.set_arrange_cursor(Some(bass_lane), 64);
     a.press_keys(["q", "f", "f"]).unwrap();
     let forked = node_of(&a);
     assert_ne!(forked, original);
@@ -732,30 +736,22 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         let p = a.placement(id).unwrap().1;
         (p.start_step, p.length_steps)
     };
-    // Reshape Placement Start and Length directly via modeless knob nudges (-16 steps) on the Placement deck.
-    let start_idx = a
-        .control_descriptors()
-        .iter()
-        .position(|c| c.label == "Starts")
-        .unwrap();
-    let len_idx = a
-        .control_descriptors()
-        .iter()
-        .position(|c| c.label == "Length")
-        .unwrap();
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: start_idx,
-        delta: -4,
+    // Reshape Placement Start and Length directly via pointer drag ops (-16 steps), then delete & undo.
+    a.apply_pointer_op(PointerOp::MoveArrangePlacement {
+        placement_id: id,
+        lane_id: bass_lane,
+        new_start_step: (start - 16) as u32,
     })
     .unwrap();
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: len_idx,
-        delta: -4,
+    a.apply_pointer_op(PointerOp::ResizeArrangePlacement {
+        lane_id: bass_lane,
+        placement_id: id,
+        new_length_steps: length - 16,
     })
     .unwrap();
     let p = a.placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start - 16, length - 16));
-    a.press_keys(["x"]).unwrap();
+    a.apply(Action::DeletePlacement { placement: id }).unwrap();
     assert!(a.placement(id).is_none());
     a.press_keys(["Ctrl+z", "Ctrl+z", "Ctrl+z"]).unwrap();
     let p = a.placement(id).unwrap().1;
@@ -1072,7 +1068,11 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         },
     })
     .unwrap();
-    app.press_keys(["1", "Enter", "r"]).unwrap();
+    let pl_id = app.project().lanes[0].placements[0].id;
+    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker {
+        placement_id: pl_id,
+    })
+    .unwrap();
     let fv_pick = app.frame_view(&AudioSnapshot::default(), "silent");
     match fv_pick.overlay {
         Some(OverlayView::Picker(p)) => {

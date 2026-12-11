@@ -14,6 +14,7 @@ pub(crate) mod live_params;
 mod macros;
 mod midi;
 mod mixer;
+mod orbit;
 mod overlays;
 mod pattern;
 mod sample;
@@ -21,12 +22,13 @@ mod take;
 #[cfg(test)]
 mod tests;
 
-pub use crate::{DevicesTab, MixerSlot, ObjectStageMode, RackChainFocus, RackTab};
+pub use crate::{DevicesTab, MixerSlot, RackChainFocus, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
     ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
-    FormSectionCardView, PlacementDensityBins, SectionBand, SectionConductorBadge,
-    SectionConductorBadgeKind, PLACEMENT_DENSITY_BINS,
+    FormSectionCardView, PlacementDensityBins, ScoreCompareOverlay, ScoreInlineBarKind,
+    ScoreInlineBarView, SectionBand, SectionConductorBadge, SectionConductorBadgeKind,
+    PLACEMENT_DENSITY_BINS,
 };
 pub use bank::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
@@ -66,13 +68,11 @@ pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub(crate) use instrument::rack_quick_fallback_params;
 pub use instrument::{
-    patchbay_input_port_y, BusRackView, ConductorOrbitRing, ConductorOrbitView,
-    ControlDriverPillKind, ControlPodView, ControlView, ModuleVisualView, ObjectChainPillKind,
-    ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OrbitNoteDot,
-    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
-    PatchbayNodeView, RackInsertCardView, RackLensView, RackLensVisualView, RackModCardView,
-    RackModLinkView, RackModulePillView, RackQuickCableView, RackQuickCardView, RackZoneSourceKind,
-    RackZoneView, VoiceRackView,
+    patchbay_input_port_y, BusRackView, ControlDriverPillKind, ControlPodView, ControlView,
+    ModuleVisualView, OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView,
+    PatchbayDeckView, PatchbayNodeView, RackInsertCardView, RackLensView, RackLensVisualView,
+    RackModCardView, RackModLinkView, RackModulePillView, RackQuickCableView, RackQuickCardView,
+    RackZoneSourceKind, RackZoneView, VoiceRackView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacrosDeckView};
@@ -85,16 +85,19 @@ pub use mixer::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
     mixer_detail_visible_rows_for_height, MixerDeckView, MixerRackView, MixerRole,
 };
+pub use orbit::{ConductorOrbitRing, ConductorOrbitView, OrbitNoteDot};
 pub use overlays::{
     FileHubBadgeTone, FileHubRowView, FileHubView, FocusedEntityAnchor, HelpEntry, HelpTab,
     HelpView, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
     SettingsRowView, SettingsView, HELP_ENTRIES,
 };
 pub use pattern::{
-    ComposeContinuationView, ComposePetalView, GhostNoteView, MaterialTreeItem, MaterialTreeRole,
-    MaterialTreeView, PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep,
-    PatternPlayhead, PatternRhythmStep, PatternSourceChip, PatternVoiceView, SourcePreviewKind,
-    SourcePreviewStrip, SubStepNoteView, TransformControlView, TransformStageView,
+    ComposeContinuationView, ComposePetalView, GhostNoteView, MaterialMonitorStripView,
+    MaterialPatchbayCableView, MaterialPatchbayNodeView, MaterialPatchbayPortView,
+    MaterialPatchbayView, MaterialRackView, MaterialSideInputPillView, MaterialStageChipView,
+    MaterialStreamKind, MaterialTraceStageView, PatternConsumerChip, PatternContentView,
+    PatternDeckView, PatternNoteStep, PatternPlayhead, PatternRhythmStep, PatternSourceChip,
+    PatternVoiceView, SourcePreviewKind, SubStepNoteView, TransformControlView, TransformStageView,
     TransformUpstreamPreview,
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
@@ -401,7 +404,6 @@ pub struct DeckSlot {
     pub kind: DeckKind,
     pub pinned: bool,
     pub focused: bool,
-    pub show_tree: bool,
     pub show_form: bool,
     pub pattern_v_zoom: f32,
     pub pattern_pitch_scroll: isize,
@@ -419,6 +421,7 @@ pub struct DeckSlot {
 pub enum DeckView {
     Arrange(ArrangeDeckView),
     Pattern(PatternDeckView),
+    Orbit(Box<ConductorOrbitView>),
     Sample(SampleDeckView),
     Bank(BankDeckView),
     Mixer(MixerDeckView),
@@ -429,7 +432,6 @@ pub enum DeckView {
     Macros(MacrosDeckView),
     Rack(Box<RackLensView>),
     Effect(EffectDeckView),
-    Object(ObjectDeckView),
     Output(OutputDeckView),
 }
 
@@ -476,35 +478,18 @@ impl App {
             let focused = tile.id == focused_id;
             let title = self.deck_label(&tile.deck);
             let view = self.build_deck_view(&tile.deck, focused, tile.pinned, snapshot);
-            let (pattern_v_zoom, pattern_pitch_scroll) = if focused {
-                (
-                    crate::state::sanitize_zoom(
-                        self.view_state.pattern_v_zoom,
-                        crate::state::PATTERN_V_ZOOM_MIN,
-                        crate::state::PATTERN_V_ZOOM_MAX,
-                    ),
-                    self.view_state.pattern_pitch_scroll,
-                )
-            } else {
-                (
-                    crate::state::sanitize_zoom(
-                        tile.deck.state.pattern_v_zoom(),
-                        crate::state::PATTERN_V_ZOOM_MIN,
-                        crate::state::PATTERN_V_ZOOM_MAX,
-                    ),
-                    tile.deck.state.pattern_pitch_scroll,
-                )
-            };
-            let tile_rack_ui = match (tile.deck.kind, tile.deck.target) {
-                (DeckKind::Rack, Target::Rack(RackRef::Rack(rack_id))) => self.rack_ui_for(rack_id),
-                _ => &self.rack_ui,
-            };
+            let pattern_v_zoom = crate::state::sanitize_zoom(
+                tile.deck.state.pattern_v_zoom(),
+                crate::state::PATTERN_V_ZOOM_MIN,
+                crate::state::PATTERN_V_ZOOM_MAX,
+            );
+            let pattern_pitch_scroll = tile.deck.state.pattern_pitch_scroll;
+            let tile_rack_ui = &tile.deck.state.rack;
             decks.push(DeckSlot {
                 id: tile.id,
                 kind: tile.deck.kind,
                 pinned: tile.pinned,
                 focused,
-                show_tree: tile.show_tree,
                 show_form: tile.show_form,
                 pattern_v_zoom,
                 pattern_pitch_scroll,
@@ -528,6 +513,8 @@ impl App {
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
+        let active_pat = self.workspace.pattern_state();
+        let active_rack = self.workspace.rack_ui();
         let deck_zoom = DeckZoomView {
             arrange_v: crate::state::sanitize_zoom(
                 self.arrange_ui.v_zoom,
@@ -535,11 +522,11 @@ impl App {
                 crate::state::ARRANGE_V_ZOOM_MAX,
             ),
             pattern_v: crate::state::sanitize_zoom(
-                self.view_state.pattern_v_zoom,
+                active_pat.pattern_v_zoom(),
                 crate::state::PATTERN_V_ZOOM_MIN,
                 crate::state::PATTERN_V_ZOOM_MAX,
             ),
-            pattern_pitch_scroll: self.view_state.pattern_pitch_scroll,
+            pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
             sample_v: crate::state::sanitize_zoom(
                 self.sample_ui.v_zoom,
                 crate::state::SAMPLE_V_ZOOM_MIN,
@@ -556,12 +543,12 @@ impl App {
                 crate::state::GRAPH_V_ZOOM_MAX,
             ),
             patchbay_h: crate::state::sanitize_zoom(
-                self.rack_ui.patchbay_zoom,
+                active_rack.patchbay_zoom,
                 crate::state::GRAPH_ZOOM_MIN,
                 crate::state::GRAPH_ZOOM_MAX,
             ),
             patchbay_v: crate::state::sanitize_zoom(
-                self.rack_ui.patchbay_v_zoom,
+                active_rack.patchbay_v_zoom,
                 crate::state::GRAPH_V_ZOOM_MIN,
                 crate::state::GRAPH_V_ZOOM_MAX,
             ),
@@ -569,9 +556,9 @@ impl App {
                 .then_some(self.arrange_ui.lane_scroll),
             graph_col_scroll: self.view_state.graph_col_scroll,
             graph_row_scroll: self.view_state.graph_row_scroll,
-            patchbay_col_scroll: self.rack_ui.patchbay_col_scroll,
-            patchbay_row_scroll: self.rack_ui.patchbay_row_scroll,
-            rack_strip_scroll: self.rack_ui.strip_scroll,
+            patchbay_col_scroll: active_rack.patchbay_col_scroll,
+            patchbay_row_scroll: active_rack.patchbay_row_scroll,
+            rack_strip_scroll: active_rack.strip_scroll,
             mixer_bank_follow_selection: self.view_state.mixer_bank_follow_selection,
             mixer_detail_follow_selection: self.view_state.mixer_detail_follow_selection,
             mixer_hovered_chip_scroll: self.view_state.mixer_hovered_chip_scroll,
@@ -914,7 +901,7 @@ impl App {
             status,
             status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
             trail: self.trail(),
-            has_back_history: !self.back.is_empty(),
+            has_back_history: !self.workspace.back.is_empty(),
         }
     }
 
@@ -932,37 +919,35 @@ impl App {
                     Target::Node(id) => Some(id),
                     _ => self.selected_node,
                 };
-                let (scope, cursor, source_cursor, zoom, step_scroll) = if focused {
-                    (
-                        self.scope,
-                        self.cursor,
-                        self.source_cursor,
-                        self.view_state.pattern_zoom,
-                        self.view_state.pattern_step_scroll,
-                    )
-                } else {
-                    (
-                        deck.state
-                            .local
-                            .map_or(EditScope::Definition, EditScope::Placement),
-                        deck.state.cursor,
-                        deck.state.source_cursor,
-                        deck.state.pattern_zoom(),
-                        deck.state.pattern_step_scroll,
-                    )
-                };
+                let scope = deck
+                    .state
+                    .local
+                    .filter(|p| self.placement(*p).is_some())
+                    .map_or(EditScope::Definition, EditScope::Placement);
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
                         node_id,
                         scope,
-                        cursor,
-                        source_cursor,
+                        cursor: deck.state.cursor,
+                        source_cursor: deck.state.source_cursor,
                         focused,
-                        zoom,
-                        step_scroll,
+                        zoom: deck.state.pattern_zoom(),
+                        step_scroll: deck.state.pattern_step_scroll,
+                        material: deck.state.material,
                     },
                     snapshot,
                 ))
+            }
+            DeckKind::Orbit => {
+                let target_inst = match deck.target {
+                    Target::Orbit(inst) => inst,
+                    _ => None,
+                };
+                DeckView::Orbit(Box::new(self.build_orbit_view(
+                    target_inst,
+                    focused,
+                    snapshot,
+                )))
             }
             DeckKind::Sample => {
                 let (rack, zone, module) = match deck.target {
@@ -993,12 +978,12 @@ impl App {
                     Target::Rack(r) => r,
                     _ => self.selected_rack,
                 };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Rack(Box::new(self.build_rack_view(rack_ref, cursor, snapshot)))
+                DeckView::Rack(Box::new(self.build_rack_view_with_ui(
+                    rack_ref,
+                    &deck.state.rack,
+                    deck.state.control_cursor,
+                    snapshot,
+                )))
             }
             DeckKind::Effect => {
                 let id = match deck.target {
@@ -1008,26 +993,7 @@ impl App {
                         _ => 0,
                     },
                 };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
-            }
-            DeckKind::Placement | DeckKind::Section | DeckKind::Lane => {
-                let detail = match deck.target {
-                    Target::Placement(id) => Detail::Placement(id),
-                    Target::Section(id) => Detail::Section(id),
-                    Target::Lane(id) => Detail::Lane(id),
-                    _ => self.detail,
-                };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Object(self.build_object_view(deck.kind, detail, cursor, snapshot))
+                DeckView::Effect(self.build_effect_view(id, deck.state.control_cursor, snapshot))
             }
         }
     }

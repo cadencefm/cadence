@@ -151,7 +151,7 @@ impl App {
     }
 
     /// Resolve the authoritative [`RadialTarget`] for a specific `ObjectHit::ControlRow(row)`
-    /// without mutating `self.control_cursor` during hover inspection.
+    /// without mutating `self.workspace.control_cursor()` during hover inspection.
     pub fn radial_target_for_object_control(&self, row: usize) -> Option<RadialTarget> {
         let ctrl = self.control_descriptors().into_iter().nth(row)?;
         match ctrl.target {
@@ -264,7 +264,7 @@ impl App {
                 if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some()) {
                     RadialTarget::PatternStep {
                         node_id,
-                        step: self.cursor,
+                        step: self.workspace.pattern_state().cursor,
                     }
                 } else {
                     RadialTarget::DeckGeneric {
@@ -283,13 +283,14 @@ impl App {
                         let z_idx = self.active_zone_index(patch);
                         if let Some(zone) = patch.zones.get(z_idx) {
                             let zone_id = zone.id;
-                            match self.rack_ui.tab {
+                            match self.workspace.rack_ui().tab {
                                 RackTab::Zones => {
                                     return RadialTarget::RackZone { rack_id, zone_id };
                                 }
                                 RackTab::Patchbay => {
                                     if let Some(cable_id) = self
-                                        .rack_ui
+                                        .workspace
+                                        .rack_ui()
                                         .patchbay_cable_id
                                         .filter(|&cid| zone.cable(cid).is_some())
                                     {
@@ -311,8 +312,9 @@ impl App {
                                     }
                                 }
                                 RackTab::Panel => {
-                                    if let Some(ctrl) =
-                                        self.control_descriptors().get(self.control_cursor)
+                                    if let Some(ctrl) = self
+                                        .control_descriptors()
+                                        .get(self.workspace.control_cursor())
                                     {
                                         if let ControlTarget::Effect(device_id) = ctrl.target {
                                             return RadialTarget::Effect {
@@ -347,6 +349,27 @@ impl App {
                 }
                 RadialTarget::DeckGeneric {
                     deck: DeckKind::Rack,
+                }
+            }
+            NormalScope::Orbit => {
+                if let Some(pid) = self.selected_placement {
+                    if let Some(block) = self.block(pid) {
+                        return RadialTarget::ArrangePlacement {
+                            lane_id: block.lane,
+                            placement_id: pid,
+                            start_step: block.start_step().max(0) as u32,
+                        };
+                    }
+                }
+                if let Detail::Orbit(Some(inst_id)) = self.detail {
+                    if let Some(p) = self.resolve_placed_section_for_id(inst_id) {
+                        return RadialTarget::ArrangeSection {
+                            instance_id: p.instance,
+                        };
+                    }
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Orbit,
                 }
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
@@ -385,100 +408,12 @@ impl App {
                 }
                 if let Some(&ControlTarget::Effect(device_id)) = self
                     .control_descriptors()
-                    .get(self.control_cursor)
+                    .get(self.workspace.control_cursor())
                     .map(|c| &c.target)
                 {
                     return RadialTarget::Effect { rack, device_id };
                 }
                 RadialTarget::MixerRack { rack }
-            }
-            NormalScope::DetailPlacement => {
-                match self
-                    .control_descriptors()
-                    .get(self.control_cursor)
-                    .map(|c| c.target.clone())
-                {
-                    Some(ControlTarget::Chain { node, site }) => {
-                        return RadialTarget::ChainStage {
-                            site,
-                            node_id: node,
-                            curve_id: None,
-                        };
-                    }
-                    Some(ControlTarget::ControlStage { stage, curve }) => {
-                        if let Some(site) = self
-                            .sole_reader_site(stage)
-                            .ok()
-                            .or_else(|| self.outer_chain_site_for_detail())
-                        {
-                            return RadialTarget::ChainStage {
-                                site,
-                                node_id: stage,
-                                curve_id: Some(curve),
-                            };
-                        }
-                    }
-                    _ => {}
-                }
-                if let Detail::Placement(placement_id) = self.detail {
-                    if let Some(block) = self.block(placement_id) {
-                        return RadialTarget::ArrangePlacement {
-                            lane_id: block.lane,
-                            placement_id,
-                            start_step: block.start_step().max(0) as u32,
-                        };
-                    }
-                }
-                RadialTarget::DeckGeneric {
-                    deck: DeckKind::Placement,
-                }
-            }
-            NormalScope::DetailSection => {
-                if let Detail::Section(id) = self.detail {
-                    if let Some(placed) = self.resolve_placed_section_for_id(id) {
-                        return RadialTarget::ArrangeSection {
-                            instance_id: placed.instance,
-                        };
-                    }
-                }
-                RadialTarget::DeckGeneric {
-                    deck: DeckKind::Section,
-                }
-            }
-            NormalScope::DetailLane => {
-                match self
-                    .control_descriptors()
-                    .get(self.control_cursor)
-                    .map(|c| c.target.clone())
-                {
-                    Some(ControlTarget::Chain { node, site }) => {
-                        return RadialTarget::ChainStage {
-                            site,
-                            node_id: node,
-                            curve_id: None,
-                        };
-                    }
-                    Some(ControlTarget::ControlStage { stage, curve }) => {
-                        if let Some(site) = self
-                            .sole_reader_site(stage)
-                            .ok()
-                            .or_else(|| self.outer_chain_site_for_detail())
-                        {
-                            return RadialTarget::ChainStage {
-                                site,
-                                node_id: stage,
-                                curve_id: Some(curve),
-                            };
-                        }
-                    }
-                    _ => {}
-                }
-                if let Detail::Lane(lane_id) = self.detail {
-                    return RadialTarget::ArrangeLane { lane_id };
-                }
-                RadialTarget::DeckGeneric {
-                    deck: DeckKind::Lane,
-                }
             }
             NormalScope::Sample => {
                 if let Some((rack_id, zone_id, module_id)) = self
@@ -546,8 +481,9 @@ impl App {
             },
             NormalScope::Global => {
                 let deck = self
+                    .workspace
                     .layout
-                    .deck(self.layout.focus())
+                    .deck(self.workspace.layout.focus())
                     .map_or(DeckKind::Arrange, |d| d.kind);
                 RadialTarget::DeckGeneric { deck }
             }
@@ -557,10 +493,10 @@ impl App {
     pub fn focused_automatable_control_param(&self) -> Option<ParamRef> {
         if self.deck_focused() {
             if let Some(rack_id) = self.detail_voice_rack_id() {
-                if self.rack_ui.tab == RackTab::Patchbay {
+                if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     return self
                         .active_rack_zone(rack_id)
-                        .zip(self.rack_ui.patchbay_cable_id)
+                        .zip(self.workspace.rack_ui().patchbay_cable_id)
                         .filter(|(zone, cid)| zone.cable(*cid).is_some())
                         .map(|(zone, cable)| ParamRef::Cable {
                             rack: rack_id,
@@ -571,7 +507,7 @@ impl App {
             }
             let controls = self.control_descriptors();
             return controls
-                .get(self.control_cursor)
+                .get(self.workspace.control_cursor())
                 .and_then(|c| match c.target {
                     ControlTarget::Param(addr)
                     | ControlTarget::SectionValue { address: addr, .. }
@@ -621,7 +557,7 @@ impl App {
             return None;
         }
         if self.pattern_canvas_focused()
-            && self.scope == EditScope::Definition
+            && self.workspace.pattern_scope() == EditScope::Definition
             && !self.value_canvas()
             && !self.can_edit_current_node_notes()
         {
@@ -1612,7 +1548,7 @@ impl App {
             )
         });
         let is_editable_notes = node_ty == Some(NodeType::Notes)
-            && (matches!(self.scope, EditScope::Placement(_))
+            && (matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
                 || node.is_some_and(|n| {
                     matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
                 }));
@@ -1735,7 +1671,7 @@ impl App {
             use cadence_core::music::NeoRiemannianOp;
 
             let has_step_note = matches!(
-                self.value_of(Some(node_id), self.scope, step),
+                self.value_of(Some(node_id), self.workspace.pattern_scope(), step),
                 Ok(NodeValue::Notes(ref evs)) if !evs.is_empty()
             );
 
@@ -1958,12 +1894,12 @@ impl App {
                     false,
                 ),
             ];
-            if matches!(self.scope, EditScope::Definition)
+            if matches!(self.workspace.pattern_scope(), EditScope::Definition)
                 && (is_literal
                     || node.is_some_and(|n| matches!(n.body, NodeBody::Variation { .. })))
             {
                 if let Ok(cadence_core::material::NodeValue::Notes(ref evs)) =
-                    self.value_of(Some(node_id), self.scope, step)
+                    self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
                 {
                     let (root_midi, scale) = self.editing_key();
                     let voices = crate::editing::step_voices_sorted_in_key(root_midi, scale, evs);
@@ -1991,7 +1927,7 @@ impl App {
                     true,
                 ));
             }
-            if matches!(self.scope, EditScope::Definition) {
+            if matches!(self.workspace.pattern_scope(), EditScope::Definition) {
                 tools_sub.push(RadialPetal::action(
                     'x',
                     "Delete Pattern",
@@ -3831,7 +3767,7 @@ impl App {
                 ),
                 RadialPetal::action(
                     'f',
-                    if self.layout.zoomed() {
+                    if self.workspace.layout.zoomed() {
                         "Restore Split Layout"
                     } else {
                         "Maximize Tile"
@@ -3905,7 +3841,7 @@ impl App {
                 ),
                 RadialPetal::action(
                     'f',
-                    if self.layout.zoomed() {
+                    if self.workspace.layout.zoomed() {
                         "Restore Split Layout"
                     } else {
                         "Maximize Tile"
@@ -3960,7 +3896,7 @@ impl App {
         if matches!(
             deck,
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
-        ) || (deck == DeckKind::Rack && self.rack_ui.tab == RackTab::Patchbay)
+        ) || (deck == DeckKind::Rack && self.workspace.rack_ui().tab == RackTab::Patchbay)
         {
             petals.push(RadialPetal::action(
                 'z',
@@ -3984,7 +3920,7 @@ impl App {
         if deck.focusable() {
             petals.push(RadialPetal::action(
                 'f',
-                if self.layout.zoomed() {
+                if self.workspace.layout.zoomed() {
                     "Restore Split Layout"
                 } else {
                     "Maximize Tile"
@@ -4010,12 +3946,14 @@ impl App {
     }
 
     fn build_lens_picker_petals(&self, target_tile: Option<TileId>) -> Vec<RadialPetal> {
-        let current = target_tile.and_then(|t| self.layout.deck(t).map(|d| d.kind));
+        let current = target_tile.and_then(|t| self.workspace.layout.deck(t).map(|d| d.kind));
         let is_open = |kind: DeckKind| {
-            self.layout
-                .visible()
-                .into_iter()
-                .any(|id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
+            self.workspace.layout.visible().into_iter().any(|id| {
+                self.workspace
+                    .layout
+                    .deck(id)
+                    .is_some_and(|d| d.kind == kind)
+            })
         };
         let make_petal = |tag: char, kind: DeckKind, label: &str| {
             let badge = if target_tile.is_some() {
@@ -4049,7 +3987,7 @@ impl App {
     }
 
     fn build_tile_lens_ring(&self, tile: TileId) -> RadialRing {
-        let current = self.layout.deck(tile).map(|d| d.kind);
+        let current = self.workspace.layout.deck(tile).map(|d| d.kind);
         RadialRing::new(
             "SWITCH TILE LENS",
             current.map(|k| format!("Current: {}", k.label())),

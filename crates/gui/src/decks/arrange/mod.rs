@@ -546,7 +546,16 @@ pub fn draw_arrange_with_zoom_and_scroll(
         let ruler_h = theme.scale_px(22.0).clamp(18.0, 32.0);
 
         let (sec_row, rest) = rest_after_form.split_top(sec_h);
-        let (ruler_row, body) = rest.split_top(ruler_h);
+        let (ruler_row, mut body) = rest.split_top(ruler_h);
+        let inline_bar_rect = if view.inline_bar.is_some() && body.h >= theme.scale_px(92.0) {
+            let bar_h = theme.scale_px(26.0).clamp(22.0, 34.0);
+            let (rest_body, bar_r) = body.split_bottom(bar_h);
+            let (rest_body, _) = rest_body.split_bottom(theme.scale_px(2.0));
+            body = rest_body;
+            Some(bar_r)
+        } else {
+            None
+        };
         let timeline_x = inner.x + gutter_w + 4.0;
         let timeline_w = (inner.right() - timeline_x).max(1.0);
         let geom = TimelineGeom {
@@ -706,6 +715,11 @@ pub fn draw_arrange_with_zoom_and_scroll(
                 }
             }
         }
+
+        // 7. Sleek inline contextual bar (`Placement` | `Section` | `Lane`) anchored at Score bottom.
+        if let (Some(bar_r), Some(inline)) = (inline_bar_rect, &view.inline_bar) {
+            draw_score_inline_bar(dl, bar_r, inline, theme);
+        }
     });
 }
 
@@ -853,7 +867,489 @@ fn draw_arrange_header_pills(
             TextAlign::Center,
         );
         dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::AddSectionButton));
+        x += add_w + gap;
     }
+
+    if view.compare_available {
+        let cmp_lbl = if view.compare_active {
+            "● Compare"
+        } else {
+            "Compare"
+        };
+        let cmp_w =
+            (cmp_lbl.chars().count() as f32 * cw + theme.scale_px(12.0)).max(theme.scale_px(60.0));
+        if x + cmp_w <= max_x {
+            let r = Rect::new(x, py, cmp_w, pill_h);
+            let (bg, border, fg) = if view.compare_active {
+                theme.pill_colors(theme.accent.audition, true)
+            } else {
+                (
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                r,
+                bg,
+                border,
+                theme.radii.badge,
+                1.0,
+                if view.compare_active { 0.12 } else { 0.0 },
+            );
+            dl.text(r, cmp_lbl, font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::CompareToggle));
+        }
+    }
+}
+
+fn draw_score_inline_bar(
+    dl: &mut DisplayList,
+    bar: Rect,
+    inline: &cadence_app::view::ScoreInlineBarView,
+    theme: &Theme,
+) {
+    use cadence_app::layout::ScoreInlineFocus;
+    use cadence_app::view::ScoreInlineBarKind;
+
+    if bar.is_empty() {
+        return;
+    }
+    dl.with_clip(bar, |dl| {
+        dl.panel(
+            bar,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        let font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let inner = bar.inset(theme.scale_px(5.0), theme.scale_px(2.5));
+        let gap = theme.scale_px(4.0);
+        let mut x = inner.x;
+
+        let draw_pill = |dl: &mut DisplayList,
+                         x: &mut f32,
+                         max_r: f32,
+                         label: &str,
+                         accent: Option<Color>,
+                         active: bool,
+                         hit: ArrangeHit| {
+            let w = (label.chars().count() as f32 * cw + theme.scale_px(12.0))
+                .max(theme.scale_px(34.0));
+            if *x + w > max_r {
+                return;
+            }
+            let r = Rect::new(*x, inner.y, w, inner.h);
+            match accent {
+                Some(col) => {
+                    let (bg, bdr, fg) = theme.pill_colors(col, active);
+                    dl.panel(
+                        r,
+                        bg,
+                        if active { bdr } else { theme.subtle_border(col) },
+                        theme.radii.badge,
+                        1.0,
+                        if active { 0.10 } else { 0.0 },
+                    );
+                    dl.text(r, label, font, active, fg, TextAlign::Center);
+                }
+                None => {
+                    dl.panel(
+                        r,
+                        theme.surface.elevated,
+                        theme.border.hairline,
+                        theme.radii.badge,
+                        1.0,
+                        0.0,
+                    );
+                    dl.text(r, label, font, false, theme.text.secondary, TextAlign::Center);
+                }
+            }
+            dl.push_hit_rect(r, HitTarget::Arrange(hit));
+            *x += w + gap;
+        };
+
+        // Left segmented domain switch (`Placement | Section | Lane`).
+        let is_pl = matches!(inline.active_tab, ScoreInlineFocus::Placement(_));
+        let is_sec = matches!(inline.active_tab, ScoreInlineFocus::Section(_));
+        let is_lane = matches!(
+            inline.active_tab,
+            ScoreInlineFocus::Lane(_) | ScoreInlineFocus::Auto
+        );
+        if inline.has_placement {
+            draw_pill(
+                dl,
+                &mut x,
+                inner.right(),
+                "Placement",
+                is_pl.then_some(theme.accent.focus),
+                is_pl,
+                ArrangeHit::InlineTab(ScoreInlineFocus::Placement(0)),
+            );
+        }
+        if inline.has_section {
+            draw_pill(
+                dl,
+                &mut x,
+                inner.right(),
+                "Section",
+                is_sec.then_some(theme.accent.modulation),
+                is_sec,
+                ArrangeHit::InlineTab(ScoreInlineFocus::Section(0)),
+            );
+        }
+        if inline.has_lane {
+            draw_pill(
+                dl,
+                &mut x,
+                inner.right(),
+                "Lane",
+                is_lane.then_some(theme.accent.edit),
+                is_lane,
+                ArrangeHit::InlineTab(ScoreInlineFocus::Lane(0)),
+            );
+        }
+
+        // Subtle divider after domain tabs.
+        if x + theme.scale_px(8.0) < inner.right() {
+            dl.fill(
+                Rect::new(x + 1.0, inner.y + 2.0, 1.0, (inner.h - 4.0).max(2.0)),
+                theme.border.hairline,
+            );
+            x += theme.scale_px(7.0);
+        }
+
+        match &inline.kind {
+            ScoreInlineBarKind::Placement {
+                placement_id,
+                lane_id,
+                node_name,
+                start_step,
+                is_silence,
+                start_label,
+                length_label,
+                phase_label,
+                offset_label,
+                scope_label,
+                can_make_own,
+                is_own_override,
+                has_exceptions,
+                ..
+            } => {
+                // Right-aligned primary jump button: `Material Rack ↗`
+                let mut rx = inner.right();
+                if !is_silence {
+                    let jump_lbl = "Material Rack ↗";
+                    let jw = (jump_lbl.chars().count() as f32 * cw + theme.scale_px(12.0))
+                        .max(theme.scale_px(96.0));
+                    if rx - jw >= x + gap {
+                        rx -= jw;
+                        let jr = Rect::new(rx, inner.y, jw, inner.h);
+                        let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, true);
+                        dl.panel(jr, bg, bdr, theme.radii.badge, 1.0, 0.08);
+                        dl.text(jr, jump_lbl, font, true, fg, TextAlign::Center);
+                        dl.push_hit_rect(
+                            jr,
+                            HitTarget::Arrange(ArrangeHit::InlinePlacementOpenRack {
+                                lane_id: *lane_id,
+                                placement_id: *placement_id,
+                                start_step: *start_step,
+                            }),
+                        );
+                        rx -= gap;
+                    }
+                }
+
+                let meta = format!("{node_name}  @ {start_label} · {length_label}");
+                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
+                    .min((rx - x).max(0.0) * 0.48);
+                if meta_w >= theme.scale_px(40.0) {
+                    dl.text(
+                        Rect::new(x, inner.y, meta_w, inner.h),
+                        trim_label(&meta, (meta_w / cw).max(4.0) as usize),
+                        font,
+                        true,
+                        theme.text.primary,
+                        TextAlign::Left,
+                    );
+                    x += meta_w + gap;
+                }
+
+                if !is_silence {
+                    let phase_btn = if offset_label == "0" {
+                        format!("Phase: {phase_label}")
+                    } else {
+                        format!("Phase: {phase_label} {offset_label}")
+                    };
+                    draw_pill(
+                        dl,
+                        &mut x,
+                        rx,
+                        &phase_btn,
+                        None,
+                        false,
+                        ArrangeHit::InlinePlacementPhase {
+                            placement_id: *placement_id,
+                        },
+                    );
+                    if *can_make_own || *is_own_override {
+                        let own_lbl = if *is_own_override {
+                            "‡ This visit"
+                        } else {
+                            "Make Own"
+                        };
+                        draw_pill(
+                            dl,
+                            &mut x,
+                            rx,
+                            own_lbl,
+                            (*is_own_override).then_some(theme.accent.override_bar),
+                            *is_own_override,
+                            ArrangeHit::InlinePlacementOwn {
+                                placement_id: *placement_id,
+                            },
+                        );
+                    } else {
+                        let sw = (scope_label.len() as f32 * cw + theme.scale_px(8.0))
+                            .min((rx - x).max(0.0));
+                        if sw >= theme.scale_px(24.0) {
+                            dl.text(
+                                Rect::new(x, inner.y, sw, inner.h),
+                                *scope_label,
+                                font,
+                                false,
+                                theme.text.muted,
+                                TextAlign::Left,
+                            );
+                            x += sw + gap;
+                        }
+                    }
+                    draw_pill(
+                        dl,
+                        &mut x,
+                        rx,
+                        "Replace…",
+                        None,
+                        false,
+                        ArrangeHit::InlinePlacementReplace {
+                            placement_id: *placement_id,
+                        },
+                    );
+                    draw_pill(
+                        dl,
+                        &mut x,
+                        rx,
+                        if *has_exceptions { "Local *" } else { "Local" },
+                        (*has_exceptions).then_some(theme.accent.edit),
+                        *has_exceptions,
+                        ArrangeHit::InlinePlacementLocal {
+                            placement_id: *placement_id,
+                        },
+                    );
+                    draw_pill(
+                        dl,
+                        &mut x,
+                        rx,
+                        "Orbit",
+                        Some(theme.accent.routing),
+                        false,
+                        ArrangeHit::InlineOpenOrbit { instance_id: None },
+                    );
+                }
+            }
+            ScoreInlineBarKind::Section {
+                section_id,
+                instance_id,
+                name,
+                bars_label,
+                tempo_label,
+                meter_label,
+                key_label,
+                feel_label,
+                pass_count,
+                ..
+            } => {
+                let mut rx = inner.right();
+                let edit_lbl = "Edit…";
+                let ew = (edit_lbl.len() as f32 * cw + theme.scale_px(12.0))
+                    .max(theme.scale_px(48.0));
+                if rx - ew >= x + gap {
+                    rx -= ew;
+                    let er = Rect::new(rx, inner.y, ew, inner.h);
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.modulation, false);
+                    dl.panel(er, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                    dl.text(er, edit_lbl, font, true, fg, TextAlign::Center);
+                    dl.push_hit_rect(
+                        er,
+                        HitTarget::Arrange(ArrangeHit::InlineSectionEdit {
+                            section_id: *section_id,
+                        }),
+                    );
+                    rx -= gap;
+                }
+
+                let meta = format!(
+                    "§ {name}  ·  {bars_label}  ·  {tempo_label}  ·  {meter_label}  ·  {key_label}  ·  {feel_label}  ·  ×{pass_count}"
+                );
+                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
+                    .min((rx - x).max(0.0) * 0.65);
+                if meta_w >= theme.scale_px(48.0) {
+                    dl.text(
+                        Rect::new(x, inner.y, meta_w, inner.h),
+                        trim_label(&meta, (meta_w / cw).max(4.0) as usize),
+                        font,
+                        true,
+                        theme.text.primary,
+                        TextAlign::Left,
+                    );
+                    x += meta_w + gap;
+                }
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "Loop",
+                    None,
+                    false,
+                    ArrangeHit::InlineSectionLoop {
+                        section_id: *section_id,
+                    },
+                );
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "+ Pass",
+                    None,
+                    false,
+                    ArrangeHit::InlineSectionDup {
+                        section_id: *section_id,
+                    },
+                );
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "Orbit",
+                    Some(theme.accent.routing),
+                    false,
+                    ArrangeHit::InlineOpenOrbit {
+                        instance_id: Some(*instance_id),
+                    },
+                );
+            }
+            ScoreInlineBarKind::Lane {
+                lane_id,
+                name,
+                rack_name,
+                transpose_label,
+                dynamics_label,
+                feel_label,
+                muted,
+                solo,
+                ..
+            } => {
+                let mut rx = inner.right();
+                let rack_lbl = format!("Sound Rack: {rack_name} ↗");
+                let rw = (rack_lbl.chars().count() as f32 * cw + theme.scale_px(12.0))
+                    .clamp(theme.scale_px(92.0), theme.scale_px(190.0));
+                if rx - rw >= x + gap {
+                    rx -= rw;
+                    let rr = Rect::new(rx, inner.y, rw, inner.h);
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, true);
+                    dl.panel(rr, bg, bdr, theme.radii.badge, 1.0, 0.08);
+                    dl.text(
+                        rr.inset(theme.scale_px(4.0), 0.0),
+                        trim_label(&rack_lbl, ((rr.w - theme.scale_px(8.0)) / cw).max(6.0) as usize),
+                        font,
+                        true,
+                        fg,
+                        TextAlign::Center,
+                    );
+                    dl.push_hit_rect(
+                        rr,
+                        HitTarget::Arrange(ArrangeHit::InlineLaneOpenRack { lane_id: *lane_id }),
+                    );
+                    rx -= gap;
+                }
+                let swap_lbl = "Swap…";
+                let sw = (swap_lbl.len() as f32 * cw + theme.scale_px(12.0))
+                    .max(theme.scale_px(48.0));
+                if rx - sw >= x + gap {
+                    rx -= sw;
+                    let sr = Rect::new(rx, inner.y, sw, inner.h);
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
+                    dl.panel(sr, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                    dl.text(sr, swap_lbl, font, true, fg, TextAlign::Center);
+                    dl.push_hit_rect(
+                        sr,
+                        HitTarget::Arrange(ArrangeHit::InlineLaneReplaceRack { lane_id: *lane_id }),
+                    );
+                    rx -= gap;
+                }
+
+                let meta = format!("{name}  ·  Xpose {transpose_label}  ·  Dyn {dynamics_label}  ·  {feel_label}");
+                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
+                    .min((rx - x).max(0.0) * 0.56);
+                if meta_w >= theme.scale_px(48.0) {
+                    dl.text(
+                        Rect::new(x, inner.y, meta_w, inner.h),
+                        trim_label(&meta, (meta_w / cw).max(4.0) as usize),
+                        font,
+                        true,
+                        theme.text.primary,
+                        TextAlign::Left,
+                    );
+                    x += meta_w + gap;
+                }
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "-1st",
+                    None,
+                    false,
+                    ArrangeHit::InlineLaneTranspose {
+                        lane_id: *lane_id,
+                        delta: -1,
+                    },
+                );
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "+1st",
+                    None,
+                    false,
+                    ArrangeHit::InlineLaneTranspose {
+                        lane_id: *lane_id,
+                        delta: 1,
+                    },
+                );
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "M",
+                    (*muted).then_some(theme.accent.alert),
+                    *muted,
+                    ArrangeHit::LaneMute { lane_id: *lane_id },
+                );
+                draw_pill(
+                    dl,
+                    &mut x,
+                    rx,
+                    "S",
+                    (*solo).then_some(theme.accent.warning_key),
+                    *solo,
+                    ArrangeHit::LaneSolo { lane_id: *lane_id },
+                );
+            }
+        }
+    });
 }
 
 fn draw_form_rail(

@@ -19,12 +19,12 @@ mod tests;
 use crate::chrome::{
     deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
 };
-use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::draw_card_panel;
 use crate::display::{DisplayList, Rect};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::draw_param_pill_strip;
+use crate::widgets::param_pill_strip::ControlHitDomain;
 use cadence_app::view::{
     ModuleKindTag, RackLensView, RackLensVisualView, RackRole, RackTab, UiModeKind, VoiceRackView,
 };

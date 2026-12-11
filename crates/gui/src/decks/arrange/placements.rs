@@ -463,6 +463,8 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                         };
                         let border = if pl_sel {
                             theme.focus_ring(theme.accent.focus)
+                        } else if pl.highlighted_by_material {
+                            theme.focus_ring(theme.accent.warning_key)
                         } else if pl.linked {
                             // The same block in the section's other instances.
                             theme.subtle_border(theme.accent.focus)
@@ -476,13 +478,38 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                             theme.text.primary,
                         )
                     };
+                    let hi_mat = pl.highlighted_by_material && !is_arr && !lane.muted;
                     dl.quad_full(
                         r,
                         QuadStyle::gradient(fill_top, fill_bot)
                             .with_radius(theme.radii.pill)
-                            .with_border(border, if pl_sel && !is_arr { 1.6 } else { 1.0 })
-                            .with_emissive(if pl_sel && !is_arr { 0.18 } else { 0.0 }),
+                            .with_border(
+                                border,
+                                if pl_sel && !is_arr {
+                                    1.6
+                                } else if hi_mat {
+                                    1.4
+                                } else {
+                                    1.0
+                                },
+                            )
+                            .with_emissive(if pl_sel && !is_arr {
+                                0.18
+                            } else if hi_mat {
+                                0.10
+                            } else {
+                                0.0
+                            }),
                     );
+                    if hi_mat && !pl_sel && r.w >= 14.0 && r.h >= 10.0 {
+                        let dot_s = theme.scale_px(4.5).clamp(4.0, 6.0);
+                        dl.rounded_glow(
+                            Rect::new(r.right() - dot_s - 3.5, r.y + 4.0, dot_s, dot_s),
+                            theme.accent.warning_key,
+                            dot_s * 0.5,
+                            0.24,
+                        );
+                    }
                     // Crisp bright top edge rail on active placements.
                     if !is_arr && !lane.muted && r.h >= 8.0 {
                         dl.fill(
@@ -510,8 +537,50 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                         .as_ref()
                         .is_some_and(|ov| ov.from_step < pl_end && ov.end_step > pl_start);
 
-                // Micro-density activity preview tucked along the lower half of qualifying blocks.
-                let density_band_top = if !pl.is_silence && !occluded_by_override {
+                // Micro-density activity preview tucked along the lower half of qualifying blocks,
+                // or `Compare` ghosted input vs luminous output overlay when Score Compare is active.
+                let compare_match = view
+                    .compare_overlay
+                    .as_ref()
+                    .filter(|cmp| !is_arr && cmp.lane_id == lane.id && cmp.placement_id == pl.id);
+                let density_band_top = if let Some(cmp) = compare_match {
+                    let band_h = (r.h * 0.44).clamp(6.0, 18.0);
+                    let band_top = r.bottom() - band_h - 2.0;
+                    let step_w = (r.w / cmp.length_steps.max(1) as f32).max(2.0);
+                    for &(rel_s, norm) in &cmp.input_steps {
+                        let sx = geom.step_to_x(f64::from(cmp.start_step + rel_s));
+                        if sx >= lane_tl.x && sx <= lane_tl.right() {
+                            let bh = (band_h * norm).clamp(2.0, band_h);
+                            dl.fill(
+                                Rect::new(
+                                    sx + 0.5,
+                                    r.bottom() - 2.0 - bh,
+                                    (step_w * 0.55).max(1.5),
+                                    bh,
+                                ),
+                                theme.dimmed(theme.text.muted, 0.72),
+                            );
+                        }
+                    }
+                    for &(rel_s, norm) in &cmp.output_steps {
+                        let sx = geom.step_to_x(f64::from(cmp.start_step + rel_s));
+                        if sx >= lane_tl.x && sx <= lane_tl.right() {
+                            let bh = (band_h * norm).clamp(2.0, band_h);
+                            dl.rounded_glow(
+                                Rect::new(
+                                    sx + step_w * 0.35,
+                                    r.bottom() - 2.0 - bh,
+                                    (step_w * 0.55).max(2.0),
+                                    bh,
+                                ),
+                                theme.accent.audition,
+                                1.0,
+                                0.18,
+                            );
+                        }
+                    }
+                    Some(band_top)
+                } else if !pl.is_silence && !occluded_by_override {
                     draw_placement_density_bars(
                         dl,
                         r,
@@ -944,6 +1013,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
+                        highlighted_by_material: false,
                         density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                     ArrangePlacementBlock {
@@ -959,6 +1029,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
+                        highlighted_by_material: false,
                         density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                 ],
@@ -969,6 +1040,11 @@ mod tests {
             selected_box: None,
             selected_placements: Vec::new(),
             evaluated: None,
+            compare_available: false,
+            compare_active: false,
+            compare_label: None,
+            compare_overlay: None,
+            inline_bar: None,
         }
     }
 
@@ -1083,6 +1159,7 @@ mod tests {
                 is_silence: false,
                 selected: false,
                 linked: false,
+                highlighted_by_material: false,
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
@@ -1098,6 +1175,7 @@ mod tests {
                 is_silence: false,
                 selected: true,
                 linked: false,
+                highlighted_by_material: false,
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
@@ -1188,6 +1266,7 @@ mod tests {
                 is_silence: true,
                 selected: true,
                 linked: false,
+                highlighted_by_material: false,
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
@@ -1203,6 +1282,7 @@ mod tests {
                 is_silence: true,
                 selected: false,
                 linked: false,
+                highlighted_by_material: false,
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
@@ -1458,6 +1538,7 @@ mod tests {
             is_silence: false,
             selected: true,
             linked: false,
+            highlighted_by_material: false,
             density_bins: bins,
         }];
 

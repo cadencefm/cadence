@@ -1,7 +1,11 @@
 //! GPU Pattern deck: zoomable Notes piano roll + velocity sub-lane, glowing Rhythm step pads,
 //! antialiased GPU Values curves with breakpoint diamonds, Derived source chips, and smooth
 //! color-coded multi-use playheads.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::chrome::{deck_tab_bar_height, draw_deck_frame, DeckFrameSpec};
+use crate::decks::material_rack::{
+    draw_material_monitors, draw_material_patchbay, draw_material_rack_mode_bar,
+    draw_material_side_inputs_bar, draw_material_stage_strip, draw_material_trace_ribbon,
+};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, PatternHit};
 use crate::theme::{Color, Theme};
@@ -9,12 +13,11 @@ use crate::widgets::primitives::{
     draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, eval_cubic_bezier,
 };
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
-use cadence_app::layout::TileId;
+use cadence_app::layout::{MaterialRackTab, TileId};
 use cadence_app::view::{
-    midi_note_str_in_key, ComposeContinuationView, GhostNoteView, MaterialTreeItem,
-    MaterialTreeRole, MaterialTreeView, PatternContentView, PatternDeckView, PatternPlayhead,
-    PlaybackUse, SourcePreviewKind, TransformStageView, TransformUpstreamPreview, UiModeKind,
-    ValueUnit,
+    midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
+    PatternDeckView, PatternPlayhead, PlaybackUse, TransformStageView, TransformUpstreamPreview,
+    UiModeKind, ValueUnit,
 };
 use std::f32::consts::TAU;
 
@@ -149,7 +152,7 @@ pub(crate) fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_pattern_with_zoom_and_scroll(dl, area, view, TileId(1), true, 1.0, 0, mode, theme);
+    draw_pattern_with_zoom_and_scroll(dl, area, view, TileId(1), 1.0, 0, mode, theme);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,7 +161,6 @@ pub fn draw_pattern_with_zoom_and_scroll(
     area: Rect,
     view: &PatternDeckView,
     tile_id: TileId,
-    show_tree: bool,
     v_zoom: f32,
     pitch_scroll: isize,
     mode: UiModeKind,
@@ -174,6 +176,13 @@ pub fn draw_pattern_with_zoom_and_scroll(
     } else {
         view.node_id
             .map_or(theme.accent.focus, |id| theme.track_color(id as usize))
+    };
+    let title = if view.empty {
+        "MATERIAL RACK".to_string()
+    } else if let Some(mr) = &view.material_rack {
+        format!("MATERIAL RACK  ·  {}", mr.output_name)
+    } else {
+        format!("MATERIAL RACK  ·  {}", view.name)
     };
     let badge = if view.empty {
         String::new()
@@ -202,7 +211,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
         dl,
         area,
         &DeckFrameSpec {
-            title: &view.name,
+            title: &title,
             right_badge: if badge.is_empty() { None } else { Some(&badge) },
             accent,
             focused: view.focused,
@@ -238,7 +247,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 if text_x < prompt.right() {
                     dl.text(
                         Rect::new(text_x, prompt.y, prompt.right() - text_x, pill_h),
-                        "No pattern selected  ·  Click + New Material or double-click a lane",
+                        "No material selected  ·  Click + New Material or double-click a lane",
                         theme.font.body,
                         false,
                         theme.text.muted,
@@ -251,41 +260,85 @@ pub fn draw_pattern_with_zoom_and_scroll(
 
         let mut content_area = inner;
 
-        // Collapsible `Material Tree` left rail (shows Upstream -> Active -> Branches + `+ New` / `+ Branch`).
-        let show_rail = show_tree
-            && view.material_tree.is_some()
-            && content_area.w >= theme.scale_px(440.0)
-            && content_area.h >= theme.scale_px(136.0);
-        let will_show_transform_upstream =
-            view.transform_stage.is_some() && content_area.h >= theme.scale_px(210.0);
-        if show_rail {
-            if let Some(tree) = &view.material_tree {
-                let rail_w = (content_area.w * 0.24)
-                    .clamp(theme.scale_px(164.0), theme.scale_px(224.0))
-                    .min(content_area.w * 0.38);
-                let rail_rect = Rect::new(content_area.x, content_area.y, rail_w, content_area.h);
-                content_area = Rect::new(
-                    content_area.x + rail_w + 6.0,
-                    content_area.y,
-                    (content_area.w - rail_w - 6.0).max(0.0),
-                    content_area.h,
-                );
-                draw_material_tree_rail(dl, rail_rect, tile_id, tree, view.focused, accent, theme);
-            }
-        } else if let Some(active_id) = view.node_id {
-            if content_area.w >= 240.0 && content_area.h >= 116.0 {
-                let bar_h = theme.scale_px(24.0).clamp(20.0, 32.0);
-                let (bar, rest) = content_area.split_top(bar_h);
+        // ── Material Rack Header: `[Panel | Patchbay]` + `[Uses N]` + `[Trace]` + Edit Scope + `[Fork]` + `[+ New]`
+        if let Some(mr) = &view.material_rack {
+            let tab_h = deck_tab_bar_height(theme);
+            if content_area.h >= tab_h + theme.scale_px(56.0) {
+                let (tab_bar, rest) = content_area.split_top(tab_h);
                 content_area = rest;
-                draw_collapsed_tree_bar(
+                draw_material_rack_mode_bar(dl, tab_bar, tile_id, mr, theme);
+            }
+
+            // Lens-level bottom live monitor strips (`OUT` + pinned intermediate stages) stay pinned
+            // across both `Panel` and `Patchbay` whenever vertical space permits.
+            let mut monitor_area: Option<Rect> = None;
+            if !mr.monitors.is_empty() && content_area.h >= theme.scale_px(140.0) {
+                let row_h = theme.scale_px(24.0).clamp(20.0, 32.0);
+                let total_h = (mr.monitors.len() as f32 * row_h + theme.scale_px(4.0))
+                    .min(content_area.h * 0.28);
+                let (rest, mon) = content_area.split_bottom(total_h);
+                let (rest, _) = rest.split_bottom(theme.scale_px(3.0));
+                content_area = rest;
+                monitor_area = Some(mon);
+            }
+
+            if mr.tab == MaterialRackTab::Patchbay {
+                if let Some(pb) = &mr.patchbay {
+                    draw_material_patchbay(dl, content_area, tile_id, pb, theme);
+                }
+                if let Some(mon) = monitor_area {
+                    draw_material_monitors(dl, mon, tile_id, &mr.monitors, theme);
+                }
+                return;
+            }
+
+            // ── `Panel` Stage Chain Strip (`[NOTES · Chord] → [FOLLOW · Pad] → [ARP · Sparkle · OUT]  [+ Stage]`)
+            let strip_h = theme.scale_px(28.0).clamp(24.0, 38.0);
+            if !mr.stages.is_empty() && content_area.h >= strip_h + theme.scale_px(64.0) {
+                let (strip_r, rest) = content_area.split_top(strip_h);
+                let (_, rest) = rest.split_top(theme.scale_px(3.0));
+                content_area = rest;
+                draw_material_stage_strip(dl, strip_r, tile_id, mr, view.focused, theme);
+            }
+
+            // ── Inline Typed Side Inputs Strip (only when focused stage reads side streams)
+            let side_h = theme.scale_px(22.0).clamp(18.0, 28.0);
+            if !mr.side_inputs.is_empty() && content_area.h >= side_h + theme.scale_px(64.0) {
+                let (side_r, rest) = content_area.split_top(side_h);
+                let (_, rest) = rest.split_top(theme.scale_px(3.0));
+                content_area = rest;
+                draw_material_side_inputs_bar(
                     dl,
-                    bar,
+                    side_r,
                     tile_id,
-                    active_id,
-                    view,
-                    will_show_transform_upstream,
+                    mr.focused_stage_id,
+                    &mr.side_inputs,
                     theme,
                 );
+            }
+
+            // ── Collapsible `Trace step` Provenance Ribbon
+            let trace_h = theme.scale_px(24.0).clamp(20.0, 32.0);
+            if mr.trace_open
+                && !mr.trace_ribbon.is_empty()
+                && content_area.h >= trace_h + theme.scale_px(64.0)
+            {
+                let (trace_r, rest) = content_area.split_top(trace_h);
+                let (_, rest) = rest.split_top(theme.scale_px(3.0));
+                content_area = rest;
+                draw_material_trace_ribbon(
+                    dl,
+                    trace_r,
+                    tile_id,
+                    mr.trace_summary.as_deref(),
+                    &mr.trace_ribbon,
+                    theme,
+                );
+            }
+
+            // Paint bottom pinned live monitors after reserving their exact rect.
+            if let Some(mon) = monitor_area {
+                draw_material_monitors(dl, mon, tile_id, &mr.monitors, theme);
             }
         }
 
@@ -309,18 +362,6 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 content_area = rest;
                 transform_controls_rect = Some(ctrl_area);
             }
-        } else if !show_rail
-            && !view.sources.is_empty()
-            && !view.source_previews.is_empty()
-            && content_area.h >= 180.0
-        {
-            // Compact source preview strips when viewing non-Apply/non-Variation derived nodes without rail.
-            let strip_h = theme.scale_px(22.0).clamp(18.0, 28.0);
-            let total_h =
-                (view.source_previews.len() as f32 * strip_h + 4.0).min(content_area.h * 0.28);
-            let (preview_area, rest) = content_area.split_top(total_h);
-            content_area = rest;
-            draw_compact_source_previews(dl, preview_area, &view.source_previews, strip_h, theme);
         }
 
         // Downstream consumer chips strip when viewing a Values pattern driving Macros/Mods/P-locks/Filter Env.
@@ -451,525 +492,6 @@ pub fn draw_pattern_with_zoom_and_scroll(
             draw_transform_controls_bar(dl, ctrl_rect, stage, accent, theme);
         }
     });
-}
-
-fn draw_collapsed_tree_bar(
-    dl: &mut DisplayList,
-    bar: Rect,
-    tile_id: TileId,
-    active_id: u64,
-    view: &PatternDeckView,
-    hide_main_source_chip: bool,
-    theme: &Theme,
-) {
-    let font = theme.font.caption;
-    let cw = theme.char_width(font).max(1.0);
-    let pill_h = (bar.h - 4.0).max(14.0);
-    let py = bar.y + 2.0;
-    let mut x = bar.x;
-
-    let tree_lbl = "▸ Tree";
-    let tree_w = (tree_lbl.chars().count() as f32 * cw + 14.0).max(theme.scale_px(54.0));
-    let tree_r = Rect::new(x, py, tree_w, pill_h);
-    dl.panel(
-        tree_r,
-        theme.surface.recessed,
-        theme.border.hairline,
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
-    dl.text(
-        tree_r,
-        tree_lbl,
-        font,
-        true,
-        theme.text.secondary,
-        TextAlign::Center,
-    );
-    dl.push_hit_rect(tree_r, HitTarget::Pattern(PatternHit::TreeToggle(tile_id)));
-    x += tree_w + 5.0;
-
-    let new_lbl = "+ New";
-    let new_w = (new_lbl.chars().count() as f32 * cw + 12.0).max(theme.scale_px(48.0));
-    if x + new_w <= bar.right() {
-        let nr = Rect::new(x, py, new_w, pill_h);
-        dl.panel(
-            nr,
-            theme.surface.elevated,
-            theme.border.hairline,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        dl.text(
-            nr,
-            new_lbl,
-            font,
-            true,
-            theme.text.secondary,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(
-            nr,
-            HitTarget::Pattern(PatternHit::NewMaterialButton { tile: tile_id }),
-        );
-        x += new_w + 5.0;
-    }
-
-    let branch_lbl = "+ Branch";
-    let branch_w = (branch_lbl.chars().count() as f32 * cw + 14.0).max(theme.scale_px(64.0));
-    if x + branch_w <= bar.right() {
-        let br = Rect::new(x, py, branch_w, pill_h);
-        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
-        dl.panel(
-            br,
-            bg,
-            theme.subtle_border(theme.accent.focus),
-            theme.radii.badge,
-            1.0,
-            0.06,
-        );
-        dl.text(br, branch_lbl, font, true, fg, TextAlign::Center);
-        dl.push_hit_rect(
-            br,
-            HitTarget::Pattern(PatternHit::BranchButton {
-                tile: tile_id,
-                node_id: active_id,
-            }),
-        );
-        x += branch_w + 8.0;
-    }
-
-    let main_upstream_id = hide_main_source_chip
-        .then(|| view.transform_stage.as_ref().map(|s| s.source_node_id))
-        .flatten();
-    for chip in &view.sources {
-        if main_upstream_id == Some(chip.id) {
-            continue;
-        }
-        let byp = if chip.bypassed { " · BYP" } else { "" };
-        let lbl = format!("↪ {} ({}{byp})", chip.name, chip.kind_label);
-        let w = (lbl.chars().count() as f32 * cw + 14.0).min(theme.scale_px(210.0));
-        if x + w > bar.right() {
-            break;
-        }
-        let r = Rect::new(x, py, w, pill_h);
-        let ccol = if chip.bypassed {
-            theme.badges.bypass
-        } else {
-            theme.track_color(chip.id as usize)
-        };
-        let (bg, bdr, fg) = theme.pill_colors(ccol, chip.selected && view.focused);
-        dl.panel(r, bg, bdr, theme.radii.badge, 1.0, 0.0);
-        let max_c = ((r.w - 10.0) / cw).max(4.0) as usize;
-        dl.text(
-            r.inset(5.0, 0.0),
-            trim_label(&lbl, max_c),
-            font,
-            chip.selected,
-            fg,
-            TextAlign::Left,
-        );
-        dl.push_hit_rect(
-            r,
-            HitTarget::Pattern(PatternHit::SourceChip { node_id: chip.id }),
-        );
-        x += w + 5.0;
-    }
-}
-
-fn draw_material_tree_rail(
-    dl: &mut DisplayList,
-    rail: Rect,
-    tile_id: TileId,
-    tree: &MaterialTreeView,
-    focused: bool,
-    accent: Color,
-    theme: &Theme,
-) {
-    if rail.is_empty() {
-        return;
-    }
-    dl.with_clip(rail, |dl| {
-        dl.panel(
-            rail,
-            theme.surface.recessed,
-            theme.border.hairline,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        let inner = rail.inset(6.0, 5.0);
-        let font = theme.font.caption;
-        let cw = theme.char_width(font).max(1.0);
-        let hdr_h = theme.scale_px(18.0).clamp(16.0, 24.0);
-        let btn_row_h = theme.scale_px(21.0).clamp(18.0, 28.0);
-        let (hdr, after_hdr) = inner.split_top(hdr_h);
-        let (btn_row, body) = after_hdr.split_top(btn_row_h + 4.0);
-
-        // Header: collapse toggle `▾ MATERIAL`
-        dl.text(
-            hdr,
-            trim_label("▾ MATERIAL", (hdr.w / cw).max(4.0) as usize),
-            font,
-            true,
-            if focused {
-                theme.accent.focus
-            } else {
-                theme.text.secondary
-            },
-            TextAlign::Left,
-        );
-        dl.push_hit_rect(hdr, HitTarget::Pattern(PatternHit::TreeToggle(tile_id)));
-
-        // Action row: `[+ New]` (standalone root material) + `[+ Branch]` (derived child)
-        let btn_y = btn_row.y + 2.0;
-        let gap = 4.0;
-        let half_w = ((btn_row.w - gap) * 0.5).max(28.0);
-        let new_r = Rect::new(btn_row.x, btn_y, half_w, btn_row_h - 2.0);
-        dl.panel(
-            new_r,
-            theme.surface.elevated,
-            theme.border.hairline,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        dl.text(
-            new_r,
-            "+ New",
-            font,
-            true,
-            theme.text.secondary,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(
-            new_r,
-            HitTarget::Pattern(PatternHit::NewMaterialButton { tile: tile_id }),
-        );
-
-        let branch_r = Rect::new(new_r.right() + gap, btn_y, half_w, btn_row_h - 2.0);
-        let (bbg, _, bfg) = theme.pill_colors(theme.accent.focus, false);
-        dl.panel(
-            branch_r,
-            bbg,
-            theme.subtle_border(theme.accent.focus),
-            theme.radii.badge,
-            1.0,
-            0.06,
-        );
-        dl.text(branch_r, "+ Branch", font, true, bfg, TextAlign::Center);
-        dl.push_hit_rect(
-            branch_r,
-            HitTarget::Pattern(PatternHit::BranchButton {
-                tile: tile_id,
-                node_id: tree.active.id,
-            }),
-        );
-
-        dl.fill(
-            Rect::new(inner.x, btn_row.bottom() + 1.0, inner.w, 1.0),
-            theme.border.hairline,
-        );
-
-        // Pre-compute card Y positions so we can draw one clean continuous vertical connector spine.
-        let mut y = body.y + 5.0;
-        let max_y = body.bottom();
-        let micro_font = theme.font.micro;
-        let sec_hdr_h = theme.scale_px(13.0).clamp(11.0, 18.0);
-        let card_h = theme.scale_px(28.0).clamp(24.0, 38.0);
-        let card_gap = theme.scale_px(4.0).max(3.0);
-        let active_h = if tree.lane_uses.is_empty() {
-            theme.scale_px(32.0).clamp(28.0, 44.0)
-        } else {
-            theme.scale_px(44.0).clamp(38.0, 58.0)
-        };
-
-        let spine_x = body.x + 5.0;
-        let card_x = body.x + 12.0;
-        let card_w = (body.w - 12.0).max(40.0);
-
-        let mut up_rects: Vec<(&MaterialTreeItem, Rect)> = Vec::new();
-        let mut up_hdr_y: Option<f32> = None;
-        if !tree.upstream.is_empty() && y + sec_hdr_h + card_h <= max_y {
-            up_hdr_y = Some(y);
-            y += sec_hdr_h + 2.0;
-            for item in &tree.upstream {
-                if y + card_h > max_y {
-                    break;
-                }
-                up_rects.push((item, Rect::new(card_x, y, card_w, card_h)));
-                y += card_h + card_gap;
-            }
-            y += 2.0;
-        }
-
-        let active_rect = if y + active_h <= max_y {
-            let r = Rect::new(card_x, y, card_w, active_h);
-            y += active_h + 6.0;
-            Some(r)
-        } else {
-            None
-        };
-
-        let mut down_rects: Vec<(&MaterialTreeItem, Rect)> = Vec::new();
-        let mut down_hdr_y: Option<f32> = None;
-        if !tree.downstream.is_empty() && y + sec_hdr_h + card_h <= max_y {
-            down_hdr_y = Some(y);
-            y += sec_hdr_h + 2.0;
-            for item in &tree.downstream {
-                if y + card_h > max_y {
-                    break;
-                }
-                down_rects.push((item, Rect::new(card_x, y, card_w, card_h)));
-                y += card_h + card_gap;
-            }
-        }
-
-        // Draw continuous vertical tree spine linking all visible nodes.
-        let mut node_ys: Vec<f32> = Vec::new();
-        for (_, r) in &up_rects {
-            node_ys.push(r.y + r.h * 0.5);
-        }
-        if let Some(ar) = active_rect {
-            node_ys.push(ar.y + ar.h * 0.5);
-        }
-        for (_, r) in &down_rects {
-            node_ys.push(r.y + r.h * 0.5);
-        }
-        if let (Some(&first_y), Some(&last_y)) = (node_ys.first(), node_ys.last()) {
-            let spine_col = theme.dimmed(accent, 0.42);
-            if last_y > first_y + 1.0 {
-                dl.fill(
-                    Rect::new(spine_x, first_y, 1.5, last_y - first_y),
-                    spine_col,
-                );
-            }
-            for &ny in &node_ys {
-                dl.fill(Rect::new(spine_x, ny - 0.5, 7.0, 1.0), spine_col);
-                dl.rounded(Rect::new(spine_x - 1.5, ny - 2.0, 4.0, 4.0), spine_col, 2.0);
-            }
-        }
-
-        if let Some(hy) = up_hdr_y {
-            dl.text(
-                Rect::new(card_x, hy, card_w, sec_hdr_h),
-                "UPSTREAM",
-                micro_font,
-                true,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-            for (item, card) in up_rects {
-                draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
-            }
-        }
-
-        if let Some(card) = active_rect {
-            let lane_summary = if tree.lane_uses.is_empty() {
-                None
-            } else {
-                Some(format!("▶ {}", tree.lane_uses.join(" · ")))
-            };
-            draw_material_tree_card(
-                dl,
-                card,
-                tile_id,
-                &tree.active,
-                lane_summary.as_deref(),
-                focused,
-                accent,
-                theme,
-            );
-        }
-
-        if let Some(hy) = down_hdr_y {
-            dl.text(
-                Rect::new(card_x, hy, card_w, sec_hdr_h),
-                "BRANCHES",
-                micro_font,
-                true,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-            for (item, card) in down_rects {
-                draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
-            }
-        } else if tree.upstream.is_empty() && y + 26.0 <= max_y {
-            dl.text(
-                Rect::new(body.x + 2.0, y + 4.0, body.w - 4.0, 14.0),
-                "No branches yet",
-                micro_font,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-            dl.text(
-                Rect::new(body.x + 2.0, y + 18.0, body.w - 4.0, 14.0),
-                "+ Branch derives live",
-                micro_font,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-        }
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_material_tree_card(
-    dl: &mut DisplayList,
-    card: Rect,
-    tile_id: TileId,
-    item: &MaterialTreeItem,
-    subtitle: Option<&str>,
-    focused: bool,
-    active_accent: Color,
-    theme: &Theme,
-) {
-    let indent = match item.role {
-        MaterialTreeRole::Active => 0.0,
-        MaterialTreeRole::Upstream => ((item.depth.saturating_sub(1)) as f32 * 6.0).min(18.0),
-        MaterialTreeRole::Downstream => (item.depth as f32 * 6.0).min(18.0),
-    };
-    let r = Rect::new(card.x + indent, card.y, (card.w - indent).max(40.0), card.h);
-    let col = if item.bypassed {
-        theme.badges.bypass
-    } else if item.role == MaterialTreeRole::Active {
-        active_accent
-    } else {
-        theme.track_color(item.id as usize)
-    };
-    let is_active = item.role == MaterialTreeRole::Active;
-    let (bg, bdr, fg, glow) = if is_active {
-        let (bg, bdr, fg) = theme.pill_colors(col, focused);
-        (bg, bdr, fg, if focused { 0.14 } else { 0.04 })
-    } else {
-        (
-            theme.surface.elevated,
-            theme.border.hairline,
-            if item.bypassed {
-                theme.text.muted
-            } else {
-                theme.text.primary
-            },
-            0.0,
-        )
-    };
-
-    if indent > 2.0 {
-        // Subtle tree connector elbow on the left margin.
-        let cx = card.x + indent - 4.0;
-        dl.fill(
-            Rect::new(cx, card.y + 4.0, 1.0, card.h * 0.5),
-            theme.border.subtle,
-        );
-        dl.fill(
-            Rect::new(cx, card.y + card.h * 0.5, 4.0, 1.0),
-            theme.border.subtle,
-        );
-    }
-
-    dl.panel(
-        r,
-        bg,
-        bdr,
-        theme.radii.badge,
-        if is_active { 1.4 } else { 1.0 },
-        glow,
-    );
-    // Left accent rail
-    dl.fill(
-        Rect::new(r.x + 1.0, r.y + 3.0, 2.5, (r.h - 6.0).max(2.0)),
-        col,
-    );
-
-    let title_font = theme.font.caption;
-    let meta_font = theme.font.micro;
-    let cw = theme.char_width(title_font).max(1.0);
-    let mcw = theme.char_width(meta_font).max(1.0);
-    let line_h = if subtitle.is_some() {
-        (r.h - 4.0) / 3.0
-    } else {
-        (r.h - 4.0) * 0.5
-    }
-    .max(10.0);
-
-    // Optional `→N` fan-out badge on the right when shared (`>= 2` consumers).
-    let fan_w = if item.pointer_count >= 2 {
-        let badge = format!("→{}", item.pointer_count);
-        let bw = (badge.chars().count() as f32 * mcw + 8.0).max(theme.scale_px(22.0));
-        let bh = line_h.clamp(11.0, 17.0);
-        let br = Rect::new(r.right() - bw - 4.0, r.y + 2.0, bw, bh);
-        let fan_col = if is_active {
-            theme.accent.warning_key
-        } else {
-            theme.accent.focus
-        };
-        let (fbg, fbdr, ffg) = theme.pill_colors(fan_col, false);
-        dl.panel(br, fbg, fbdr, 3.0, 1.0, 0.0);
-        dl.text(br, badge, meta_font, true, ffg, TextAlign::Center);
-        bw + 8.0
-    } else {
-        4.0
-    };
-
-    let prefix = match item.role {
-        MaterialTreeRole::Upstream => {
-            if item.is_main_source {
-                "↑ "
-            } else {
-                "· "
-            }
-        }
-        MaterialTreeRole::Active => "",
-        MaterialTreeRole::Downstream => "↘ ",
-    };
-    let name_w = (r.w - fan_w - 8.0).max(12.0);
-    let name_lbl = format!("{prefix}{}", item.name);
-    dl.text(
-        Rect::new(r.x + 7.0, r.y + 2.0, name_w, line_h),
-        trim_label(&name_lbl, (name_w / cw).max(3.0) as usize),
-        title_font,
-        is_active,
-        fg,
-        TextAlign::Left,
-    );
-
-    let kind_lbl = if item.bypassed {
-        format!("{} · BYP", item.kind_badge)
-    } else {
-        item.kind_badge.clone()
-    };
-    let kind_w = (r.w - 10.0).max(12.0);
-    dl.text(
-        Rect::new(r.x + 7.0, r.y + 2.0 + line_h, kind_w, line_h),
-        trim_label(&kind_lbl, (kind_w / mcw).max(4.0) as usize),
-        meta_font,
-        false,
-        theme.text.muted,
-        TextAlign::Left,
-    );
-
-    if let Some(sub) = subtitle {
-        dl.text(
-            Rect::new(r.x + 7.0, r.y + 2.0 + line_h * 2.0, kind_w, line_h),
-            trim_label(sub, (kind_w / mcw).max(4.0) as usize),
-            meta_font,
-            false,
-            col,
-            TextAlign::Left,
-        );
-    }
-
-    dl.push_hit_rect(
-        r,
-        HitTarget::Pattern(PatternHit::TreeNode {
-            tile: tile_id,
-            node_id: item.id,
-        }),
-    );
 }
 
 fn draw_transform_upstream_strip(
@@ -1332,89 +854,6 @@ fn draw_transform_controls_bar(
             dx += w + card_gap;
         }
     });
-}
-
-fn draw_compact_source_previews(
-    dl: &mut DisplayList,
-    preview_area: Rect,
-    previews: &[cadence_app::view::SourcePreviewStrip],
-    strip_h: f32,
-    theme: &Theme,
-) {
-    let label_w = 104.0;
-    for (idx, sp) in previews.iter().enumerate() {
-        let sy = preview_area.y + idx as f32 * strip_h;
-        if sy + strip_h > preview_area.bottom() {
-            break;
-        }
-        let row = Rect::new(preview_area.x, sy, preview_area.w, strip_h - 3.0);
-        let scol = theme.track_color(sp.id as usize);
-        dl.rounded(row, theme.dimmed(theme.surface.recessed, 0.75), 3.0);
-        let max_c = ((label_w - 8.0) / theme.char_width(theme.font.small - 1.0)) as usize;
-        dl.text(
-            Rect::new(row.x + 6.0, row.y, label_w - 8.0, row.h),
-            trim_label(&format!("↪ {}", sp.name), max_c),
-            theme.font.small - 1.0,
-            false,
-            scol,
-            TextAlign::Left,
-        );
-        let plot = Rect::new(
-            row.x + label_w,
-            row.y + 2.0,
-            (row.w - label_w - 6.0).max(1.0),
-            (row.h - 4.0).max(1.0),
-        );
-        match &sp.kind {
-            SourcePreviewKind::Rhythm(hits) if !hits.is_empty() => {
-                let sw = plot.w / hits.len() as f32;
-                for (i, &on) in hits.iter().enumerate() {
-                    if on {
-                        dl.rounded_glow(
-                            Rect::new(
-                                plot.x + i as f32 * sw + 1.0,
-                                plot.y + 1.0,
-                                (sw - 2.0).max(2.0),
-                                plot.h - 2.0,
-                            ),
-                            scol,
-                            2.0,
-                            0.18,
-                        );
-                    }
-                }
-            }
-            SourcePreviewKind::Notes(notes) if !notes.is_empty() => {
-                let sw = plot.w / notes.len() as f32;
-                for (i, opt) in notes.iter().enumerate() {
-                    if let Some(norm) = opt {
-                        let ny = plot.bottom() - 3.0 - norm * (plot.h - 5.0).max(1.0);
-                        dl.rounded_glow(
-                            Rect::new(plot.x + i as f32 * sw + 1.0, ny, (sw - 2.0).max(3.0), 3.5),
-                            scol,
-                            1.5,
-                            0.22,
-                        );
-                    }
-                }
-            }
-            SourcePreviewKind::Values(vals) if vals.len() >= 2 => {
-                let n = vals.len();
-                let pts: Vec<(f32, f32)> = vals
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| {
-                        (
-                            plot.x + plot.w * (i as f32 / (n - 1) as f32),
-                            plot.bottom() - 1.0 - v * (plot.h - 2.0).max(1.0),
-                        )
-                    })
-                    .collect();
-                dl.polyline(&pts, 1.6, scol, 0.20, Some((plot.bottom(), 0.16)));
-            }
-            _ => {}
-        }
-    }
 }
 
 fn playhead_color(kind: PlaybackUse, theme: &Theme) -> Color {
@@ -3850,12 +3289,11 @@ mod tests {
             playheads: Vec::new(),
             sources: Vec::new(),
             consumers: Vec::new(),
-            source_previews: Vec::new(),
             selected_step_range: None,
             selected_pitch_range: None,
             selected_notes: Vec::new(),
             pitch_viewport_locked: false,
-            material_tree: None,
+            material_rack: None,
             transform_stage: None,
             content,
         }
@@ -4004,13 +3442,62 @@ mod tests {
             false,
             empty_notes_content(),
         );
-        derived.sources.push(PatternSourceChip {
-            id: 2,
-            name: "Lead".into(),
-            kind_label: "Notes".into(),
-            bypassed: true,
-            selected: true,
-        });
+        derived.material_rack = Some(Box::new(cadence_app::view::MaterialRackView {
+            tab: cadence_app::MaterialRackTab::Panel,
+            output_node_id: 1,
+            output_name: "Transpose".into(),
+            focused_stage_id: 1,
+            focused_authored_id: 1,
+            stages: vec![
+                cadence_app::view::MaterialStageChipView {
+                    authored_id: 2,
+                    id: 2,
+                    name: "Lead".into(),
+                    kind_tag: "XPOSE",
+                    detail: "BYP".into(),
+                    stream_kind: cadence_app::view::MaterialStreamKind::Notes,
+                    bypassed: true,
+                    can_bypass: true,
+                    pointer_count: 1,
+                    active: false,
+                    is_output: false,
+                    is_side_source: false,
+                    pinned_monitor: false,
+                    override_badge: None,
+                    mini_activity: vec![0.5; 8],
+                },
+                cadence_app::view::MaterialStageChipView {
+                    authored_id: 1,
+                    id: 1,
+                    name: "Transpose".into(),
+                    kind_tag: "XPOSE",
+                    detail: "+12st".into(),
+                    stream_kind: cadence_app::view::MaterialStreamKind::Notes,
+                    bypassed: false,
+                    can_bypass: true,
+                    pointer_count: 1,
+                    active: true,
+                    is_output: true,
+                    is_side_source: false,
+                    pinned_monitor: true,
+                    override_badge: None,
+                    mini_activity: vec![0.6; 8],
+                },
+            ],
+            side_inputs: Vec::new(),
+            edit_scope: cadence_app::MaterialEditScope::SharedSource,
+            available_section: None,
+            available_visit: None,
+            available_placement: None,
+            has_active_scope_override: false,
+            uses_count: 1,
+            trace_open: false,
+            trace_summary: None,
+            trace_ribbon: Vec::new(),
+            pin_output_monitor: true,
+            monitors: Vec::new(),
+            patchbay: None,
+        }));
         let mut dl_drv = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(&mut dl_drv, area, &derived, UiModeKind::Normal, &theme);
         assert_eq!(dl_drv.current_clip(), dl_drv.viewport);

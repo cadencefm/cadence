@@ -193,12 +193,13 @@ impl App {
                 .map(|_| (rack, zone, module)),
             _ => None,
         };
-        if let Some(deck) = self.layout.focused() {
+        if let Some(deck) = self.workspace.layout.focused() {
             if let Some(t) = extract(deck) {
                 return Some(t);
             }
         }
-        self.layout
+        self.workspace
+            .layout
             .tiles()
             .into_iter()
             .find_map(|t| extract(&t.deck))
@@ -283,7 +284,7 @@ impl App {
         self.set_selected_rack(RackRef::Rack(rack));
         if let Some(patch) = self.voice_patch(rack) {
             if let Some(z_idx) = patch.zones.iter().position(|z| z.id == zone) {
-                self.rack_ui.zone_cursor = z_idx;
+                self.workspace.rack_ui_mut().zone_cursor = z_idx;
             }
         }
         let target = (rack, zone, module);
@@ -1614,9 +1615,9 @@ impl App {
         }
         self.set_selected_rack(RackRef::Rack(target_rack_id));
         self.open_rack(RackRef::Rack(target_rack_id))?;
-        self.rack_ui.zone_cursor = 0;
-        self.rack_ui.panel_slot = 0;
-        self.rack_ui.tab = RackTab::Zones;
+        self.workspace.rack_ui_mut().zone_cursor = 0;
+        self.workspace.rack_ui_mut().panel_slot = 0;
+        self.workspace.rack_ui_mut().tab = RackTab::Zones;
         Ok(out)
     }
 

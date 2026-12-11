@@ -5,10 +5,10 @@
 //! via `DisplayList::with_clip`, and full direct-manipulation `HitTarget` co-emission.
 use super::module_tag_accent;
 use super::visuals::{draw_module_visual, draw_quick_card_plot};
-use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
+use crate::widgets::param_pill_strip::ControlHitDomain;
 use crate::widgets::primitives::{draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::{draw_pod_control_grid, param_pill_strip_height, pod_control_grid_metrics};
 use cadence_app::view::{

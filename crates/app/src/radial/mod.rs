@@ -697,7 +697,6 @@ pub enum RadialCommand {
     WindowLayoutPreset(u8),
     SetArrangeView(ArrangeView),
     SetRackTab(crate::RackTab),
-    SetObjectStageMode(crate::ObjectStageMode),
     SetGraphMode(crate::GraphMode),
     SetDevicesTab(crate::DevicesTab),
     TogglePhraseBloom,

@@ -3,10 +3,10 @@
 //! and labeled bottom semantic control pods (`ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT`).
 use super::cards::{draw_semantic_pods_row, semantic_pods_height};
 use super::{draw_badge_header, draw_card_panel, draw_simple_card_header};
-use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
+use crate::widgets::param_pill_strip::ControlHitDomain;
 use crate::widgets::pill_scroll_window;
 use cadence_app::view::{
     midi_note_str, ControlPodView, ControlView, RackLensView, RackZoneSourceKind, RackZoneView,

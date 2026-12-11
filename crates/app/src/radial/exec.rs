@@ -723,7 +723,7 @@ impl App {
             }
             RadialCommand::PatternNoteTweak { step, tweak } => {
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 self.clamp_note_voice();
                 match tweak {
                     PatternNoteTweak::VelocityUp => self.edit_selected_voice_velocity(0.10, false),
@@ -744,12 +744,12 @@ impl App {
             }
             RadialCommand::InsertPatternNote { step } => {
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 self.stack_chord_voice()
             }
             RadialCommand::DeletePatternNote { step } => {
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 self.clamp_note_voice();
                 self.delete_selected_voice()
             }
@@ -760,7 +760,7 @@ impl App {
                 {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
-                        self.cursor = idx;
+                        self.workspace.pattern_state_mut().cursor = idx;
                         return self.commit_edit(cadence_core::material::Edit::SetRhythm {
                             node: node_id,
                             step: idx,
@@ -777,7 +777,7 @@ impl App {
                 {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
-                        self.cursor = idx;
+                        self.workspace.pattern_state_mut().cursor = idx;
                         return self.commit_edit(cadence_core::material::Edit::SetRhythm {
                             node: node_id,
                             step: idx,
@@ -800,7 +800,7 @@ impl App {
             RadialCommand::DeleteValuePoint { node_id, step } => {
                 self.selected_node = Some(node_id);
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 self.delete_value_point()
             }
             RadialCommand::AssignValueToParam { node_id } => {
@@ -1115,17 +1115,9 @@ impl App {
             }
             RadialCommand::SetArrangeView(view) => self.set_arrange_view(view),
             RadialCommand::SetRackTab(tab) => {
-                self.rack_ui.tab = tab;
-                self.control_cursor = 0;
+                self.workspace.rack_ui_mut().tab = tab;
+                self.workspace.set_control_cursor(0);
                 self.status = format!("Rack · {}", tab.label());
-                Ok(Outcome::default())
-            }
-            RadialCommand::SetObjectStageMode(mode) => {
-                self.view_state.object_stage_mode = mode;
-                self.status = match mode {
-                    crate::ObjectStageMode::Orbit => "Stage · Conductor Orbit".into(),
-                    crate::ObjectStageMode::Roll => "Stage · Linear Roll".into(),
-                };
                 Ok(Outcome::default())
             }
             RadialCommand::SetGraphMode(mode) => {
@@ -1138,12 +1130,12 @@ impl App {
             }
             RadialCommand::SetDevicesTab(tab) => {
                 self.capture.devices.tab = tab;
-                self.control_cursor = 0;
+                self.workspace.set_control_cursor(0);
                 self.status = format!("Devices · {}", tab.label());
                 Ok(Outcome::default())
             }
             RadialCommand::TogglePhraseBloom => self.toggle_phrase_bloom_halo(None),
-            RadialCommand::TogglePatternEditScope => match self.scope {
+            RadialCommand::TogglePatternEditScope => match self.workspace.pattern_scope() {
                 crate::EditScope::Placement(_) => {
                     self.set_scope(crate::EditScope::Definition);
                     self.status = "Scope · Node Definition".into();
@@ -1190,7 +1182,7 @@ impl App {
             }
             RadialCommand::AddTileKind(kind) => {
                 self.split_tile(
-                    self.layout.focus(),
+                    self.workspace.layout.focus(),
                     crate::layout::SplitAxis::Horizontal,
                     Some(kind),
                 )?;

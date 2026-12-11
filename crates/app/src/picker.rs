@@ -3,6 +3,7 @@
 use super::links_ui::LinkMenuAction;
 use super::verbs::Replace;
 use super::*;
+use crate::layout::TileId;
 use crate::view::GraphCable;
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS};
 use cadence_core::rack::{
@@ -150,6 +151,18 @@ pub(super) enum Purpose {
         lane: Id,
         start_step: u32,
     },
+    MaterialAddStage {
+        tile: TileId,
+        bodies: Vec<(String, cadence_core::material::NodeBody)>,
+    },
+    MaterialSwapSideInput {
+        tile: TileId,
+        target_node: Id,
+        side_index: usize,
+    },
+    MaterialJumpUse {
+        targets: Vec<(Id, Id, u32)>,
+    },
 }
 
 impl Purpose {
@@ -184,6 +197,9 @@ impl Purpose {
             Self::SampleEdit { .. } => "Sample edit cancelled",
             Self::MoveEffectToRack { .. } => "Effect rack unchanged",
             Self::PlaceExistingOnLane { .. } => "Nothing placed",
+            Self::MaterialAddStage { .. } => "No stage added",
+            Self::MaterialSwapSideInput { .. } => "Side input unchanged",
+            Self::MaterialJumpUse { .. } => "Stayed on current placement",
             Self::Replace { .. } | Self::ReplaceLaneRack { .. } => "Nothing replaced",
         }
     }
@@ -664,6 +680,522 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::PlaceExistingOnLane { lane, start_step },
             title: format!("PLACE MATERIAL ON {lane_name}"),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_material_add_stage_picker(
+        &mut self,
+        tile: TileId,
+        anchor_node: Id,
+    ) -> Result<Outcome> {
+        use cadence_core::material::{ArpMode, NodeBody, NodeType, TransformOp, ValueUnit};
+
+        let project = self.doc.project();
+        let anchor = project.node(anchor_node).context("Material node missing")?;
+        let anchor_name = anchor.display_name();
+        let anchor_type = project.node_type(anchor_node)?;
+
+        let first_of_type = |want: NodeType| -> Option<Id> {
+            project
+                .nodes
+                .iter()
+                .find(|n| {
+                    n.id != anchor_node
+                        && !self.node_depends_on(n.id, anchor_node)
+                        && project.node_type(n.id).ok() == Some(want)
+                })
+                .map(|n| n.id)
+        };
+
+        let mut choices: Vec<(String, String, NodeBody)> = Vec::new();
+        let mut push = |suffix: &str, detail: &str, body: NodeBody| {
+            choices.push((suffix.to_string(), detail.to_string(), body));
+        };
+
+        match anchor_type {
+            NodeType::Notes => {
+                push(
+                    "Variation",
+                    "Step-level delta overrides over base notes",
+                    NodeBody::Variation {
+                        base: anchor_node,
+                        changes: Vec::new(),
+                    },
+                );
+                if let Some(deg_id) = first_of_type(NodeType::Values(ValueUnit::Degrees)) {
+                    push(
+                        "Follow",
+                        "Move notes along a harmonic Degrees contour",
+                        NodeBody::Apply {
+                            op: TransformOp::Follow,
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![deg_id],
+                        },
+                    );
+                }
+                push(
+                    "Arp Up ×2",
+                    "Arpeggiate chords at double rate",
+                    NodeBody::Apply {
+                        op: TransformOp::Arp {
+                            mode: ArpMode::Up,
+                            rate: 2,
+                        },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Transpose +12st",
+                    "Shift pitch up one octave",
+                    NodeBody::Apply {
+                        op: TransformOp::Transpose { semitones: 12 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Transpose -12st",
+                    "Shift pitch down one octave",
+                    NodeBody::Apply {
+                        op: TransformOp::Transpose { semitones: -12 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                if let Some(rhythm_id) = first_of_type(NodeType::Rhythm) {
+                    push(
+                        "Mask",
+                        "Gate notes using a Rhythm side input",
+                        NodeBody::Apply {
+                            op: TransformOp::Mask,
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![rhythm_id],
+                        },
+                    );
+                }
+                if let Some(norm_id) = first_of_type(NodeType::Values(ValueUnit::Normalized)) {
+                    push(
+                        "Shape",
+                        "Sculpt note velocity & gate from Values",
+                        NodeBody::Apply {
+                            op: TransformOp::Shape,
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![norm_id],
+                        },
+                    );
+                }
+                push(
+                    "Range Fold",
+                    "Fold pitches cleanly into one octave band (C3..C5)",
+                    NodeBody::Apply {
+                        op: TransformOp::RangeFold {
+                            low_midi: 48,
+                            high_midi: 72,
+                        },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Swing 18%",
+                    "Delay off-beat 16ths for pocket groove",
+                    NodeBody::Apply {
+                        op: TransformOp::Swing { amount: 0.18 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Chance 75%",
+                    "Deterministic probability gate per step",
+                    NodeBody::Apply {
+                        op: TransformOp::Chance {
+                            probability: 0.75,
+                            seed: 1,
+                        },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Ratchet ×2",
+                    "Subdivide active hits into rapid retriggers",
+                    NodeBody::Apply {
+                        op: TransformOp::Ratchet { count: 2 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Velocity 85%",
+                    "Scale dynamic intensity across all events",
+                    NodeBody::Apply {
+                        op: TransformOp::Velocity { scale: 0.85 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Shift +1",
+                    "Rotate phrase forward by 1 step",
+                    NodeBody::Apply {
+                        op: TransformOp::Shift { steps: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Reverse",
+                    "Mirror phrase backward across its period",
+                    NodeBody::Apply {
+                        op: TransformOp::Reverse,
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ×2",
+                    "Double-time playback speed",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 2, den: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ÷2",
+                    "Half-time playback speed",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 1, den: 2 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                if let Some(other_notes) = first_of_type(NodeType::Notes) {
+                    push(
+                        "Every 2",
+                        "Alternate every 2nd cycle with another Notes node",
+                        NodeBody::Apply {
+                            op: TransformOp::Every { interval: 2 },
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![other_notes],
+                        },
+                    );
+                    push(
+                        "Stack",
+                        "Layer another Notes stream polyphonically",
+                        NodeBody::Apply {
+                            op: TransformOp::Stack,
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![other_notes],
+                        },
+                    );
+                    push(
+                        "Concat",
+                        "Play sequentially followed by another Notes node",
+                        NodeBody::Apply {
+                            op: TransformOp::Concat,
+                            bypassed: false,
+                            main: anchor_node,
+                            side: vec![other_notes],
+                        },
+                    );
+                }
+            }
+            NodeType::Rhythm => {
+                push(
+                    "Shift +1",
+                    "Rotate pulse forward by 1 step",
+                    NodeBody::Apply {
+                        op: TransformOp::Shift { steps: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Chance 75%",
+                    "Deterministic probability gate per hit",
+                    NodeBody::Apply {
+                        op: TransformOp::Chance {
+                            probability: 0.75,
+                            seed: 1,
+                        },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Reverse",
+                    "Mirror rhythm pattern backward",
+                    NodeBody::Apply {
+                        op: TransformOp::Reverse,
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ×2",
+                    "Double-time pulse speed",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 2, den: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ÷2",
+                    "Half-time pulse speed",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 1, den: 2 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+            }
+            NodeType::Values(unit) => {
+                if unit == ValueUnit::Degrees {
+                    if let Some(rhythm_id) = first_of_type(NodeType::Rhythm) {
+                        push(
+                            "Notes From Values",
+                            "Sample Degrees contour on a Rhythm pulse into Notes",
+                            NodeBody::Apply {
+                                op: TransformOp::NotesFromValues {
+                                    degree_offset: 0,
+                                    velocity: 0.85,
+                                    gate: 0.8,
+                                },
+                                bypassed: false,
+                                main: anchor_node,
+                                side: vec![rhythm_id],
+                            },
+                        );
+                    }
+                }
+                push(
+                    "Shift +1",
+                    "Rotate contour forward by 1 step",
+                    NodeBody::Apply {
+                        op: TransformOp::Shift { steps: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Reverse",
+                    "Mirror contour backward",
+                    NodeBody::Apply {
+                        op: TransformOp::Reverse,
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ×2",
+                    "Double-time curve rate",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 2, den: 1 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+                push(
+                    "Time Scale ÷2",
+                    "Half-time curve rate",
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num: 1, den: 2 },
+                        bypassed: false,
+                        main: anchor_node,
+                        side: Vec::new(),
+                    },
+                );
+            }
+        }
+
+        let items: Vec<(Id, String, String)> = choices
+            .iter()
+            .enumerate()
+            .map(|(idx, (suffix, detail, _))| (idx as Id, suffix.clone(), detail.clone()))
+            .collect();
+        let bodies: Vec<(String, NodeBody)> = choices
+            .into_iter()
+            .map(|(suffix, _, body)| (format!("{anchor_name} · {suffix}"), body))
+            .collect();
+        self.open_picker(Picker {
+            purpose: Purpose::MaterialAddStage { tile, bodies },
+            title: format!("ADD STAGE AFTER {anchor_name}"),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_material_side_input_picker(
+        &mut self,
+        tile: TileId,
+        target_node: Id,
+        side_index: usize,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let target = project.node(target_node).context("Stage node missing")?;
+        let roles = target.body.source_roles();
+        let (current_side_id, role_label) = roles
+            .get(side_index + 1)
+            .copied()
+            .context("Side input slot missing")?;
+        let want_type = project.node_type(current_side_id)?;
+
+        let items: Vec<(Id, String, String)> = project
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.id != target_node
+                    && !self.node_depends_on(n.id, target_node)
+                    && project.node_type(n.id).ok() == Some(want_type)
+            })
+            .map(|n| {
+                (
+                    n.id,
+                    n.display_name(),
+                    format!("{} · {} stp", n.body.summary(), self.node_period(n.id)),
+                )
+            })
+            .collect();
+        ensure!(!items.is_empty(), "No compatible nodes available");
+        self.open_picker(Picker {
+            purpose: Purpose::MaterialSwapSideInput {
+                tile,
+                target_node,
+                side_index,
+            },
+            title: format!("SWAP {role_label} ON {}", target.display_name()),
+            items,
+            current: Some(current_side_id),
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_material_uses_picker(&mut self, node_id: Id) -> Result<Outcome> {
+        let project = self.doc.project();
+        let node_name = project
+            .node(node_id)
+            .map_or_else(|| "Material".into(), Node::display_name);
+        let mut targets: Vec<(Id, Id, u32)> = Vec::new();
+        let mut items: Vec<(Id, String, String)> = Vec::new();
+        let bar_map = project.bar_map();
+
+        for lane in &project.lanes {
+            for pl in &lane.placements {
+                if self.node_depends_on(pl.node, node_id) {
+                    let idx = targets.len() as Id;
+                    let start_u32 = pl.start_step.max(0) as u32;
+                    let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(start_u32));
+                    let pl_name = project
+                        .node(pl.node)
+                        .map_or_else(|| "Node".into(), Node::display_name);
+                    targets.push((lane.id, pl.id, start_u32));
+                    items.push((
+                        idx,
+                        format!("{} · {pl_name}", lane.name),
+                        format!("Bar {bar}.{beat} · {} stp", pl.length_steps),
+                    ));
+                }
+            }
+        }
+        for inst in &project.instances {
+            let sec_name = project
+                .section(inst.section)
+                .map_or("Section", |s| s.name.as_str());
+            for item in &inst.overrides {
+                if let cadence_core::material::Item::Play { lane, placement } = item {
+                    if self.node_depends_on(placement.node, node_id) {
+                        let idx = targets.len() as Id;
+                        let song_step = (i64::from(inst.start_step)
+                            + i64::from(placement.start_step))
+                        .max(0) as u32;
+                        let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(song_step));
+                        let lane_name = project.lane(*lane).map_or("Lane", |l| l.name.as_str());
+                        let pl_name = project
+                            .node(placement.node)
+                            .map_or_else(|| "Node".into(), Node::display_name);
+                        targets.push((*lane, placement.id, song_step));
+                        items.push((
+                            idx,
+                            format!("{lane_name} · {pl_name} ({sec_name} visit)"),
+                            format!("Bar {bar}.{beat} · {} stp", placement.length_steps),
+                        ));
+                    }
+                }
+            }
+            if let Some(sec) = project.section(inst.section) {
+                for item in &sec.items {
+                    if let cadence_core::material::Item::Play { lane, placement } = item {
+                        if self.node_depends_on(placement.node, node_id) {
+                            let idx = targets.len() as Id;
+                            let song_step = (i64::from(inst.start_step)
+                                + i64::from(placement.start_step))
+                            .max(0) as u32;
+                            let (bar, beat, _) =
+                                bar_map.step_to_bar_beat_step(u64::from(song_step));
+                            let lane_name = project.lane(*lane).map_or("Lane", |l| l.name.as_str());
+                            let pl_name = project
+                                .node(placement.node)
+                                .map_or_else(|| "Node".into(), Node::display_name);
+                            targets.push((*lane, placement.id, song_step));
+                            items.push((
+                                idx,
+                                format!("{lane_name} · {pl_name} ({sec_name})"),
+                                format!("Bar {bar}.{beat} · {} stp", placement.length_steps),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if items.is_empty() {
+            self.status = format!("'{node_name}' is not placed on Score yet");
+            return Ok(Outcome::default());
+        }
+        self.open_picker(Picker {
+            purpose: Purpose::MaterialJumpUse { targets },
+            title: format!("USES OF {node_name}"),
             items,
             current: None,
             query: String::new(),
@@ -2012,7 +2544,7 @@ impl App {
                 if let Some(pos) = self.control_descriptors().iter().position(
                     |c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == device),
                 ) {
-                    self.control_cursor = pos;
+                    self.workspace.set_control_cursor(pos);
                 }
                 Ok(Outcome::default())
             }
@@ -2233,7 +2765,10 @@ impl App {
                     | Purpose::AudioBufferSize { .. }
                     | Purpose::SliceToKit { .. }
                     | Purpose::SampleEdit { .. }
-                    | Purpose::MoveEffectToRack { .. } => {}
+                    | Purpose::MoveEffectToRack { .. }
+                    | Purpose::MaterialAddStage { .. }
+                    | Purpose::MaterialSwapSideInput { .. }
+                    | Purpose::MaterialJumpUse { .. } => {}
                     Purpose::PlaceExistingOnLane { .. } => {
                         if chosen_id != 0 {
                             return self.start_audition(chosen_id, None);
@@ -2475,7 +3010,6 @@ impl App {
                 let cid = *cables
                     .get(chosen as usize)
                     .context("Cable choice missing")?;
-                self.sync_active_rack_ui(Some(rack));
                 self.rack_ui_mut().patchbay_cable_id = Some(cid);
                 self.begin_param_value_input(
                     ParamRef::Cable {
@@ -2650,6 +3184,64 @@ impl App {
                 } else {
                     self.place_existing_node_on_lane(lane, chosen, start_step)?
                 }
+            }
+            Purpose::MaterialAddStage { tile, bodies } => {
+                let (name, body) = bodies
+                    .get(chosen as usize)
+                    .cloned()
+                    .context("Stage choice missing")?;
+                let prev_max = self.doc.project().max_id();
+                let out = self.apply_create_node(Some(name.clone()), body)?;
+                if let Some(new_id) = self
+                    .doc
+                    .project()
+                    .nodes
+                    .iter()
+                    .rev()
+                    .find(|n| n.id > prev_max)
+                    .map(|n| n.id)
+                {
+                    self.select_material_stage_in_tile(tile, new_id, None, true)?;
+                    self.status = format!("Added stage {name}");
+                }
+                out
+            }
+            Purpose::MaterialSwapSideInput {
+                tile,
+                target_node,
+                side_index,
+            } => {
+                let mut node = self
+                    .doc
+                    .project()
+                    .node(target_node)
+                    .cloned()
+                    .context("Stage node missing")?;
+                let new_name = self
+                    .doc
+                    .project()
+                    .node(chosen)
+                    .map_or_else(|| "Node".into(), Node::display_name);
+                if let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body {
+                    let slot = side.get_mut(side_index).context("Side input missing")?;
+                    *slot = chosen;
+                }
+                let label = format!("Swapped side input on {} → {new_name}", node.display_name());
+                let out = self.commit(vec![Edit::PutNode { node }], label)?;
+                self.select_material_stage_in_tile(tile, target_node, None, false)?;
+                out
+            }
+            Purpose::MaterialJumpUse { targets } => {
+                let &(lane_id, placement_id, start_step) = targets
+                    .get(chosen as usize)
+                    .context("Placement target missing")?;
+                if let Some(arr_tile) = self.workspace.layout.find_kind(DeckKind::Arrange) {
+                    self.workspace.layout.set_focus(arr_tile);
+                }
+                self.select_arrange_placement(lane_id, placement_id, start_step);
+                self.sync_view();
+                self.status = format!("Jumped to placement at step {}", start_step + 1);
+                Outcome::default()
             }
         };
         out.merge(edit);

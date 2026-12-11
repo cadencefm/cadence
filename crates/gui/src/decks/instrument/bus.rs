@@ -13,10 +13,10 @@
 use super::cards::{draw_semantic_pods_row, semantic_pods_height};
 use super::visuals::{draw_module_visual, draw_quick_card_plot};
 use crate::decks::effect::{draw_effect_body, draw_effect_visual_only};
-use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
+use crate::widgets::param_pill_strip::ControlHitDomain;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
 use crate::widgets::{draw_pod_control_grid, param_pill_strip_height, CardShell, HStack, VStack};

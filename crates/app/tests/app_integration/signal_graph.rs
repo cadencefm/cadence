@@ -520,8 +520,10 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         "Signal Graph must render TransformOp::Control side curve as a Modulation edge"
     );
     select_graph_target(&mut app, GraphTarget::Lane(lead_lane));
+    let lead_rack = app.lane(lead_lane).unwrap().rack;
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Lane(lead_lane));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lead_rack)));
+    assert_eq!(app.selected_lane(), Some(lead_lane));
 
     // 3. Non-Master `BusRoute` on Saw (-> Music) is editable via `e` -> opens bus route picker!
     app.open_deck(DeckKind::Graph).unwrap();
@@ -895,7 +897,8 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     app.view_state_mut().composition_row = 1;
     app.press_keys(["Enter"]).unwrap();
     let bass_lane = app.project().lanes[1].id;
-    assert_eq!(app.detail(), Detail::Lane(bass_lane));
+    let bass_rack = app.project().lanes[1].rack;
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(bass_rack)));
     assert_eq!(app.selected_lane(), Some(bass_lane));
     app.press_keys(["g", "e", "2", "v", "w"]).unwrap();
     assert_eq!(app.view_state().graph_mode, cadence_app::GraphMode::Signal);

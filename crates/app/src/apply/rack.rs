@@ -238,9 +238,13 @@ impl App {
             }],
             format!("Loaded Rack preset '{preset_name}' into {rack_name}"),
         )?;
-        self.rack_ui.zone_cursor = self.rack_ui.zone_cursor.min(zone_count.saturating_sub(1));
-        self.rack_ui.panel_slot = 0;
-        self.rack_ui.patchbay_cable_id = None;
+        self.workspace.rack_ui_mut().zone_cursor = self
+            .workspace
+            .rack_ui()
+            .zone_cursor
+            .min(zone_count.saturating_sub(1));
+        self.workspace.rack_ui_mut().panel_slot = 0;
+        self.workspace.rack_ui_mut().patchbay_cable_id = None;
         if has_samplers {
             self.sync_loaded_samples();
             out.samples_changed = true;
@@ -381,7 +385,8 @@ impl App {
             format!("Created Voice Rack {id}"),
         )?;
         if had_no_voice_racks {
-            self.layout
+            self.workspace
+                .layout
                 .promote_bank_placeholder_to_rack(RackRef::Rack(id));
         }
         self.open_rack(RackRef::Rack(id))?;

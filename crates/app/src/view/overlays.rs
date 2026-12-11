@@ -60,7 +60,6 @@ pub enum FocusedEntityAnchor {
         row: usize,
     },
     MacroDial(u8),
-    ObjectControlRow(usize),
     TakeBar(usize),
 }
 
@@ -1110,8 +1109,13 @@ impl App {
                 }
                 let source_node_id = self.node(*node_id).and_then(|n| {
                     let srcs = n.body.sources();
-                    srcs.get(self.source_cursor.min(srcs.len().saturating_sub(1)))
-                        .copied()
+                    srcs.get(
+                        self.workspace
+                            .pattern_state()
+                            .source_cursor
+                            .min(srcs.len().saturating_sub(1)),
+                    )
+                    .copied()
                 });
                 Some(FocusedEntityAnchor::PatternStep {
                     step: *step,
@@ -1129,7 +1133,7 @@ impl App {
                 zone_id,
                 module_id,
             } => {
-                if self.rack_ui.tab == RackTab::Patchbay {
+                if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     Some(FocusedEntityAnchor::RackPatchbayNode {
                         module_id: *module_id,
                     })
@@ -1137,9 +1141,12 @@ impl App {
                     let pill_idx = self
                         .voice_patch(*rack_id)
                         .and_then(|patch| patch.zone(*zone_id).map(|z| (patch, z)))
-                        .map_or(self.rack_ui.panel_slot, |(patch, zone)| {
+                        .map_or(self.workspace.rack_ui().panel_slot, |(patch, zone)| {
                             let pills = crate::rack::rack_panel_pills(patch, zone);
-                            self.rack_ui.panel_slot.min(pills.len().saturating_sub(1))
+                            self.workspace
+                                .rack_ui()
+                                .panel_slot
+                                .min(pills.len().saturating_sub(1))
                         });
                     Some(FocusedEntityAnchor::RackModulePill(pill_idx))
                 }
@@ -1155,15 +1162,17 @@ impl App {
                     rack: self.selected_rack,
                     slot: self.view_state.mixer_slot,
                 }),
-                NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
-                }
-                _ => Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor)),
+                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
+                _ => Some(FocusedEntityAnchor::EffectControlRow(
+                    self.workspace.control_cursor(),
+                )),
             },
             RadialTarget::MixerRack { rack } => match scope {
-                NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
-                }
+                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
                     slot: self.view_state.mixer_slot,
@@ -1198,9 +1207,7 @@ impl App {
             RadialTarget::MacroSlot { index } => Some(FocusedEntityAnchor::MacroDial(
                 (*index).min(MAX_PROJECT_MACROS.saturating_sub(1) as u8),
             )),
-            RadialTarget::ChainStage { .. } => {
-                Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
-            }
+            RadialTarget::ChainStage { .. } => None,
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
                     rack: self.selected_rack,
@@ -1208,11 +1215,12 @@ impl App {
                 }),
                 NormalScope::DetailRackPanel
                 | NormalScope::DetailRackZones
-                | NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
-                }
+                | NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
                 NormalScope::DetailRackPatchbay => self
-                    .rack_ui
+                    .workspace
+                    .rack_ui()
                     .patchbay_cable_id
                     .map(|cable_id| FocusedEntityAnchor::RackPatchbayCable { cable_id })
                     .or_else(|| {
@@ -1226,12 +1234,9 @@ impl App {
                             None
                         }
                     }),
-                NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                    Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor))
-                }
-                NormalScope::DetailLane | NormalScope::DetailPlacement => {
-                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
-                }
+                NormalScope::DetailEffect | NormalScope::DetailFilterEffect => Some(
+                    FocusedEntityAnchor::EffectControlRow(self.workspace.control_cursor()),
+                ),
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: None,
                     toolbar_index: self.sample_ui.toolbar_field.index(),
@@ -1248,7 +1253,7 @@ impl App {
                 }),
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.cursor,
+                        step: self.workspace.pattern_state().cursor,
                         voice: self.note_voice,
                         source_node_id: None,
                     })
@@ -1273,7 +1278,7 @@ impl App {
             RadialTarget::Leader(_) => match scope {
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.cursor,
+                        step: self.workspace.pattern_state().cursor,
                         voice: self.note_voice,
                         source_node_id: None,
                     })

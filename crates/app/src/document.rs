@@ -1260,7 +1260,7 @@ impl App {
             && matches!(self.detail, Detail::Rack(_))
             && self
                 .control_descriptors()
-                .get(self.control_cursor)
+                .get(self.workspace.control_cursor())
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
         let (edits, label) = self.build_param_edits(address, value, label)?;
@@ -1285,7 +1285,7 @@ impl App {
                 .iter()
                 .position(|c| matches!(c.target, ControlTarget::Param(a) if a == address))
             {
-                self.control_cursor = new_idx;
+                self.workspace.set_control_cursor(new_idx);
             }
         }
         Ok(out)
@@ -1341,7 +1341,7 @@ impl App {
         } else {
             self.doc.install(next, compiled, Some(pre_sel));
         }
-        self.last_edit = Some(edits.clone());
+        self.workspace.last_edit = Some(edits.clone());
         if samples_changed {
             self.sync_loaded_samples();
         }
@@ -1409,9 +1409,7 @@ impl App {
         self.arrange_ui.source_cursor = 0;
         self.arrange_ui.folded_racks.clear();
         self.arrange_ui.inspection_cache.borrow_mut().take();
-        self.view_state.pattern_zoom = 1.0;
-        self.view_state.pattern_v_zoom = 1.0;
-        self.view_state.pattern_pitch_scroll = 0;
+        self.workspace.reset_fallbacks();
         self.view_state.pattern_pitch_range_lock = None;
         self.view_state.pattern_compose = crate::state::PatternComposeState::default();
         self.view_state.graph_zoom = 1.0;
@@ -1428,19 +1426,13 @@ impl App {
         self.view_state.composition_row = 0;
         self.view_state.macro_cursor = 0;
         self.view_state.macro_binding_cursor = None;
-        self.rack_ui = RackUiState::default();
-        self.rack_ui_by_rack.clear();
-        self.active_rack_ui = None;
         self.sample_ui = SampleDeckUiState::default();
         self.pointer_drag = PointerDragSession::default();
         self.selected_node = None;
         self.selected_lane = None;
         self.selected_placement = None;
         self.selected_rack = RackRef::Master;
-        self.cursor = 0;
         self.note_voice = 0;
-        self.control_cursor = 0;
-        self.source_cursor = 0;
         self.assets
             .library
             .set_project_path(&self.doc.asset_base().join("project.json"));
@@ -1462,9 +1454,9 @@ impl App {
         self.session.takes.growing_keeps.clear();
         self.session.takes.growing_keep_revision = None;
         self.session.transport = Transport::default();
-        self.scope = EditScope::Definition;
+        self.workspace.set_pattern_scope(EditScope::Definition);
         self.reset_layout();
-        self.back.clear();
+        self.workspace.back.clear();
         self.dismiss_transient_modals();
         self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         self.input.lane_layer = None;
@@ -1583,7 +1575,7 @@ impl App {
                             .is_some_and(|b| b.as_play().is_some_and(|p| p.node == node_id));
                         if !placement_matches_node {
                             self.selected_placement = None;
-                            self.scope = EditScope::Definition;
+                            self.workspace.set_pattern_scope(EditScope::Definition);
                             cleared_mismatched_placement = true;
                         }
                     }

@@ -707,7 +707,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Chain { node: n, .. } if n == node))
         {
-            self.control_cursor = row;
+            self.workspace.set_control_cursor(row);
         }
     }
 
@@ -1655,8 +1655,8 @@ impl App {
         self.push_back();
         self.set_placement_context(id)?;
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Placement(id);
-        self.cursor = 0;
+        self.workspace.set_pattern_scope(EditScope::Placement(id));
+        self.workspace.pattern_state_mut().cursor = 0;
         self.clamp_note_voice();
         self.status = "Placement-relative exceptions · shared sources remain linked".into();
         Ok(Outcome::default())
@@ -2308,9 +2308,6 @@ impl App {
             edits,
             format!("Deleted lane '{lane_name}' · Cmd/Ctrl+Z undoes"),
         )?;
-        if self.detail == Detail::Lane(id) {
-            self.detail = Detail::None;
-        }
         let lanes = &self.doc.project().lanes;
         if lanes.is_empty() {
             self.selected_lane = None;
@@ -2331,9 +2328,6 @@ impl App {
             None => "Removed placement · Cmd/Ctrl+Z undoes".into(),
         };
         let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
-        if self.detail == Detail::Placement(id) {
-            self.detail = Detail::None;
-        }
         self.normalize_focus();
         self.select_at_cursor();
         Ok(out)

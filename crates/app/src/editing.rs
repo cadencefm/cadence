@@ -381,10 +381,12 @@ impl App {
         song_default: T,
         query: impl Fn(&'a Project, u64, cadence_core::material::ConductorAnchor) -> T,
     ) -> T {
-        if let EditScope::Placement(pid) = self.scope {
+        if let EditScope::Placement(pid) = self.workspace.pattern_scope() {
             if let Some(block) = self.block(pid) {
                 if let Some(pl) = block.as_play() {
-                    let song_step = (i64::from(pl.start_step) + self.cursor as i64).max(0) as u64;
+                    let song_step = (i64::from(pl.start_step)
+                        + self.workspace.pattern_state().cursor as i64)
+                        .max(0) as u64;
                     let owner =
                         project.conductor_owner(song_step, pl.context, block.home.instance());
                     return query(project, song_step, owner);
@@ -396,7 +398,7 @@ impl App {
                 if let Some(block) = self.block(pid) {
                     if let Some(pl) = block.as_play() {
                         if pl.node == node_id || project.derives_from(pl.node, node_id) {
-                            let local = (self.cursor as i64)
+                            let local = (self.workspace.pattern_state().cursor as i64)
                                 .min(i64::from(pl.length_steps.saturating_sub(1)));
                             let song_step = (i64::from(pl.start_step) + local).max(0) as u64;
                             let owner = project.conductor_owner(
@@ -519,7 +521,7 @@ impl App {
     }
 
     pub(super) fn edits_for_current_notes(&self, events: Vec<NoteEvent>) -> Result<Edit> {
-        self.edits_for_notes_at_step(self.cursor, events)
+        self.edits_for_notes_at_step(self.workspace.pattern_state().cursor, events)
     }
 
     pub(super) fn edits_for_notes_at_step(
@@ -531,7 +533,7 @@ impl App {
         for ev in &mut events {
             ev.step = step_u32;
         }
-        match self.scope {
+        match self.workspace.pattern_scope() {
             EditScope::Definition => {
                 let id = self.selected_node.context("Select a node")?;
                 match self.node(id).map(|n| &n.body) {
@@ -604,11 +606,11 @@ impl App {
     }
 
     pub(super) fn current_notes(&self) -> Result<Vec<NoteEvent>> {
-        self.notes_at_step_for_edit(self.cursor)
+        self.notes_at_step_for_edit(self.workspace.pattern_state().cursor)
     }
 
     pub(super) fn notes_at_step_for_edit(&self, step: usize) -> Result<Vec<NoteEvent>> {
-        if let EditScope::Definition = self.scope {
+        if let EditScope::Definition = self.workspace.pattern_scope() {
             if let Some(id) = self.selected_node {
                 if matches!(
                     self.node(id).map(|n| &n.body),
@@ -629,7 +631,7 @@ impl App {
         let Some(id) = self.selected_node else {
             return false;
         };
-        match self.scope {
+        match self.workspace.pattern_scope() {
             EditScope::Definition => self.node(id).is_some_and(|n| {
                 matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
             }),
@@ -650,7 +652,7 @@ impl App {
         step_voices_sorted_in_key(root_midi, scale, &events)
     }
 
-    /// Clamp `self.note_voice` cleanly to the voices present at `self.cursor`.
+    /// Clamp `self.note_voice` cleanly to the voices present at `self.workspace.pattern_state().cursor`.
     pub(crate) fn clamp_note_voice(&mut self) {
         let count = self.current_step_voices().len();
         self.note_voice = self.note_voice.min(count.saturating_sub(1));
@@ -682,17 +684,23 @@ impl App {
             self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
         }
         if let Some(readout) = format_voice_readout(&voices, self.note_voice, prefers_flats) {
-            self.status = format!("Step {} · {readout}", self.cursor + 1);
+            self.status = format!(
+                "Step {} · {readout}",
+                self.workspace.pattern_state().cursor + 1
+            );
         }
     }
 
-    /// Delete ONLY the selected voice at `self.cursor` (`x`).
+    /// Delete ONLY the selected voice at `self.workspace.pattern_state().cursor` (`x`).
     /// If an event's root is deleted and chord tones remain, promotes the next chord tone cleanly.
     pub(crate) fn delete_selected_voice(&mut self) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
             self.note_voice = 0;
-            self.status = format!("Step {} is already empty", self.cursor + 1);
+            self.status = format!(
+                "Step {} is already empty",
+                self.workspace.pattern_state().cursor + 1
+            );
             return Ok(Outcome::default());
         }
         let Some(slot) = self.selected_slot_in(&events) else {
@@ -706,7 +714,7 @@ impl App {
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
         self.status = format_voice_readout(&voices, self.note_voice, prefers_flats).map_or_else(
-            || format!("Step {} cleared", self.cursor + 1),
+            || format!("Step {} cleared", self.workspace.pattern_state().cursor + 1),
             |r| format!("Deleted voice · {r}"),
         );
         Ok(out)
@@ -722,7 +730,7 @@ impl App {
             "Open a literal note source or variation (Enter) or local occurrence (from Placement)"
         );
         let mut events = self.current_notes()?;
-        let step_u32 = self.cursor as u32;
+        let step_u32 = self.workspace.pattern_state().cursor as u32;
         let (target_slot, new_midi, new_vel) = if events.is_empty() {
             let ev = NoteEvent::note(step_u32, self.first_note_pitch())
                 .with_velocity(DEFAULT_VELOCITY)
@@ -775,7 +783,7 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         let edit = self.edits_for_current_notes(events)?;
-        let label = format!("Edited step {}", self.cursor + 1);
+        let label = format!("Edited step {}", self.workspace.pattern_state().cursor + 1);
         self.commit_coalesced(vec![edit], label, key, coalesce)
     }
 
@@ -785,8 +793,8 @@ impl App {
             events,
             document::CoalesceKey::NodeStep {
                 node,
-                scope: self.scope,
-                step: self.cursor,
+                scope: self.workspace.pattern_scope(),
+                step: self.workspace.pattern_state().cursor,
             },
             coalesce,
         )
@@ -795,7 +803,7 @@ impl App {
     /// Cycle step trigger condition on a literal Notes or Variation node step.
     pub(crate) fn cycle_step_condition(&mut self, delta: i8) -> Result<Outcome> {
         ensure!(
-            self.scope == EditScope::Definition,
+            self.workspace.pattern_scope() == EditScope::Definition,
             "Step conditions apply to node definitions"
         );
         let mut events = self.current_notes()?;
@@ -815,7 +823,10 @@ impl App {
         };
         let edit = self.edits_for_current_notes(events)?;
         let out = self.commit_edit(edit)?;
-        self.status = format!("Step {} condition → {cond_label}", self.cursor + 1);
+        self.status = format!(
+            "Step {} condition → {cond_label}",
+            self.workspace.pattern_state().cursor + 1
+        );
         Ok(out)
     }
 
@@ -864,13 +875,13 @@ impl App {
     /// Re-inherit the focused step from the underlying node (`Backspace` in `EditScope::Placement`
     /// or on a `NodeBody::Variation` in `EditScope::Definition`).
     pub(crate) fn clear_placement_step_exception(&mut self) -> Result<Outcome> {
-        if let EditScope::Placement(placement_id) = self.scope {
+        if let EditScope::Placement(placement_id) = self.workspace.pattern_scope() {
             let (_, place) = self.placement(placement_id).context("Placement missing")?;
-            let step = self.cursor as u32;
+            let step = self.workspace.pattern_state().cursor as u32;
             if !place.exceptions.iter().any(|e| e.step == step) {
                 self.status = format!(
                     "Step {} already inherits from node definition · Esc returns",
-                    self.cursor + 1
+                    self.workspace.pattern_state().cursor + 1
                 );
                 return Ok(Outcome::default());
             }
@@ -881,7 +892,7 @@ impl App {
             })?;
             self.status = format!(
                 "Re-inherited step {} from node definition · Cmd/Ctrl+Z undoes",
-                self.cursor + 1
+                self.workspace.pattern_state().cursor + 1
             );
             return Ok(out);
         }
@@ -891,9 +902,12 @@ impl App {
                 ..
             }) = self.node(node_id)
             {
-                let step = self.cursor as u32;
+                let step = self.workspace.pattern_state().cursor as u32;
                 if !changes.iter().any(|c| c.step == step) {
-                    self.status = format!("Step {} already follows base node", self.cursor + 1);
+                    self.status = format!(
+                        "Step {} already follows base node",
+                        self.workspace.pattern_state().cursor + 1
+                    );
                     return Ok(Outcome::default());
                 }
                 let out = self.commit_edit(Edit::SetVariationStep {
@@ -903,7 +917,7 @@ impl App {
                 })?;
                 self.status = format!(
                     "Reverted variation step {} to base node · Cmd/Ctrl+Z undoes",
-                    self.cursor + 1
+                    self.workspace.pattern_state().cursor + 1
                 );
                 return Ok(out);
             }
@@ -964,7 +978,10 @@ impl App {
         use crate::radial::NoteSculptField;
         use cadence_core::params::NodeParam;
 
-        let NodeValue::Notes(events) = self.value_of(Some(node_id), self.scope, step).ok()? else {
+        let NodeValue::Notes(events) = self
+            .value_of(Some(node_id), self.workspace.pattern_scope(), step)
+            .ok()?
+        else {
             return None;
         };
         if events.is_empty() {
@@ -1033,7 +1050,7 @@ impl App {
         use crate::radial::NoteSculptField;
 
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         self.clamp_note_voice();
         let mut events = self.current_notes()?;
         if events.is_empty() {
@@ -1066,7 +1083,11 @@ impl App {
             self.commit_edit(edit)?
         };
         self.retrack_slot(&events, slot);
-        self.status = format!("Step {} · {} → {display}", self.cursor + 1, field.label());
+        self.status = format!(
+            "Step {} · {} → {display}",
+            self.workspace.pattern_state().cursor + 1,
+            field.label()
+        );
         Ok(out)
     }
 
@@ -1082,7 +1103,7 @@ impl App {
         use crate::radial::NoteSculptField;
 
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         self.clamp_note_voice();
         let events = self.current_notes()?;
         if events.is_empty() {
@@ -1115,8 +1136,8 @@ impl App {
             next,
             Some(document::CoalesceKey::NoteSculpt {
                 node: node_id,
-                scope: self.scope,
-                step: self.cursor,
+                scope: self.workspace.pattern_scope(),
+                step: self.workspace.pattern_state().cursor,
                 field,
             }),
         )
@@ -1162,7 +1183,7 @@ impl App {
     pub(crate) fn select_or_insert_step_note(&mut self, step: usize, midi: u8) -> Result<Outcome> {
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
             self.status = "Derived material is read-only · open a source or freeze to edit".into();
@@ -1176,14 +1197,17 @@ impl App {
             self.note_voice = pos;
             let vel = voices[pos].velocity;
             if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
-                self.status = format!("Step {} · {readout}", self.cursor + 1);
+                self.status = format!(
+                    "Step {} · {readout}",
+                    self.workspace.pattern_state().cursor + 1
+                );
             }
             let mut out = Outcome::default();
             self.attach_note_audition(&mut out, midi, vel);
             return Ok(out);
         }
         let pitch = self.pitch_for_midi(midi);
-        let step_u32 = self.cursor as u32;
+        let step_u32 = self.workspace.pattern_state().cursor as u32;
         let target_slot = if events.is_empty() {
             events.push(
                 NoteEvent::note(step_u32, pitch)
@@ -1231,7 +1255,7 @@ impl App {
         );
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
             self.status = "Derived material is read-only · open a source or freeze to edit".into();
@@ -1247,7 +1271,7 @@ impl App {
             return Ok(out);
         }
         let pitch = self.pitch_for_midi(midi);
-        let step_u32 = self.cursor as u32;
+        let step_u32 = self.workspace.pattern_state().cursor as u32;
         let target_slot = if events.is_empty() {
             events.push(
                 NoteEvent::note(step_u32, pitch)
@@ -1570,11 +1594,150 @@ impl App {
             .map(|n| n.id);
         if let Some(new_id) = created_id {
             if let Some(tile_id) = tile {
-                self.select_pattern_node_in_tile(tile_id, new_id)?;
+                self.select_material_stage_in_tile(tile_id, new_id, None, true)?;
             } else {
                 self.select_node(new_id)?;
+                self.workspace.material_state_mut().output_node = Some(new_id);
             }
             self.status = format!("Branched {name} from {parent_name}");
+        }
+        Ok(out)
+    }
+
+    /// Fork `node_id` cleanly honoring the Material Rack tile's active [`MaterialEditScope`]:
+    /// in `ThisVisit` or `SharedSection` scope, forks and installs a scoped `node_override`
+    /// in a single undoable commit so all branches in that visit/section follow automatically.
+    pub(crate) fn fork_material_node_in_scope(
+        &mut self,
+        tile: crate::layout::TileId,
+        node_id: Id,
+    ) -> Result<Outcome> {
+        use crate::layout::MaterialEditScope;
+
+        let edit_scope = self
+            .workspace
+            .layout
+            .deck(tile)
+            .map(|d| d.state.material.edit_scope)
+            .unwrap_or_default();
+        let source_name = self
+            .node(node_id)
+            .context("Material node missing")?
+            .display_name();
+
+        match edit_scope {
+            MaterialEditScope::ThisVisit(inst_id)
+                if self.doc.project().instance(inst_id).is_some() =>
+            {
+                let authored = self
+                    .doc
+                    .project()
+                    .instance(inst_id)
+                    .and_then(|inst| {
+                        inst.node_overrides
+                            .iter()
+                            .find(|&&(_, rep)| rep == node_id)
+                            .map(|&(t, _)| t)
+                    })
+                    .unwrap_or(node_id);
+                let new_id = self.doc.fresh_ids(1)?[0];
+                let name = format!("{source_name} · visit");
+                let out = self.commit(
+                    vec![
+                        Edit::ForkNode {
+                            source: node_id,
+                            id: new_id,
+                            name: Some(name.clone()),
+                        },
+                        Edit::SetInstanceNodeOverride {
+                            instance: inst_id,
+                            target: authored,
+                            replacement: Some(new_id),
+                        },
+                    ],
+                    format!("Forked '{name}' for this visit"),
+                )?;
+                self.select_material_stage_in_tile(tile, new_id, None, false)?;
+                Ok(out)
+            }
+            MaterialEditScope::SharedSection(sec_id)
+                if self.doc.project().section(sec_id).is_some() =>
+            {
+                let authored = self
+                    .doc
+                    .project()
+                    .section(sec_id)
+                    .and_then(|sec| {
+                        sec.node_overrides
+                            .iter()
+                            .find(|&&(_, rep)| rep == node_id)
+                            .map(|&(t, _)| t)
+                    })
+                    .unwrap_or(node_id);
+                let new_id = self.doc.fresh_ids(1)?[0];
+                let name = format!("{source_name} · sec");
+                let out = self.commit(
+                    vec![
+                        Edit::ForkNode {
+                            source: node_id,
+                            id: new_id,
+                            name: Some(name.clone()),
+                        },
+                        Edit::SetSectionNodeOverride {
+                            section: sec_id,
+                            target: authored,
+                            replacement: Some(new_id),
+                        },
+                    ],
+                    format!("Forked '{name}' for section"),
+                )?;
+                self.select_material_stage_in_tile(tile, new_id, None, false)?;
+                Ok(out)
+            }
+            _ => {
+                let prev_max = self.doc.project().max_id();
+                let out = self.apply_fork_node(node_id, None)?;
+                if let Some(new_id) = self
+                    .doc
+                    .project()
+                    .nodes
+                    .iter()
+                    .rev()
+                    .find(|n| n.id > prev_max)
+                    .map(|n| n.id)
+                {
+                    self.select_material_stage_in_tile(tile, new_id, None, true)?;
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Clear an active visit- or section-scoped `node_override` for `authored_node` on `tile`.
+    pub(crate) fn clear_material_scope_override(
+        &mut self,
+        tile: crate::layout::TileId,
+        authored_node: Id,
+    ) -> Result<Outcome> {
+        use crate::layout::MaterialEditScope;
+
+        let edit_scope = self
+            .workspace
+            .layout
+            .deck(tile)
+            .map(|d| d.state.material.edit_scope)
+            .unwrap_or_default();
+        let out = match edit_scope {
+            MaterialEditScope::ThisVisit(inst_id) => {
+                self.apply_set_instance_node_override(inst_id, authored_node, None)?
+            }
+            MaterialEditScope::SharedSection(sec_id) => {
+                self.apply_set_section_node_override(sec_id, authored_node, None)?
+            }
+            _ => Outcome::default(),
+        };
+        if self.node(authored_node).is_some() {
+            self.select_material_stage_in_tile(tile, authored_node, None, false)?;
         }
         Ok(out)
     }
@@ -1712,7 +1875,7 @@ impl App {
     pub(crate) fn delete_step_note_midi(&mut self, step: usize, midi: u8) -> Result<Outcome> {
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
@@ -1746,7 +1909,7 @@ impl App {
         let dst_step = to_step.min(max_step);
         let to_midi = to_midi.min(127);
         if src_step == dst_step && from_midi == to_midi {
-            self.cursor = dst_step;
+            self.workspace.pattern_state_mut().cursor = dst_step;
             return Ok(Outcome::default());
         }
 
@@ -1761,10 +1924,10 @@ impl App {
             return Ok(Outcome::default());
         };
 
-        let saved_cursor = self.cursor;
-        self.cursor = dst_step;
+        let saved_cursor = self.workspace.pattern_state().cursor;
+        self.workspace.pattern_state_mut().cursor = dst_step;
         let new_pitch = self.pitch_for_midi(to_midi);
-        self.cursor = saved_cursor;
+        self.workspace.pattern_state_mut().cursor = saved_cursor;
 
         let velocity = src_voice.velocity;
         let gate = src_voice.gate;
@@ -1786,7 +1949,7 @@ impl App {
             } else if let Some(p) = voice_pitch_mut(&mut src_events, src_voice.slot) {
                 *p = new_pitch;
             }
-            self.cursor = dst_step;
+            self.workspace.pattern_state_mut().cursor = dst_step;
             let edit = self.edits_for_notes_at_step(dst_step, src_events.clone())?;
             let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
             let mut out = match coalesce_key {
@@ -1832,7 +1995,7 @@ impl App {
             edits.push(self.edits_for_notes_at_step(src_step, src_events)?);
         }
         edits.push(self.edits_for_notes_at_step(dst_step, dst_events.clone())?);
-        self.cursor = dst_step;
+        self.workspace.pattern_state_mut().cursor = dst_step;
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let note_lbl = cadence_core::music::note_name_in_key(to_midi, prefers_flats);
         let label = if duplicate {
@@ -1865,7 +2028,7 @@ impl App {
         ensure!(gate.is_finite(), "Gate must be finite");
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
@@ -1893,7 +2056,7 @@ impl App {
         ensure!(velocity.is_finite(), "Velocity must be finite");
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
-        self.cursor = step.min(max_step);
+        self.workspace.pattern_state_mut().cursor = step.min(max_step);
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
@@ -1930,7 +2093,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let step = index.min(period.saturating_sub(1));
-        self.cursor = step;
+        self.workspace.pattern_state_mut().cursor = step;
         let clamped = match unit {
             ValueUnit::Normalized => value.clamp(0.0, 1.0),
             ValueUnit::Degrees => value.round().clamp(-63.0, 63.0),
@@ -2175,7 +2338,11 @@ impl App {
 
         let out = self.commit(vec![Edit::PutNode { node }], label)?;
         if let Some(new_len) = clamp_cursor_to {
-            self.cursor = self.cursor.min(new_len.saturating_sub(1));
+            self.workspace.pattern_state_mut().cursor = self
+                .workspace
+                .pattern_state()
+                .cursor
+                .min(new_len.saturating_sub(1));
             self.note_voice = 0;
         }
         Ok(out)
@@ -2288,7 +2455,7 @@ impl App {
         match self.node(id).context("Node missing")?.body.clone() {
             NodeBody::Rhythm { steps } => {
                 ensure!(!steps.is_empty(), "Rhythm node is empty");
-                let idx = self.cursor % steps.len();
+                let idx = self.workspace.pattern_state().cursor % steps.len();
                 self.commit_edit(Edit::SetRhythm {
                     node: id,
                     step: idx,
@@ -2297,13 +2464,16 @@ impl App {
             }
             NodeBody::Values { .. } => self.commit_edit(Edit::SetValue {
                 node: id,
-                step: self.cursor as u32,
+                step: self.workspace.pattern_state().cursor as u32,
                 value: None,
             }),
             _ => {
                 let events = self.current_notes()?;
                 let next = if events.is_empty() {
-                    vec![NoteEvent::note(self.cursor as u32, self.first_note_pitch())]
+                    vec![NoteEvent::note(
+                        self.workspace.pattern_state().cursor as u32,
+                        self.first_note_pitch(),
+                    )]
                 } else {
                     Vec::new()
                 };
@@ -2382,8 +2552,8 @@ mod tests {
         assert_eq!(app.editing_midi_of(Pitch::degree(1)), 67);
 
         // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
-        app.scope = EditScope::Placement(pl_id);
-        app.cursor = 0;
+        app.workspace.set_pattern_scope(EditScope::Placement(pl_id));
+        app.workspace.pattern_state_mut().cursor = 0;
         app.apply_pointer_op(crate::PointerOp::PaintPatternNote {
             step: 0,
             midi: 67,
@@ -2436,8 +2606,8 @@ mod tests {
         app.selected_lane = Some(lane_id);
         app.set_selected_rack(RackRef::Rack(rack_id));
         app.selected_node = Some(var_id);
-        app.scope = EditScope::Definition;
-        app.cursor = 0;
+        app.workspace.set_pattern_scope(EditScope::Definition);
+        app.workspace.pattern_state_mut().cursor = 0;
 
         app.edit_selected_voice_probability(-0.25, false).unwrap();
         app.edit_selected_voice_retrigger(2).unwrap();
@@ -2488,7 +2658,7 @@ mod tests {
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/substep-edit.json")).unwrap();
         app.apply(Action::SelectNode { node: node_id }).unwrap();
-        assert_eq!(app.cursor, 0);
+        assert_eq!(app.workspace.pattern_state().cursor, 0);
 
         app.open_deck(crate::layout::DeckKind::Pattern).unwrap();
 
@@ -2674,9 +2844,9 @@ mod tests {
             .expect("Pattern deck");
         assert_eq!(pv.steps_per_bar, 14);
         assert_eq!(pv.steps_per_beat, 2);
-        assert_eq!(app.cursor, 0);
+        assert_eq!(app.workspace.pattern_state().cursor, 0);
         app.apply_pointer_op(crate::PointerOp::SelectPatternStep { step: 14 })
             .unwrap();
-        assert_eq!(app.cursor, 14);
+        assert_eq!(app.workspace.pattern_state().cursor, 14);
     }
 }

@@ -355,11 +355,11 @@ impl App {
         let (step_idx, step_events, label) = if !self.session.perf.playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
-            let idx = self.cursor % node_len;
+            let idx = self.workspace.pattern_state().cursor % node_len;
             let mut event = NoteEvent::note(idx as u32, pitch);
             event.velocity = vel;
             event.gate = 0.75;
-            self.cursor = (idx + 1) % node_len;
+            self.workspace.pattern_state_mut().cursor = (idx + 1) % node_len;
             (
                 idx as u32,
                 vec![event],

@@ -8,7 +8,7 @@
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{
     eval_quad_bezier, ArrangeHit, BankHit, EffectHit, GraphHit, HitMap, HitTarget, MacroHit,
-    MixerHit, ObjectHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
+    MixerHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
 };
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
@@ -205,7 +205,8 @@ fn resolve_focused_entity_hit_center(
                         t,
                         HitTarget::Pattern(
                             PatternHit::SourceChip { node_id }
-                                | PatternHit::TreeNode { node_id, .. }
+                                | PatternHit::StageChip { node_id, .. }
+                                | PatternHit::PatchbayNode { node_id, .. }
                         ) if node_id == nid
                     )
                 })
@@ -272,9 +273,6 @@ fn resolve_focused_entity_hit_center(
         }
         FocusedEntityAnchor::MacroDial(slot) => {
             find_rect(&|t| t == HitTarget::Macros(MacroHit::Dial(slot)))
-        }
-        FocusedEntityAnchor::ObjectControlRow(idx) => {
-            find_rect(&|t| t == HitTarget::Object(ObjectHit::ControlRow(idx)))
         }
         FocusedEntityAnchor::TakeBar(idx) => {
             find_rect(&|t| t == HitTarget::Take(TakeHit::BarCard(idx)))

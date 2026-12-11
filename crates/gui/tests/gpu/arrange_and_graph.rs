@@ -1416,13 +1416,19 @@ fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
             })
             .unwrap();
         }
-        // Build a 6-crumb trail ending on the Arp Lead pattern deck while Arrange stays tiled above.
-        for lane_idx in [0usize, 1, 2, 3] {
-            let lane_id = app.project().lanes[lane_idx].id;
-            app.apply(Action::SelectLane { lane: lane_id }).unwrap();
+        // Build a 4+ crumb trail across distinct named nodes while Arrange stays tiled above.
+        for (idx, label) in ["Kick Motif", "Hats Groove", "Clap Fill", "Arp Lead"]
+            .into_iter()
+            .enumerate()
+        {
+            let node_id = app.project().nodes[idx].id;
+            app.apply(Action::RenameNode {
+                node: node_id,
+                name: Some(label.into()),
+            })
+            .unwrap();
+            app.apply(Action::SelectNode { node: node_id }).unwrap();
         }
-        let last_node = app.project().nodes.last().unwrap().id;
-        app.apply(Action::SelectNode { node: last_node }).unwrap();
 
         let snap = build_snapshot(app.project(), 8);
         let frame = app.frame_view(&snap, STATUS);

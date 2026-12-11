@@ -68,7 +68,7 @@ impl App {
                 | &ControlTarget::ControlStage { curve: nid, .. },
             ) = self
                 .control_descriptors()
-                .get(self.control_cursor)
+                .get(self.workspace.control_cursor())
                 .map(|c| &c.target)
             {
                 self.select_node(nid)?;
@@ -85,7 +85,7 @@ impl App {
                         }
                         if matches!(
                             self.control_descriptors()
-                                .get(self.control_cursor)
+                                .get(self.workspace.control_cursor())
                                 .map(|c| &c.target),
                             Some(ControlTarget::FilterEnvSource(_))
                         ) {
@@ -99,6 +99,7 @@ impl App {
             }
         }
         let on_pattern = self
+            .workspace
             .layout
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Pattern);
@@ -110,7 +111,11 @@ impl App {
                 if sources.is_empty() {
                     None
                 } else {
-                    let idx = self.source_cursor.min(sources.len() - 1);
+                    let idx = self
+                        .workspace
+                        .pattern_state()
+                        .source_cursor
+                        .min(sources.len() - 1);
                     sources.get(idx).copied()
                 }
             });

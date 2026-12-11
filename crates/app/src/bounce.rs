@@ -144,10 +144,10 @@ impl App {
             return None;
         };
         let patch = self.voice_patch(rack_id)?;
-        if patch.zones.len() > 1 || self.rack_ui.tab == RackTab::Zones {
+        if patch.zones.len() > 1 || self.workspace.rack_ui().tab == RackTab::Zones {
             Some(BounceTarget::RackZone {
                 rack: rack_id,
-                zone_index: Some(patch.clamp_zone_index(self.rack_ui.zone_cursor)),
+                zone_index: Some(patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor)),
                 midi: None,
                 zone_name: None,
             })
@@ -185,11 +185,7 @@ impl App {
     }
 
     fn focused_lane_id(&self) -> Option<Id> {
-        match self.detail {
-            Detail::Lane(id) if self.lane(id).is_some() => Some(id),
-            Detail::Placement(pid) => self.placement(pid).map(|(l, _)| l.id),
-            _ => self.selected_lane.filter(|id| self.lane(*id).is_some()),
-        }
+        self.selected_lane.filter(|id| self.lane(*id).is_some())
     }
 
     pub(crate) fn default_bounce_scope(&self) -> Result<BounceScope> {
@@ -765,16 +761,10 @@ impl App {
                 self.sample_ui.zoom = 1.0;
                 self.sample_ui.view_start_frame = 0;
                 self.open_sample_deck_for(*rack_id, z_id, mod_id)?;
-                self.rack_ui_by_rack
-                    .entry(*rack_id)
-                    .or_default()
-                    .zone_cursor = z_idx;
-                if self.active_rack_ui == Some(*rack_id) {
-                    self.rack_ui.zone_cursor = z_idx;
-                }
+                self.workspace.rack_ui_mut_for_rack(*rack_id).zone_cursor = z_idx;
             } else {
                 self.open_rack(RackRef::Rack(*rack_id))?;
-                self.rack_ui.zone_cursor = z_idx;
+                self.workspace.rack_ui_mut().zone_cursor = z_idx;
             }
             self.status = spec.status_summary;
             out.changed = true;

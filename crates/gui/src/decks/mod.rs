@@ -7,9 +7,10 @@ pub(crate) mod effect;
 pub(crate) mod graph;
 pub(crate) mod instrument;
 pub(crate) mod macros;
+pub(crate) mod material_rack;
 pub(crate) mod midi;
 pub(crate) mod mixer;
-pub(crate) mod object;
+pub(crate) mod orbit;
 pub(crate) mod output;
 pub(crate) mod pattern;
 pub(crate) mod sample;
@@ -112,12 +113,12 @@ pub fn populate_display_list_animated(
                 *rect,
                 v,
                 slot.id,
-                slot.show_tree,
                 slot.pattern_v_zoom,
                 slot.pattern_pitch_scroll,
                 mode,
                 theme,
             ),
+            DeckView::Orbit(v) => orbit::draw_orbit(dl, *rect, v, mode, theme),
             DeckView::Sample(v) => sample::draw_sample_with_zoom(
                 dl,
                 *rect,
@@ -205,7 +206,6 @@ pub fn populate_display_list_animated(
                 theme,
             ),
             DeckView::Effect(v) => effect::draw_effect(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Object(v) => object::draw_object(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Output(v) => output::draw_output(dl, *rect, v, theme),
         }
         draw_tile_header_controls(
@@ -285,7 +285,7 @@ mod tests {
     use super::build_display_list;
     use crate::hit::{
         ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, GraphHit, HitLayer, HitShape,
-        HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit, RackHit, SampleHit,
+        HitTarget, MacroHit, MixerHit, OrbitHit, OverlayHit, PatternHit, RackHit, SampleHit,
     };
     use crate::theme::Theme;
     use cadence_app::layout::DeckKind;
@@ -1182,11 +1182,18 @@ mod tests {
             .iter()
             .any(|e| matches!(e.target, HitTarget::Devices(DevicesHit::Row(_)))));
 
-        // Object inspector (Lane)
-        let lane0 = app.project().lanes[0].id;
-        app.open_lane(lane0).unwrap();
-        let dl_obj = build_dl(&app.frame_view(&snap, STATUS));
-        assert_target_topmost(&dl_obj, HitTarget::Object(ObjectHit::ControlRow(0)));
+        // Orbit Lens (opened by activating a Section)
+        let inst0 = app.project().instances[0].id;
+        app.apply_pointer_op(cadence_app::PointerOp::OpenOrbitLens {
+            instance_id: Some(inst0),
+        })
+        .unwrap();
+        let dl_orbit = build_dl(&app.frame_view(&snap, STATUS));
+        assert!(dl_orbit
+            .hits()
+            .entries()
+            .iter()
+            .any(|e| matches!(e.target, HitTarget::Orbit(OrbitHit::PhaseHandle { .. }))));
     }
 
     #[test]

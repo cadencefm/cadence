@@ -11,7 +11,6 @@ mod time;
 
 use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
 use crate::decks::instrument::cards::{draw_semantic_pods_row, semantic_pods_height};
-use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
     draw_handle_callout_pill, draw_handle_callout_pill_avoiding,
@@ -20,6 +19,7 @@ pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
+use crate::widgets::param_pill_strip::ControlHitDomain;
 use crate::widgets::{draw_param_pill_strip, GrMeter, MeterOrientation};
 use cadence_app::view::{
     ControlPodView, ControlView, EffectDeckView, EffectVisualView, UiModeKind,

@@ -4,8 +4,7 @@
 use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{
-    Action, Detail, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
-    PointerOp,
+    Action, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers, PointerOp,
 };
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
@@ -178,12 +177,12 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     app.press_keys(["0"]).unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
 
-    // 3. `Q → f → x` ("Clear Exceptions") on `Detail::Placement` clears all remaining local exceptions (undoable with `Ctrl+z`).
+    // 3. `Q → f → x` ("Clear Exceptions") on Score clears all remaining local exceptions (undoable with `Ctrl+z`).
     app.press_keys(["1"]).unwrap();
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail(), Detail::Placement(pl_id));
-    app.press_keys(["q", "f", "x"]).unwrap();
+    assert_eq!(app.selected_placement(), Some(pl_id));
+    app.press_keys(["1", "q", "f", "x"]).unwrap();
     assert!(app.placement(pl_id).unwrap().1.exceptions.is_empty());
     app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.exceptions.len(), 1);
@@ -367,23 +366,10 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         before_proj.lanes[0].placements.len()
     );
 
-    // 2. Delete Lane from `Detail::Lane` (`X` -> `y`) removes its placements & launch slots, undo restores.
+    // 2. Delete Lane (`Action::DeleteLane`) removes its placements & launch slots cleanly, undo restores.
     let lane0_id = app.project().lanes[0].id;
     let placements_before: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
-    app.press_keys(["1"]).unwrap();
-    let pl0 = app.project().lanes[0].placements[0].id;
-    app.apply(Action::SelectPlacement { placement: pl0 })
-        .unwrap();
-    // Row 0 on Detail::Placement is Lane -> press Enter to open Detail::Lane.
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Lane(lane0_id));
-    app.press_keys(["X"]).unwrap();
-    assert_eq!(app.mode_name(), "CONFIRM");
-    match snap_view(&app).overlay {
-        Some(OverlayView::Confirm { title, .. }) => assert_eq!(title, "DELETE LANE"),
-        other => panic!("expected DELETE LANE Confirm overlay, got {other:?}"),
-    }
-    app.press_keys(["y"]).unwrap();
+    app.apply(Action::DeleteLane { lane: lane0_id }).unwrap();
     assert!(app.lane(lane0_id).is_none());
     let placements_after: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     assert!(placements_after < placements_before);
@@ -406,55 +392,46 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
 }
 
 #[test]
-fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
+fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("lane_and_placement.json"));
 
-    // 1. Open Detail::Placement for placement 0, rebind its Node, then open Detail::Lane for lane 0.
+    // 1. Rebind a placement's Node and a lane's Voice Rack directly via Score inline bar pickers!
     let lane0 = app.project().lanes[0].id;
     let pl0 = app.project().lanes[0].placements[0].id;
     let orig_node = app.project().lanes[0].placements[0].node;
     let orig_rack = app.lane(lane0).unwrap().rack;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
-    assert_eq!(app.detail(), Detail::Placement(pl0));
+    assert_eq!(app.selected_placement(), Some(pl0));
 
-    // Row 1 = Node -> `r` opens Replace Node picker, `Down<Enter>` rebinds to another Notes node.
-    app.apply_pointer_op(PointerOp::SelectControlRow(1))
+    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker { placement_id: pl0 })
         .unwrap();
-    app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(app.placement(pl0).unwrap().1.node, orig_node);
 
-    // Row 0 = Lane -> `Enter` opens Detail::Lane(lane0).
-    app.apply_pointer_op(PointerOp::SelectControlRow(0))
+    app.apply_pointer_op(PointerOp::OpenLaneReplaceRack { lane_id: lane0 })
         .unwrap();
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Lane(lane0));
-
-    // Row 0 = Rack -> `r` opens Replace Rack picker, `Down<Enter>` rebinds Voice Rack.
-    app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(app.lane(lane0).unwrap().rack, orig_rack);
 
-    // Row 1 = Transpose -> `Enter` exact ValueInput (`+12<Enter>`), `r` renames Lane.
-    app.apply_pointer_op(PointerOp::SelectControlRow(1))
-        .unwrap();
-    app.press_keys(["Enter", "+", "1", "2", "Enter"]).unwrap();
-    assert_eq!(app.lane(lane0).unwrap().voice.transpose, Some(12));
-    app.press_keys([
-        cadence_app::KeyStep::text("rLeadLaneRenamed"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
+    // Nudge lane transpose via Score inline bar op and set dynamics via canonical ParamRef::Lane.
+    app.apply_pointer_op(PointerOp::NudgeLaneTranspose {
+        lane_id: lane0,
+        delta: 12,
+    })
     .unwrap();
-    assert_eq!(app.lane(lane0).unwrap().name, "LeadLaneRenamed");
-
-    // Row 2 = Dynamics -> `Enter` exact ValueInput (`75%<Enter>`).
-    app.apply_pointer_op(PointerOp::SelectControlRow(2))
-        .unwrap();
-    app.press_keys(["Enter", "7", "5", "%", "Enter"]).unwrap();
+    assert_eq!(app.lane(lane0).unwrap().voice.transpose, Some(12));
+    app.apply(Action::SetParam {
+        address: cadence_core::params::ParamRef::Lane {
+            lane: lane0,
+            slot: cadence_core::params::VoiceSlotParam::Dynamics,
+        },
+        value: 0.75,
+    })
+    .unwrap();
     let dyn_val = app
         .lane(lane0)
         .unwrap()

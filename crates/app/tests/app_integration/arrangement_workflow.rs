@@ -975,25 +975,11 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     assert!((heard(&app, 1, 1)[0].0 - 0.2).abs() < 1e-4);
     assert!(heard(&app, 0, 0)[0].0.abs() < 1e-4);
 
-    // The chrome and the Lane deck say where it comes from.
+    // The chrome says where the song harmony and feel come from.
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     assert_eq!(
         frame.chrome.song_context.as_deref(),
         Some("follows Harmony · swing 20%")
-    );
-    app.open_lane(lead_lane).unwrap();
-    let inherited: Vec<_> = app
-        .control_descriptors()
-        .into_iter()
-        .filter(|c| c.group == "FROM THE SONG")
-        .map(|c| (c.label, c.display))
-        .collect();
-    assert_eq!(
-        inherited,
-        [
-            ("Harmony".to_string(), "Harmony".to_string()),
-            ("Feel".to_string(), "swing 20%".to_string()),
-        ]
     );
 
     // A lane with a swing of its own keeps it; it still follows the harmony.
@@ -1006,11 +992,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     .unwrap();
     assert!((heard(&app, 1, 1)[0].0 - 0.05).abs() < 1e-4);
     assert_eq!(heard(&app, 1, 16)[0].1, tonic + 5);
-    app.open_lane(bass_lane).unwrap();
-    assert!(app
-        .control_descriptors()
-        .iter()
-        .all(|c| !(c.group == "FROM THE SONG" && c.label == "Feel")));
+    let _ = (lead_lane, bass_lane);
 
     // Both are single undo steps, and both can be switched off.
     app.apply(Action::SetSongFeel { amount: None }).unwrap();
@@ -1694,8 +1676,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         app.project().sections[0].items[0].as_play().map(|p| p.node)
     );
     assert_eq!(app.selected_lane(), Some(lead_lane_id));
-    // Enter opens the block's own detail, as it does for a placement of the song, and
-    // says whose block it is.
+    // Enter opens the block's Material Rack and says whose block it is.
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(
@@ -1704,7 +1685,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         "{}",
         app.status()
     );
-    assert!(matches!(app.detail(), cadence_app::Detail::Placement(_)));
+    assert!(app.pattern_canvas_focused());
     app.open_deck(DeckKind::Arrange).unwrap();
     // One bar to the left is bar 4, which the song plays itself.
     app.set_arrange_cursor(Some(lead_lane_id), 48);
@@ -2220,8 +2201,6 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
 
 #[test]
 fn a_sections_block_has_everything_a_placement_of_the_song_has() {
-    use cadence_app::{ControlTarget, Detail};
-
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 8 }).unwrap();
     placed_synth(
@@ -2286,46 +2265,47 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
             .collect()
     };
 
-    // In the second verse, Enter opens the block's detail: it lies at bar 5 there.
+    // In the second verse, Enter opens the block in Material Rack and projects B05 in Score's inline bar.
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 64);
     assert_eq!(app.selected_placement(), Some(block));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Placement(block));
+    assert_eq!(app.selected_placement(), Some(block));
     assert_eq!(app.placement(block).unwrap().1.start_step, 64);
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
-    let title = frame
+    let inline_bar = frame
         .decks
         .iter()
         .find_map(|deck| match &deck.view {
-            cadence_app::view::DeckView::Object(view) => Some(view.title.clone()),
+            cadence_app::view::DeckView::Arrange(view) => view.inline_bar.clone(),
             _ => None,
         })
-        .expect("the placement's detail deck");
-    assert!(title.ends_with("B05 · every Verse"), "{title}");
+        .expect("Score inline bar for selected placement");
+    match inline_bar.kind {
+        cadence_app::view::ScoreInlineBarKind::Placement {
+            start_label,
+            scope_label,
+            ..
+        } => {
+            assert_eq!(start_label, "5.1");
+            assert_eq!(scope_label, "Section");
+        }
+        other => panic!("expected Placement inline bar, got {other:?}"),
+    }
 
     // Its phase steps through the three clocks a section's block can read; its offset is
     // the one written in the section.
-    let control = |app: &App, wanted: fn(&ControlTarget) -> bool| {
-        app.control_descriptors()
-            .iter()
-            .position(|c| wanted(&c.target))
-            .expect("control")
-    };
     app.apply(Action::SelectPlacement { placement: block })
         .unwrap();
     assert_eq!(app.arrange_ui().step, 64, "still in the second verse");
     assert_eq!(item(&app).phase, PhaseMode::Section);
-    let phase_row = control(&app, |t| matches!(t, ControlTarget::PlacementPhase(_)));
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: phase_row,
-        delta: 1,
+    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+        placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Restart);
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: phase_row,
-        delta: 1,
+    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+        placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Song);
@@ -2334,24 +2314,22 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         heard(&app, 64),
         "on the song's clock the verses differ"
     );
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: phase_row,
-        delta: 1,
+    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+        placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Section);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    let offset_row = control(&app, |t| matches!(t, ControlTarget::PlacementOffset(_)));
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: offset_row,
-        delta: 1,
+    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+        placement_id: block,
+        offset_steps: 1,
     })
     .unwrap();
     assert_eq!(item(&app).offset_steps, 1);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: offset_row,
-        delta: -1,
+    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+        placement_id: block,
+        offset_steps: 0,
     })
     .unwrap();
     assert_eq!(item(&app).offset_steps, 0);
@@ -2531,7 +2509,6 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
 
 #[test]
 fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
-    use cadence_app::{ControlTarget, Detail};
     use cadence_core::music::EndRule;
 
     let mut app = empty_app();
@@ -2648,7 +2625,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     app.apply(Action::ClearLoop).unwrap();
     assert!(app.playing_loop().is_none());
 
-    // Open the shared section block in Detail::Placement and toggle its Scope row interactively.
+    // Open the shared section block in Score and toggle its Own / Shared scope via inline bar op.
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(None, 96);
     app.press_keys(["Enter"]).unwrap();
@@ -2657,32 +2634,36 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         "block reach status must stay concise and human-readable: {}",
         app.status()
     );
-    let scope_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementScope(_)))
-        .expect("SECTION / Scope row in Detail::Placement");
-    assert_eq!(
-        app.control_descriptors()[scope_idx].display,
-        "every Hook (§)"
-    );
+    let shared_pl_id = app.selected_placement().expect("selected section block");
+    let scope_of = |app: &App| -> &'static str {
+        let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
+        fv.decks
+            .iter()
+            .find_map(|d| match &d.view {
+                cadence_app::view::DeckView::Arrange(a) => {
+                    a.inline_bar.as_ref().and_then(|b| match &b.kind {
+                        cadence_app::view::ScoreInlineBarKind::Placement {
+                            scope_label, ..
+                        } => Some(*scope_label),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("Placement scope in Score inline bar")
+    };
+    assert_eq!(scope_of(&app), "Section");
 
-    // Enter on Scope promotes the block to this instance's own while keeping Detail::Placement focused.
-    app.set_control_cursor(scope_idx);
-    app.press_keys(["Enter"]).unwrap();
-    assert!(app.deck_focused());
-    assert!(matches!(app.detail(), cadence_app::Detail::Placement(_)));
-    assert_eq!(app.control_cursor(), scope_idx);
-    assert_eq!(
-        app.control_descriptors()[scope_idx].display,
-        "this Hook (‡)"
-    );
+    // Toggling `Own` promotes the block to this instance's own override cleanly.
+    app.apply_pointer_op(PointerOp::TogglePlacementOwn {
+        placement_id: shared_pl_id,
+    })
+    .unwrap();
+    assert_eq!(scope_of(&app), "This visit");
     assert_eq!(app.project().instances[1].overrides.len(), 1);
 
     // Update placement clock atomically via Action::UpdatePlacement.
-    let Detail::Placement(own_id) = app.detail() else {
-        unreachable!()
-    };
+    let own_id = app.project().instances[1].overrides[0].id();
     app.apply(Action::UpdatePlacement {
         placement: own_id,
         node: None,
@@ -2699,23 +2680,20 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(ov_pl.phase, PhaseMode::Restart);
     assert_eq!(ov_pl.offset_steps, 4);
 
-    // `0` (`ResetDefault`) or `Enter` on Scope reverts cleanly to the shared section block.
-    app.press_keys(["0"]).unwrap();
-    assert!(app.deck_focused());
-    assert_eq!(
-        app.control_descriptors()[scope_idx].display,
-        "every Hook (§)"
-    );
+    // Toggling `Own` again reverts cleanly to the shared section block.
+    app.apply_pointer_op(PointerOp::TogglePlacementOwn {
+        placement_id: own_id,
+    })
+    .unwrap();
+    assert_eq!(scope_of(&app), "Section");
     assert!(app.project().instances[1].overrides.is_empty());
 
-    // Enter on `ControlTarget::Placement` in Detail::Placement opens the placement-local scope cleanly.
-    let pl_ctrl_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::Placement(_)))
-        .expect("ControlTarget::Placement row");
-    app.set_control_cursor(pl_ctrl_idx);
-    app.press_keys(["Enter"]).unwrap();
+    // Opening placement-local step exceptions via Score inline bar op opens Placement scope cleanly.
+    let cur_pl = app.selected_placement().unwrap();
+    app.apply_pointer_op(PointerOp::OpenPlacementLocalSteps {
+        placement_id: cur_pl,
+    })
+    .unwrap();
     assert!(matches!(app.scope(), cadence_app::EditScope::Placement(_)));
 
     // UnplaceSection removes the second instance cleanly.
@@ -2728,7 +2706,6 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
 #[test]
 fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views() {
-    use cadence_app::{ControlTarget, Detail};
     use cadence_core::material::Item;
     use cadence_core::runtime::AudioSnapshot;
 
@@ -2774,15 +2751,30 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     })
     .unwrap();
 
-    // Detail::Placement breadcrumb for a Play block uses node + lane names, not raw ID.
+    // Score inline bar represents the Play block cleanly by node name.
     let play_item_id = app.project().sections[0].items[0].id();
     app.set_arrange_cursor(Some(lead_lane), 0);
-    app.set_detail(Detail::Placement(play_item_id));
-    assert!(
-        app.chain().contains("Placement · Notes (Lead)"),
-        "breadcrumb: {}",
-        app.chain()
-    );
+    app.apply(Action::SelectPlacement {
+        placement: play_item_id,
+    })
+    .unwrap();
+    let fv_play = app.frame_view(&AudioSnapshot::default(), "ready");
+    let play_bar = fv_play
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Arrange(v) => v.inline_bar.clone(),
+            _ => None,
+        })
+        .expect("Score inline bar for Play block");
+    assert!(matches!(
+        play_bar.kind,
+        cadence_app::view::ScoreInlineBarKind::Placement {
+            is_silence: false,
+            ref node_name,
+            ..
+        } if node_name == "Notes"
+    ));
 
     // 1. Explicit section silence at 8..16 writes Item::Silence on Chorus (affects both instances).
     app.apply(Action::SilenceLane {
@@ -2821,25 +2813,12 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         );
     }
 
-    // Detail::Placement and Arrange view represent Silence cleanly.
-    app.set_detail(Detail::Placement(silence_id));
-    assert!(
-        app.chain().contains("Silence · Lead"),
-        "breadcrumb: {}",
-        app.chain()
-    );
-    let descriptors = app.control_descriptors();
-    assert!(descriptors
-        .iter()
-        .any(|d| matches!(d.target, ControlTarget::PlacementScope(x) if x == silence_id)));
-    assert!(descriptors
-        .iter()
-        .any(|d| matches!(d.target, ControlTarget::PlacementStart(x) if x == silence_id)));
-    assert!(descriptors
-        .iter()
-        .any(|d| matches!(d.target, ControlTarget::PlacementLength(x) if x == silence_id)));
-
+    // Score inline bar and Arrange view represent Silence cleanly.
     app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(Action::SelectPlacement {
+        placement: silence_id,
+    })
+    .unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     let arr = frame
         .decks
@@ -2849,6 +2828,14 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
             _ => None,
         })
         .expect("Arrange view");
+    assert!(matches!(
+        arr.inline_bar.as_ref().map(|b| &b.kind),
+        Some(cadence_app::view::ScoreInlineBarKind::Placement {
+            placement_id,
+            is_silence: true,
+            ..
+        }) if *placement_id == silence_id
+    ));
     assert!(
         arr.lanes[0]
             .placements
@@ -3371,8 +3358,6 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
 
 #[test]
 fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
-    use cadence_app::{ControlTarget, Detail};
-
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 12 }).unwrap(); // 192 steps
     placed_synth(
@@ -3470,8 +3455,8 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         "Chance node preserves exact time-hashed offset_steps == 128"
     );
 
-    // 3. Detail::Placement normalizes displayed section-clock Offset modulo period for periodic
-    // nodes (10 % 4 -> +2 steps) while keeping non-periodic Chance exact (+128 steps).
+    // 3. Score inline bar normalizes displayed section-clock Offset modulo period for periodic
+    // nodes (10 % 4 -> +2 stp) while keeping non-periodic Chance exact (+128 stp).
     let lead_item_id = lead_item.id;
     let hats_item_id = hats_item.id;
     app.apply(Action::UpdatePlacement {
@@ -3486,15 +3471,26 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     })
     .unwrap();
     let offset_display = |app: &mut App, id: Id| -> String {
-        app.set_detail(Detail::Placement(id));
-        app.control_descriptors()
-            .into_iter()
-            .find(|c| matches!(c.target, ControlTarget::PlacementOffset(x) if x == id))
-            .expect("PlacementOffset control")
-            .display
+        app.apply(Action::SelectPlacement { placement: id })
+            .unwrap();
+        let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
+        fv.decks
+            .iter()
+            .find_map(|d| match &d.view {
+                cadence_app::view::DeckView::Arrange(a) => {
+                    a.inline_bar.as_ref().and_then(|b| match &b.kind {
+                        cadence_app::view::ScoreInlineBarKind::Placement {
+                            offset_label, ..
+                        } => Some(offset_label.clone()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("Placement offset in Score inline bar")
     };
-    assert_eq!(offset_display(&mut app, lead_item_id), "+2 steps");
-    assert_eq!(offset_display(&mut app, hats_item_id), "+128 steps");
+    assert_eq!(offset_display(&mut app, lead_item_id), "+2 stp");
+    assert_eq!(offset_display(&mut app, hats_item_id), "+128 stp");
 }
 
 #[test]
@@ -3808,8 +3804,6 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
 #[test]
 fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
-    use cadence_app::ControlTarget;
-
     let mut app = empty_app();
     placed_synth(
         &mut app,
@@ -3839,46 +3833,34 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     .unwrap();
     let slide_id = app.project().lanes[0].placements[0].node;
 
-    app.open_lane(lane_id).unwrap();
-    // Move control cursor onto the `Up` chain row (chain order: [Motif, Up, Slide]).
-    let up_row = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::Chain { node, .. } if node == up_id))
-        .expect("Up chain row");
-    app.select_control(up_row);
-
-    // Reorder `Up` later (+1) past `Slide` -> [Motif, Slide, Up] while keeping cursor on `Up`.
-    app.reorder_focused_chain_stage(1).unwrap();
+    // Reorder `Up` later (+1) past `Slide` -> [Motif, Slide, Up].
+    app.apply(Action::ReorderChain {
+        site,
+        stage: up_id,
+        direction: 1,
+    })
+    .unwrap();
     assert_eq!(app.project().lanes[0].placements[0].node, up_id);
     assert_eq!(
         app.project().chain(up_id),
         vec![motif_id, slide_id, up_id],
-        "reordering in Detail::Lane must move Up later in chain"
-    );
-    // Selection must track the moved `Up` row!
-    assert!(
-        matches!(
-            app.control_descriptors()[app.control_cursor()].target,
-            ControlTarget::Chain { node, .. } if node == up_id
-        ),
-        "control_cursor must track moved Up row"
+        "reordering must move Up later in chain"
     );
 
     // Reorder `Up` earlier (-1) back above `Slide` -> [Motif, Up, Slide].
-    app.reorder_focused_chain_stage(-1).unwrap();
+    app.apply(Action::ReorderChain {
+        site,
+        stage: up_id,
+        direction: -1,
+    })
+    .unwrap();
     assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
     assert_eq!(
         app.project().chain(slide_id),
         vec![motif_id, up_id, slide_id]
     );
-    assert!(matches!(
-        app.control_descriptors()[app.control_cursor()].target,
-        ControlTarget::Chain { node, .. } if node == up_id
-    ));
 
-    // Share `up_id` with a second lane placement, return to `lane_id` on `up_id`:
-    // reordering refuses cleanly without mutating the project.
+    // Share `up_id` with a second lane placement: reordering refuses cleanly without mutating.
     app.apply(Action::CreateLane {
         name: "Mirror".into(),
         rack: rack_id,
@@ -3896,22 +3878,20 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.open_lane(lane_id).unwrap();
-    let up_row_shared = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::Chain { node, .. } if node == up_id))
-        .expect("Up chain row");
-    app.select_control(up_row_shared);
     let before_shared = app.project().clone();
     let err = app
-        .reorder_focused_chain_stage(1)
+        .apply(Action::ReorderChain {
+            site,
+            stage: up_id,
+            direction: 1,
+        })
         .expect_err("must refuse reordering across a shared transform");
     assert!(
         err.to_string().to_lowercase().contains("shared"),
         "expected shared refusal, got: {err}"
     );
     assert_eq!(app.project(), &before_shared);
+    let _ = lane_id;
 }
 
 #[test]
@@ -4422,7 +4402,6 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
 #[test]
 fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_detail_headers() {
     use cadence_app::view::DeckView;
-    use cadence_app::{ControlTarget, Detail};
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
@@ -4498,111 +4477,64 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         app.status()
     );
 
-    // Open Detail::Placement on the pickup block and verify title & Starts clarity.
+    // Exact Starts editing via Score `e` ValueInput works cleanly for section pickups (bar 8 = -16s pickup)
+    // and back to bar 9 (Chorus bar 1), while Score inline bar reports accurate start & scope labels.
     let snap = AudioSnapshot::default();
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Placement(sec_item_id));
-    let placement_title = |app: &App| -> String {
+    let inline_placement_bar = |app: &App| -> (String, &'static str) {
         app.frame_view(&snap, "ready")
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(v) => Some(v.title.clone()),
+                DeckView::Arrange(a) => a.inline_bar.as_ref().and_then(|b| match &b.kind {
+                    cadence_app::view::ScoreInlineBarKind::Placement {
+                        start_label,
+                        scope_label,
+                        ..
+                    } => Some((start_label.clone(), *scope_label)),
+                    _ => None,
+                }),
                 _ => None,
             })
-            .expect("Placement detail deck")
+            .expect("Placement inline bar in Score")
     };
-    let starts_display = |app: &App| -> String {
-        app.control_descriptors()
-            .into_iter()
-            .find(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
-            .expect("Starts control")
-            .display
-    };
-    assert_eq!(
-        placement_title(&app),
-        "PLACEMENT Notes · Lead · B08.4 (pickup -4s · every Chorus)"
-    );
-    assert_eq!(
-        starts_display(&app),
-        "bar 8 · step 13 (-4 steps before Chorus)"
-    );
+    assert_eq!(inline_placement_bar(&app), ("8.4".into(), "Section"));
 
-    // Exact Starts editing via ValueInput works cleanly for section pickups (bar 8 = -16s pickup)
-    // and back to bar 9 (Chorus bar 1).
-    let start_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
-        .unwrap();
-    app.set_control_cursor(start_idx);
-    app.press_keys(["Enter", "8", "Enter"]).unwrap();
+    app.press_keys(["e", "8", "Enter"]).unwrap();
     assert_eq!(app.project().sections[0].items[0].start_step(), -16);
-    assert_eq!(
-        placement_title(&app),
-        "PLACEMENT Notes · Lead · B08 (pickup -16s · every Chorus)"
-    );
-    assert_eq!(
-        starts_display(&app),
-        "bar 8 · step 1 (-16 steps before Chorus)"
-    );
+    assert_eq!(inline_placement_bar(&app), ("8.1".into(), "Section"));
 
-    // Exact step input back to pickup -4s (`125s` = 0-based step 124) and then bar 9 (`9`).
-    app.press_keys(["Enter", "1", "2", "5", "s", "Enter"])
-        .unwrap();
+    // Exact step input back to pickup -4s (`125s` = 0-based step 124) and then bar 1 (`1` = step 0, local -128).
+    app.press_keys(["e", "1", "2", "5", "s", "Enter"]).unwrap();
     assert_eq!(app.project().sections[0].items[0].start_step(), -4);
-    // Sliding all the way back to bar 1 (`1` = step 0, local -128) succeeds; nudging further left errors.
-    app.press_keys(["Enter", "1", "Enter"]).unwrap();
+    app.press_keys(["e", "1", "Enter"]).unwrap();
     assert_eq!(app.project().sections[0].items[0].start_step(), -128);
-    assert!(app
-        .apply_pointer_op(PointerOp::NudgeControlRow {
-            row: start_idx,
-            delta: -1,
-        })
-        .is_err());
 
-    // Return to bar 9 (local 0) and verify section-relative Starts label (`Chorus bar 1`).
-    app.press_keys(["Enter", "9", "Enter"]).unwrap();
+    // Return to bar 9 (local 0) and verify Score inline bar shows bar `9.1`.
+    app.press_keys(["e", "9", "Enter"]).unwrap();
     assert_eq!(app.project().sections[0].items[0].start_step(), 0);
-    assert_eq!(
-        placement_title(&app),
-        "PLACEMENT Notes · Lead · B09 · every Chorus"
-    );
-    assert_eq!(starts_display(&app), "bar 9 · step 1 (Chorus bar 1)");
+    assert_eq!(inline_placement_bar(&app), ("9.1".into(), "Section"));
 
-    // Instance override pickup shows `this Chorus's own` cleanly.
+    // Instance override pickup shows `This visit` cleanly.
     app.apply(Action::OwnSectionBlock {
         placement: Some(sec_item_id),
     })
     .unwrap();
     let own_id = app.project().instances[0].overrides[0].id();
-    assert_eq!(app.detail(), Detail::Placement(own_id));
-    let own_start_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
-        .unwrap();
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: own_start_idx,
-        delta: -1,
+    assert_eq!(app.selected_placement(), Some(own_id));
+    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+        placement_id: own_id,
+        lane_id: lead_lane,
+        new_start_step: 124,
     })
     .unwrap();
-    assert_eq!(
-        placement_title(&app),
-        "PLACEMENT Notes · Lead · B08.4 (pickup -4s · this Chorus's own)"
-    );
-    assert_eq!(
-        starts_display(&app),
-        "bar 8 · step 13 (-4 steps before Chorus)"
-    );
+    assert_eq!(inline_placement_bar(&app), ("8.4".into(), "This visit"));
 
-    // Song placement keeps crisp `B01` / `bar 1 · step 1` formatting.
+    // Song placement keeps crisp `1.1` / `Song` formatting.
     app.apply(Action::SelectPlacement {
         placement: song_pl_id,
     })
     .unwrap();
-    assert_eq!(placement_title(&app), "PLACEMENT Notes · Lead · B01");
-    assert_eq!(starts_display(&app), "bar 1 · step 1");
+    assert_eq!(inline_placement_bar(&app), ("1.1".into(), "Song"));
 
     // Duplicate (`d`) and yank/paste (`y`, `p`) on a section block succeed into tail territory
     // past the section end without rejecting with a section-boundary error.

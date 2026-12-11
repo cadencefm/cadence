@@ -31,11 +31,17 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         .id;
     app.apply(Action::SelectNode { node: long_node }).unwrap();
     app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
-    assert!((app.view_state.pattern_zoom - 2.0).abs() < 1e-4);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-4);
     app.zoom_deck_vertical(DeckKind::Pattern, 10.0);
-    assert!((app.view_state.pattern_v_zoom - crate::state::PATTERN_V_ZOOM_MAX).abs() < 1e-6);
+    assert!(
+        (app.workspace.pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MAX).abs()
+            < 1e-6
+    );
     app.zoom_deck_vertical(DeckKind::Pattern, 0.01);
-    assert!((app.view_state.pattern_v_zoom - crate::state::PATTERN_V_ZOOM_MIN).abs() < 1e-6);
+    assert!(
+        (app.workspace.pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MIN).abs()
+            < 1e-6
+    );
 
     // Sample H & V zoom
     app.zoom_deck_horizontal(DeckKind::Sample, 500.0);
@@ -73,7 +79,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
     }
     let fv_reset = app.frame_view(&AudioSnapshot::default(), "ready");
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!((app.sample_ui.zoom - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.arrange_v - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.pattern_v - 1.0).abs() < 1e-6);
@@ -325,7 +331,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     // Select step, add two chord voices, focus existing voice without removing it
     app.apply_pointer_op(PointerOp::SelectPatternStep { step: 2 })
         .unwrap();
-    assert_eq!(app.cursor, 2);
+    assert_eq!(app.workspace.pattern_state().cursor, 2);
     app.apply_pointer_op(PointerOp::TogglePatternNote { step: 2, midi: 60 })
         .unwrap();
     app.apply_pointer_op(PointerOp::TogglePatternNote { step: 2, midi: 67 })
@@ -464,21 +470,21 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     // Tabs, modules, zones, control rows
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
         .unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
     app.apply_pointer_op(PointerOp::SelectPatchbayNode {
         col: 0,
         row: 0,
         open: false,
     })
     .unwrap();
-    assert_eq!(app.rack_ui.patchbay_col, 0);
+    assert_eq!(app.workspace.rack_ui().patchbay_col, 0);
     app.apply_pointer_op(PointerOp::SelectPatchbayNode {
         col: 0,
         row: 0,
         open: true,
     })
     .unwrap();
-    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+    assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
         .unwrap();
 
@@ -532,7 +538,10 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
 
     app.apply_pointer_op(PointerOp::SelectRackCable(new_cable.id))
         .unwrap();
-    assert_eq!(app.rack_ui.patchbay_cable_id, Some(new_cable.id));
+    assert_eq!(
+        app.workspace.rack_ui().patchbay_cable_id,
+        Some(new_cable.id)
+    );
     app.apply_pointer_op(PointerOp::DisconnectRackCable {
         cable_id: new_cable.id,
     })
@@ -546,7 +555,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap();
     app.apply_pointer_op(PointerOp::SelectRackModule(1))
         .unwrap();
-    assert_eq!(app.rack_ui.panel_slot, 1);
+    assert_eq!(app.workspace.rack_ui().panel_slot, 1);
     app.apply_pointer_op(PointerOp::SelectControlRow(2))
         .unwrap();
     app.apply_pointer_op(PointerOp::SelectRackZone(0)).unwrap();
@@ -1046,19 +1055,21 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
     app.arrange_ui.v_zoom = f32::NAN;
-    app.view_state.pattern_v_zoom = f32::INFINITY;
-    app.view_state.pattern_pitch_scroll = 5;
-    app.rack_ui.patchbay_zoom = 1.6;
+    app.workspace
+        .pattern_state_mut()
+        .set_pattern_v_zoom(f32::INFINITY);
+    app.workspace.pattern_state_mut().pattern_pitch_scroll = 5;
+    app.workspace.rack_ui_mut().patchbay_zoom = 1.6;
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     assert!(fv.deck_zoom.arrange_v.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
     app.apply(Action::New { title: None }).unwrap();
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
     assert!((app.arrange_ui.v_zoom - 1.0).abs() < 1e-6);
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-6);
-    assert!((app.view_state.pattern_v_zoom - 1.0).abs() < 1e-6);
-    assert_eq!(app.view_state.pattern_pitch_scroll, 0);
-    assert!((app.rack_ui.patchbay_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_v_zoom() - 1.0).abs() < 1e-6);
+    assert_eq!(app.workspace.pattern_state().pattern_pitch_scroll, 0);
+    assert!((app.workspace.rack_ui().patchbay_zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1066,16 +1077,19 @@ fn empty_compose_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     let mut app = App::new_in_memory(Project::empty(), "scratch.json".into()).unwrap();
     app.apply_workspace_preset(WorkspacePreset::Compose);
     assert!(
-        app.layout.find_kind(DeckKind::Bank).is_some()
-            && app.layout.find_kind(DeckKind::Rack).is_none(),
+        app.workspace.layout.find_kind(DeckKind::Bank).is_some()
+            && app.workspace.layout.find_kind(DeckKind::Rack).is_none(),
         "empty Compose starts with Bank placeholder until first Voice Rack exists"
     );
 
     // 1. Adding the first Lane promotes the unpinned Bank placeholder to Rack in-place.
     app.apply_pointer_op(PointerOp::QuickAddLane).unwrap();
-    assert_eq!(app.layout.active_preset(), Some(WorkspacePreset::Compose));
+    assert_eq!(
+        app.workspace.layout.active_preset(),
+        Some(WorkspacePreset::Compose)
+    );
     assert!(
-        app.layout.find_kind(DeckKind::Rack).is_some(),
+        app.workspace.layout.find_kind(DeckKind::Rack).is_some(),
         "first lane must promote empty Bank placeholder to Rack"
     );
     let lane_id = app.project().lanes[0].id;
@@ -1191,7 +1205,7 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
 
     // Verify SWITCH TILE LENS and ADD TILE both map `5` -> Sample, `w` -> Bank, `e` -> Graph,
     // and expose Macros, Take, Devices, Effect, Output inside `r` -> More Lenses.
-    let tile = app.layout.focus();
+    let tile = app.workspace.layout.focus();
     for ring in [
         app.build_radial_ring(crate::RadialTarget::TileLens { tile }),
         app.build_radial_ring(crate::RadialTarget::AddTile),

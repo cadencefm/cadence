@@ -568,27 +568,10 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     use cadence_core::params::VoiceSlotParam;
     let lane_id = app.project().lanes[0].id;
     let init_tr = app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0);
-    app.open_lane(lane_id).unwrap();
-    let tr_row = app
-        .control_descriptors()
-        .iter()
-        .position(|c| {
-            matches!(
-                c.target,
-                ControlTarget::Param(ParamRef::Lane {
-                    lane,
-                    slot: VoiceSlotParam::Transpose,
-                }) if lane == lane_id
-            )
-        })
-        .unwrap();
     app.begin_pointer_drag();
     for _ in 0..4 {
-        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
-            row: tr_row,
-            delta: 1,
-        })
-        .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::NudgeLaneTranspose { lane_id, delta: 1 })
+            .unwrap();
     }
     app.end_pointer_drag();
     assert_eq!(
@@ -603,24 +586,15 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     );
 
     let init_dyn = app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0);
-    let dyn_row = app
-        .control_descriptors()
-        .iter()
-        .position(|c| {
-            matches!(
-                c.target,
-                ControlTarget::Param(ParamRef::Lane {
-                    lane,
-                    slot: VoiceSlotParam::Dynamics,
-                }) if lane == lane_id
-            )
-        })
-        .unwrap();
+    let dyn_addr = ParamRef::Lane {
+        lane: lane_id,
+        slot: VoiceSlotParam::Dynamics,
+    };
     app.begin_pointer_drag();
-    for _ in 0..4 {
-        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
-            row: dyn_row,
-            delta: -1,
+    for step in 1..=4 {
+        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+            address: dyn_addr,
+            norm: (0.45 - step as f32 * 0.05).clamp(0.0, 1.0),
         })
         .unwrap();
     }

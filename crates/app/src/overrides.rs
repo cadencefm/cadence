@@ -103,7 +103,7 @@ impl App {
     /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
     /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
     pub fn pattern_visible_steps(&self, length: usize) -> usize {
-        self.pattern_visible_steps_for_zoom(length, self.view_state.pattern_zoom)
+        self.pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom())
     }
 
     /// Authoritative Pattern visible step count for an explicit per-tile zoom factor.
@@ -149,9 +149,10 @@ impl App {
             };
             let min_zoom = default_steps as f32 / max_steps as f32;
             let max_zoom = default_steps as f32 / min_steps as f32;
-            self.view_state.pattern_zoom =
-                (default_steps as f32 / target_steps as f32).clamp(min_zoom, max_zoom);
-            let pct = self.view_state.pattern_zoom * 100.0;
+            self.workspace.pattern_state_mut().set_pattern_zoom(
+                (default_steps as f32 / target_steps as f32).clamp(min_zoom, max_zoom),
+            );
+            let pct = self.workspace.pattern_state().pattern_zoom() * 100.0;
             let unit = if target_steps == 1 { "step" } else { "steps" };
             if target_steps == length {
                 self.status =
@@ -260,11 +261,16 @@ impl App {
                 let default_steps = max_steps.min(bar_steps);
                 let min_zoom = default_steps as f32 / max_steps as f32;
                 let max_zoom = default_steps as f32 / min_steps as f32;
-                let cur =
-                    crate::state::sanitize_zoom(self.view_state.pattern_zoom, min_zoom, max_zoom);
-                self.view_state.pattern_zoom = snap_unity((cur * factor).clamp(min_zoom, max_zoom));
+                let cur = crate::state::sanitize_zoom(
+                    self.workspace.pattern_state().pattern_zoom(),
+                    min_zoom,
+                    max_zoom,
+                );
+                self.workspace
+                    .pattern_state_mut()
+                    .set_pattern_zoom(snap_unity((cur * factor).clamp(min_zoom, max_zoom)));
                 let visible = self.pattern_visible_steps(length);
-                let pct = self.view_state.pattern_zoom * 100.0;
+                let pct = self.workspace.pattern_state().pattern_zoom() * 100.0;
                 let unit = if visible == 1 { "step" } else { "steps" };
                 self.status = if visible == length {
                     format!("Pattern zoom {pct:.0}% · full pattern ({visible} {unit})")
@@ -326,8 +332,7 @@ impl App {
                 );
             }
             crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if let Some(rack_id) = self.active_voice_rack_id() {
-                    self.sync_active_rack_ui(Some(rack_id));
+                if self.active_voice_rack_id().is_some() {
                     let ui = self.rack_ui_mut();
                     let prev = crate::state::sanitize_zoom(
                         ui.patchbay_zoom,
@@ -372,7 +377,7 @@ impl App {
             }
             crate::layout::DeckKind::Pattern => {
                 let prev = crate::state::sanitize_zoom(
-                    self.view_state.pattern_v_zoom,
+                    self.workspace.pattern_state().pattern_v_zoom(),
                     crate::state::PATTERN_V_ZOOM_MIN,
                     crate::state::PATTERN_V_ZOOM_MAX,
                 );
@@ -380,9 +385,9 @@ impl App {
                     crate::state::PATTERN_V_ZOOM_MIN,
                     crate::state::PATTERN_V_ZOOM_MAX,
                 ));
-                self.view_state.pattern_v_zoom = next;
+                self.workspace.pattern_state_mut().set_pattern_v_zoom(next);
                 if (next - 1.0).abs() <= 1e-4 {
-                    self.view_state.pattern_pitch_scroll = 0;
+                    self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
                     self.view_state.pattern_pitch_range_lock = None;
                 }
                 self.status = format!("Pattern vertical zoom {:.0}%", next * 100.0);
@@ -414,8 +419,7 @@ impl App {
                 self.status = format!("Graph vertical zoom {:.0}%", next * 100.0);
             }
             crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if let Some(rack_id) = self.active_voice_rack_id() {
-                    self.sync_active_rack_ui(Some(rack_id));
+                if self.active_voice_rack_id().is_some() {
                     let ui = self.rack_ui_mut();
                     let prev = crate::state::sanitize_zoom(
                         ui.patchbay_v_zoom,
@@ -455,9 +459,9 @@ impl App {
                 };
             }
             crate::layout::DeckKind::Pattern => {
-                self.view_state.pattern_zoom = 1.0;
-                self.view_state.pattern_v_zoom = 1.0;
-                self.view_state.pattern_pitch_scroll = 0;
+                self.workspace.pattern_state_mut().set_pattern_zoom(1.0);
+                self.workspace.pattern_state_mut().set_pattern_v_zoom(1.0);
+                self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
                 self.view_state.pattern_pitch_range_lock = None;
                 let length = self.current_length().max(1);
                 let steps = self.pattern_visible_steps(length);
@@ -477,8 +481,7 @@ impl App {
                 self.status = "Graph zoom 100%".into();
             }
             crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if let Some(rack_id) = self.active_voice_rack_id() {
-                    self.sync_active_rack_ui(Some(rack_id));
+                if self.active_voice_rack_id().is_some() {
                     let ui = self.rack_ui_mut();
                     ui.patchbay_zoom = 1.0;
                     ui.patchbay_v_zoom = 1.0;

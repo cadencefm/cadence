@@ -1586,9 +1586,11 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     );
     assert_eq!(app.hovered_context().and_then(|h| h.param), Some(gain_addr));
 
-    // 3. `Conductor Orbit` phase handle circular angular drag rotates `offset_steps` and `Alt+Click` resets to 0.
+    // 3. Standalone `Orbit` Lens phase handle circular angular drag rotates `offset_steps` and `Alt+Click` resets to 0.
     let placement_id = app.project().lanes[0].placements[0].id;
     app.open_placement(placement_id).unwrap();
+    app.apply_pointer_op(PointerOp::OpenOrbitLens { instance_id: None })
+        .unwrap();
     let of = snapshot_frame(&app);
     let odl = build_display_list(&of, 1440.0, 900.0, 1.0, &theme);
     let phase_hit = odl
@@ -1598,12 +1600,12 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
         .find(|e| {
             matches!(
                 e.target,
-                HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id: pid, .. }) if pid == placement_id
+                HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id: pid, .. }) if pid == placement_id
             )
         })
         .copied()
-        .expect("OrbitPhaseHandle for focused placement");
-    let HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+        .expect("Orbit PhaseHandle for focused placement");
+    let HitTarget::Orbit(OrbitHit::PhaseHandle {
         center_x_bits,
         center_y_bits,
         ..
@@ -1633,10 +1635,10 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     let rotated_offset = app.project().lanes[0].placements[0].offset_steps;
     assert!(
         rotated_offset > 0,
-        "dragging OrbitPhaseHandle to 3 o'clock must rotate offset_steps > 0, got {rotated_offset}"
+        "dragging Orbit PhaseHandle to 3 o'clock must rotate offset_steps > 0, got {rotated_offset}"
     );
 
-    // `Alt+Click` on the rotated OrbitPhaseHandle resets `offset_steps` back to 0!
+    // `Alt+Click` on the rotated PhaseHandle resets `offset_steps` back to 0!
     let of2 = snapshot_frame(&app);
     let odl2 = build_display_list(&of2, 1440.0, 900.0, 1.0, &theme);
     let phase_hit2 = odl2
@@ -1646,7 +1648,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
         .find(|e| {
             matches!(
                 e.target,
-                HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id: pid, .. }) if pid == placement_id
+                HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id: pid, .. }) if pid == placement_id
             )
         })
         .copied()
@@ -2108,8 +2110,8 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. `Detail::Section` (`Motion`, 3 concurrent lanes) renders `Conductor Orbit` callout pills
-    //    and angled leader-line curve strokes with balanced clip stacks.
+    // 3. Activating section (`Motion`, 3 concurrent lanes) opens standalone `Orbit` Lens with
+    //    3 clickable part callout pills and angled leader-line curve strokes with balanced clip stacks.
     app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 2 })
         .unwrap();
     let f_orbit = snapshot_frame(&app);
@@ -2119,11 +2121,11 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         .hits()
         .entries()
         .iter()
-        .filter(|e| matches!(e.target, HitTarget::Object(ObjectHit::OrbitPartPill { .. })))
+        .filter(|e| matches!(e.target, HitTarget::Orbit(OrbitHit::PartPill { .. })))
         .count();
     assert_eq!(
         pill_hits, 3,
-        "Motion section Conductor Orbit must emit 3 clickable OrbitPartPill callouts"
+        "Motion section Orbit Lens must emit 3 clickable PartPill callouts"
     );
     assert!(
         dl_orbit.base.curve_vertices.len() > 60,
@@ -2299,10 +2301,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
         .iter()
         .find(|d| d.kind == DeckKind::Pattern && d.id != pat_tile)
         .expect("new sibling Pattern tile");
-    assert!(
-        !new_pat.show_tree,
-        "sibling Pattern split must auto-collapse duplicate Material Tree rail"
-    );
+    assert_eq!(new_pat.kind, DeckKind::Pattern);
 
     // 5. Click Lens button on new sibling tile -> opens TileLens 8-petal radial picker.
     let dl_split = build_display_list(&f_split, 1440.0, 900.0, 1.0, &theme);
@@ -2592,23 +2591,24 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     assert!(after_row_clear[0].chord.is_empty());
     app.apply(Action::Undo).unwrap();
 
-    // 3. Click `+ Branch` in Material Tree header -> opens BranchPattern 8-petal radial.
+    // 3. Right-click `+ Stage` in Material Rack strip -> opens BranchPattern 8-petal radial;
+    //    left-click `+ Stage` -> opens searchable MaterialAddStage picker.
     let f_tree = snapshot_frame(&app);
     let dl_tree = build_display_list(&f_tree, 1440.0, 900.0, 1.0, &theme);
-    let branch_btn = dl_tree
+    let add_stage_btn = dl_tree
         .hits()
-        .find_target(HitTarget::Pattern(PatternHit::BranchButton {
+        .find_target(HitTarget::Pattern(PatternHit::AddStage {
             tile: pat_tile,
-            node_id: idea_id,
+            anchor_node: idea_id,
         }))
-        .expect("Material Tree + Branch button")
+        .expect("Material Rack + Stage button")
         .bounds
         .center();
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
-            x: branch_btn[0],
-            y: branch_btn[1],
-            button: PointerButtonKind::Left,
+            x: add_stage_btn[0],
+            y: add_stage_btn[1],
+            button: PointerButtonKind::Right,
             mods: PointerMods::default(),
         },
         &mut app,
@@ -2617,7 +2617,24 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     );
     assert!(
         matches!(snapshot_frame(&app).overlay, Some(OverlayView::Radial(ref r)) if r.petals.len() == 8),
-        "clicking + Branch on Notes pattern must open 8-petal BranchPattern radial"
+        "right-clicking + Stage on Notes pattern must open 8-petal BranchPattern radial"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: add_stage_btn[0],
+            y: add_stage_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_tree,
+        dl_tree.hits(),
+    );
+    assert!(
+        matches!(snapshot_frame(&app).overlay, Some(OverlayView::Picker(_))),
+        "left-clicking + Stage must open searchable MaterialAddStage picker"
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -2632,13 +2649,13 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     let branch_pv = find_pattern_view(&f_branch).expect("branched Pattern view");
     let branch_id = branch_pv.node_id.expect("branched node id");
     assert_ne!(branch_id, idea_id);
-    let tree = branch_pv
-        .material_tree
+    let mr = branch_pv
+        .material_rack
         .as_ref()
-        .expect("MaterialTreeView projected");
+        .expect("MaterialRackView projected");
     assert!(
-        tree.upstream.iter().any(|u| u.id == idea_id),
-        "branched child must list parent Chord Idea in MaterialTree upstream"
+        mr.stages.iter().any(|s| s.id == idea_id) && mr.output_node_id == branch_id,
+        "branched child must list parent Chord Idea upstream in MaterialRack stages"
     );
     let stage = branch_pv
         .transform_stage
@@ -2722,13 +2739,11 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     let sibling_tile = f_split.focused;
     assert_ne!(sibling_tile, pat_tile);
     assert!(
-        !f_split
+        f_split
             .decks
             .iter()
-            .find(|d| d.id == sibling_tile)
-            .unwrap()
-            .show_tree,
-        "sibling Pattern tile starts with collapsed Material Tree"
+            .any(|d| d.id == sibling_tile && d.kind == DeckKind::Pattern),
+        "sibling Pattern tile starts as independent Material Rack lens"
     );
     app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
         tile: sibling_tile,
@@ -2894,19 +2909,19 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
     );
     app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
 
-    // 4. Right-clicking a Material Tree node opens MaterialNode radial (not Note editing radial).
-    let tree_hit = dl2
+    // 4. Right-clicking a Material Rack stage chip opens MaterialNode radial (not Note editing radial).
+    let stage_hit = dl2
         .hits()
-        .find_target(HitTarget::Pattern(PatternHit::TreeNode {
+        .find_target(HitTarget::Pattern(PatternHit::StageChip {
             tile: pat_tile,
             node_id: created_node_id,
         }))
-        .expect("TreeNode hit")
+        .expect("StageChip hit")
         .bounds;
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
-            x: tree_hit.center()[0],
-            y: tree_hit.center()[1],
+            x: stage_hit.center()[0],
+            y: stage_hit.center()[1],
             button: PointerButtonKind::Right,
             mods: PointerMods::default(),
         },
@@ -2917,7 +2932,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
     let f_mat_rad = snapshot_frame(&app);
     let mat_rad = match &f_mat_rad.overlay {
         Some(OverlayView::Radial(r)) => r,
-        other => panic!("expected MaterialNode radial on TreeNode right-click, got {other:?}"),
+        other => panic!("expected MaterialNode radial on StageChip right-click, got {other:?}"),
     };
     assert!(
         mat_rad.petals.iter().any(|p| p.label.contains("Rename"))

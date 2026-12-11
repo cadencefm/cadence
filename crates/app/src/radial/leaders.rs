@@ -8,7 +8,7 @@
 
 use super::{RadialCommand, RadialLeader, RadialPetal, RadialRing};
 use crate::layout::DeckKind;
-use crate::{App, ArrangeView, DevicesTab, GraphMode, ObjectStageMode, RackTab, StageChoice};
+use crate::{App, ArrangeView, DevicesTab, GraphMode, RackTab, StageChoice};
 use cadence_core::material::NodeBody;
 use cadence_core::params::ValueMode;
 
@@ -358,7 +358,7 @@ impl App {
         let petals = vec![
             RadialPetal::action(
                 'z',
-                if self.layout.zoomed() {
+                if self.workspace.layout.zoomed() {
                     "Restore Split Tiles"
                 } else {
                     "Maximize Tile"
@@ -474,26 +474,6 @@ impl App {
                 ];
                 RadialRing::new("LENS · ARRANGE", Some("Timeline Sub-View".into()), petals)
             }
-            DeckKind::Placement | DeckKind::Section => {
-                let cur = self.view_state.object_stage_mode;
-                let petals = vec![
-                    RadialPetal::action(
-                        'w',
-                        "Conductor Orbit",
-                        RadialCommand::SetObjectStageMode(ObjectStageMode::Orbit),
-                        (cur == ObjectStageMode::Orbit).then(|| "ACTIVE".into()),
-                        false,
-                    ),
-                    RadialPetal::action(
-                        'e',
-                        "Linear Roll",
-                        RadialCommand::SetObjectStageMode(ObjectStageMode::Roll),
-                        (cur == ObjectStageMode::Roll).then(|| "ACTIVE".into()),
-                        false,
-                    ),
-                ];
-                RadialRing::new("LENS · STAGE", Some("Orbit vs. Linear Roll".into()), petals)
-            }
             DeckKind::Graph => {
                 let cur = self.view_state.graph_mode;
                 let petals = vec![
@@ -563,7 +543,10 @@ impl App {
                 } else {
                     let halo = self.view_state.pattern_compose.active;
                     let ghosts = self.view_state.pattern_compose.ghosts_visible;
-                    let is_local = matches!(self.scope, crate::EditScope::Placement(_));
+                    let is_local = matches!(
+                        self.workspace.pattern_scope(),
+                        crate::EditScope::Placement(_)
+                    );
                     let petals = vec![
                         RadialPetal::action(
                             'w',
@@ -605,7 +588,7 @@ impl App {
                     ),
                     RadialPetal::action(
                         'e',
-                        if self.layout.zoomed() {
+                        if self.workspace.layout.zoomed() {
                             "Restore Split Tiles"
                         } else {
                             "Maximize Tile"

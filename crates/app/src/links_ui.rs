@@ -358,9 +358,9 @@ impl App {
         match target {
             ParamRef::Rack { rack, .. } => {
                 self.open_rack(RackRef::Rack(rack))?;
-                self.rack_ui.tab = RackTab::Panel;
-                self.rack_ui.panel_slot = 0;
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().tab = RackTab::Panel;
+                self.workspace.rack_ui_mut().panel_slot = 0;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 self.focus_control_for_param(target);
             }
             ParamRef::Zone { rack, zone, .. } => {
@@ -369,10 +369,10 @@ impl App {
                     .voice_patch(rack)
                     .and_then(|p| p.zones.iter().position(|z| z.id == zone))
                 {
-                    self.rack_ui.zone_cursor = z_idx;
+                    self.workspace.rack_ui_mut().zone_cursor = z_idx;
                 }
-                self.rack_ui.tab = RackTab::Zones;
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().tab = RackTab::Zones;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 if !self.focus_control_for_param(target) {
                     let out_mod = self
                         .voice_patch(rack)
@@ -397,7 +397,7 @@ impl App {
                     .voice_patch(rack)
                     .and_then(|p| p.zones.iter().position(|z| z.id == zone))
                 {
-                    self.rack_ui.zone_cursor = z_idx;
+                    self.workspace.rack_ui_mut().zone_cursor = z_idx;
                 }
                 self.focus_rack_module_panel(rack, module);
                 self.focus_control_for_param(target);
@@ -410,12 +410,12 @@ impl App {
                     Some((z_idx, p.zones[z_idx].clone(), from_mod))
                 });
                 if let Some((z_idx, z_clone, from_mod)) = focus_mod {
-                    self.rack_ui.zone_cursor = z_idx;
-                    self.rack_ui.tab = RackTab::Patchbay;
+                    self.workspace.rack_ui_mut().zone_cursor = z_idx;
+                    self.workspace.rack_ui_mut().tab = RackTab::Patchbay;
                     if let Some(mid) = from_mod {
                         self.focus_patchbay_module(&z_clone, mid);
                     }
-                    self.rack_ui.patchbay_cable_id = Some(cable);
+                    self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable);
                     self.status = self.describe_patchbay_cable(&z_clone, cable);
                 }
             }
@@ -487,7 +487,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Param(a) if a == target))
         {
-            self.control_cursor = pos;
+            self.workspace.set_control_cursor(pos);
             return true;
         }
         false
@@ -630,10 +630,12 @@ impl App {
         }
         if self.deck_focused() {
             if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
-                if self.voice_rack(rack_id).is_some() && self.rack_ui.tab == RackTab::Patchbay {
+                if self.voice_rack(rack_id).is_some()
+                    && self.workspace.rack_ui().tab == RackTab::Patchbay
+                {
                     if let (Some(zone), Some(cable)) = (
                         self.active_rack_zone(rack_id),
-                        self.rack_ui.patchbay_cable_id,
+                        self.workspace.rack_ui().patchbay_cable_id,
                     ) {
                         return Some(ParamRef::Cable {
                             rack: rack_id,
@@ -696,9 +698,9 @@ impl App {
                 Detail::Rack(rack_ref) => {
                     if let RackRef::Rack(rack_id) = rack_ref {
                         if self.voice_rack(rack_id).is_some()
-                            && self.rack_ui.tab == RackTab::Patchbay
+                            && self.workspace.rack_ui().tab == RackTab::Patchbay
                         {
-                            if let Some(cid) = self.rack_ui.patchbay_cable_id {
+                            if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
                                 if let Some(z) = self.active_rack_zone(rack_id) {
                                     return self.open_param_links_menu(ParamRef::Cable {
                                         rack: rack_id,
@@ -716,12 +718,12 @@ impl App {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::Effect(_) | Detail::Lane(_) | Detail::Placement(_) | Detail::Section(_) => {
+                Detail::Effect(_) => {
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::None => {}
+                Detail::Orbit(_) | Detail::None => {}
             }
         }
 

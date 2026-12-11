@@ -107,7 +107,7 @@ impl App {
         if rack.zones.is_empty() {
             return Vec::new();
         }
-        let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
+        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
         let zone = &rack.zones[idx];
         let zone_id = zone.id;
         let mut out = Vec::with_capacity(15);
@@ -237,11 +237,11 @@ impl App {
                 return;
             };
             if rack.zones.is_empty() {
-                self.rack_ui.zone_cursor = 0;
+                self.workspace.rack_ui_mut().zone_cursor = 0;
                 return;
             }
             let len = rack.zones.len() as isize;
-            let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor) as isize;
+            let cur = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor) as isize;
             let next = (cur + delta).rem_euclid(len) as usize;
             let zone = &rack.zones[next];
             let summary = format!(
@@ -254,12 +254,13 @@ impl App {
             );
             (next, summary)
         };
-        self.rack_ui.zone_cursor = next;
+        self.workspace.rack_ui_mut().zone_cursor = next;
         if let Some(rack) = self.voice_patch(id).cloned() {
             self.clamp_rack_state(&rack);
         }
         let count = self.control_descriptors().len();
-        self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
+        self.workspace
+            .set_control_cursor(self.workspace.control_cursor().min(count.saturating_sub(1)));
         self.status = summary;
     }
 }

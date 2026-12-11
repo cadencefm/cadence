@@ -376,7 +376,7 @@ impl App {
         let period = self.current_length().max(1);
         let mut all = Vec::new();
 
-        match self.scope {
+        match self.workspace.pattern_scope() {
             EditScope::Definition => {
                 for s in 0..period {
                     let step_u32 = s as u32;
@@ -439,7 +439,7 @@ impl App {
             }
             let step_u32 = s as u32;
             let events = std::mem::take(&mut after_by_step[s]);
-            let edit = match self.scope {
+            let edit = match self.workspace.pattern_scope() {
                 EditScope::Definition => match self.node(node_id).map(|n| &n.body) {
                     Some(NodeBody::Notes { .. }) => Edit::SetNote {
                         node: node_id,
@@ -471,11 +471,11 @@ impl App {
 
     #[inline]
     pub(crate) fn current_compose_cursor_tick(&self, period: usize) -> u32 {
-        let step = (self.cursor % period.max(1)) as u32;
+        let step = (self.workspace.pattern_state().cursor % period.max(1)) as u32;
         let sub = self
             .view_state
             .pattern_compose
-            .sub_ticks_for(self.selected_node, self.cursor);
+            .sub_ticks_for(self.selected_node, self.workspace.pattern_state().cursor);
         step.saturating_mul(TICKS_PER_STEP).saturating_add(sub)
     }
 
@@ -715,11 +715,11 @@ impl App {
             updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
             let next_tick = rest_end % total_ticks;
             let (next_step, _) = tick_to_step_offset(next_tick, period);
-            self.cursor = next_step as usize;
+            self.workspace.pattern_state_mut().cursor = next_step as usize;
             self.note_voice = 0;
             self.view_state.pattern_compose.set_sub_ticks(
                 self.selected_node,
-                self.cursor,
+                self.workspace.pattern_state().cursor,
                 next_tick % TICKS_PER_STEP,
             );
             return self.commit_editable_phrase_events(
@@ -754,12 +754,12 @@ impl App {
         updated.push(new_ev);
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
 
-        self.cursor = write_step as usize;
+        self.workspace.pattern_state_mut().cursor = write_step as usize;
         self.note_voice = 0;
         self.view_state.pattern_compose.cursor_midi = primary_midi;
         self.view_state.pattern_compose.set_sub_ticks(
             self.selected_node,
-            self.cursor,
+            self.workspace.pattern_state().cursor,
             write_start % TICKS_PER_STEP,
         );
 
@@ -871,11 +871,11 @@ impl App {
 
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
         let (focus_step, _) = tick_to_step_offset(target_start, period);
-        self.cursor = focus_step as usize;
+        self.workspace.pattern_state_mut().cursor = focus_step as usize;
         self.note_voice = 0;
         self.view_state.pattern_compose.set_sub_ticks(
             self.selected_node,
-            self.cursor,
+            self.workspace.pattern_state().cursor,
             target_start % TICKS_PER_STEP,
         );
 
@@ -921,11 +921,11 @@ impl App {
         }
         let cur_step = cur.step as usize;
 
-        self.cursor = cur_step;
+        self.workspace.pattern_state_mut().cursor = cur_step;
         self.note_voice = 0;
         self.view_state.pattern_compose.set_sub_ticks(
             self.selected_node,
-            self.cursor,
+            self.workspace.pattern_state().cursor,
             cur_start % TICKS_PER_STEP,
         );
         self.commit_editable_phrase_events(

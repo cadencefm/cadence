@@ -975,6 +975,28 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
+            HitTarget::Pattern(PatternHit::PatchbayNode { tile, node_id }) => {
+                apply_op(
+                    app,
+                    PointerOp::SelectMaterialStage {
+                        tile,
+                        node_id,
+                        step: None,
+                    },
+                    outcome,
+                    redraw,
+                );
+                apply_op(
+                    app,
+                    PointerOp::SetMaterialRackTab {
+                        tile,
+                        tab: cadence_app::MaterialRackTab::Panel,
+                    },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
             HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
                 apply_op(
                     app,
@@ -1065,8 +1087,7 @@ pub(super) fn dispatch_left_click(
                 }
             }
             HitTarget::Rack(RackHit::ControlRow(_))
-            | HitTarget::Effect(EffectHit::ControlRow(_))
-            | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+            | HitTarget::Effect(EffectHit::ControlRow(_)) => {
                 if find_control_view_for_tile(target, tile, frame)
                     .is_none_or(|c| !c.steppable || (c.normalized.is_some() && !c.discrete))
                 {
@@ -1258,7 +1279,7 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
-            HitTarget::Object(ObjectHit::OrbitPartPill {
+            HitTarget::Orbit(OrbitHit::PartPill {
                 lane_id,
                 placement_id,
                 start_step,
@@ -1270,21 +1291,6 @@ pub(super) fn dispatch_left_click(
                         placement_id,
                         start_step,
                         open: true,
-                    },
-                    outcome,
-                    redraw,
-                );
-                return;
-            }
-            HitTarget::Object(ObjectHit::ExceptionBar {
-                placement_id,
-                bar_offset,
-            }) => {
-                apply_op(
-                    app,
-                    PointerOp::OpenPlacementExceptionBar {
-                        placement_id,
-                        bar_offset,
                     },
                     outcome,
                     redraw,
@@ -1466,8 +1472,7 @@ pub(super) fn dispatch_left_click(
     // Non-rotary control cells (`!is_knob`: stepped discrete switches `◂ Value ▸`, chain pills,
     // and 1-click picker/action pills like `Bus Out`, `Sample`, `Instrument`, `Name`) activate on single Left-Click!
     if let HitTarget::Rack(RackHit::ControlRow(row))
-    | HitTarget::Effect(EffectHit::ControlRow(row))
-    | HitTarget::Object(ObjectHit::ControlRow(row)) = target
+    | HitTarget::Effect(EffectHit::ControlRow(row)) = target
     {
         if let Some(ctrl) = find_control_view(target, frame) {
             let is_knob = ctrl.normalized.is_some() && !ctrl.discrete;
@@ -1667,6 +1672,101 @@ pub(super) fn dispatch_left_click(
             ArrangeHit::AddSectionButton => {
                 apply_op(app, PointerOp::QuickAddSection, outcome, redraw);
             }
+            ArrangeHit::CompareToggle => {
+                apply_op(app, PointerOp::ToggleScoreCompare, outcome, redraw);
+            }
+            ArrangeHit::InlineTab(focus) => {
+                apply_op(app, PointerOp::SetScoreInlineFocus(focus), outcome, redraw);
+            }
+            ArrangeHit::InlinePlacementPhase { placement_id } => {
+                apply_op(
+                    app,
+                    PointerOp::CyclePlacementPhase { placement_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlinePlacementOwn { placement_id } => {
+                apply_op(
+                    app,
+                    PointerOp::TogglePlacementOwn { placement_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlinePlacementReplace { placement_id } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenPlacementReplacePicker { placement_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlinePlacementLocal { placement_id } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenPlacementLocalSteps { placement_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlinePlacementOpenRack {
+                lane_id,
+                placement_id,
+                start_step,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenArrangePlacement {
+                        lane_id,
+                        placement_id,
+                        start_step,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlineSectionLoop { section_id } => {
+                apply_op(app, PointerOp::LoopSection { section_id }, outcome, redraw);
+            }
+            ArrangeHit::InlineSectionDup { section_id } => {
+                apply_op(
+                    app,
+                    PointerOp::DuplicateSection { section_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlineSectionEdit { section_id } => {
+                apply_op(app, PointerOp::EditSection { section_id }, outcome, redraw);
+            }
+            ArrangeHit::InlineOpenOrbit { instance_id } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenOrbitLens { instance_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlineLaneOpenRack { lane_id } => {
+                apply_op(app, PointerOp::OpenLaneRack { lane_id }, outcome, redraw);
+            }
+            ArrangeHit::InlineLaneReplaceRack { lane_id } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenLaneReplaceRack { lane_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            ArrangeHit::InlineLaneTranspose { lane_id, delta } => {
+                apply_op(
+                    app,
+                    PointerOp::NudgeLaneTranspose { lane_id, delta },
+                    outcome,
+                    redraw,
+                );
+            }
             _ => {}
         },
         HitTarget::Pattern(h) => match h {
@@ -1705,13 +1805,133 @@ pub(super) fn dispatch_left_click(
             PatternHit::SourceChip { node_id } => {
                 apply_op(app, PointerOp::OpenSourceNode { node_id }, outcome, redraw);
             }
-            PatternHit::TreeToggle(tile) => {
-                apply_op(app, PointerOp::ToggleTileTree(tile), outcome, redraw);
-            }
-            PatternHit::TreeNode { tile, node_id } => {
+            PatternHit::MaterialTab { tile, tab } => {
                 apply_op(
                     app,
-                    PointerOp::SelectPatternNodeInTile { tile, node_id },
+                    PointerOp::SetMaterialRackTab { tile, tab },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::StageChip { tile, node_id }
+            | PatternHit::SideInput { tile, node_id }
+            | PatternHit::MonitorHeader { tile, node_id }
+            | PatternHit::PatchbayNode { tile, node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::SelectMaterialStage {
+                        tile,
+                        node_id,
+                        step: None,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::StageBypass { node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleTransformBypass { node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::StageMonitorPin { tile, node_id }
+            | PatternHit::MonitorUnpin { tile, node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleMaterialStageMonitorPin { tile, node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::AddStage { tile, anchor_node } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenMaterialAddStagePicker { tile, anchor_node },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::SideInputSwap {
+                tile,
+                target_node,
+                side_index,
+            }
+            | PatternHit::PatchbaySidePort {
+                tile,
+                target_node,
+                side_index,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenMaterialSideInputPicker {
+                        tile,
+                        target_node,
+                        side_index,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::EditScope { tile, scope } => {
+                apply_op(
+                    app,
+                    PointerOp::SetMaterialEditScope { tile, scope },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::ForkCopy { tile, node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::ForkMaterialNode { tile, node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::ClearScopeOverride {
+                tile,
+                authored_node,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::ClearMaterialScopeOverride {
+                        tile,
+                        authored_node,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::UsesBadge { node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenMaterialUsesPicker { node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TraceToggle { tile } => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleMaterialTrace { tile },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TraceStep {
+                tile,
+                node_id,
+                step,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::SelectMaterialStage {
+                        tile,
+                        node_id,
+                        step: Some(step),
+                    },
                     outcome,
                     redraw,
                 );
@@ -2118,14 +2338,8 @@ pub(super) fn dispatch_left_click(
         HitTarget::Take(TakeHit::ArmToggle) => {
             apply_op(app, PointerOp::ToggleTakeArmed, outcome, redraw);
         }
-        HitTarget::Object(h) => match h {
-            ObjectHit::StageMode(mode) => {
-                apply_op(app, PointerOp::SetObjectStageMode(mode), outcome, redraw);
-            }
-            ObjectHit::WrapChain => {
-                apply_op(app, PointerOp::WrapFocusedChain, outcome, redraw);
-            }
-            ObjectHit::OrbitPartPill {
+        HitTarget::Orbit(h) => match h {
+            OrbitHit::PartPill {
                 lane_id,
                 placement_id,
                 start_step,
@@ -2142,21 +2356,7 @@ pub(super) fn dispatch_left_click(
                     redraw,
                 );
             }
-            ObjectHit::ExceptionBar {
-                placement_id,
-                bar_offset,
-            } => {
-                apply_op(
-                    app,
-                    PointerOp::OpenPlacementExceptionBar {
-                        placement_id,
-                        bar_offset,
-                    },
-                    outcome,
-                    redraw,
-                );
-            }
-            ObjectHit::ControlRow(_) | ObjectHit::OrbitPhaseHandle { .. } => {}
+            OrbitHit::PhaseHandle { .. } => {}
         },
         HitTarget::Overlay(h) => match h {
             OverlayHit::Backdrop => {
@@ -2287,7 +2487,10 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | PatternHit::RhythmPad { .. }
                 | PatternHit::ValuePoint { .. }
                 | PatternHit::SourceChip { .. }
-                | PatternHit::TreeNode { .. }
+                | PatternHit::StageChip { .. }
+                | PatternHit::SideInput { .. }
+                | PatternHit::MonitorHeader { .. }
+                | PatternHit::PatchbayNode { .. }
                 | PatternHit::TransformDial { .. }
                 | PatternHit::ComposeToggle
                 | PatternHit::GhostsToggle
@@ -2321,7 +2524,7 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
             )
             | HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. })
             | HitTarget::Devices(DevicesHit::Row(_))
-            | HitTarget::Object(ObjectHit::ControlRow(_) | ObjectHit::OrbitPartPill { .. },)
+            | HitTarget::Orbit(OrbitHit::PartPill { .. })
             | HitTarget::Take(TakeHit::BarCard(_))
     )
 }
@@ -2564,8 +2767,7 @@ pub(super) fn select_hit_entity(
             true
         }
         HitTarget::Rack(RackHit::ControlRow(row))
-        | HitTarget::Effect(EffectHit::ControlRow(row))
-        | HitTarget::Object(ObjectHit::ControlRow(row)) => {
+        | HitTarget::Effect(EffectHit::ControlRow(row)) => {
             apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
             true
         }
@@ -2792,7 +2994,21 @@ pub(super) fn radial_target_for_hit_with_param(
             | ArrangeHit::EmptyCreate
             | ArrangeHit::AddLaneButton
             | ArrangeHit::FormToggle(_)
-            | ArrangeHit::AddSectionButton => Some(RadialTarget::DeckGeneric {
+            | ArrangeHit::AddSectionButton
+            | ArrangeHit::CompareToggle
+            | ArrangeHit::InlineTab(_)
+            | ArrangeHit::InlinePlacementPhase { .. }
+            | ArrangeHit::InlinePlacementOwn { .. }
+            | ArrangeHit::InlinePlacementReplace { .. }
+            | ArrangeHit::InlinePlacementLocal { .. }
+            | ArrangeHit::InlinePlacementOpenRack { .. }
+            | ArrangeHit::InlineSectionLoop { .. }
+            | ArrangeHit::InlineSectionDup { .. }
+            | ArrangeHit::InlineSectionEdit { .. }
+            | ArrangeHit::InlineOpenOrbit { .. }
+            | ArrangeHit::InlineLaneOpenRack { .. }
+            | ArrangeHit::InlineLaneReplaceRack { .. }
+            | ArrangeHit::InlineLaneTranspose { .. } => Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Arrange,
             }),
         },
@@ -2801,13 +3017,22 @@ pub(super) fn radial_target_for_hit_with_param(
                 .and_then(|p| p.node_id)
                 .or(app.selected_node());
             match h {
-                PatternHit::SourceChip { node_id } | PatternHit::TreeNode { node_id, .. } => {
+                PatternHit::SourceChip { node_id }
+                | PatternHit::StageChip { node_id, .. }
+                | PatternHit::SideInput { node_id, .. }
+                | PatternHit::MonitorHeader { node_id, .. }
+                | PatternHit::PatchbayNode { node_id, .. }
+                | PatternHit::TraceStep { node_id, .. } => {
                     Some(RadialTarget::MaterialNode { node_id })
                 }
                 PatternHit::NewMaterialButton { tile } => {
                     Some(RadialTarget::NewMaterial { tile: Some(tile) })
                 }
-                PatternHit::BranchButton { tile, node_id } => Some(RadialTarget::BranchPattern {
+                PatternHit::BranchButton { tile, node_id }
+                | PatternHit::AddStage {
+                    tile,
+                    anchor_node: node_id,
+                } => Some(RadialTarget::BranchPattern {
                     tile: Some(tile),
                     node_id,
                 }),
@@ -2829,7 +3054,17 @@ pub(super) fn radial_target_for_hit_with_param(
                 PatternHit::StepRuler
                 | PatternHit::PianoRollBody
                 | PatternHit::ValueCanvas
-                | PatternHit::TreeToggle(_)
+                | PatternHit::MaterialTab { .. }
+                | PatternHit::StageBypass { .. }
+                | PatternHit::StageMonitorPin { .. }
+                | PatternHit::SideInputSwap { .. }
+                | PatternHit::EditScope { .. }
+                | PatternHit::ForkCopy { .. }
+                | PatternHit::ClearScopeOverride { .. }
+                | PatternHit::UsesBadge { .. }
+                | PatternHit::TraceToggle { .. }
+                | PatternHit::MonitorUnpin { .. }
+                | PatternHit::PatchbaySidePort { .. }
                 | PatternHit::TransformBypass { .. }
                 | PatternHit::TransformModeCycle { .. }
                 | PatternHit::ComposeToggle
@@ -3079,11 +3314,7 @@ pub(super) fn radial_target_for_hit_with_param(
         HitTarget::Take(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Take,
         }),
-        HitTarget::Object(ObjectHit::ControlRow(row)) => app
-            .radial_target_for_object_control(row)
-            .or_else(|| explicit_param.map(|address| RadialTarget::FocusedParam { address }))
-            .or_else(|| Some(app.radial_target_from_focus())),
-        HitTarget::Object(ObjectHit::OrbitPartPill {
+        HitTarget::Orbit(OrbitHit::PartPill {
             lane_id,
             placement_id,
             start_step,
@@ -3092,7 +3323,13 @@ pub(super) fn radial_target_for_hit_with_param(
             placement_id,
             start_step,
         }),
-        HitTarget::Object(_) => Some(app.radial_target_from_focus()),
+        HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => app
+            .block(placement_id)
+            .map(|b| RadialTarget::ArrangePlacement {
+                lane_id: b.lane,
+                placement_id,
+                start_step: b.start_step().max(0) as u32,
+            }),
         HitTarget::Chrome(ChromeHit::DeckBody { tile, kind }) => {
             Some(radial_target_for_deck_tile(kind, Some(tile), app, frame))
         }
@@ -3214,11 +3451,7 @@ fn radial_target_for_deck_tile(
         DeckKind::Output | DeckKind::Take | DeckKind::Midi => {
             RadialTarget::DeckGeneric { deck: kind }
         }
-        DeckKind::Arrange
-        | DeckKind::Graph
-        | DeckKind::Placement
-        | DeckKind::Section
-        | DeckKind::Lane => {
+        DeckKind::Arrange | DeckKind::Graph | DeckKind::Orbit => {
             if app.focused_deck_kind() == Some(kind) {
                 app.radial_target_from_focus()
             } else {
@@ -3242,8 +3475,7 @@ fn dispatch_alt_reset_click(
 ) -> bool {
     match target {
         HitTarget::Rack(RackHit::ControlRow(row))
-        | HitTarget::Effect(EffectHit::ControlRow(row))
-        | HitTarget::Object(ObjectHit::ControlRow(row)) => {
+        | HitTarget::Effect(EffectHit::ControlRow(row)) => {
             apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
             if let Some(address) =
                 find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
@@ -3398,7 +3630,7 @@ fn dispatch_alt_reset_click(
             );
             true
         }
-        HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. }) => {
+        HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => {
             apply_op(
                 app,
                 PointerOp::SetPlacementOffset {

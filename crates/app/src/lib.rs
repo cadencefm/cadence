@@ -88,6 +88,7 @@ mod transport;
 mod value_editor;
 mod verbs;
 pub mod view;
+mod workspace;
 mod zones;
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
@@ -112,7 +113,10 @@ pub use host_io::{
 };
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
-pub use layout::DeckKind;
+pub use layout::{
+    DeckKind, MaterialEditScope, MaterialRackState, MaterialRackTab, ScoreInlineFocus,
+    ScoreLensState,
+};
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
 pub use perform::{
@@ -142,6 +146,7 @@ pub use state::{
 pub use transport::Transport;
 pub use value_editor::{ValueCursorView, ValueInputView};
 pub use view::HelpTab;
+pub use workspace::{FocusContext, HoverContext};
 pub use zones::ZoneControl;
 
 use browser::BrowserTarget;
@@ -152,6 +157,7 @@ use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
 use live_session::LiveSession;
 use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
+use workspace::Workspace as WorkspaceController;
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
 /// it is written to where it is played.
@@ -182,20 +188,12 @@ pub enum EditScope {
     Definition,
     Placement(Id),
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ObjectStageMode {
-    #[default]
-    Orbit,
-    Roll,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Detail {
     #[default]
     None,
-    Lane(Id),
-    Placement(Id),
-    Section(Id),
+    Orbit(Option<Id>),
     Rack(RackRef),
     Effect(Id),
 }
@@ -240,7 +238,6 @@ struct ArrangeNav {
 
 #[derive(Clone, Copy, Debug)]
 struct SelectionNav {
-    scope: EditScope,
     node: Option<Id>,
     lane: Option<Id>,
     placement: Option<Id>,
@@ -249,10 +246,7 @@ struct SelectionNav {
 
 #[derive(Clone, Copy, Debug)]
 struct CursorNav {
-    step: usize,
     note_voice: usize,
-    control: usize,
-    source: usize,
     mixer_slot: MixerSlot,
     macro_binding: Option<usize>,
 }
@@ -261,10 +255,13 @@ struct CursorNav {
 #[derive(Clone, Debug)]
 pub(crate) struct Navigation {
     layout: layout::Layout,
+    fallback_pattern_state: layout::DeckState,
+    fallback_rack_ui: RackUiState,
+    fallback_score_state: ScoreLensState,
+    fallback_control_cursor: usize,
     arrange: ArrangeNav,
     selection: SelectionNav,
     cursors: CursorNav,
-    rack_ui: RackUiState,
     query: String,
 }
 #[derive(Clone, Debug)]
@@ -543,17 +540,14 @@ impl SettingsRowTarget {
 }
 
 pub struct App {
-    // ── Core Document, I/O, Input, Layout & Active Modal ──
+    // ── Core Document, I/O, Input, Workspace & Active Modal ──
     doc: Document,
     io: Arc<dyn HostIo>,
     input: Input,
-    layout: layout::Layout,
+    pub(crate) workspace: WorkspaceController,
     pub(crate) overlays: OverlayStack,
 
     // ── Session Infrastructure & Persisted Global Preferences ──
-    clipboard: Option<clipboard::Clip>,
-    back: Vec<Navigation>,
-    last_edit: Option<Vec<Edit>>,
     preview_patch: RackPatch,
     /// Persisted global user preferences (`g,` or `Ctrl+,`).
     pub(crate) config: cadence_core::config::UserConfig,
@@ -570,12 +564,6 @@ pub struct App {
     pub(crate) assets: AssetCatalogs,
     pub(crate) settings_ui: SettingsUiState,
     pub(crate) help_ui: HelpUiState,
-    pub(crate) rack_ui: RackUiState,
-    /// Per-rack saved `RackUiState` so sibling pinned Rack tiles keep independent tabs,
-    /// active modules, zone cursors, scroll offsets, and drill state.
-    pub(crate) rack_ui_by_rack: HashMap<Id, RackUiState>,
-    /// Voice Rack whose working state is currently loaded in `self.rack_ui`.
-    pub(crate) active_rack_ui: Option<Id>,
     pub(crate) sample_ui: SampleDeckUiState,
     pub(crate) arrange_ui: ArrangeUiState,
     pub(crate) view_state: ViewState,
@@ -583,17 +571,13 @@ pub struct App {
 
     // ── Primary Musical Selection & Editing Cursors ──
     pub(crate) detail: Detail,
-    pub(crate) scope: EditScope,
     pub(crate) selected_node: Option<Id>,
     pub(crate) selected_lane: Option<Id>,
     pub(crate) selected_placement: Option<Id>,
     /// Single authoritative Sound Rack selection (Voice, Bus, Return, or Master).
     pub(crate) selected_rack: RackRef,
-    pub(crate) cursor: usize,
     /// Visually ordered voice index (`0` = lowest pitch .. `N-1` = highest pitch) at `cursor` in Pattern Notes.
     pub(crate) note_voice: usize,
-    pub(crate) control_cursor: usize,
-    pub(crate) source_cursor: usize,
     pub(crate) query: String,
 }
 
@@ -677,11 +661,11 @@ impl App {
             doc,
             io,
             input: Input::default(),
-            layout: Self::default_layout_for(selected_node, first_voice_rack.map(RackRef::Rack)),
+            workspace: WorkspaceController::new(Self::default_layout_for(
+                selected_node,
+                first_voice_rack.map(RackRef::Rack),
+            )),
             overlays: OverlayStack::default(),
-            clipboard: None,
-            back: Vec::new(),
-            last_edit: None,
             preview_patch: RackPatch::default_synth(),
             config: cadence_core::config::UserConfig::default(),
             session: LiveSession::new(live, audio_score, default_config.auto_record_takes),
@@ -692,23 +676,16 @@ impl App {
             assets: AssetCatalogs::new(library, presets, filter_grooves),
             settings_ui: SettingsUiState::default(),
             help_ui: HelpUiState::default(),
-            rack_ui: RackUiState::default(),
-            rack_ui_by_rack: HashMap::new(),
-            active_rack_ui: first_voice_rack,
             sample_ui: SampleDeckUiState::default(),
             arrange_ui: ArrangeUiState::new(selected_lane),
             view_state: ViewState::default(),
             pointer_drag: PointerDragSession::default(),
             detail: Detail::None,
-            scope: EditScope::Definition,
             selected_node,
             selected_lane,
             selected_placement: None,
             selected_rack,
-            cursor: 0,
             note_voice: 0,
-            control_cursor: 0,
-            source_cursor: 0,
             query: String::new(),
         };
         app.sync_loaded_samples();
@@ -716,35 +693,9 @@ impl App {
         app.select_at_cursor();
         Ok(app)
     }
-    /// Authoritative `RackUiState` for Voice Rack `rack_id`: returns live `self.rack_ui` when
-    /// `rack_id` is the active Voice Rack, otherwise its stashed per-rack state.
+    /// Authoritative `RackUiState` for Voice Rack `rack_id`, read directly from the owning tile.
     pub(crate) fn rack_ui_for(&self, rack_id: Id) -> &RackUiState {
-        static DEFAULT_RACK_UI: std::sync::OnceLock<RackUiState> = std::sync::OnceLock::new();
-        if self.active_rack_ui == Some(rack_id)
-            || (self.active_rack_ui.is_none() && self.selected_rack == RackRef::Rack(rack_id))
-        {
-            &self.rack_ui
-        } else {
-            self.rack_ui_by_rack
-                .get(&rack_id)
-                .unwrap_or_else(|| DEFAULT_RACK_UI.get_or_init(RackUiState::default))
-        }
-    }
-
-    /// Save the active Voice Rack's `self.rack_ui` into `rack_ui_by_rack` and load
-    /// `next_rack`'s state whenever switching Voice Racks.
-    pub(crate) fn sync_active_rack_ui(&mut self, next_rack: Option<Id>) {
-        if let Some(prev) = self.active_rack_ui {
-            self.rack_ui_by_rack.insert(prev, self.rack_ui);
-        }
-        if self.active_rack_ui != next_rack {
-            if let Some(next) = next_rack {
-                if self.active_rack_ui.is_some() || self.rack_ui_by_rack.contains_key(&next) {
-                    self.rack_ui = self.rack_ui_by_rack.get(&next).copied().unwrap_or_default();
-                }
-            }
-            self.active_rack_ui = next_rack;
-        }
+        self.workspace.rack_ui_for_rack(rack_id)
     }
 
     /// Update viewport-dependent paging and scroll metrics from the frontend's Mixer pane
@@ -897,11 +848,11 @@ impl App {
     }
 
     pub fn rack_ui(&self) -> &RackUiState {
-        &self.rack_ui
+        self.workspace.rack_ui()
     }
 
     pub fn rack_ui_mut(&mut self) -> &mut RackUiState {
-        &mut self.rack_ui
+        self.workspace.rack_ui_mut()
     }
 
     pub fn sample_ui(&self) -> &SampleDeckUiState {
@@ -937,11 +888,11 @@ impl App {
     }
 
     pub fn scope(&self) -> EditScope {
-        self.scope
+        self.workspace.pattern_scope()
     }
 
     pub fn set_scope(&mut self, scope: EditScope) {
-        self.scope = scope;
+        self.workspace.set_pattern_scope(scope);
     }
 
     pub fn selected_node(&self) -> Option<Id> {
@@ -975,9 +926,7 @@ impl App {
     pub fn set_selected_rack(&mut self, rack: RackRef) {
         self.selected_rack = rack;
         if let RackRef::Rack(id) = rack {
-            if self.rack(id).is_some_and(|r| r.role.is_voice()) {
-                self.sync_active_rack_ui(Some(id));
-            }
+            if self.rack(id).is_some_and(|r| r.role.is_voice()) {}
         }
         self.sync_mixer_scroll();
     }
@@ -997,11 +946,11 @@ impl App {
     }
 
     pub fn cursor(&self) -> usize {
-        self.cursor
+        self.workspace.pattern_state().cursor
     }
 
     pub fn set_cursor(&mut self, cursor: usize) {
-        self.cursor = cursor;
+        self.workspace.pattern_state_mut().cursor = cursor;
     }
 
     pub fn note_voice(&self) -> usize {
@@ -1013,19 +962,19 @@ impl App {
     }
 
     pub fn control_cursor(&self) -> usize {
-        self.control_cursor
+        self.workspace.control_cursor()
     }
 
     pub fn set_control_cursor(&mut self, control_cursor: usize) {
-        self.control_cursor = control_cursor;
+        self.workspace.set_control_cursor(control_cursor);
     }
 
     pub fn source_cursor(&self) -> usize {
-        self.source_cursor
+        self.workspace.pattern_state().source_cursor
     }
 
     pub fn set_source_cursor(&mut self, source_cursor: usize) {
-        self.source_cursor = source_cursor;
+        self.workspace.pattern_state_mut().source_cursor = source_cursor;
     }
 
     pub fn query(&self) -> &str {
@@ -1519,19 +1468,22 @@ impl App {
     }
     /// Whether the Take deck currently has focus.
     pub fn take_focused(&self) -> bool {
-        self.layout
+        self.workspace
+            .layout
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Take)
     }
     /// Whether the Relationship / Patchbay Graph deck currently has focus.
     pub fn graph_focused(&self) -> bool {
-        self.layout
+        self.workspace
+            .layout
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Graph)
     }
     /// Whether the Assignable Project Macros deck currently has focus.
     pub fn macros_focused(&self) -> bool {
-        self.layout
+        self.workspace
+            .layout
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Macros)
     }
@@ -1549,7 +1501,10 @@ impl App {
         notes
     }
     pub fn deck_focused(&self) -> bool {
-        self.layout.focused().is_some_and(|d| d.kind.is_object())
+        self.workspace
+            .layout
+            .focused()
+            .is_some_and(|d| d.kind.is_object())
     }
     pub fn detail_rack(&self) -> Option<RackRef> {
         match self.detail {
@@ -1689,7 +1644,7 @@ impl App {
         self.doc.project().consumers(id)
     }
     pub fn current_length(&self) -> usize {
-        self.length_of(self.selected_node, self.scope)
+        self.length_of(self.selected_node, self.workspace.pattern_scope())
     }
     /// The number of steps a Pattern deck shows for a node and scope.
     pub fn length_of(&self, node: Option<Id>, scope: EditScope) -> usize {
@@ -1705,7 +1660,7 @@ impl App {
         }
     }
     pub fn current_value(&self, step: usize) -> Result<NodeValue> {
-        self.value_of(self.selected_node, self.scope, step)
+        self.value_of(self.selected_node, self.workspace.pattern_scope(), step)
     }
     /// A step's value as a Pattern deck shows it for a node and scope.
     pub fn value_of(&self, node: Option<Id>, scope: EditScope, step: usize) -> Result<NodeValue> {
@@ -1757,33 +1712,10 @@ impl App {
                 };
                 label
             }
+            Detail::Orbit(inst_id) => inst_id
+                .and_then(|id| self.resolve_placed_section_for_id(id))
+                .map_or_else(|| "Orbit".into(), |p| format!("Orbit · {}", p.name)),
             Detail::Effect(id) => format!("Device {id}"),
-            Detail::Lane(id) => format!(
-                "Lane · {}",
-                self.lane(id).map_or("missing", |x| x.name.as_str())
-            ),
-            Detail::Placement(id) => match self.block(id) {
-                Some(block) => {
-                    let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
-                    match &block.kind {
-                        BlockKind::Play { placement, .. } => {
-                            let node_name = self
-                                .node(placement.node)
-                                .map_or_else(|| "?".to_string(), |n| n.display_name());
-                            format!("Placement · {node_name} ({lane_name})")
-                        }
-                        BlockKind::Silence { .. } => format!("Silence · {lane_name}"),
-                    }
-                }
-                None => format!("Placement {id}"),
-            },
-            Detail::Section(id) => match self.resolve_placed_section_for_id(id) {
-                Some(placed) => format!("Section · {}", placed.name),
-                None => match self.doc.project().section(id) {
-                    Some(sec) => format!("Section · {}", sec.name),
-                    None => format!("Section {id}"),
-                },
-            },
             Detail::None => match current_ws {
                 Workspace::Pattern => self.selected_node_object().map_or("No node".into(), |n| {
                     format!("{} · {}", n.display_name(), kind_label(&n.body))
@@ -1794,7 +1726,7 @@ impl App {
                 Workspace::Mixer => format!("{}", self.selected_rack),
             },
         };
-        let scope = match self.scope {
+        let scope = match self.workspace.pattern_scope() {
             EditScope::Definition => "DEFINITION".into(),
             EditScope::Placement(id) => format!("PLACEMENT {id} · EXCEPTIONS"),
         };

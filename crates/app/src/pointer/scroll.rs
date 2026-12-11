@@ -118,17 +118,22 @@ impl App {
                     || self.follow_mode() == FollowMode::Active
                 {
                     self.pattern_view_page(self.session.transport.step)
-                        .map_or((self.cursor / vis) * vis, |p| p.start)
+                        .map_or((self.workspace.pattern_state().cursor / vis) * vis, |p| {
+                            p.start
+                        })
                         .min(max_start)
                 } else {
-                    self.view_state.pattern_step_scroll.min(max_start)
+                    self.workspace
+                        .pattern_state()
+                        .pattern_step_scroll
+                        .min(max_start)
                 };
                 self.suspend_follow();
-                self.view_state.pattern_step_scroll = pre_follow_start;
+                self.workspace.pattern_state_mut().pattern_step_scroll = pre_follow_start;
                 self.view_state.pattern_follow_cursor = false;
                 if dx != 0 {
                     let stride = if vis <= 8 { 1 } else { 4 };
-                    self.view_state.pattern_step_scroll =
+                    self.workspace.pattern_state_mut().pattern_step_scroll =
                         step_clamped(pre_follow_start, dx.saturating_mul(stride), max_start + 1);
                 }
                 if dy != 0 {
@@ -137,8 +142,9 @@ impl App {
                         .and_then(|id| self.doc.project().node_type(id).ok())
                         .is_some_and(|t| t == cadence_core::material::NodeType::Notes);
                     if is_notes {
-                        self.view_state.pattern_pitch_scroll =
-                            (self.view_state.pattern_pitch_scroll + dy).clamp(-127, 127);
+                        self.workspace.pattern_state_mut().pattern_pitch_scroll =
+                            (self.workspace.pattern_state().pattern_pitch_scroll + dy)
+                                .clamp(-127, 127);
                     }
                 }
             }
@@ -328,21 +334,25 @@ impl App {
                     self.view_state.graph_row_scroll = Some(step_clamped(cur, dy, 64));
                 }
             }
-            DeckKind::Rack => match self.rack_ui.tab {
+            DeckKind::Rack => match self.workspace.rack_ui().tab {
                 RackTab::Patchbay => {
                     if dx != 0 {
                         let cur = self
-                            .rack_ui
+                            .workspace
+                            .rack_ui()
                             .patchbay_col_scroll
-                            .unwrap_or(self.rack_ui.patchbay_col);
-                        self.rack_ui.patchbay_col_scroll = Some(step_clamped(cur, dx, 8));
+                            .unwrap_or(self.workspace.rack_ui().patchbay_col);
+                        self.workspace.rack_ui_mut().patchbay_col_scroll =
+                            Some(step_clamped(cur, dx, 8));
                     }
                     if dy != 0 {
                         let cur = self
-                            .rack_ui
+                            .workspace
+                            .rack_ui()
                             .patchbay_row_scroll
-                            .unwrap_or(self.rack_ui.patchbay_row);
-                        self.rack_ui.patchbay_row_scroll = Some(step_clamped(cur, dy, 32));
+                            .unwrap_or(self.workspace.rack_ui().patchbay_row);
+                        self.workspace.rack_ui_mut().patchbay_row_scroll =
+                            Some(step_clamped(cur, dy, 32));
                     }
                 }
                 RackTab::Panel => {
@@ -352,8 +362,8 @@ impl App {
                             .active_voice_rack_id()
                             .and_then(|id| self.active_rack_zone(id))
                             .map_or(1, |z| z.modules.len() + 1);
-                        self.rack_ui.strip_scroll =
-                            step_clamped(self.rack_ui.strip_scroll, delta, total);
+                        self.workspace.rack_ui_mut().strip_scroll =
+                            step_clamped(self.workspace.rack_ui().strip_scroll, delta, total);
                     }
                 }
                 RackTab::Zones => {
@@ -363,8 +373,8 @@ impl App {
                             .active_voice_rack_id()
                             .and_then(|id| self.voice_patch(id))
                             .map_or(1, |p| p.zones.len().max(1));
-                        self.rack_ui.strip_scroll =
-                            step_clamped(self.rack_ui.strip_scroll, delta, total);
+                        self.workspace.rack_ui_mut().strip_scroll =
+                            step_clamped(self.workspace.rack_ui().strip_scroll, delta, total);
                     }
                 }
             },
@@ -444,11 +454,7 @@ impl App {
                     }
                 }
             }
-            DeckKind::Effect
-            | DeckKind::Placement
-            | DeckKind::Section
-            | DeckKind::Lane
-            | DeckKind::Output => {}
+            DeckKind::Orbit | DeckKind::Effect | DeckKind::Output => {}
         }
     }
 

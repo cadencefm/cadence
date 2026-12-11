@@ -849,29 +849,64 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     })
     .unwrap();
 
-    // Verify Detail::Placement chain rows surface side-input names cleanly.
+    // Verify Material Rack stage chips and side-input pills surface side-input names cleanly.
     app.open_placement(p1).unwrap();
     let view = snap_view(&app);
-    let obj = view
+    let mr = view
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            cadence_app::view::DeckView::Object(o) => Some(o),
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
             _ => None,
         })
-        .expect("placement object deck");
-    let ctrl_row = obj
-        .controls
+        .expect("Material Rack view for placement p1");
+    assert!(
+        mr.stages.iter().any(|s| s.name.contains("Control Cutoff")),
+        "Control Cutoff stage missing: {:?}",
+        mr.stages.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+    assert!(
+        mr.stages.iter().any(|s| s.name.contains("Every 4")),
+        "Every 4 stage missing: {:?}",
+        mr.stages.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+    assert!(
+        mr.side_inputs.iter().any(|s| s.name == "FilterContour"),
+        "FilterContour side input missing on Control stage: {:?}",
+        mr.side_inputs
+    );
+    let every_stage_id = mr
+        .stages
         .iter()
-        .find(|c| c.module == "CHAIN" && c.label == "Control Cutoff")
-        .expect("Control Cutoff chain row");
-    assert_eq!(ctrl_row.display, "← FilterContour");
-    let every_row = obj
-        .controls
+        .find(|s| s.name.contains("Every 4"))
+        .expect("Every 4 stage")
+        .id;
+    let pat_tile = view
+        .decks
         .iter()
-        .find(|c| c.module == "CHAIN" && c.label == "Every 4")
-        .expect("Every 4 chain row");
-    assert_eq!(every_row.display, "alt Answer");
+        .find(|d| d.kind == cadence_app::DeckKind::Pattern)
+        .expect("Material Rack tile")
+        .id;
+    app.apply_pointer_op(cadence_app::PointerOp::SelectMaterialStage {
+        tile: pat_tile,
+        node_id: every_stage_id,
+        step: None,
+    })
+    .unwrap();
+    let view2 = snap_view(&app);
+    let mr2 = view2
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view after selecting Every 4");
+    assert!(
+        mr2.side_inputs.iter().any(|s| s.name == "Answer"),
+        "Answer side input missing on Every 4 stage: {:?}",
+        mr2.side_inputs
+    );
 
     // Create two sections spanning p1 and p2.
     app.apply(Action::CreateSection {

@@ -570,7 +570,7 @@ impl App {
         let preview = id.map(|id| {
             self.doc
                 .project()
-                .preview_node(id, self.cursor as i64, 16)
+                .preview_node(id, self.workspace.pattern_state().cursor as i64, 16)
                 .map_err(|e| e.to_string())
         });
         NodeInspection {
@@ -584,7 +584,7 @@ impl App {
                 .and_then(|id| self.placement(id).map(|(_, p)| p.clone())),
             lane: self.selected_lane.and_then(|id| self.lane(id).cloned()),
             rack: self.selected_rack_object().cloned(),
-            scope: self.scope,
+            scope: self.workspace.pattern_scope(),
             modulations: self.doc.project().modulations.clone(),
             ducks: self.doc.project().ducks.clone(),
             required_rack_ids: self.doc.compiled().required_rack_ids.clone(),

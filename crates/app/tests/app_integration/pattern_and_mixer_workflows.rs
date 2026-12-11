@@ -1730,37 +1730,25 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(sub_lane.voice.transpose, Some(-12));
     assert!((sub_lane.voice.dynamics.unwrap() - 0.75).abs() < 1e-4);
 
-    // 3. Placement `phase` & `offset_steps` direct editing in `Detail::Placement` with undo coalescing!
+    // 3. Placement `phase` & `offset_steps` direct editing via Score inline bar & Orbit drag with undo coalescing!
     let pl_id = app.project().lanes[0].placements[0].id;
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail(), Detail::Placement(pl_id));
-    let phase_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementPhase(id) if id == pl_id))
-        .expect("PlacementPhase control");
-    let offset_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementOffset(id) if id == pl_id))
-        .expect("PlacementOffset control");
+    assert_eq!(app.selected_placement(), Some(pl_id));
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: phase_idx,
-        delta: 1,
+    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+        placement_id: pl_id,
     })
     .unwrap();
     assert_ne!(app.placement(pl_id).unwrap().1.phase, phase_before);
 
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
-    app.set_control_cursor(offset_idx);
     app.begin_pointer_drag();
-    for _ in 0..3 {
-        app.apply_pointer_op(PointerOp::NudgeControlRow {
-            row: offset_idx,
-            delta: 1,
+    for delta in 1..=3 {
+        app.apply_pointer_op(PointerOp::SetPlacementOffset {
+            placement_id: pl_id,
+            offset_steps: offset_before + delta,
         })
         .unwrap();
     }
@@ -1773,18 +1761,8 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(
         app.placement(pl_id).unwrap().1.offset_steps,
         offset_before,
-        "coalesced PlacementOffset nudges must revert in ONE undo"
+        "coalesced SetPlacementOffset drags must revert in ONE undo"
     );
-    // Enter on PlacementOffset opens unified ValueInput for signed step offset directly from STUDIO.
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "VALUE ENTRY");
-    assert!(app
-        .value_input_view()
-        .unwrap()
-        .subtitle
-        .contains("PLACEMENT"));
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
 
     // 4. LiveTiming / Boundary::Cycle selector (`t->q`, `t->s->q`, `t->s->e`, Settings `Ctrl+,`) + Chrome projection!
     let first_node_id = app.project().nodes[0].id;
@@ -2987,7 +2965,11 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
     assert!(!unused("Pad motif"));
 
     // Rebinding the placement: the node it plays comes first, then what derives from it.
-    app.press_keys(["1", "Enter", "r"]).unwrap();
+    let pl_id = app.project().lanes[0].placements[0].id;
+    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker {
+        placement_id: pl_id,
+    })
+    .unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match app.frame_view(&AudioSnapshot::default(), "ready").overlay {
         Some(OverlayView::Picker(p)) => p,
@@ -3137,18 +3119,13 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         .push(SectionInstance::new(instance_id, section_id, 0));
     let mut pickup_app =
         App::new_in_memory(project, "/tmp/pickup-value-input.json".into()).expect("init app");
+    pickup_app.press_keys(["1"]).unwrap();
     pickup_app
         .apply(Action::SelectPlacement {
             placement: pickup_id,
         })
         .unwrap();
-    let start_idx = pickup_app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
-        .expect("Starts control");
-    pickup_app.set_control_cursor(start_idx);
-    pickup_app.press_keys(["Enter"]).unwrap();
+    pickup_app.press_keys(["1", "e"]).unwrap();
     let view = pickup_app.value_input_view().expect("PlacementStart modal");
     assert_eq!(
         view.current_display, "4 steps before bar 1 (-4 steps before Chorus)",

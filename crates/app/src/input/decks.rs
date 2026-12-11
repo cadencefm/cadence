@@ -226,8 +226,8 @@ impl App {
         if let Some(entry) = launch_entry {
             let prev_node = self.selected_node;
             self.selected_node = Some(entry.node);
-            if self.scope != EditScope::Definition {
-                self.scope = EditScope::Definition;
+            if self.workspace.pattern_scope() != EditScope::Definition {
+                self.workspace.set_pattern_scope(EditScope::Definition);
             }
             self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         }

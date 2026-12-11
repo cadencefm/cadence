@@ -9,7 +9,7 @@ impl App {
             Detail::Effect(id) => Some(id),
             Detail::Rack(_) => self
                 .control_descriptors()
-                .get(self.control_cursor)
+                .get(self.workspace.control_cursor())
                 .and_then(|c| match c.target {
                     ControlTarget::Effect(id) => Some(id),
                     _ => None,
@@ -36,7 +36,7 @@ impl App {
         }
         if self.deck_focused() {
             if let Some(id) = self.detail_voice_rack_id() {
-                if self.rack_ui.tab == RackTab::Patchbay {
+                if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     return self.reset_patchbay_cable(id);
                 }
             }

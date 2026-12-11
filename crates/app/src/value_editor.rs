@@ -353,7 +353,7 @@ impl App {
     }
 
     pub fn value_cursor(&self) -> Option<ValueCursorView> {
-        if self.scope != EditScope::Definition {
+        if self.workspace.pattern_scope() != EditScope::Definition {
             return None;
         }
         let node = self.selected_node_object()?;
@@ -366,14 +366,20 @@ impl App {
         else {
             return None;
         };
-        if points.is_empty() || self.cursor >= *period as usize {
+        if points.is_empty() || self.workspace.pattern_state().cursor >= *period as usize {
             return None;
         }
-        let NodeValue::Value(value) = self.resolve_node(node.id, self.cursor as i64).ok()? else {
+        let NodeValue::Value(value) = self
+            .resolve_node(node.id, self.workspace.pattern_state().cursor as i64)
+            .ok()?
+        else {
             return None;
         };
-        let point_index = points.iter().position(|p| p.step as usize == self.cursor);
-        let after = points.partition_point(|p| p.step as usize <= self.cursor);
+        let point_index = points
+            .iter()
+            .position(|p| p.step as usize == self.workspace.pattern_state().cursor);
+        let after =
+            points.partition_point(|p| p.step as usize <= self.workspace.pattern_state().cursor);
         let previous = if after == 0 {
             points.len() - 1
         } else {
@@ -381,8 +387,8 @@ impl App {
         };
         Some(ValueCursorView {
             node: node.id,
-            step: self.cursor + 1,
-            offset: self.cursor,
+            step: self.workspace.pattern_state().cursor + 1,
+            offset: self.workspace.pattern_state().cursor,
             unit: *unit,
             mode: *mode,
             value,
@@ -841,7 +847,7 @@ impl App {
             ValueInputTarget::NoteOffset,
             ValueInputPrompt {
                 title: "Sub-Step Offset".into(),
-                subtitle: format!("PATTERN STEP {}", self.cursor + 1),
+                subtitle: format!("PATTERN STEP {}", self.workspace.pattern_state().cursor + 1),
                 units_hint: "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
                 current_display: crate::editing::format_sub_step_offset(current_offset),
             },
@@ -2018,7 +2024,7 @@ impl App {
                 };
                 let outcome = self.commit_edit(edit.clone())?;
                 if !outcome.changed {
-                    self.last_edit = Some(vec![edit]);
+                    self.workspace.last_edit = Some(vec![edit]);
                 }
                 self.status = format!("Value committed at step {} / offset {step}", step + 1);
                 Ok(outcome)
@@ -2698,7 +2704,7 @@ mod tests {
         app.arrange_ui.step = 16;
         app.select_node(val_node_id).unwrap();
         app.press_keys(["g", "p"]).unwrap();
-        app.cursor = 0;
+        app.workspace.pattern_state_mut().cursor = 0;
         app.from_here = true;
         app.begin_value_input().unwrap();
         app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])
@@ -2708,7 +2714,11 @@ mod tests {
             forked_id, val_node_id,
             "from_here must fork the Values node"
         );
-        let recorded_edits = app.last_edit.as_ref().expect("last_edit recorded");
+        let recorded_edits = app
+            .workspace
+            .last_edit
+            .as_ref()
+            .expect("last_edit recorded");
         assert!(
             recorded_edits.iter().any(|e| matches!(
                 e,

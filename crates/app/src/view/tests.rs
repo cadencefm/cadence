@@ -133,7 +133,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     app.open_deck(DeckKind::Pattern).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.view_state.pattern_zoom > 1.2);
+    assert!(app.workspace.pattern_state().pattern_zoom() > 1.2);
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 }
 
@@ -1746,7 +1746,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let ctrls = app.control_descriptors_for(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
-    app.control_cursor = 0;
+    app.workspace.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1785,7 +1785,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let dctrls = app.control_descriptors_for(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
-    app.control_cursor = 0;
+    app.workspace.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1997,7 +1997,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert_eq!(app.pattern_visible_steps(8), 8);
     app.zoom_view(-1);
     assert_eq!(app.pattern_visible_steps(8), 8);
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!(
         app.status.contains("100%") && app.status.contains("full pattern (8 steps)"),
         "unexpected 8-step full pattern status: {}",
@@ -2005,31 +2005,31 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     );
 
     let mut prev_steps = 8;
-    let mut prev_zoom = app.view_state.pattern_zoom;
+    let mut prev_zoom = app.workspace.pattern_state().pattern_zoom();
     while prev_steps > 4 {
         app.zoom_view(1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur < prev_steps);
-        assert!(app.view_state.pattern_zoom > prev_zoom);
+        assert!(app.workspace.pattern_state().pattern_zoom() > prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.view_state.pattern_zoom;
+        prev_zoom = app.workspace.pattern_state().pattern_zoom();
     }
     assert_eq!(prev_steps, 4);
     while prev_steps < 8 {
         app.zoom_view(-1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur > prev_steps);
-        assert!(app.view_state.pattern_zoom < prev_zoom);
+        assert!(app.workspace.pattern_state().pattern_zoom() < prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.view_state.pattern_zoom;
+        prev_zoom = app.workspace.pattern_state().pattern_zoom();
     }
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-4);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-4);
 
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
     let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
     app.arrange_ui.zoom = 2.0;
-    app.view_state.pattern_zoom = 2.0;
+    app.workspace.pattern_state_mut().set_pattern_zoom(2.0);
     for deck in [
         DeckKind::Mixer,
         DeckKind::Bank,
@@ -2052,7 +2052,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             "focus {deck:?} must not mutate arrange zoom"
         );
         assert!(
-            (app.view_state.pattern_zoom - 2.0).abs() < 1e-6,
+            (app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
@@ -2074,18 +2074,18 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert!((app.view_state.graph_zoom - 1.0).abs() < 1e-6);
     assert!((app.view_state.graph_v_zoom - 1.0).abs() < 1e-6);
     assert!((app.arrange_ui.zoom - 2.0).abs() < 1e-6);
-    assert!((app.view_state.pattern_zoom - 2.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
 
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.rack_ui.tab = crate::RackTab::Patchbay;
-    app.rack_ui.patchbay_v_zoom = 1.4;
+    app.workspace.rack_ui_mut().tab = crate::RackTab::Patchbay;
+    app.workspace.rack_ui_mut().patchbay_v_zoom = 1.4;
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.rack_ui.patchbay_zoom > 1.0);
+    assert!(app.workspace.rack_ui().patchbay_zoom > 1.0);
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.rack_ui.patchbay_zoom - 1.0).abs() < 1e-6);
-    assert!((app.rack_ui.patchbay_v_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_v_zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -2354,7 +2354,7 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
     // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
     app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
-    app.cursor = 0;
+    app.workspace.pattern_state_mut().cursor = 0;
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
@@ -2713,7 +2713,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
 
     let mut app = App::new_in_memory(project, "ctrl-bounds.json".into()).unwrap();
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.rack_ui.tab = RackTab::Panel;
+    app.workspace.rack_ui_mut().tab = RackTab::Panel;
     app.focus_rack_module_panel(rack_id, filter_id);
 
     let cutoff_addr = ParamRef::Module {
@@ -3329,7 +3329,7 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
 
     let mut app = App::new_in_memory(project, "rack-atten.json".into()).unwrap();
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.rack_ui.tab = RackTab::Panel;
+    app.workspace.rack_ui_mut().tab = RackTab::Panel;
     let snap = AudioSnapshot {
         playing: true,
         absolute_step: 4,

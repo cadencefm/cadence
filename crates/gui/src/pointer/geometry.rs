@@ -58,7 +58,21 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::AddLaneButton
             | ArrangeHit::FormToggle(_)
             | ArrangeHit::FormSectionCard { .. }
-            | ArrangeHit::AddSectionButton => PointerCursorKind::Pointer,
+            | ArrangeHit::AddSectionButton
+            | ArrangeHit::CompareToggle
+            | ArrangeHit::InlineTab(_)
+            | ArrangeHit::InlinePlacementPhase { .. }
+            | ArrangeHit::InlinePlacementOwn { .. }
+            | ArrangeHit::InlinePlacementReplace { .. }
+            | ArrangeHit::InlinePlacementLocal { .. }
+            | ArrangeHit::InlinePlacementOpenRack { .. }
+            | ArrangeHit::InlineSectionLoop { .. }
+            | ArrangeHit::InlineSectionDup { .. }
+            | ArrangeHit::InlineSectionEdit { .. }
+            | ArrangeHit::InlineOpenOrbit { .. }
+            | ArrangeHit::InlineLaneOpenRack { .. }
+            | ArrangeHit::InlineLaneReplaceRack { .. }
+            | ArrangeHit::InlineLaneTranspose { .. } => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
             ArrangeHit::PlacementResizeRight { .. } => PointerCursorKind::EwResize,
             ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. } => {
@@ -70,8 +84,23 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | PatternHit::NoteBar { .. }
             | PatternHit::RhythmPad { .. }
             | PatternHit::SourceChip { .. }
-            | PatternHit::TreeToggle(_)
-            | PatternHit::TreeNode { .. }
+            | PatternHit::MaterialTab { .. }
+            | PatternHit::StageChip { .. }
+            | PatternHit::StageBypass { .. }
+            | PatternHit::StageMonitorPin { .. }
+            | PatternHit::AddStage { .. }
+            | PatternHit::SideInput { .. }
+            | PatternHit::SideInputSwap { .. }
+            | PatternHit::EditScope { .. }
+            | PatternHit::ForkCopy { .. }
+            | PatternHit::ClearScopeOverride { .. }
+            | PatternHit::UsesBadge { .. }
+            | PatternHit::TraceToggle { .. }
+            | PatternHit::TraceStep { .. }
+            | PatternHit::MonitorHeader { .. }
+            | PatternHit::MonitorUnpin { .. }
+            | PatternHit::PatchbayNode { .. }
+            | PatternHit::PatchbaySidePort { .. }
             | PatternHit::NewMaterialButton { .. }
             | PatternHit::BranchButton { .. }
             | PatternHit::TransformBypass { .. }
@@ -198,19 +227,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             }
         },
         HitTarget::Devices(_) | HitTarget::Take(_) => PointerCursorKind::Pointer,
-        HitTarget::Object(h) => match h {
-            ObjectHit::ControlRow(_) => {
-                if find_control_view(target, frame).is_some_and(control_view_is_draggable) {
-                    PointerCursorKind::NsResize
-                } else {
-                    PointerCursorKind::Pointer
-                }
-            }
-            ObjectHit::OrbitPhaseHandle { .. } => PointerCursorKind::Grab,
-            ObjectHit::StageMode(_)
-            | ObjectHit::WrapChain
-            | ObjectHit::OrbitPartPill { .. }
-            | ObjectHit::ExceptionBar { .. } => PointerCursorKind::Pointer,
+        HitTarget::Orbit(h) => match h {
+            OrbitHit::PhaseHandle { .. } => PointerCursorKind::Grab,
+            OrbitHit::PartPill { .. } => PointerCursorKind::Pointer,
         },
         HitTarget::Overlay(h) => match h {
             OverlayHit::Backdrop | OverlayHit::Card => PointerCursorKind::Default,
@@ -251,6 +270,7 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => Some(kind),
         HitTarget::Arrange(_) => Some(DeckKind::Arrange),
         HitTarget::Pattern(_) => Some(DeckKind::Pattern),
+        HitTarget::Orbit(_) => Some(DeckKind::Orbit),
         HitTarget::Rack(_) => Some(DeckKind::Rack),
         HitTarget::Effect(_) => Some(DeckKind::Effect),
         HitTarget::Mixer(_) => Some(DeckKind::Mixer),
@@ -260,7 +280,6 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
         HitTarget::Macros(_) => Some(DeckKind::Macros),
         HitTarget::Devices(_) => Some(DeckKind::Midi),
         HitTarget::Take(_) => Some(DeckKind::Take),
-        HitTarget::Object(_) => None,
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }
 }
@@ -291,15 +310,6 @@ pub(super) fn resolve_tile_at(
             return Some(slot.id);
         }
     }
-    if matches!(target, HitTarget::Object(_)) {
-        if let Some(slot) = frame
-            .decks
-            .iter()
-            .find(|d| matches!(d.view, DeckView::Object(_)))
-        {
-            return Some(slot.id);
-        }
-    }
     None
 }
 
@@ -318,15 +328,6 @@ pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) 
         ) = entry.target
         {
             if let Some(slot) = frame.decks.iter().find(|d| d.id == tile) {
-                return slot.kind;
-            }
-        }
-        if matches!(entry.target, HitTarget::Object(_)) {
-            if let Some(slot) = frame
-                .decks
-                .iter()
-                .find(|d| matches!(d.view, DeckView::Object(_)))
-            {
                 return slot.kind;
             }
         }
@@ -591,38 +592,6 @@ pub(super) fn find_macros_view_for_tile(
     })
 }
 
-pub(super) fn find_object_view_for_tile(
-    frame: &FrameView,
-    tile: Option<TileId>,
-) -> Option<&cadence_app::view::ObjectDeckView> {
-    tile.and_then(|id| {
-        frame
-            .decks
-            .iter()
-            .find(|d| d.id == id)
-            .and_then(|d| match &d.view {
-                DeckView::Object(v) => Some(v),
-                _ => None,
-            })
-    })
-    .or_else(|| {
-        frame
-            .decks
-            .iter()
-            .find(|d| d.focused)
-            .and_then(|d| match &d.view {
-                DeckView::Object(v) => Some(v),
-                _ => None,
-            })
-    })
-    .or_else(|| {
-        frame.decks.iter().find_map(|d| match &d.view {
-            DeckView::Object(v) => Some(v),
-            _ => None,
-        })
-    })
-}
-
 pub(super) fn control_view_is_draggable(ctrl: &ControlView) -> bool {
     ctrl.address
         .is_some_and(|addr| matches!(addr, ParamRef::Macro { .. }) || ctrl.normalized.is_some())
@@ -656,9 +625,6 @@ pub(super) fn find_control_view_for_tile(
         }
         HitTarget::Effect(EffectHit::ControlRow(row)) => {
             find_control_in(&find_effect_view_for_tile(frame, tile)?.controls, row)
-        }
-        HitTarget::Object(ObjectHit::ControlRow(row)) => {
-            find_control_in(&find_object_view_for_tile(frame, tile)?.controls, row)
         }
         _ => None,
     }
@@ -716,9 +682,7 @@ pub(super) fn is_target_draggable_for_tile(
     frame: &FrameView,
 ) -> bool {
     match target {
-        HitTarget::Rack(RackHit::ControlRow(_))
-        | HitTarget::Effect(EffectHit::ControlRow(_))
-        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+        HitTarget::Rack(RackHit::ControlRow(_)) | HitTarget::Effect(EffectHit::ControlRow(_)) => {
             find_control_view_for_tile(target, tile, frame).is_some_and(control_view_is_draggable)
         }
         _ => is_target_draggable(target, frame),
@@ -775,13 +739,11 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
             | SampleHit::LoopEnd
             | SampleHit::SliceFlag(_),
         )
-        | HitTarget::Object(ObjectHit::OrbitPhaseHandle { .. }) => true,
+        | HitTarget::Orbit(OrbitHit::PhaseHandle { .. }) => true,
         HitTarget::Pattern(PatternHit::PianoRollBody) => {
             find_pattern_view(frame).is_some_and(pattern_view_can_edit_notes)
         }
-        HitTarget::Rack(RackHit::ControlRow(_))
-        | HitTarget::Effect(EffectHit::ControlRow(_))
-        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+        HitTarget::Rack(RackHit::ControlRow(_)) | HitTarget::Effect(EffectHit::ControlRow(_)) => {
             find_control_view(target, frame).is_some_and(control_view_is_draggable)
         }
         HitTarget::Radial(RadialHit::Petal(idx)) => matches!(
@@ -1025,9 +987,7 @@ pub(super) fn primary_param_for_hit_for_tile(
     frame: &FrameView,
 ) -> Option<ParamRef> {
     match target {
-        HitTarget::Rack(RackHit::ControlRow(_))
-        | HitTarget::Effect(EffectHit::ControlRow(_))
-        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+        HitTarget::Rack(RackHit::ControlRow(_)) | HitTarget::Effect(EffectHit::ControlRow(_)) => {
             find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
         }
         HitTarget::Mixer(MixerHit::Fader(rack)) => Some(ParamRef::Out {
@@ -1209,7 +1169,12 @@ pub(super) fn build_hovered_context(
                         })
                     })
                 }
-                PatternHit::SourceChip { node_id } | PatternHit::TreeNode { node_id, .. } => {
+                PatternHit::SourceChip { node_id }
+                | PatternHit::StageChip { node_id, .. }
+                | PatternHit::SideInput { node_id, .. }
+                | PatternHit::MonitorHeader { node_id, .. }
+                | PatternHit::PatchbayNode { node_id, .. }
+                | PatternHit::TraceStep { node_id, .. } => {
                     Some(HoveredEntity::PatternSource { node_id })
                 }
                 _ => None,
@@ -1411,10 +1376,7 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::GraphCompNode { col, row })
         }
         HitTarget::Take(TakeHit::BarCard(bar_index)) => Some(HoveredEntity::TakeBar { bar_index }),
-        HitTarget::Object(ObjectHit::ControlRow(row)) => {
-            Some(HoveredEntity::ControlRow { deck, row })
-        }
-        HitTarget::Object(ObjectHit::OrbitPartPill {
+        HitTarget::Orbit(OrbitHit::PartPill {
             lane_id,
             placement_id,
             start_step,
@@ -1423,7 +1385,7 @@ pub(super) fn build_hovered_context(
             placement_id,
             start_step,
         }),
-        HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. }) => {
+        HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => {
             Some(HoveredEntity::OrbitPhase { placement_id })
         }
         _ => None,

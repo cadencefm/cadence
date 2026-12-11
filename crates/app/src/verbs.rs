@@ -28,7 +28,7 @@ impl App {
                     .voice_patch(rack)
                     .and_then(|p| p.zones.iter().position(|z| z.id == zone))
                 {
-                    self.rack_ui.zone_cursor = idx;
+                    self.workspace.rack_ui_mut().zone_cursor = idx;
                 }
                 self.delete_active_rack_zone(rack)
             }
@@ -36,8 +36,8 @@ impl App {
                 self.apply_rack_remove_module(rack, zone, module)
             }
             EntityRef::Cable { rack, zone, cable } => {
-                if self.rack_ui.patchbay_cable_id == Some(cable) {
-                    self.rack_ui.patchbay_cable_id = None;
+                if self.workspace.rack_ui().patchbay_cable_id == Some(cable) {
+                    self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 }
                 self.apply_rack_disconnect_cable(rack, zone, cable)
             }
@@ -117,26 +117,6 @@ impl App {
         }
     }
 
-    pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Rack(_)) => self.open_replace(id, Replace::Rack),
-            Some(ControlTarget::Chain { node, .. }) => {
-                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
-            }
-            Some(ControlTarget::SongHarmony(_)) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
-                Ok(Outcome::default())
-            }
-            Some(ControlTarget::Param(ParamRef::Song {
-                slot: ConductorSlotParam::Feel,
-            })) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
-                Ok(Outcome::default())
-            }
-            _ => self.open_replace(id, Replace::Node),
-        }
-    }
-
     pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
         let Some((lane, placement)) = self.placement(id) else {
             return Ok(Outcome::default());
@@ -148,34 +128,6 @@ impl App {
         } else {
             self.start_audition_on(node, rack, None)
         }
-    }
-
-    pub(super) fn lane_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Rack(_)) => self.open_replace_lane_rack(id),
-            Some(ControlTarget::Chain { node, .. }) => {
-                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
-            }
-            Some(ControlTarget::SongHarmony(_)) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
-                Ok(Outcome::default())
-            }
-            Some(ControlTarget::Param(ParamRef::Song {
-                slot: ConductorSlotParam::Feel,
-            })) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
-                Ok(Outcome::default())
-            }
-            _ => self.begin_rename_entity(EntityRef::Lane(id)),
-        }
-    }
-
-    pub(super) fn placement_add_transform(&mut self, id: Id) -> Result<Outcome> {
-        let site = match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { site, .. }) => site,
-            _ => ChainSite::Placement(id),
-        };
-        self.begin_wrap(site)
     }
 
     pub(super) fn lane_add_transform(&mut self, id: Id) -> Result<Outcome> {
@@ -195,13 +147,6 @@ impl App {
             return self.begin_wrap(ChainSite::Placement(pl.id));
         }
         bail!("Place or add a launchable node on this lane before wrapping a transform")
-    }
-
-    pub(super) fn detail_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { node, site }) => Some(self.apply_unwrap(site, node)),
-            _ => None,
-        }
     }
 
     pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {

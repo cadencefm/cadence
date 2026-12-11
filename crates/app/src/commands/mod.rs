@@ -99,15 +99,13 @@ pub(crate) enum NormalScope {
     Macros,
     DevicesAudio,
     DevicesMidi,
-    DetailPlacement,
-    DetailSection,
-    DetailLane,
     DetailRackBus,
     DetailEffect,
     DetailFilterEffect,
     DetailRackPanel,
     DetailRackPatchbay,
     DetailRackZones,
+    Orbit,
     Global,
 }
 
@@ -130,15 +128,13 @@ impl NormalScope {
         Self::Macros,
         Self::DevicesAudio,
         Self::DevicesMidi,
-        Self::DetailPlacement,
-        Self::DetailSection,
-        Self::DetailLane,
         Self::DetailRackBus,
         Self::DetailEffect,
         Self::DetailFilterEffect,
         Self::DetailRackPanel,
         Self::DetailRackPatchbay,
         Self::DetailRackZones,
+        Self::Orbit,
         Self::Global,
     ];
 }
@@ -173,10 +169,7 @@ impl ScopeSet {
             ),
             Self::ObjectDeck => matches!(
                 scope,
-                NormalScope::DetailPlacement
-                    | NormalScope::DetailSection
-                    | NormalScope::DetailLane
-                    | NormalScope::DetailRackBus
+                NormalScope::DetailRackBus
                     | NormalScope::DetailEffect
                     | NormalScope::DetailFilterEffect
                     | NormalScope::DetailRackPanel

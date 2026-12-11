@@ -492,7 +492,6 @@ impl App {
                 if samples_changed {
                     self.sync_loaded_samples();
                 }
-                self.sync_active_rack_ui(Some(rack_id));
                 {
                     let ui = self.rack_ui_mut();
                     ui.zone_cursor = target_patch.clamp_zone_index(ui.zone_cursor);
@@ -536,7 +535,6 @@ impl App {
         };
         let previous = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.sync_active_rack_ui(Some(pb.rack_id));
         *self.rack_ui_mut() = orig.rack_ui;
         let samples_changed = document::sample_bindings_changed(&previous, self.doc.project());
         if samples_changed {
@@ -567,7 +565,6 @@ impl App {
         };
         let prev_preview = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.sync_active_rack_ui(Some(pb.rack_id));
         *self.rack_ui_mut() = orig.rack_ui;
 
         if selected.preset.patch == orig.patch {

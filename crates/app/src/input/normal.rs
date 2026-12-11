@@ -36,9 +36,7 @@ impl App {
         }
         if self.deck_focused() {
             return match self.detail {
-                Detail::Placement(_) => NormalScope::DetailPlacement,
-                Detail::Section(_) => NormalScope::DetailSection,
-                Detail::Lane(_) => NormalScope::DetailLane,
+                Detail::Orbit(_) => NormalScope::Orbit,
                 Detail::Effect(_) if self.is_filter_effect_detail() => {
                     NormalScope::DetailFilterEffect
                 }
@@ -47,7 +45,7 @@ impl App {
                     let is_voice =
                         matches!(rack, RackRef::Rack(id) if self.voice_patch(id).is_some());
                     if is_voice {
-                        match self.rack_ui.tab {
+                        match self.workspace.rack_ui().tab {
                             RackTab::Panel => NormalScope::DetailRackPanel,
                             RackTab::Patchbay => NormalScope::DetailRackPatchbay,
                             RackTab::Zones => NormalScope::DetailRackZones,
@@ -76,7 +74,7 @@ impl App {
             if self.can_edit_current_node_notes() {
                 return NormalScope::PatternNotes;
             }
-            if self.scope == EditScope::Definition {
+            if self.workspace.pattern_scope() == EditScope::Definition {
                 if let Some(node) = self.selected_node_object() {
                     return match &node.body {
                         NodeBody::Rhythm { .. } => NormalScope::PatternRhythm,
@@ -97,10 +95,12 @@ impl App {
         };
         let target_tile = hov.tile.or_else(|| {
             let kind = hov.deck?;
-            self.layout
-                .focusable()
-                .into_iter()
-                .find(|&id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
+            self.workspace.layout.focusable().into_iter().find(|&id| {
+                self.workspace
+                    .layout
+                    .deck(id)
+                    .is_some_and(|d| d.kind == kind)
+            })
         });
         if let Some(tile_id) = target_tile {
             self.focus_tile_if_focusable(tile_id);
@@ -128,6 +128,12 @@ impl App {
                     if self.block(placement_id).is_some() {
                         self.selected_placement = Some(placement_id);
                     }
+                }
+            }
+            HoveredEntity::OrbitPhase { placement_id } => {
+                if let Some(block) = self.block(placement_id) {
+                    self.selected_lane = Some(block.lane);
+                    self.selected_placement = Some(placement_id);
                 }
             }
             HoveredEntity::ArrangeLane { lane_id } => {
@@ -159,14 +165,16 @@ impl App {
                 ..
             } => {
                 if self.selected_node == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.cursor = step.min(self.current_length().saturating_sub(1));
+                    self.workspace.pattern_state_mut().cursor =
+                        step.min(self.current_length().saturating_sub(1));
                     self.note_voice = voice;
                     self.clamp_note_voice();
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
                 if self.selected_node == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.cursor = step.min(self.current_length().saturating_sub(1));
+                    self.workspace.pattern_state_mut().cursor =
+                        step.min(self.current_length().saturating_sub(1));
                     self.clamp_note_voice();
                 }
             }
@@ -176,7 +184,7 @@ impl App {
                     .map(|n| n.body.sources())
                     .and_then(|s| s.into_iter().position(|id| id == node_id))
                 {
-                    self.source_cursor = pos;
+                    self.workspace.pattern_state_mut().source_cursor = pos;
                 }
             }
             HoveredEntity::RackModule {
@@ -189,9 +197,9 @@ impl App {
                     if let Some(slot) = panel_slot {
                         self.set_rack_panel_slot(slot);
                     } else if let Some((col, row)) = patchbay_pos {
-                        self.rack_ui.patchbay_col = col;
-                        self.rack_ui.patchbay_row = row;
-                        self.rack_ui.patchbay_cable_id = None;
+                        self.workspace.rack_ui_mut().patchbay_col = col;
+                        self.workspace.rack_ui_mut().patchbay_row = row;
+                        self.workspace.rack_ui_mut().patchbay_cable_id = None;
                     }
                 }
             }
@@ -199,14 +207,14 @@ impl App {
                 rack_id, zone_idx, ..
             } => {
                 if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
-                    self.rack_ui.zone_cursor = zone_idx;
+                    self.workspace.rack_ui_mut().zone_cursor = zone_idx;
                 }
             }
             HoveredEntity::RackCable {
                 rack_id, cable_id, ..
             } => {
                 if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
-                    self.rack_ui.patchbay_cable_id = Some(cable_id);
+                    self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
                 }
             }
             HoveredEntity::ControlRow { row, .. } => {
@@ -218,7 +226,7 @@ impl App {
                     .iter()
                     .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device_id))
                 {
-                    self.control_cursor = pos;
+                    self.workspace.set_control_cursor(pos);
                 }
             }
             HoveredEntity::MixerRack { rack, slot } => {
@@ -304,7 +312,6 @@ impl App {
                     self.capture.midi.cursor = row.min(total.saturating_sub(1));
                 }
             },
-            HoveredEntity::OrbitPhase { .. } => {}
         }
     }
 
@@ -386,7 +393,7 @@ impl App {
                     }
                 }
                 if let Some(id) = self.selected_node {
-                    self.sync_kit_octave_for_node(id, self.scope, true);
+                    self.sync_kit_octave_for_node(id, self.workspace.pattern_scope(), true);
                 }
                 self.show_workspace(Workspace::Pattern);
                 None
@@ -505,21 +512,13 @@ impl App {
             Some(HoveredEntity::TakeBar { bar_index }) => {
                 self.doc.project().bar_map().bar_start(bar_index) as u32
             }
-            _ => match self.detail {
-                Detail::Section(id) if self.deck_focused() => self
-                    .resolve_placed_section_for_id(id)
-                    .map_or(self.arrange_ui.step, |p| p.start_step),
-                Detail::Placement(id) if self.deck_focused() => self
-                    .block(id)
-                    .map_or(self.arrange_ui.step, |b| b.start_step().max(0) as u32),
-                _ if self.take_focused() => {
-                    self.doc
-                        .project()
-                        .bar_map()
-                        .bar_start(self.session.takes.cursor_bar) as u32
-                }
-                _ => self.arrange_ui.step,
-            },
+            _ if self.take_focused() => {
+                self.doc
+                    .project()
+                    .bar_map()
+                    .bar_start(self.session.takes.cursor_bar) as u32
+            }
+            _ => self.arrange_ui.step,
         };
         let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
         let step = target_step.min(max_step);
@@ -590,52 +589,8 @@ impl App {
             NormalScope::Bank if !self.bank_target_is_material() => {
                 Some(self.bank_parts_toggle_mute())
             }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
                 let lane = self.selected_lane?;
-                Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)))
-            }
-            NormalScope::DetailSection => {
-                if let Some(lane) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
-                    return Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)));
-                }
-                let rack = self.active_track_rack()?;
-                Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
-            }
-            NormalScope::DetailLane => {
-                if matches!(
-                    self.selected_control().map(|c| c.target),
-                    Some(ControlTarget::Chain { .. })
-                ) {
-                    return self.detail_toggle_chain_bypass();
-                }
-                if let Some(ControlTarget::ControlStage { stage, .. }) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                    return Some(self.apply_set_node_bypass(stage, !bypassed));
-                }
-                let Detail::Lane(lane) = self.detail else {
-                    return None;
-                };
-                Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)))
-            }
-            NormalScope::DetailPlacement => {
-                if matches!(
-                    self.selected_control().map(|c| c.target),
-                    Some(ControlTarget::Chain { .. })
-                ) {
-                    return self.detail_toggle_chain_bypass();
-                }
-                if let Some(ControlTarget::ControlStage { stage, .. }) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                    return Some(self.apply_set_node_bypass(stage, !bypassed));
-                }
-                let Detail::Placement(pid) = self.detail else {
-                    return None;
-                };
-                let lane = self.block(pid)?.lane;
                 Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)))
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
@@ -688,7 +643,7 @@ impl App {
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
                 if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.rack_ui.tab == RackTab::Panel {
+                    if self.workspace.rack_ui().tab == RackTab::Panel {
                         if let Some(ctrl) = self.selected_control() {
                             if let ControlTarget::Effect(device) = ctrl.target {
                                 return Some(self.toggle_effect_bypass(device));
@@ -702,21 +657,23 @@ impl App {
                             }
                         }
                     }
-                    if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
+                    if self.workspace.rack_ui().tab == RackTab::Zones
+                        || self.workspace.rack_ui().kit_grid
+                    {
                         if let Some((zone_id, muted)) = self.voice_patch(rack_id).and_then(|p| {
-                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            let idx = p.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                             p.zones.get(idx).map(|z| (z.id, z.muted))
                         }) {
                             return Some(self.apply_rack_set_zone_muted(rack_id, zone_id, !muted));
                         }
                     } else if let Some((zone_id, module_id, bypassed)) =
                         self.voice_patch(rack_id).and_then(|p| {
-                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            let idx = p.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                             let zone = p.zones.get(idx)?;
-                            let mid = match self.rack_ui.tab {
+                            let mid = match self.workspace.rack_ui().tab {
                                 RackTab::Patchbay => self.focused_patchbay_module_in(zone),
                                 RackTab::Panel => crate::rack::rack_panel_pills(p, zone)
-                                    .get(self.rack_ui.panel_slot)
+                                    .get(self.workspace.rack_ui().panel_slot)
                                     .and_then(|pill| pill.module_id),
                                 RackTab::Zones => None,
                             }?;
@@ -773,31 +730,8 @@ impl App {
             NormalScope::Bank if !self.bank_target_is_material() => {
                 Some(self.bank_parts_toggle_solo())
             }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
                 let lane = self.selected_lane?;
-                Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
-            }
-            NormalScope::DetailSection => {
-                if let Some(lane) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
-                    return Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)));
-                }
-                let rack = self.active_track_rack()?;
-                if rack == RackRef::Master {
-                    return None;
-                }
-                Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
-            }
-            NormalScope::DetailLane => {
-                let Detail::Lane(lane) = self.detail else {
-                    return None;
-                };
-                Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
-            }
-            NormalScope::DetailPlacement => {
-                let Detail::Placement(pid) = self.detail else {
-                    return None;
-                };
-                let lane = self.block(pid)?.lane;
                 Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
             }
             NormalScope::Mixer => {
@@ -820,9 +754,11 @@ impl App {
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
                 if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
+                    if self.workspace.rack_ui().tab == RackTab::Zones
+                        || self.workspace.rack_ui().kit_grid
+                    {
                         if let Some((zone_id, solo)) = self.voice_patch(rack_id).and_then(|p| {
-                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            let idx = p.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                             p.zones.get(idx).map(|z| (z.id, z.solo))
                         }) {
                             return Some(self.apply_rack_set_zone_solo(rack_id, zone_id, !solo));
@@ -876,12 +812,12 @@ impl App {
             NormalScope::PatternNotes => {
                 if let Some(node_id) = self.selected_node {
                     if self
-                        .notes_at_step_for_edit(self.cursor)
+                        .notes_at_step_for_edit(self.workspace.pattern_state().cursor)
                         .is_ok_and(|ev| !ev.is_empty())
                     {
                         return Some(self.begin_note_sculpt_value_input(
                             node_id,
-                            self.cursor,
+                            self.workspace.pattern_state().cursor,
                             crate::radial::NoteSculptField::Velocity,
                         ));
                     }
@@ -924,17 +860,7 @@ impl App {
 
     fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.view_state.hovered.and_then(|h| h.param);
-        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
-
-        if let Some(HoveredEntity::OrbitPhase { placement_id }) = hovered_entity {
-            return Some(
-                self.apply_pointer_op(crate::pointer::PointerOp::SetPlacementOffset {
-                    placement_id,
-                    offset_steps: 0,
-                }),
-            );
-        }
 
         if let Some(address) = hovered_param {
             return Some(self.reset_param_default(address));
@@ -993,7 +919,7 @@ impl App {
             s if keymap::ScopeSet::ObjectDeck.matches(s) => Some(self.handle_reset_focused()),
             NormalScope::PatternValues => Some(self.delete_value_point()),
             NormalScope::PatternNotes
-                if matches!(self.scope, EditScope::Placement(_))
+                if matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
                     || self
                         .selected_node
                         .and_then(|id| self.node(id))
@@ -1026,25 +952,6 @@ impl App {
             }
             NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
             NormalScope::Mixer => Some(self.rename_mixer_target()),
-            NormalScope::DetailLane => {
-                let Detail::Lane(id) = self.detail else {
-                    return None;
-                };
-                Some(self.lane_replace_or_rename(id))
-            }
-            NormalScope::DetailPlacement => {
-                let Detail::Placement(id) = self.detail else {
-                    return None;
-                };
-                Some(self.placement_replace(id))
-            }
-            NormalScope::DetailSection => {
-                let Detail::Section(id) = self.detail else {
-                    return None;
-                };
-                let sec_id = self.resolve_placed_section_for_id(id)?.section;
-                Some(self.begin_workflow(WorkflowKind::EditSection(sec_id)))
-            }
             NormalScope::Macros => {
                 let slot = self.view_state.macro_cursor as u8;
                 Some(self.begin_rename_entity(EntityRef::Macro(slot)))
@@ -1092,25 +999,6 @@ impl App {
                 let id = self.detail_voice_rack_id()?;
                 Some(self.audition_rack_preview(id))
             }
-            NormalScope::DetailLane => {
-                let Detail::Lane(id) = self.detail else {
-                    return None;
-                };
-                Some(self.lane_audition(id))
-            }
-            NormalScope::DetailPlacement => {
-                let Detail::Placement(id) = self.detail else {
-                    return None;
-                };
-                Some(self.placement_audition(id))
-            }
-            NormalScope::DetailSection => {
-                let Detail::Section(id) = self.detail else {
-                    return None;
-                };
-                let placed = self.resolve_placed_section_for_id(id)?;
-                Some(self.cue_song(placed.start_step as usize, true))
-            }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.audition_active_sample_slice(inst, zone, module))
@@ -1127,7 +1015,7 @@ impl App {
             | NormalScope::PatternRhythm
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => Some(self.audition_selected_node()),
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
                 if let Some(pid) = self.selected_placement {
                     Some(self.placement_audition(pid))
                 } else {
@@ -1145,9 +1033,7 @@ impl App {
         self.sync_hovered_selection_for_action();
         let scope = self.normal_scope();
         match scope {
-            NormalScope::ArrangePlacements
-            | NormalScope::ArrangeEvaluated
-            | NormalScope::DetailPlacement => {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if !derive
                     && !self
                         .view_state
@@ -1158,22 +1044,6 @@ impl App {
                     return Some(self.duplicate_arrange_multi_selection());
                 }
                 Some(self.duplicate_selected_placement())
-            }
-            NormalScope::DetailSection => {
-                let Detail::Section(id) = self.detail else {
-                    return None;
-                };
-                let placed = self.resolve_placed_section_for_id(id)?;
-                let next_start = self
-                    .doc
-                    .project()
-                    .instances
-                    .iter()
-                    .filter(|i| i.section == placed.section)
-                    .map(|i| i.start_step.saturating_add(placed.length_steps))
-                    .max()
-                    .unwrap_or(placed.end_step());
-                Some(self.apply_place_section(placed.section, next_start))
             }
             NormalScope::PatternNotes
             | NormalScope::PatternValues
@@ -1229,11 +1099,15 @@ impl App {
             Some(layout::DeckKind::Pattern) => {
                 let length = self.current_length().max(1);
                 let default_steps = length.clamp(1, 16);
-                if length > default_steps && (self.view_state.pattern_zoom - 1.0).abs() <= 0.02 {
+                if length > default_steps
+                    && (self.workspace.pattern_state().pattern_zoom() - 1.0).abs() <= 0.02
+                {
                     let fit_steps = length.min(64);
-                    self.view_state.pattern_zoom = default_steps as f32 / fit_steps as f32;
-                    self.view_state.pattern_v_zoom = 1.0;
-                    self.view_state.pattern_pitch_scroll = 0;
+                    self.workspace
+                        .pattern_state_mut()
+                        .set_pattern_zoom(default_steps as f32 / fit_steps as f32);
+                    self.workspace.pattern_state_mut().set_pattern_v_zoom(1.0);
+                    self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
                     self.view_state.pattern_pitch_range_lock = None;
                     self.status = format!("Pattern fit · {fit_steps} steps");
                 } else {
@@ -1300,25 +1174,6 @@ impl App {
                 };
                 Some(self.request_delete_effect(id))
             }
-            NormalScope::DetailLane => {
-                let Detail::Lane(id) = self.detail else {
-                    return None;
-                };
-                Some(self.request_delete_lane(id))
-            }
-            NormalScope::DetailPlacement => {
-                let Detail::Placement(id) = self.detail else {
-                    return None;
-                };
-                Some(self.delete_placement(id))
-            }
-            NormalScope::DetailSection => {
-                let Detail::Section(id) = self.detail else {
-                    return None;
-                };
-                let sec_id = self.resolve_placed_section_for_id(id)?.section;
-                Some(self.request_delete_section(sec_id))
-            }
             NormalScope::Take => Some(self.request_discard_take()),
             NormalScope::Macros => {
                 let slot = self.view_state.macro_cursor as u8;
@@ -1356,18 +1211,6 @@ impl App {
                     _ => self.selected_rack,
                 };
                 Some(self.open_mixer_add_picker(rack))
-            }
-            NormalScope::DetailLane => {
-                let Detail::Lane(id) = self.detail else {
-                    return None;
-                };
-                Some(self.lane_add_transform(id))
-            }
-            NormalScope::DetailPlacement => {
-                let Detail::Placement(id) = self.detail else {
-                    return None;
-                };
-                Some(self.placement_add_transform(id))
             }
             NormalScope::Bank if !self.bank_target_is_material() => Some(self.bank_parts_add()),
             NormalScope::Macros => {
@@ -1516,7 +1359,10 @@ impl App {
     }
 
     fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
-        if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
+        if let Some(ctrl) = self
+            .control_descriptors()
+            .get(self.workspace.control_cursor())
+        {
             match ctrl.target {
                 ControlTarget::Effect(device) => {
                     return self.begin_rename_entity(EntityRef::Effect(device));
@@ -1593,46 +1439,6 @@ impl App {
                 let id = self.detail_voice_rack_id()?;
                 Some(self.delete_active_rack_zone(id))
             }
-            NormalScope::DetailPlacement => {
-                if let Some(result) = self.detail_unwrap_selected() {
-                    return Some(result);
-                }
-                if let Some(result) = self.unlink_focused_control_link() {
-                    return Some(result);
-                }
-                let Detail::Placement(id) = self.detail else {
-                    return None;
-                };
-                Some(self.delete_placement(id))
-            }
-            NormalScope::DetailSection => {
-                if let Some(result) = self.unlink_focused_control_link() {
-                    return Some(result);
-                }
-                let Detail::Section(id) = self.detail else {
-                    return None;
-                };
-                if let Some(inst) = self.doc.project().instance(id) {
-                    let count = self
-                        .doc
-                        .project()
-                        .instances
-                        .iter()
-                        .filter(|i| i.section == inst.section)
-                        .count();
-                    if count > 1 {
-                        return Some(self.apply_unplace_section(id));
-                    }
-                }
-                let sec_id = self.resolve_placed_section_for_id(id)?.section;
-                Some(self.request_delete_section(sec_id))
-            }
-            NormalScope::DetailLane => {
-                if let Some(result) = self.detail_unwrap_selected() {
-                    return Some(result);
-                }
-                self.unlink_focused_control_link()
-            }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
@@ -1644,7 +1450,11 @@ impl App {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
-                if let Some(ctrl) = self.control_descriptors().get(self.control_cursor).cloned() {
+                if let Some(ctrl) = self
+                    .control_descriptors()
+                    .get(self.workspace.control_cursor())
+                    .cloned()
+                {
                     match ctrl.target {
                         ControlTarget::Effect(device) => {
                             return Some(self.apply_delete_effect(device));
@@ -1827,7 +1637,7 @@ mod tests {
             kind: "delay".into(),
         })
         .unwrap();
-        let section_instance_id = app.project().instances[0].id;
+        let _section_instance_id = app.project().instances[0].id;
 
         let mut observed = HashSet::new();
         let mut record = |app: &App, expected: NormalScope| {
@@ -1916,28 +1726,7 @@ mod tests {
         app.open_devices_deck(DevicesTab::Midi);
         record(&app, NormalScope::DevicesMidi);
 
-        // 18. DetailPlacement
-        let placement_id = app
-            .project()
-            .lanes
-            .iter()
-            .flat_map(|l| l.placements.iter())
-            .next()
-            .expect("placement")
-            .id;
-        app.show_detail(Detail::Placement(placement_id));
-        record(&app, NormalScope::DetailPlacement);
-
-        // 19. DetailSection
-        app.open_section_detail(section_instance_id, true);
-        record(&app, NormalScope::DetailSection);
-
-        // 20. DetailLane
-        let lane_id = app.project().lanes[0].id;
-        app.show_detail(Detail::Lane(lane_id));
-        record(&app, NormalScope::DetailLane);
-
-        // 21. DetailRackBus
+        // 18. DetailRackBus
         app.open_rack(RackRef::Master).unwrap();
         record(&app, NormalScope::DetailRackBus);
 
@@ -1974,21 +1763,26 @@ mod tests {
             .unwrap()
             .id;
         app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
-        app.rack_ui.tab = RackTab::Panel;
+        app.workspace.rack_ui_mut().tab = RackTab::Panel;
         record(&app, NormalScope::DetailRackPanel);
-        app.rack_ui.tab = RackTab::Patchbay;
+        app.workspace.rack_ui_mut().tab = RackTab::Patchbay;
         record(&app, NormalScope::DetailRackPatchbay);
-        app.rack_ui.tab = RackTab::Zones;
+        app.workspace.rack_ui_mut().tab = RackTab::Zones;
         record(&app, NormalScope::DetailRackZones);
 
-        // 27. Global (Output monitor)
+        // Orbit Lens (opened by activating a section)
+        let first_inst = app.project().instances[0].id;
+        app.open_section_detail(first_inst, true);
+        record(&app, NormalScope::Orbit);
+
+        // Global (Output monitor)
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Output));
         record(&app, NormalScope::Global);
 
         assert_eq!(
             observed.len(),
             NormalScope::ALL.len(),
-            "Every single one of the 27 NormalScopes must be reachable; missing: {:?}",
+            "Every single NormalScope must be reachable; missing: {:?}",
             NormalScope::ALL
                 .iter()
                 .filter(|s| !observed.contains(s))

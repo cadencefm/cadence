@@ -1113,17 +1113,9 @@ impl PatternComposeState {
 /// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
 #[derive(Clone, Debug)]
 pub struct ViewState {
-    /// Horizontal zoom factor for Pattern (`1.0` = `length.clamp(1, 16)` steps, bounded by `4..=64` steps).
-    pub pattern_zoom: f32,
-    /// Vertical pitch/row zoom factor for Pattern (`0.5..=2.5`, default `1.0`).
-    pub pattern_v_zoom: f32,
-    /// Vertical pitch-row scroll offset applied when Pattern Piano Roll pans vertically.
-    pub pattern_pitch_scroll: isize,
     /// Locked vertical pitch range `(node_id, scope, lo, hi)` captured during pointer note edits
     /// so consecutive placements never auto-recenter or shift rows under the pointer.
     pub pattern_pitch_range_lock: Option<(Id, crate::EditScope, u8, u8)>,
-    /// Leftmost visible step index when Pattern is panned horizontally via wheel/trackpad.
-    pub pattern_step_scroll: usize,
     /// True when Pattern horizontal window follows `cursor`; `false` during free wheel pan.
     pub pattern_follow_cursor: bool,
     /// Persistent `Phrase Bloom` Compose Halo & Piano Roll visual state on Pattern `Notes`.
@@ -1192,8 +1184,6 @@ pub struct ViewState {
     pub macro_strip_scroll: Option<usize>,
     /// Decoupled vertical Macro bindings list scroll offset (`None` follows `macro_binding_cursor`).
     pub macro_binding_scroll: Option<usize>,
-    /// Stage lens (`Conductor Orbit` vs. `Linear Roll`) on `Detail::Section` and `Detail::Placement`.
-    pub object_stage_mode: crate::ObjectStageMode,
     /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
     pub hovered: Option<crate::pointer::HoveredContext>,
     /// Suppresses stale cross-deck pointer hover after an explicit deck/pane focus switch (`1..5`, `Tab`, `G` Pie)
@@ -1211,11 +1201,7 @@ pub struct ViewState {
 impl Default for ViewState {
     fn default() -> Self {
         Self {
-            pattern_zoom: 1.0,
-            pattern_v_zoom: 1.0,
-            pattern_pitch_scroll: 0,
             pattern_pitch_range_lock: None,
-            pattern_step_scroll: 0,
             pattern_follow_cursor: true,
             pattern_compose: PatternComposeState::default(),
             graph_zoom: 1.0,
@@ -1253,7 +1239,6 @@ impl Default for ViewState {
             macro_binding_cursor: None,
             macro_strip_scroll: None,
             macro_binding_scroll: None,
-            object_stage_mode: crate::ObjectStageMode::Orbit,
             hovered: None,
             hover_suppressed_until_move: false,
             pattern_selection: crate::selection::PatternSelection::default(),

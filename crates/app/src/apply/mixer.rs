@@ -759,7 +759,6 @@ impl App {
         };
 
         let was_viewing_deleted = self.detail == Detail::Rack(RackRef::Rack(id))
-            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid))
             || matches!(self.detail, Detail::Effect(dev) if chain_ids.contains(&dev));
 
         let out = self.commit(edits, label)?;
@@ -782,10 +781,10 @@ impl App {
             self.selected_rack = next_rack;
         }
         if was_viewing_deleted {
-            self.rack_ui.zone_cursor = 0;
-            self.rack_ui.panel_slot = 0;
-            self.rack_ui.patchbay_cable_id = None;
-            self.control_cursor = 0;
+            self.workspace.rack_ui_mut().zone_cursor = 0;
+            self.workspace.rack_ui_mut().panel_slot = 0;
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
+            self.workspace.set_control_cursor(0);
             self.selected_rack = next_rack;
             self.show_detail(Detail::Rack(next_rack));
         }

@@ -73,7 +73,10 @@ impl App {
                     }
                 }
             }
-            if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
+            if let Some(ctrl) = self
+                .control_descriptors()
+                .get(self.workspace.control_cursor())
+            {
                 match ctrl.target {
                     ControlTarget::Param(address)
                     | ControlTarget::SectionValue { address, .. }

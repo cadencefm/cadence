@@ -94,27 +94,163 @@ pub enum ArrangeHit {
         instance_id: u64,
     },
     AddSectionButton,
+    CompareToggle,
+    InlineTab(cadence_app::ScoreInlineFocus),
+    InlinePlacementPhase {
+        placement_id: u64,
+    },
+    InlinePlacementOwn {
+        placement_id: u64,
+    },
+    InlinePlacementReplace {
+        placement_id: u64,
+    },
+    InlinePlacementLocal {
+        placement_id: u64,
+    },
+    InlinePlacementOpenRack {
+        lane_id: u64,
+        placement_id: u64,
+        start_step: u32,
+    },
+    InlineSectionLoop {
+        section_id: u64,
+    },
+    InlineSectionDup {
+        section_id: u64,
+    },
+    InlineSectionEdit {
+        section_id: u64,
+    },
+    InlineOpenOrbit {
+        instance_id: Option<u64>,
+    },
+    InlineLaneOpenRack {
+        lane_id: u64,
+    },
+    InlineLaneReplaceRack {
+        lane_id: u64,
+    },
+    InlineLaneTranspose {
+        lane_id: u64,
+        delta: i8,
+    },
 }
 
-/// Interactive targets inside the Pattern editor deck (Notes, Rhythm, Values, Sources).
+/// Interactive targets inside the Material Rack / Pattern editor Lens (`Panel` | `Patchbay`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PatternHit {
     StepRuler,
     PianoRollBody,
-    NoteBar { step: usize, voice: usize, midi: u8 },
-    NoteResizeRight { step: usize, voice: usize, midi: u8 },
-    VelocityStem { step: usize, voice: usize },
-    RhythmPad { step: usize },
-    ValuePoint { index: usize },
+    NoteBar {
+        step: usize,
+        voice: usize,
+        midi: u8,
+    },
+    NoteResizeRight {
+        step: usize,
+        voice: usize,
+        midi: u8,
+    },
+    VelocityStem {
+        step: usize,
+        voice: usize,
+    },
+    RhythmPad {
+        step: usize,
+    },
+    ValuePoint {
+        index: usize,
+    },
     ValueCanvas,
-    SourceChip { node_id: u64 },
-    TreeToggle(TileId),
-    TreeNode { tile: TileId, node_id: u64 },
-    NewMaterialButton { tile: TileId },
-    BranchButton { tile: TileId, node_id: u64 },
-    TransformDial { node_id: u64, param: NodeParam },
-    TransformBypass { node_id: u64 },
-    TransformModeCycle { node_id: u64 },
+    SourceChip {
+        node_id: u64,
+    },
+    MaterialTab {
+        tile: TileId,
+        tab: cadence_app::MaterialRackTab,
+    },
+    StageChip {
+        tile: TileId,
+        node_id: u64,
+    },
+    StageBypass {
+        node_id: u64,
+    },
+    StageMonitorPin {
+        tile: TileId,
+        node_id: u64,
+    },
+    AddStage {
+        tile: TileId,
+        anchor_node: u64,
+    },
+    SideInput {
+        tile: TileId,
+        node_id: u64,
+    },
+    SideInputSwap {
+        tile: TileId,
+        target_node: u64,
+        side_index: usize,
+    },
+    EditScope {
+        tile: TileId,
+        scope: cadence_app::MaterialEditScope,
+    },
+    ForkCopy {
+        tile: TileId,
+        node_id: u64,
+    },
+    ClearScopeOverride {
+        tile: TileId,
+        authored_node: u64,
+    },
+    UsesBadge {
+        node_id: u64,
+    },
+    TraceToggle {
+        tile: TileId,
+    },
+    TraceStep {
+        tile: TileId,
+        node_id: u64,
+        step: usize,
+    },
+    MonitorHeader {
+        tile: TileId,
+        node_id: u64,
+    },
+    MonitorUnpin {
+        tile: TileId,
+        node_id: u64,
+    },
+    PatchbayNode {
+        tile: TileId,
+        node_id: u64,
+    },
+    PatchbaySidePort {
+        tile: TileId,
+        target_node: u64,
+        side_index: usize,
+    },
+    NewMaterialButton {
+        tile: TileId,
+    },
+    BranchButton {
+        tile: TileId,
+        node_id: u64,
+    },
+    TransformDial {
+        node_id: u64,
+        param: NodeParam,
+    },
+    TransformBypass {
+        node_id: u64,
+    },
+    TransformModeCycle {
+        node_id: u64,
+    },
     ComposeToggle,
     GhostsToggle,
     ComposePetal(usize),
@@ -270,34 +406,27 @@ pub enum DevicesHit {
     Row(usize),
 }
 
-/// Interactive targets inside Object inspector stages (`Placement`, `Section`, `Lane`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ObjectHit {
-    ControlRow(usize),
-    StageMode(cadence_app::ObjectStageMode),
-    WrapChain,
-    OrbitPartPill {
-        lane_id: u64,
-        placement_id: u64,
-        start_step: u32,
-    },
-    OrbitPhaseHandle {
-        placement_id: u64,
-        cycle_steps: u32,
-        center_x_bits: u32,
-        center_y_bits: u32,
-    },
-    ExceptionBar {
-        placement_id: u64,
-        bar_offset: u32,
-    },
-}
-
 /// Interactive targets inside the Take deck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TakeHit {
     BarCard(usize),
     ArmToggle,
+}
+
+/// Interactive targets inside the standalone Conductor Orbit Lens (`DeckKind::Orbit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OrbitHit {
+    PhaseHandle {
+        placement_id: u64,
+        cycle_steps: u32,
+        center_x_bits: u32,
+        center_y_bits: u32,
+    },
+    PartPill {
+        lane_id: u64,
+        placement_id: u64,
+        start_step: u32,
+    },
 }
 
 /// Interactive targets inside modal overlay cards, browsers, palettes, and dialogs.
@@ -328,6 +457,7 @@ pub enum HitTarget {
     Chrome(ChromeHit),
     Arrange(ArrangeHit),
     Pattern(PatternHit),
+    Orbit(OrbitHit),
     Rack(RackHit),
     Effect(EffectHit),
     Mixer(MixerHit),
@@ -336,7 +466,6 @@ pub enum HitTarget {
     Graph(GraphHit),
     Macros(MacroHit),
     Devices(DevicesHit),
-    Object(ObjectHit),
     Take(TakeHit),
     Overlay(OverlayHit),
     Radial(RadialHit),
@@ -1371,7 +1500,11 @@ mod tests {
             HitTarget::Graph(GraphHit::SignalNode { col: 0, row: 1 }),
             HitTarget::Macros(MacroHit::Dial(0)),
             HitTarget::Devices(DevicesHit::Tab(DevicesTab::Audio)),
-            HitTarget::Object(ObjectHit::ControlRow(0)),
+            HitTarget::Orbit(OrbitHit::PartPill {
+                lane_id: 1,
+                placement_id: 2,
+                start_step: 0,
+            }),
             HitTarget::Overlay(OverlayHit::Backdrop),
             HitTarget::Radial(RadialHit::Petal(0)),
         ];

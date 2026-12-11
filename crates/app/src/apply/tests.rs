@@ -291,8 +291,10 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
     let lane0 = app.project().lanes[0].id;
+    let lane0_rack = app.project().lanes[0].rack;
     app.apply(Action::SelectLane { lane: lane0 }).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane0));
+    assert_eq!(app.selected_lane, Some(lane0));
+    assert_eq!(app.detail, Detail::Rack(RackRef::Rack(lane0_rack)));
 }
 
 #[test]
@@ -574,19 +576,27 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_rack(rack0_ref).unwrap();
     assert_eq!(app.detail, Detail::Rack(rack0_ref));
     app.set_rack_tab(RackTab::Patchbay);
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(1);
-    assert_eq!(app.rack_ui.panel_slot, 1);
+    assert_eq!(app.workspace.rack_ui().panel_slot, 1);
     app.select_control(1);
-    assert!(app.control_cursor <= 1);
+    assert!(app.workspace.control_cursor() <= 1);
 
     app.open_lane(lane0).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane0));
+    assert_eq!(app.selected_lane, Some(lane0));
+    assert_eq!(
+        app.workspace.score_state().inline_focus,
+        crate::layout::ScoreInlineFocus::Lane(lane0)
+    );
 
     let placement0 = app.project().lanes[0].placements[0].id;
     app.open_placement(placement0).unwrap();
-    assert_eq!(app.detail, Detail::Placement(placement0));
+    assert_eq!(app.selected_placement, Some(placement0));
+    assert_eq!(
+        app.workspace.score_state().inline_focus,
+        crate::layout::ScoreInlineFocus::Placement(placement0)
+    );
 
     app.open_rack(RackRef::Master).unwrap();
     assert_eq!(app.detail, Detail::Rack(RackRef::Master));

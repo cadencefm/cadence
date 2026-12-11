@@ -30,8 +30,8 @@ use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
     ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit, HitEntry,
-    HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit, RackHit, RadialHit,
-    SampleHit, TakeHit,
+    HitTarget, MacroHit, MixerHit, OrbitHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit,
+    TakeHit,
 };
 use cadence_gui::pointer::{
     dispatch_pointer_gesture_on_frame, PointerButtonKind, PointerController, PointerEvent,
@@ -4125,7 +4125,14 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             start_step: 0,
         })
         .unwrap();
-    pitch_app.view_state_mut().pattern_pitch_scroll = 15;
+    pitch_app.scroll_deck(DeckKind::Pattern, 0.0, 15.0);
+    assert_eq!(
+        pitch_app
+            .frame_view(&cadence_core::runtime::AudioSnapshot::default(), "")
+            .deck_zoom
+            .pattern_pitch_scroll,
+        15
+    );
     pitch_app
         .apply_pointer_op(PointerOp::OpenArrangePlacement {
             lane_id: drum_lane_id,
@@ -4134,7 +4141,10 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         })
         .unwrap();
     assert_eq!(
-        pitch_app.view_state().pattern_pitch_scroll,
+        pitch_app
+            .frame_view(&cadence_core::runtime::AudioSnapshot::default(), "")
+            .deck_zoom
+            .pattern_pitch_scroll,
         0,
         "opening a Drum Kit placement from Arrange must reset stale pattern_pitch_scroll to 0"
     );
@@ -4167,8 +4177,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert_eq!(
         g_app.focused_deck_kind(),
-        Some(DeckKind::Lane),
-        "double-clicking a Lane node in Signal Graph must dive into Object"
+        Some(DeckKind::Rack),
+        "double-clicking a Lane node in Signal Graph must open its Sound Rack"
     );
 
     g_app.open_deck(DeckKind::Graph).unwrap();
@@ -4264,7 +4274,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     let mut app = App::new_in_memory(project, PathBuf::from("sg_hover_solo.json")).unwrap();
     let mut ctrl = PointerController::new();
 
-    // 1. Open `Section ~Verse` in `Detail::Section`: hovering `Bass` OrbitPartPill
+    // 1. Open `Section ~Verse` in standalone `Orbit` Lens: hovering `Bass` PartPill
     //    and pressing `S` / `W` toggles `SetLaneSolo` / `SetLaneMuted` on `Bass`
     //    instead of Mixer Rack solo/mute!
     app.apply_pointer_op(PointerOp::OpenArrangeSection {
@@ -4274,7 +4284,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     let (f_sec, dl_sec) = render_frame(&app);
     let [bx, by] = visible_hit_point(
         &dl_sec,
-        HitTarget::Object(ObjectHit::OrbitPartPill {
+        HitTarget::Orbit(OrbitHit::PartPill {
             lane_id: bass_lane,
             placement_id: verse_bass_pl,
             start_step: 0,
@@ -4293,11 +4303,11 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     app.press_keys(["s"]).unwrap();
     assert!(
         app.flags().lane_solo(bass_lane),
-        "S over OrbitPartPill in Detail::Section must solo Bass lane"
+        "S over Orbit PartPill must solo Bass lane"
     );
     assert!(
         app.flags().solo_racks.is_empty(),
-        "S over OrbitPartPill must not leak to Mixer Rack solo"
+        "S over Orbit PartPill must not leak to Mixer Rack solo"
     );
     app.press_keys(["s"]).unwrap();
     assert!(!app.flags().lane_solo(bass_lane));
@@ -4305,18 +4315,18 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     app.press_keys(["w"]).unwrap();
     assert!(
         app.flags().lane_muted(bass_lane),
-        "W over OrbitPartPill in Detail::Section must mute Bass lane"
+        "W over Orbit PartPill must mute Bass lane"
     );
     app.press_keys(["w"]).unwrap();
     assert!(!app.flags().lane_muted(bass_lane));
 
-    // 2. With pointer leaving the window (`hovered == None`) inside `Detail::Section`, `S` and `W`
-    //    target `selected_lane` (`Bass`) via `NormalScope::DetailSection` instead of Mixer Rack solo/mute!
+    // 2. With pointer leaving the window (`hovered == None`) inside `Orbit` Lens, `S` and `W`
+    //    target `selected_lane` (`Bass`) via `NormalScope::Orbit` instead of Mixer Rack solo/mute!
     ctrl.handle_event(PointerEvent::Leave, &mut app, &f_sec, dl_sec.hits());
     app.press_keys(["s"]).unwrap();
     assert!(
         app.flags().lane_solo(bass_lane),
-        "Detail::Section unhovered S must solo selected_lane"
+        "Orbit unhovered S must solo selected_lane"
     );
     assert!(app.flags().solo_racks.is_empty());
     app.press_keys(["s"]).unwrap();
@@ -4325,12 +4335,12 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     app.press_keys(["w"]).unwrap();
     assert!(
         app.flags().lane_muted(bass_lane),
-        "Detail::Section unhovered W must mute selected_lane"
+        "Orbit unhovered W must mute selected_lane"
     );
     app.press_keys(["w"]).unwrap();
     assert!(!app.flags().lane_muted(bass_lane));
 
-    // 3. Open `Detail::Placement(Bass)`: hovering sibling `Kick` OrbitPhaseHandle
+    // 3. Select Bass placement ring in Orbit: hovering sibling `Kick` PhaseHandle
     //    and pressing `S` / `W` toggles `Kick` lane solo/mute!
     app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
         lane_id: bass_lane,
@@ -4343,7 +4353,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     let kick_handle = find_first_entry(&dl_pl, |e| {
         matches!(
             e.target,
-            HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. })
+            HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. })
                 if placement_id == verse_kick_pl
         )
     });
@@ -4424,7 +4434,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
         f_rep.decks.iter().all(|d| d.kind != DeckKind::Arrange),
         "Only This Pane on Section deck must omit Arrange from frame.decks"
     );
-    let rep_pill = HitTarget::Object(ObjectHit::OrbitPartPill {
+    let rep_pill = HitTarget::Orbit(OrbitHit::PartPill {
         lane_id: bass_lane,
         placement_id: chorus_bass_pl,
         start_step: 384,
@@ -4445,24 +4455,27 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     assert_eq!(
         app.arrange_ui().step,
         384,
-        "hovering OrbitPartPill on Chorus repeat #2 with Arrange hidden must sync arrange_ui.step to 384"
+        "hovering Orbit PartPill on Chorus repeat #2 with Arrange hidden must sync arrange_ui.step to 384"
     );
     app.press_keys(["s"]).unwrap();
     assert!(!app.flags().lane_solo(bass_lane));
 
     click_target(&mut ctrl, &mut app, &f_rep, &dl_rep, rep_pill);
     let (f_rep_pl, _) = render_frame(&app);
-    let obj_title = f_rep_pl
+    let orbit_view = f_rep_pl
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Object(o) => Some(o.title.clone()),
+            DeckView::Orbit(o) => Some(o),
             _ => None,
         })
-        .expect("ObjectDeckView after clicking OrbitPartPill");
+        .expect("OrbitDeckView after clicking Orbit PartPill");
     assert!(
-        obj_title.contains("B25"),
-        "clicking OrbitPartPill on Chorus repeat #2 must open B25 placement, got: {obj_title}"
+        orbit_view
+            .rings
+            .iter()
+            .any(|r| r.placement_id == chorus_bass_pl && r.start_step == 384 && r.is_hero),
+        "clicking Orbit PartPill on Chorus repeat #2 must focus B25 placement ring as hero"
     );
 
     // 5. `DraftView` sheet footer `[Cancel]` (`ActionButton(1)`) and `[Commit]` (`ActionButton(0)`)

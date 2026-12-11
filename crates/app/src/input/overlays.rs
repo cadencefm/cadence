@@ -20,9 +20,9 @@ impl App {
             KeyCode::Enter => {
                 self.query = query;
                 if let Some((_, Some(origin))) = self.overlays.take_search() {
-                    self.back.push(origin);
-                    if self.back.len() > 32 {
-                        self.back.remove(0);
+                    self.workspace.back.push(origin);
+                    if self.workspace.back.len() > 32 {
+                        self.workspace.back.remove(0);
                     }
                 }
                 return Ok(Outcome::default());

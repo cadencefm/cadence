@@ -394,8 +394,8 @@ impl App {
                 return ctx;
             }
         }
-        let mut node = self.selected_node;
-        let mut lane = self.selected_lane;
+        let node = self.selected_node;
+        let lane = self.selected_lane;
         let mut rack = Some(self.selected_rack);
         let mut effect = None;
         let mut mod_target = None;
@@ -435,10 +435,10 @@ impl App {
                     rack = Some(rack_ref);
                     if let RackRef::Rack(rack_id) = rack_ref {
                         if self.voice_rack(rack_id).is_some()
-                            && self.rack_ui.tab == RackTab::Patchbay
+                            && self.workspace.rack_ui().tab == RackTab::Patchbay
                         {
                             if let (Some(cid), Some(z)) = (
-                                self.rack_ui.patchbay_cable_id,
+                                self.workspace.rack_ui().patchbay_cable_id,
                                 self.active_rack_zone(rack_id),
                             ) {
                                 mod_target = self.automatable_mod_target(ParamRef::Cable {
@@ -475,37 +475,7 @@ impl App {
                         }
                     }
                 }
-                Detail::Lane(lane_id) => {
-                    lane = Some(lane_id);
-                    if let Some(l) = self.lane(lane_id) {
-                        rack = Some(RackRef::Rack(l.rack));
-                    }
-                    if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            mod_target = self.automatable_mod_target(addr);
-                        }
-                    }
-                }
-                Detail::Placement(placement_id) => {
-                    if let Some((owner_lane, placement)) = self.placement(placement_id) {
-                        lane = Some(owner_lane.id);
-                        node = Some(placement.node);
-                        rack = Some(RackRef::Rack(owner_lane.rack));
-                    }
-                    if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            mod_target = self.automatable_mod_target(addr);
-                        }
-                    }
-                }
-                Detail::Section(_) => {
-                    if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            mod_target = self.automatable_mod_target(addr);
-                        }
-                    }
-                }
-                Detail::None => {}
+                Detail::Orbit(_) | Detail::None => {}
             }
         }
         let macro_slot = self

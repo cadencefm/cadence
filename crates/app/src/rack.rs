@@ -194,7 +194,8 @@ impl App {
         }
         if self.detail == Detail::Rack(rack) {
             let len = self.control_descriptors().len();
-            self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+            self.workspace
+                .set_control_cursor(self.workspace.control_cursor().min(len.saturating_sub(1)));
         }
     }
 
@@ -203,17 +204,21 @@ impl App {
         if rack.zones.is_empty() {
             0
         } else {
-            self.rack_ui.zone_cursor.min(rack.zones.len() - 1)
+            self.workspace
+                .rack_ui()
+                .zone_cursor
+                .min(rack.zones.len() - 1)
         }
     }
 
     /// Currently visible Eurorack Patchbay target `(rack_id, zone_id)` when a
     /// Voice Sound Rack Lens is shown on its `Patchbay` tab, or `None` otherwise.
     pub fn active_patchbay_target(&self) -> Option<(u64, u16)> {
-        if self.rack_ui.tab != RackTab::Patchbay {
+        if self.workspace.rack_ui().tab != RackTab::Patchbay {
             return None;
         }
         let focused_rack = self
+            .workspace
             .layout
             .focused()
             .and_then(|d| match (d.kind, d.target) {
@@ -221,14 +226,19 @@ impl App {
                 _ => None,
             });
         let rack_id = focused_rack.or_else(|| {
-            self.layout.visible().into_iter().find_map(|spot| {
-                self.layout
-                    .deck(spot)
-                    .and_then(|d| match (d.kind, d.target) {
-                        (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) => Some(id),
-                        _ => None,
-                    })
-            })
+            self.workspace
+                .layout
+                .visible()
+                .into_iter()
+                .find_map(|spot| {
+                    self.workspace
+                        .layout
+                        .deck(spot)
+                        .and_then(|d| match (d.kind, d.target) {
+                            (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) => Some(id),
+                            _ => None,
+                        })
+                })
         })?;
         let patch = self.voice_patch(rack_id)?;
         let zone = patch.zones.get(self.active_zone_index(patch))?;
@@ -275,10 +285,10 @@ impl App {
         };
         let pills = rack_panel_pills(patch, zone);
         if let Some(pos) = pills.iter().position(|p| p.module_id == Some(module_id)) {
-            self.rack_ui.panel_slot = pos;
-            self.rack_ui.tab = RackTab::Panel;
-            self.control_cursor = 0;
-            self.rack_ui.patchbay_cable_id = None;
+            self.workspace.rack_ui_mut().panel_slot = pos;
+            self.workspace.rack_ui_mut().tab = RackTab::Panel;
+            self.workspace.set_control_cursor(0);
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
             let name = pills[pos].name.clone();
             self.status =
                 format!("Panel · {name} · Drag knobs · E exact · 0 reset · Q/R-Click pie");
@@ -287,35 +297,46 @@ impl App {
 
     /// Clamp `zone_cursor`, `rack_panel_slot`, and Patchbay selection against `rack`.
     pub(crate) fn clamp_rack_state(&mut self, rack: &RackPatch) {
-        self.rack_ui.zone_cursor = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        if let Some(zone) = rack.zones.get(self.rack_ui.zone_cursor) {
+        self.workspace.rack_ui_mut().zone_cursor =
+            rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+        if let Some(zone) = rack.zones.get(self.workspace.rack_ui().zone_cursor) {
             let pills = rack_panel_pills(rack, zone);
-            self.rack_ui.panel_slot = self.rack_ui.panel_slot.min(pills.len().saturating_sub(1));
+            self.workspace.rack_ui_mut().panel_slot = self
+                .workspace
+                .rack_ui()
+                .panel_slot
+                .min(pills.len().saturating_sub(1));
             self.clamp_patchbay_state(zone);
         } else {
-            self.rack_ui.panel_slot = 0;
-            self.rack_ui.patchbay_col = 0;
-            self.rack_ui.patchbay_row = 0;
-            self.rack_ui.patchbay_cable_id = None;
+            self.workspace.rack_ui_mut().panel_slot = 0;
+            self.workspace.rack_ui_mut().patchbay_col = 0;
+            self.workspace.rack_ui_mut().patchbay_row = 0;
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
         }
     }
 
     /// Return the currently focused module ID in `rack`'s active zone (from Panel or Patchbay).
     pub(crate) fn focused_rack_module_id(&self, rack: &RackPatch) -> Option<u16> {
         let zone = rack.zones.get(self.active_zone_index(rack))?;
-        match self.rack_ui.tab {
+        match self.workspace.rack_ui().tab {
             RackTab::Panel => {
                 let pills = rack_panel_pills(rack, zone);
                 pills
-                    .get(self.rack_ui.panel_slot.min(pills.len().saturating_sub(1)))
+                    .get(
+                        self.workspace
+                            .rack_ui()
+                            .panel_slot
+                            .min(pills.len().saturating_sub(1)),
+                    )
                     .and_then(|p| p.module_id)
             }
             RackTab::Patchbay => {
                 let cols = patchbay_columns(zone);
-                let col = self.rack_ui.patchbay_col.min(3);
+                let col = self.workspace.rack_ui().patchbay_col.min(3);
                 cols[col]
                     .get(
-                        self.rack_ui
+                        self.workspace
+                            .rack_ui()
                             .patchbay_row
                             .min(cols[col].len().saturating_sub(1)),
                     )
@@ -328,26 +349,27 @@ impl App {
     /// Clamp `patchbay_col`, `patchbay_row`, and `patchbay_cable_id` to `zone`.
     pub(crate) fn clamp_patchbay_state(&mut self, zone: &RackZone) -> Option<u16> {
         let cols = patchbay_columns(zone);
-        let mut col = self.rack_ui.patchbay_col.min(3);
+        let mut col = self.workspace.rack_ui().patchbay_col.min(3);
         if cols[col].is_empty() {
             if let Some(first) = cols.iter().position(|c| !c.is_empty()) {
                 col = first;
             } else {
-                self.rack_ui.patchbay_col = 0;
-                self.rack_ui.patchbay_row = 0;
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().patchbay_col = 0;
+                self.workspace.rack_ui_mut().patchbay_row = 0;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 return None;
             }
         }
         let row = self
-            .rack_ui
+            .workspace
+            .rack_ui()
             .patchbay_row
             .min(cols[col].len().saturating_sub(1));
-        self.rack_ui.patchbay_col = col;
-        self.rack_ui.patchbay_row = row;
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+        self.workspace.rack_ui_mut().patchbay_col = col;
+        self.workspace.rack_ui_mut().patchbay_row = row;
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
             if zone.cable(cid).is_none() {
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
             }
         }
         cols[col].get(row).copied()
@@ -359,9 +381,9 @@ impl App {
         let cols = patchbay_columns(zone);
         for (c, col) in cols.iter().enumerate() {
             if let Some(r) = col.iter().position(|&id| id == module_id) {
-                self.rack_ui.patchbay_col = c;
-                self.rack_ui.patchbay_row = r;
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().patchbay_col = c;
+                self.workspace.rack_ui_mut().patchbay_row = r;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 return;
             }
         }
@@ -384,22 +406,22 @@ impl App {
 
     /// Read-only lookup of the focused Patchbay module ID for `zone`.
     pub(crate) fn focused_patchbay_module_in(&self, zone: &RackZone) -> Option<u16> {
-        self.focused_patchbay_module_in_for(zone, &self.rack_ui)
+        self.focused_patchbay_module_in_for(zone, self.workspace.rack_ui())
     }
 
     /// Cycle between `RackTab::{Panel, Patchbay, Zones}` (`H`/`L`).
     pub fn step_rack_tab(&mut self, delta: i8) {
-        self.rack_ui.tab = self.rack_ui.tab.cycle(i32::from(delta));
-        self.control_cursor = 0;
-        self.rack_ui.patchbay_cable_id = None;
+        self.workspace.rack_ui_mut().tab = self.workspace.rack_ui().tab.cycle(i32::from(delta));
+        self.workspace.set_control_cursor(0);
+        self.workspace.rack_ui_mut().patchbay_cable_id = None;
         if let Detail::Rack(RackRef::Rack(id)) = self.detail {
             if let Some(zone) = self.active_rack_zone(id).cloned() {
-                if self.rack_ui.tab == RackTab::Patchbay {
+                if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     self.clamp_patchbay_state(&zone);
                 }
             }
         }
-        self.status = match self.rack_ui.tab {
+        self.status = match self.workspace.rack_ui().tab {
             RackTab::Panel => {
                 "Rack · Panel · Drag knobs · E exact · 0 reset · C add module · Q/R-Click pie"
                     .into()
@@ -460,7 +482,7 @@ impl App {
         if self.voice_patch(rack_id).is_none() {
             return self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)));
         }
-        match self.rack_ui.tab {
+        match self.workspace.rack_ui().tab {
             RackTab::Patchbay => {
                 if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                     if let Some(mod_id) = self.focused_patchbay_module_in(&zone) {
@@ -531,10 +553,10 @@ impl App {
     pub(crate) fn rack_patchbay_navigate_edge(&mut self, zone: &RackZone, end: bool) {
         let cols = patchbay_columns(zone);
         let _ = self.clamp_patchbay_state(zone);
-        let len = cols[self.rack_ui.patchbay_col].len();
+        let len = cols[self.workspace.rack_ui().patchbay_col].len();
         if len > 0 {
-            self.rack_ui.patchbay_row = if end { len - 1 } else { 0 };
-            self.rack_ui.patchbay_cable_id = None;
+            self.workspace.rack_ui_mut().patchbay_row = if end { len - 1 } else { 0 };
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
         }
         self.update_patchbay_status(zone);
     }
@@ -542,7 +564,7 @@ impl App {
     pub(crate) fn rack_patchbay_connect(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
             return Some(self.open_rack_repatch_cable_picker(rack_id, zone.id, cid));
         }
         let Some(mod_id) = focused_mod else {
@@ -557,7 +579,7 @@ impl App {
     ) -> Option<Result<Outcome>> {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
             let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
@@ -575,7 +597,7 @@ impl App {
         }
         if attached.len() == 1 {
             let cid = attached[0];
-            self.rack_ui.patchbay_cable_id = Some(cid);
+            self.workspace.rack_ui_mut().patchbay_cable_id = Some(cid);
             let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
@@ -589,8 +611,8 @@ impl App {
     pub(crate) fn rack_patchbay_delete_focused(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
-            self.rack_ui.patchbay_cable_id = None;
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
             return Some(self.apply_rack_disconnect_cable(rack_id, zone.id, cid));
         }
         let Some(mod_id) = focused_mod else {
@@ -602,7 +624,7 @@ impl App {
     pub(crate) fn rack_patchbay_enter(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
             let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
@@ -617,11 +639,11 @@ impl App {
     }
 
     pub(crate) fn update_patchbay_status(&mut self, zone: &RackZone) {
-        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+        if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
             self.status = self.describe_patchbay_cable(zone, cid);
             return;
         }
-        let col_title = PATCHBAY_COLUMNS[self.rack_ui.patchbay_col.min(3)];
+        let col_title = PATCHBAY_COLUMNS[self.workspace.rack_ui().patchbay_col.min(3)];
         if let Some(mid) = self.focused_patchbay_module_in(zone) {
             if let Some(m) = zone.module(mid) {
                 let attached = module_attached_cables(zone, mid).len();
@@ -656,7 +678,7 @@ impl App {
 
     /// Reset the currently selected Patchbay cable back to its port default (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_patchbay_cable(&mut self, rack_id: Id) -> Result<Outcome> {
-        let Some(cable_id) = self.rack_ui.patchbay_cable_id else {
+        let Some(cable_id) = self.workspace.rack_ui().patchbay_cable_id else {
             return Ok(Outcome::default());
         };
         let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) else {
@@ -709,7 +731,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Param(a) if a == addr))
         {
-            self.control_cursor = new_idx;
+            self.workspace.set_control_cursor(new_idx);
         }
         Ok(out)
     }
@@ -737,7 +759,7 @@ impl App {
             }],
             format!("Moved zone '{zname}' → #{}", next + 1),
         )?;
-        self.rack_ui.zone_cursor = next;
+        self.workspace.rack_ui_mut().zone_cursor = next;
         Ok(out)
     }
 
@@ -832,9 +854,9 @@ impl App {
             format!("Removed zone '{zname}' (z{zone_id}) · Cmd/Ctrl+Z undoes"),
         )?;
         let new_len = self.voice_patch(rack_id).map_or(1, |p| p.zones.len());
-        self.rack_ui.zone_cursor = idx.min(new_len.saturating_sub(1));
-        self.rack_ui.panel_slot = 0;
-        self.rack_ui.patchbay_cable_id = None;
+        self.workspace.rack_ui_mut().zone_cursor = idx.min(new_len.saturating_sub(1));
+        self.workspace.rack_ui_mut().panel_slot = 0;
+        self.workspace.rack_ui_mut().patchbay_cable_id = None;
         Ok(out)
     }
 
@@ -893,12 +915,12 @@ impl App {
             .cloned()
         {
             self.focus_patchbay_module(&updated_zone, mod_id);
-            if self.rack_ui.tab == RackTab::Panel {
+            if self.workspace.rack_ui().tab == RackTab::Panel {
                 let patch = self.voice_patch(rack).context("Sound Rack missing")?;
                 let pills = rack_panel_pills(patch, &updated_zone);
                 if let Some(pos) = pills.iter().position(|p| p.module_id == Some(mod_id)) {
-                    self.rack_ui.panel_slot = pos;
-                    self.control_cursor = 0;
+                    self.workspace.rack_ui_mut().panel_slot = pos;
+                    self.workspace.set_control_cursor(0);
                 }
             }
         }
@@ -939,8 +961,12 @@ impl App {
             self.clamp_patchbay_state(&updated_zone);
             let patch = self.voice_patch(rack).context("Sound Rack missing")?;
             let pills = rack_panel_pills(patch, &updated_zone);
-            self.rack_ui.panel_slot = self.rack_ui.panel_slot.min(pills.len().saturating_sub(1));
-            self.control_cursor = 0;
+            self.workspace.rack_ui_mut().panel_slot = self
+                .workspace
+                .rack_ui()
+                .panel_slot
+                .min(pills.len().saturating_sub(1));
+            self.workspace.set_control_cursor(0);
         }
         Ok(out)
     }
@@ -1096,7 +1122,7 @@ impl App {
             }],
             label,
         )?;
-        self.rack_ui.patchbay_cable_id = Some(cable_id);
+        self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
         Ok(out)
     }
 
@@ -1114,8 +1140,8 @@ impl App {
             }],
             format!("Cut cable c{cable_id} · Cmd/Ctrl+Z undoes"),
         )?;
-        if self.rack_ui.patchbay_cable_id == Some(cable_id) {
-            self.rack_ui.patchbay_cable_id = None;
+        if self.workspace.rack_ui().patchbay_cable_id == Some(cable_id) {
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
         }
         Ok(out)
     }
@@ -1186,7 +1212,7 @@ impl App {
                 format_cable_amount(to_kind, to_port, next_amount)
             ),
         )?;
-        self.rack_ui.patchbay_cable_id = Some(cable_id);
+        self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
         Ok(out)
     }
 
@@ -1213,9 +1239,12 @@ impl App {
         if let Some(patch) = self.voice_patch(rack) {
             if let Some(zone) = patch.zones.get(self.active_zone_index(patch)) {
                 let pills = rack_panel_pills(patch, zone);
-                self.rack_ui.panel_slot =
-                    self.rack_ui.panel_slot.min(pills.len().saturating_sub(1));
-                self.control_cursor = 0;
+                self.workspace.rack_ui_mut().panel_slot = self
+                    .workspace
+                    .rack_ui()
+                    .panel_slot
+                    .min(pills.len().saturating_sub(1));
+                self.workspace.set_control_cursor(0);
             }
         }
         Ok(out)
@@ -1392,7 +1421,7 @@ mod tests {
             amount: 0.5,
         })
         .unwrap();
-        app.rack_ui.tab = RackTab::Patchbay;
+        app.workspace.rack_ui_mut().tab = RackTab::Patchbay;
         let rv = voice_rack_view(&app);
         assert!(rv.patchbay.has_feedback);
         assert_eq!(rv.patchbay.feedback_badge, "z-1");
@@ -1421,7 +1450,7 @@ mod tests {
             .cable(fb_id)
             .is_none());
         assert!(!voice_rack_view(&app).patchbay.has_feedback);
-        app.rack_ui.tab = RackTab::Panel;
+        app.workspace.rack_ui_mut().tab = RackTab::Panel;
 
         // 4. Pin & unpin controls.
         let before_pins = app.voice_patch(lead_id).unwrap().panel_pins.len();
@@ -1535,23 +1564,23 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "rack-ux.json".into()).unwrap();
         let rack_id = app.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Panel);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
 
         // `V` Lens Pie switches tabs: Panel (`w`) -> Patchbay (`e`) -> Zones (`r`) -> Panel (`w`).
         app.press_keys(["v", "e"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Zones);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Zones);
         app.press_keys(["v", "e"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
         app.press_keys(["v", "w"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Panel);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
 
         // Panel tab: SelectRackModule selects VCO pill; Radial `ToggleRackPin` toggles Quick pin; `C` opens Add Module picker.
-        let slot0 = app.rack_ui.panel_slot;
+        let slot0 = app.workspace.rack_ui().panel_slot;
         app.apply_pointer_op(crate::PointerOp::SelectRackModule(slot0 + 1))
             .unwrap();
-        assert_eq!(app.rack_ui.panel_slot, slot0 + 1);
+        assert_eq!(app.workspace.rack_ui().panel_slot, slot0 + 1);
         let rv_panel = voice_rack_view(&app);
         assert!(matches!(rv_panel.visual, ModuleVisualView::Vco { .. }));
 
@@ -1582,7 +1611,7 @@ mod tests {
 
         // Switch to Patchbay with `V -> E`: select column 0 (SOURCES), patch with `d` -> picker -> ValueInput -> Enter.
         app.press_keys(["v", "e"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
         app.apply_pointer_op(crate::PointerOp::SelectPatchbayNode {
             col: 0,
             row: 0,
@@ -1623,7 +1652,8 @@ mod tests {
 
         // Newly patched cable is automatically selected; adjust its amount via `e` Exact Value Entry and cut via `x`!
         let new_cid = app
-            .rack_ui
+            .workspace
+            .rack_ui()
             .patchbay_cable_id
             .expect("newly patched cable selected");
         assert!(app.voice_patch(rack_id).unwrap().zones[0]
@@ -1646,11 +1676,11 @@ mod tests {
             .is_none());
 
         // Enter on focused module in Patchbay (no cable selected) jumps straight to its Panel!
-        app.rack_ui.patchbay_cable_id = None;
+        app.workspace.rack_ui_mut().patchbay_cable_id = None;
         let focused_pb_mod = voice_rack_view(&app).patchbay.selected_module.unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Panel);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
         let rv_after_jump = voice_rack_view(&app);
         assert!(rv_after_jump
             .modules
@@ -1659,7 +1689,7 @@ mod tests {
 
         // Zones tab: `c` opens `"Add Zone…"` picker (`Enter` adds Blank Sampler), `SelectRackZone` selects active zone, `x` deletes zone.
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Zones);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Zones);
         app.press_keys(["c"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         app.press_keys(["Enter"]).unwrap();
@@ -1975,7 +2005,7 @@ mod tests {
 
         let mut seen = [false; 12];
         for slot in 0..12 {
-            app.rack_ui.panel_slot = slot;
+            app.workspace.rack_ui_mut().panel_slot = slot;
             let rv = voice_rack_view(&app);
             match rv.visual {
                 ModuleVisualView::PinnedOverview {
@@ -2061,7 +2091,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "zones-enter.json".into()).unwrap();
         let rack_id = app.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.rack_ui.tab = RackTab::Zones;
+        app.workspace.rack_ui_mut().tab = RackTab::Zones;
 
         // 1. Activating ZoneControl::SamplePath opens Sample Browser (`+ Add`).
         let sample_idx = app
@@ -2077,7 +2107,7 @@ mod tests {
                 )
             })
             .expect("SamplePath control present on Zones tab");
-        app.control_cursor = sample_idx;
+        app.workspace.set_control_cursor(sample_idx);
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
@@ -2085,7 +2115,7 @@ mod tests {
             "SAMPLES",
             "Enter on SamplePath must open Sample Browser"
         );
-        assert_eq!(app.rack_ui.tab, RackTab::Zones);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Zones);
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
@@ -2104,7 +2134,7 @@ mod tests {
                 )
             })
             .expect("Name control present on Zones tab");
-        app.control_cursor = name_idx;
+        app.workspace.set_control_cursor(name_idx);
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
@@ -2116,13 +2146,13 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
-        assert_eq!(app.rack_ui.tab, RackTab::Zones);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Zones);
         assert_eq!(app.voice_patch(rack_id).unwrap().zones[0].name, "LeadZone");
 
         // 3. Zones tab opens directly on Zone Name (zone selection lives on the horizontal pill
         //    strip via h/l), and V -> W switches cleanly from Zones back to Panel.
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.rack_ui.tab = RackTab::Zones;
+        app.workspace.rack_ui_mut().tab = RackTab::Zones;
         let first_ctrl = app.control_descriptors();
         assert!(
             matches!(
@@ -2136,7 +2166,7 @@ mod tests {
         );
         app.press_keys(["v", "w"]).unwrap();
         assert_eq!(
-            app.rack_ui.tab,
+            app.workspace.rack_ui().tab,
             RackTab::Panel,
             "V -> W from Zones tab must switch to Panel tab"
         );
@@ -2170,7 +2200,7 @@ mod tests {
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
         app.set_rack_tab(RackTab::Zones);
-        assert_eq!(app.rack_ui.tab, RackTab::Zones);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Zones);
 
         // 1. VOICE params + Root Note are exposed directly as first-class ControlTarget::Param!
         let ctrls = app.control_descriptors();
@@ -2203,7 +2233,7 @@ mod tests {
                 )
             })
             .unwrap();
-        app.control_cursor = root_idx;
+        app.workspace.set_control_cursor(root_idx);
         let orig_root = app.voice_patch(rack_id).unwrap().zones[0].root_midi;
         app.apply_pointer_op(crate::PointerOp::NudgeControlRow {
             row: root_idx,
@@ -2249,14 +2279,15 @@ mod tests {
         assert_eq!(app.voice_patch(rack_id).unwrap().zones.len(), 5);
 
         // 3. `d` duplicates active zone right next to it, and `Action::ZoneMove` reorders zones.
-        let z_before_dup = app.voice_patch(rack_id).unwrap().zones[app.rack_ui.zone_cursor].id;
+        let z_before_dup =
+            app.voice_patch(rack_id).unwrap().zones[app.workspace.rack_ui().zone_cursor].id;
         app.press_keys(["d"]).unwrap();
         assert_eq!(app.voice_patch(rack_id).unwrap().zones.len(), 6);
-        let dup_idx = app.rack_ui.zone_cursor;
+        let dup_idx = app.workspace.rack_ui().zone_cursor;
         let dup_id = app.voice_patch(rack_id).unwrap().zones[dup_idx].id;
         assert_ne!(dup_id, z_before_dup);
         app.reorder_rack_zone(rack_id, -1).unwrap();
-        assert_eq!(app.rack_ui.zone_cursor, dup_idx - 1);
+        assert_eq!(app.workspace.rack_ui().zone_cursor, dup_idx - 1);
         assert_eq!(
             app.voice_patch(rack_id).unwrap().zones[dup_idx - 1].id,
             dup_id
@@ -2380,8 +2411,8 @@ mod tests {
         // 4. Contextual `r` rename on Panel module pill, Quick Pin label, pin reorder, and pinned badge!
         let lead_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(lead_id)).unwrap();
-        app.rack_ui.panel_slot = 0;
-        app.control_cursor = 0;
+        app.workspace.rack_ui_mut().panel_slot = 0;
+        app.workspace.set_control_cursor(0);
         assert!(!app.voice_patch(lead_id).unwrap().panel_pins.is_empty());
         // Row 0 on Quick pill is a QUICK pin → `r` renames the pin label!
         let pin0_target = app.voice_patch(lead_id).unwrap().panel_pins[0].target;
@@ -2404,7 +2435,7 @@ mod tests {
             app.voice_patch(lead_id).unwrap().panel_pins[1].label,
             "MagicCut"
         );
-        assert_eq!(app.control_cursor, 1);
+        assert_eq!(app.workspace.control_cursor(), 1);
 
         // Select a module pill (`SelectRackModule(1)`): pinned controls carry `ControlView.pinned == true`, and `r` renames module!
         app.apply_pointer_op(crate::PointerOp::SelectRackModule(1))
@@ -2459,12 +2490,12 @@ mod tests {
         // 5. Patchbay: duplicate cables filtered out of `c` connect picker, AND `c` on a selected cable
         //    re-patches destination preserving exact cable ID, Quick Panel pins, and Macro bindings!
         app.set_rack_tab(RackTab::Patchbay);
-        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
         let z0 = app.voice_patch(lead_id).unwrap().zones[0].clone();
         let existing_cable = z0.cables[0];
         // Focus cable's source module and open connect picker (`d`): existing (from -> to.port) must be filtered out!
         app.focus_patchbay_module(&z0, existing_cable.from_module);
-        app.rack_ui.patchbay_cable_id = None;
+        app.workspace.rack_ui_mut().patchbay_cable_id = None;
         app.press_keys(["d"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         let existing_dst_name = format!(
@@ -2495,7 +2526,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.rack_ui.patchbay_cable_id = Some(existing_cable.id);
+        app.workspace.rack_ui_mut().patchbay_cable_id = Some(existing_cable.id);
         app.press_keys(["d"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         assert!(app.picker_view().unwrap().title.starts_with("RE-PATCH"));
@@ -2592,10 +2623,10 @@ mod tests {
         assert_eq!(app.active_patchbay_target(), None);
 
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        assert_eq!(app.rack_ui.tab, RackTab::Panel);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
         assert_eq!(app.active_patchbay_target(), None);
 
-        app.rack_ui.tab = RackTab::Patchbay;
+        app.workspace.rack_ui_mut().tab = RackTab::Patchbay;
         assert_eq!(app.active_patchbay_target(), Some((rack_id, zone_id)));
 
         let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(rack_id, zone_id);
@@ -2631,7 +2662,7 @@ mod tests {
         assert!((cable.activity - 0.72).abs() < 1e-6);
 
         // Switching away to Panel disables watch target cleanly.
-        app.rack_ui.tab = RackTab::Panel;
+        app.workspace.rack_ui_mut().tab = RackTab::Panel;
         assert_eq!(app.active_patchbay_target(), None);
     }
 
@@ -2641,11 +2672,11 @@ mod tests {
             .expect("init app");
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.rack_ui.tab = RackTab::Patchbay;
+        app.workspace.rack_ui_mut().tab = RackTab::Patchbay;
 
         // Select an existing cable so `patchbay_cable_id` is populated.
         let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
-        app.rack_ui.patchbay_cable_id = Some(cable_id);
+        app.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
         let mod_ids_before: Vec<u16> = app.voice_patch(rack_id).unwrap().zones[0]
             .modules
             .iter()
@@ -2656,7 +2687,7 @@ mod tests {
         app.press_keys(["c"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         app.press_keys(["5"]).unwrap();
-        assert_eq!(app.rack_ui.patchbay_cable_id, None);
+        assert_eq!(app.workspace.rack_ui().patchbay_cable_id, None);
 
         let zone = &app.voice_patch(rack_id).unwrap().zones[0];
         let added = zone
@@ -2687,10 +2718,10 @@ mod tests {
                 .expect("init app");
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.rack_ui.tab = RackTab::Panel;
+        app.workspace.rack_ui_mut().tab = RackTab::Panel;
 
         app.step_rack_tab(1);
-        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
         assert!(
             app.status.contains("Drag port→port patch") && !app.status.contains("hjkl"),
             "Patchbay tab status must advertise direct drag patching, got: {}",

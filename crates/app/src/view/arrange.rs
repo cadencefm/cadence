@@ -60,6 +60,84 @@ pub struct ArrangeDeckView {
     pub selected_box: Option<((usize, usize), (u32, u32))>,
     pub selected_placements: Vec<Id>,
     pub evaluated: Option<ArrangeEvaluatedView>,
+    /// True when the active/hovered Material stage is a Transform/Variation that Score can compare.
+    pub compare_available: bool,
+    /// True when `Compare` transform input-vs-output overlay is actively enabled on Score.
+    pub compare_active: bool,
+    /// Human-readable transform comparison label (e.g. `"Compare: Chord Cell → Sparkle Arp"`).
+    pub compare_label: Option<String>,
+    /// Active input-vs-output comparison overlay rendered directly over the selected placement span.
+    pub compare_overlay: Option<Box<ScoreCompareOverlay>>,
+    /// Inline contextual bar (`Placement` | `Section` | `Lane`) anchored along Score's bottom edge.
+    pub inline_bar: Option<Box<ScoreInlineBarView>>,
+}
+
+/// Transform input-vs-output comparison overlay rendered directly on the Score timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreCompareOverlay {
+    pub lane_id: Id,
+    pub placement_id: Id,
+    pub start_step: u32,
+    pub length_steps: u32,
+    pub input_name: String,
+    pub output_name: String,
+    /// `(relative_step, normalized_0_1)` markers evaluated on the transform's upstream input.
+    pub input_steps: Vec<(u32, f32)>,
+    /// `(relative_step, normalized_0_1)` markers evaluated on the transform's output.
+    pub output_steps: Vec<(u32, f32)>,
+}
+
+/// Active entity projected into Score's sleek bottom inline contextual bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScoreInlineBarKind {
+    Placement {
+        placement_id: Id,
+        lane_id: Id,
+        node_id: Id,
+        node_name: String,
+        start_step: u32,
+        is_silence: bool,
+        start_label: String,
+        length_label: String,
+        phase_label: &'static str,
+        offset_label: String,
+        scope_label: &'static str,
+        can_make_own: bool,
+        is_own_override: bool,
+        has_exceptions: bool,
+    },
+    Section {
+        section_id: Id,
+        instance_id: Id,
+        name: String,
+        bars_label: String,
+        tempo_label: String,
+        meter_label: String,
+        key_label: String,
+        feel_label: String,
+        pass_count: usize,
+    },
+    Lane {
+        lane_id: Id,
+        name: String,
+        rack_id: Id,
+        rack_name: String,
+        transpose_label: String,
+        dynamics_label: String,
+        feel_label: String,
+        muted: bool,
+        solo: bool,
+    },
+}
+
+/// Inline contextual bar anchored along Score's bottom edge (`Placement` | `Section` | `Lane`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreInlineBarView {
+    pub active_tab: crate::layout::ScoreInlineFocus,
+    pub has_placement: bool,
+    pub has_section: bool,
+    pub has_lane: bool,
+    pub kind: ScoreInlineBarKind,
 }
 
 /// Semantic category for a section band's conductor override badge pill.
@@ -169,6 +247,8 @@ pub struct ArrangePlacementBlock {
     /// True for the same section block in the section's other instances, which change
     /// with the selected one.
     pub linked: bool,
+    /// True when this placement's upstream Material DAG reaches the active/hovered Material node.
+    pub highlighted_by_material: bool,
     /// Compact normalized `0..=255` micro-density preview bins across the placement's period.
     pub density_bins: PlacementDensityBins,
 }
@@ -425,6 +505,7 @@ impl App {
                     } else {
                         voice_slots_hint(&primary_lane.voice)
                     };
+                    let material_hi_node = self.active_material_highlight_node();
                     let mut placements: Vec<ArrangePlacementBlock> = Vec::new();
                     let mut override_info: Option<ArrangeOverrideRow> = None;
                     let mut pending: Vec<ArrangeMark> = Vec::new();
@@ -478,6 +559,8 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    highlighted_by_material: material_hi_node
+                                        .is_some_and(|mid| self.node_depends_on(p.node, mid)),
                                     density_bins: self.cached_placement_density_bins(
                                         p.node,
                                         played.until - played.from,
@@ -498,6 +581,7 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    highlighted_by_material: false,
                                     density_bins: PlacementDensityBins::empty(),
                                 },
                             };
@@ -807,6 +891,10 @@ impl App {
             (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
         });
 
+        let (compare_available, compare_active, compare_label, compare_overlay) =
+            self.build_score_compare(&lanes);
+        let inline_bar = self.build_score_inline_bar(&bar_map);
+
         ArrangeDeckView {
             mode: self.arrange_ui.view,
             zoom: self.arrange_effective_zoom(),
@@ -837,7 +925,323 @@ impl App {
             selected_box,
             selected_placements,
             evaluated,
+            compare_available,
+            compare_active,
+            compare_label,
+            compare_overlay: compare_overlay.map(Box::new),
+            inline_bar: inline_bar.map(Box::new),
         }
+    }
+
+    fn build_score_compare(
+        &self,
+        lanes: &[ArrangeLaneRow],
+    ) -> (bool, bool, Option<String>, Option<ScoreCompareOverlay>) {
+        use cadence_core::material::{NodeBody, NodeValue};
+
+        let project = self.project();
+        let hi_id = self.active_material_highlight_node();
+        let transform_pair = hi_id.and_then(|id| {
+            let n = self.node(id)?;
+            let src_id = match &n.body {
+                NodeBody::Apply { main, .. } => *main,
+                NodeBody::Variation { base, .. } => *base,
+                _ => return None,
+            };
+            Some((id, src_id, n.display_name()))
+        });
+        let Some((xform_id, src_id, out_name)) = transform_pair else {
+            return (false, false, None, None);
+        };
+        let in_name = self
+            .node(src_id)
+            .map_or_else(|| "Source".into(), Node::display_name);
+        let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
+        let compare_active = self.active_compare_transform_node() == Some(xform_id);
+        if !compare_active {
+            return (true, false, compare_label, None);
+        }
+
+        // Find the selected (or first matching) placement whose DAG reaches `xform_id`.
+        let matched = lanes
+            .iter()
+            .flat_map(|lane| lane.placements.iter().map(move |pl| (lane.id, pl)))
+            .filter(|(_, pl)| !pl.is_silence && self.node_depends_on(pl.node_id, xform_id))
+            .max_by_key(|(_, pl)| pl.selected);
+
+        let Some((lane_id, pl)) = matched else {
+            return (true, true, compare_label, None);
+        };
+
+        let sample_node = |node_id: Id, span: u32| -> Vec<(u32, f32)> {
+            let max_steps = span.min(64);
+            let mut out = Vec::new();
+            for s in 0..max_steps {
+                let val = match project.evaluate_node(node_id, i64::from(s)) {
+                    Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
+                        let (root, scale) = project.key_at(u64::from(pl.start_step + s));
+                        let midi = evs[0].pitch.midi(root, scale);
+                        Some(((f32::from(midi) - 36.0) / 48.0).clamp(0.08, 0.95))
+                    }
+                    Ok(NodeValue::Rhythm(true)) => Some(0.62),
+                    Ok(NodeValue::Value(v)) if v.is_finite() => {
+                        Some((v.abs() / (1.0 + v.abs())).clamp(0.1, 0.95))
+                    }
+                    _ => None,
+                };
+                if let Some(norm) = val {
+                    out.push((s, norm));
+                }
+            }
+            out
+        };
+
+        let overlay = ScoreCompareOverlay {
+            lane_id,
+            placement_id: pl.id,
+            start_step: pl.start_step,
+            length_steps: pl.length_steps,
+            input_name: in_name,
+            output_name: out_name,
+            input_steps: sample_node(src_id, pl.length_steps),
+            output_steps: sample_node(xform_id, pl.length_steps),
+        };
+        (true, true, compare_label, Some(overlay))
+    }
+
+    fn build_score_inline_bar(
+        &self,
+        bar_map: &cadence_core::material::BarMap,
+    ) -> Option<ScoreInlineBarView> {
+        use crate::layout::ScoreInlineFocus;
+        use cadence_core::material::{BlockKind, Home};
+
+        let project = self.project();
+        if project.lanes.is_empty() {
+            return None;
+        }
+        let cursor_step = self.arrange_ui.step;
+        let sel_lane = self
+            .selected_lane
+            .and_then(|id| project.lane(id))
+            .or_else(|| project.lanes.first());
+        let sel_block = self
+            .selected_placement
+            .and_then(|pid| self.block(pid))
+            .or_else(|| {
+                let lid = sel_lane?.id;
+                let sheets = project.sheets();
+                let played = sheets.at(lid, u64::from(cursor_step))?;
+                let id = played.id();
+                self.block(id)
+            });
+        let sel_section = self
+            .section_at_cursor()
+            .and_then(|ps| {
+                let sec = project.section(ps.section)?;
+                Some((sec, ps.instance))
+            })
+            .or_else(|| {
+                let inst = project.instances.first()?;
+                let sec = project.section(inst.section)?;
+                Some((sec, inst.id))
+            });
+
+        let has_placement = sel_block.is_some();
+        let has_section = sel_section.is_some();
+        let has_lane = sel_lane.is_some();
+
+        let requested = self.workspace.score_state().inline_focus;
+        let resolved = match requested {
+            ScoreInlineFocus::Placement(_) if has_placement => {
+                ScoreInlineFocus::Placement(sel_block.as_ref()?.id())
+            }
+            ScoreInlineFocus::Section(_) if has_section => {
+                ScoreInlineFocus::Section(sel_section?.0.id)
+            }
+            ScoreInlineFocus::Lane(_) if has_lane => ScoreInlineFocus::Lane(sel_lane?.id),
+            _ => {
+                if let Some(ref blk) = sel_block {
+                    ScoreInlineFocus::Placement(blk.id())
+                } else {
+                    let lane = sel_lane?;
+                    ScoreInlineFocus::Lane(lane.id)
+                }
+            }
+        };
+
+        let kind = match resolved {
+            ScoreInlineFocus::Placement(_) => {
+                let blk = sel_block?;
+                let start_u32 = blk.start_step().max(0) as u32;
+                let (bar, beat, sub) = bar_map.step_to_bar_beat_step(u64::from(start_u32));
+                let start_label = if sub == 1 {
+                    format!("{bar}.{beat}")
+                } else {
+                    format!("{bar}.{beat}.{sub}")
+                };
+                let spb = project.time_signature.steps_per_bar().max(1) as u32;
+                let len = blk.length_steps();
+                let length_label = if len % spb == 0 {
+                    format!("{}b", len / spb)
+                } else {
+                    format!("{len} stp")
+                };
+                let (scope_label, can_make_own, is_own_override) = match blk.home {
+                    Home::Song => ("Song", false, false),
+                    Home::Section(_) => ("Section", true, false),
+                    Home::Instance(_) => ("This visit", false, true),
+                };
+                match &blk.kind {
+                    BlockKind::Play {
+                        placement,
+                        phase,
+                        offset_steps,
+                    } => {
+                        let displayed_offset = if *phase == PhaseMode::Section {
+                            project
+                                .strictly_periodic_period(placement.node)
+                                .filter(|&period| i64::from(*offset_steps).abs() >= period as i64)
+                                .map_or(*offset_steps, |period| {
+                                    i64::from(*offset_steps).rem_euclid(period as i64) as i32
+                                })
+                        } else {
+                            *offset_steps
+                        };
+                        ScoreInlineBarKind::Placement {
+                            placement_id: placement.id,
+                            lane_id: blk.lane,
+                            node_id: placement.node,
+                            node_name: self
+                                .node(placement.node)
+                                .map_or_else(|| "Material".into(), Node::display_name),
+                            start_step: start_u32,
+                            is_silence: false,
+                            start_label,
+                            length_label,
+                            phase_label: phase.label(),
+                            offset_label: if displayed_offset == 0 {
+                                "0".into()
+                            } else {
+                                format!("{displayed_offset:+} stp")
+                            },
+                            scope_label,
+                            can_make_own,
+                            is_own_override,
+                            has_exceptions: !placement.exceptions.is_empty(),
+                        }
+                    }
+                    BlockKind::Silence { id, .. } => ScoreInlineBarKind::Placement {
+                        placement_id: *id,
+                        lane_id: blk.lane,
+                        node_id: 0,
+                        node_name: "Silence".into(),
+                        start_step: start_u32,
+                        is_silence: true,
+                        start_label,
+                        length_label,
+                        phase_label: "—",
+                        offset_label: "—".into(),
+                        scope_label,
+                        can_make_own,
+                        is_own_override,
+                        has_exceptions: false,
+                    },
+                }
+            }
+            ScoreInlineFocus::Section(_) => {
+                let (sec, inst_id) = sel_section?;
+                let spb = sec
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature)
+                    .steps_per_bar()
+                    .max(1) as u32;
+                let bars_label = if sec.length_steps % spb == 0 {
+                    format!("{}b", sec.length_steps / spb)
+                } else {
+                    format!("{} stp", sec.length_steps)
+                };
+                let tempo_label = sec.conductor.tempo.map_or_else(
+                    || format!("{:.0} BPM", project.bpm),
+                    |t| format!("{t:.0} BPM"),
+                );
+                let meter = sec
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature);
+                let meter_label = format!("{}/{}", meter.numerator(), meter.denominator());
+                let (key_root, key_scale) = sec
+                    .conductor
+                    .key
+                    .as_ref()
+                    .map_or((project.root_midi, project.scale.as_slice()), |k| {
+                        (k.root_midi, k.scale.as_slice())
+                    });
+                let key_label = format!(
+                    "{} {}",
+                    note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
+                    cadence_core::music::scale_short_label(key_scale)
+                );
+                let feel_label = sec.conductor.feel.map_or_else(
+                    || "Inherit".into(),
+                    |f| cadence_core::params::VoiceSlotParam::Feel.format_native(f),
+                );
+                let pass_count = project
+                    .instances
+                    .iter()
+                    .filter(|i| i.section == sec.id)
+                    .count();
+                ScoreInlineBarKind::Section {
+                    section_id: sec.id,
+                    instance_id: inst_id,
+                    name: sec.name.clone(),
+                    bars_label,
+                    tempo_label,
+                    meter_label,
+                    key_label,
+                    feel_label,
+                    pass_count,
+                }
+            }
+            ScoreInlineFocus::Lane(_) | ScoreInlineFocus::Auto => {
+                let lane = sel_lane?;
+                let rack_name = project
+                    .rack(lane.rack)
+                    .map_or_else(|| "Rack".into(), |r| r.name.clone());
+                let transpose_label = lane
+                    .voice
+                    .transpose
+                    .map_or_else(|| "+0 st".into(), |t| format!("{t:+} st"));
+                let dynamics_label = lane
+                    .voice
+                    .dynamics
+                    .map_or_else(|| "100%".into(), |d| format!("{:.0}%", d * 100.0));
+                let feel_label = lane.voice.feel.map_or_else(
+                    || "Inherit".into(),
+                    |f| cadence_core::params::VoiceSlotParam::Feel.format_native(f),
+                );
+                ScoreInlineBarKind::Lane {
+                    lane_id: lane.id,
+                    name: lane.name.clone(),
+                    rack_id: lane.rack,
+                    rack_name,
+                    transpose_label,
+                    dynamics_label,
+                    feel_label,
+                    muted: self.flags().lane_muted(lane.id),
+                    solo: self.flags().lane_solo(lane.id),
+                }
+            }
+        };
+
+        Some(ScoreInlineBarView {
+            active_tab: resolved,
+            has_placement,
+            has_section,
+            has_lane,
+            kind,
+        })
     }
 
     /// Resolve stereo peak / headroom state for an Arrange lane from its Voice Rack meter.

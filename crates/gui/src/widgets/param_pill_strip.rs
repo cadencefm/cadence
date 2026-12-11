@@ -1,6 +1,5 @@
 //! Shared responsive multi-column wrapping **Rotary Knob & Stepped Selector Switch Grid**
-//! composed across Rack (`Panel`, `Zones`), Insert `Effects`, and Object (`Placement`, `Section`,
-//! `Lane`, `Channel`) decks.
+//! composed across Sound Rack (`Panel`, `Zones`) and Insert `Effects` decks.
 //!
 //! Continuous parameters and patch-cable attenuverters render tactile 270° vector rotary arc knobs
 //! via [`crate::widgets::rotary_dial::draw_rotary_dial`] (matching `Deck::Macros` visual craft,
@@ -8,11 +7,38 @@
 //! discrete/enum parameters render crisp stepped selector switch cells in the same grid rhythm
 //! with zero horizontal `<` / `>` scrolling.
 
-use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{ControlView, UiModeKind};
+
+/// Target domain for co-emitted control hits inside [`draw_param_pill_strip`]
+/// and [`draw_pod_control_grid`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlHitDomain {
+    Rack,
+    RackParam,
+    Effect,
+}
+
+impl ControlHitDomain {
+    pub(crate) fn hit_target(self, idx: usize) -> HitTarget {
+        match self {
+            Self::Rack | Self::RackParam => HitTarget::Rack(RackHit::ControlRow(idx)),
+            Self::Effect => HitTarget::Effect(EffectHit::ControlRow(idx)),
+        }
+    }
+
+    pub(crate) fn hit_target_for(self, ctrl: &ControlView) -> HitTarget {
+        if self == Self::RackParam {
+            if let Some(addr) = ctrl.address {
+                return HitTarget::Rack(RackHit::ParamDial(addr));
+            }
+        }
+        self.hit_target(ctrl.control_index)
+    }
+}
 
 /// Single-row height of the compact rotary knob & switch grid for `theme`.
 #[inline]

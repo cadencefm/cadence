@@ -187,7 +187,6 @@ pub enum PointerOp {
         kind: DeckKind,
     },
     CycleTileKind(TileId),
-    ToggleTileTree(TileId),
     ToggleTileForm(TileId),
     ToggleTileZoom(TileId),
     ActivateTrailCrumb(usize),
@@ -207,6 +206,39 @@ pub enum PointerOp {
         section_id: Id,
     },
     QuickAddSection,
+    ToggleScoreCompare,
+    SetScoreInlineFocus(crate::layout::ScoreInlineFocus),
+    CyclePlacementPhase {
+        placement_id: Id,
+    },
+    TogglePlacementOwn {
+        placement_id: Id,
+    },
+    OpenPlacementReplacePicker {
+        placement_id: Id,
+    },
+    OpenPlacementLocalSteps {
+        placement_id: Id,
+    },
+    OpenLaneRack {
+        lane_id: Id,
+    },
+    OpenLaneReplaceRack {
+        lane_id: Id,
+    },
+    LoopSection {
+        section_id: Id,
+    },
+    DuplicateSection {
+        section_id: Id,
+    },
+    EditSection {
+        section_id: Id,
+    },
+    NudgeLaneTranspose {
+        lane_id: Id,
+        delta: i8,
+    },
     SelectArrangeLane {
         lane_id: Id,
     },
@@ -356,6 +388,46 @@ pub enum PointerOp {
     },
     SelectPatternNodeInTile {
         tile: TileId,
+        node_id: Id,
+    },
+    SetMaterialRackTab {
+        tile: TileId,
+        tab: crate::layout::MaterialRackTab,
+    },
+    SelectMaterialStage {
+        tile: TileId,
+        node_id: Id,
+        step: Option<usize>,
+    },
+    ToggleMaterialStageMonitorPin {
+        tile: TileId,
+        node_id: Id,
+    },
+    SetMaterialEditScope {
+        tile: TileId,
+        scope: crate::layout::MaterialEditScope,
+    },
+    ToggleMaterialTrace {
+        tile: TileId,
+    },
+    ForkMaterialNode {
+        tile: TileId,
+        node_id: Id,
+    },
+    ClearMaterialScopeOverride {
+        tile: TileId,
+        authored_node: Id,
+    },
+    OpenMaterialAddStagePicker {
+        tile: TileId,
+        anchor_node: Id,
+    },
+    OpenMaterialSideInputPicker {
+        tile: TileId,
+        target_node: Id,
+        side_index: usize,
+    },
+    OpenMaterialUsesPicker {
         node_id: Id,
     },
     BranchPatternNode {
@@ -522,6 +594,17 @@ pub enum PointerOp {
     SampleSliceOrKitAction,
     BrowseSamples,
 
+    // ── Orbit Lens ──
+    SelectOrbitPlacement {
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+        open: bool,
+    },
+    OpenOrbitLens {
+        instance_id: Option<Id>,
+    },
+
     // ── Bank, Macros, Graphs, Devices, Overlays ──
     LaunchBankSection {
         index: usize,
@@ -631,22 +714,10 @@ pub enum PointerOp {
         tile: Option<TileId>,
     },
 
-    // ── Conductor Orbit & Object Stage ──
-    SetObjectStageMode(crate::ObjectStageMode),
-    SelectOrbitPlacement {
-        lane_id: Id,
-        placement_id: Id,
-        start_step: u32,
-        open: bool,
-    },
+    // ── Placement Clock Offset ──
     SetPlacementOffset {
         placement_id: Id,
         offset_steps: i32,
-    },
-    WrapFocusedChain,
-    OpenPlacementExceptionBar {
-        placement_id: Id,
-        bar_offset: u32,
     },
 
     // ── Scroll & Zoom ──

@@ -429,10 +429,7 @@ impl App {
         );
 
         // 4. Authoring & Mixing Workflows
-        if let Some(pid) = match self.detail {
-            Detail::Placement(id) => Some(id),
-            _ => self.selected_placement,
-        } {
+        if let Some(pid) = self.selected_placement {
             push(
                 &mut entries,
                 "AUTHOR",
@@ -834,7 +831,7 @@ impl App {
                 "Set Note Sub-Step Offset",
                 format!(
                     "Set exact micro-timing offset on step {} (e.g. 1/3, 1/2, 2/3, 3/4, 0.15)",
-                    self.cursor + 1
+                    self.workspace.pattern_state().cursor + 1
                 ),
                 "substep offset micro timing flam triplet swing nudge fraction pattern note",
                 "2: Q",
@@ -1352,11 +1349,7 @@ impl App {
                 self.begin_rename_entity(EntityRef::Node(id))
             }
             Op::RenameLane => {
-                let id = match self.detail {
-                    Detail::Lane(id) => Some(id),
-                    _ => self.selected_lane,
-                }
-                .context("Select a lane to rename")?;
+                let id = self.selected_lane.context("Select a lane to rename")?;
                 self.begin_rename_entity(EntityRef::Lane(id))
             }
             Op::ReloadSamples => Ok(self.apply_reload_samples()),
@@ -1455,12 +1448,10 @@ impl App {
             Op::CreateNode => self.begin_create(),
             Op::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
             Op::VaryNode => {
-                if let Some(pid) = match self.detail {
-                    Detail::Placement(id) => Some(id),
-                    _ if self.arrange_canvas_focused() => self.selected_placement,
-                    _ => None,
-                } {
-                    return self.vary_for_placement(pid);
+                if self.arrange_canvas_focused() {
+                    if let Some(pid) = self.selected_placement {
+                        return self.vary_for_placement(pid);
+                    }
                 }
                 let base = self.selected_node.context("Select a node to vary")?;
                 self.apply_vary_node(base, None)

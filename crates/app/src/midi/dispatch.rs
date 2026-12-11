@@ -427,12 +427,12 @@ impl App {
             } else if self.deck_focused() {
                 let controls = self.control_descriptors();
                 if !controls.is_empty() {
-                    self.control_cursor = if down {
-                        (self.control_cursor + steps).min(controls.len() - 1)
+                    self.workspace.set_control_cursor(if down {
+                        (self.workspace.control_cursor() + steps).min(controls.len() - 1)
                     } else {
-                        self.control_cursor.saturating_sub(steps)
-                    };
-                    if let Some(c) = controls.get(self.control_cursor) {
+                        self.workspace.control_cursor().saturating_sub(steps)
+                    });
+                    if let Some(c) = controls.get(self.workspace.control_cursor()) {
                         line1 = c.label.clone();
                         line2 = c.display.clone();
                     }
@@ -444,7 +444,8 @@ impl App {
                     -(steps as isize)
                 });
                 line1 = self.deck_label(
-                    self.layout
+                    self.workspace
+                        .layout
                         .focused()
                         .unwrap_or(&layout::Deck::song(layout::DeckKind::Arrange)),
                 );

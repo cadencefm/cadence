@@ -47,7 +47,7 @@ impl App {
     pub(crate) fn open_zone_control(&mut self, id: Id, field: ZoneControl) -> Result<Outcome> {
         if field == ZoneControl::SamplePath {
             if let Some((zone_id, mod_id)) = self.voice_patch(id).and_then(|patch| {
-                let idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                 let z = patch.zones.get(idx)?;
                 let mid = z
                     .modules
@@ -125,7 +125,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut rack = self.clone_rack_patch(id)?;
         ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
+        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
         let zone = &mut rack.zones[idx];
         let label = match parsed {
             ParsedZoneField::Name(clean) => {
@@ -192,7 +192,7 @@ impl App {
         if rack.zones.is_empty() {
             return Ok(Outcome::default());
         }
-        let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
+        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
         let zone = &mut rack.zones[idx];
         let label = match field {
             ZoneControl::LowMidi => {
@@ -272,7 +272,7 @@ impl App {
     pub(crate) fn audition_focused_zone(&mut self, id: Id) -> Result<Outcome> {
         let Some((zone_name, midi, zone_id, samplers, has_synth)) =
             self.voice_patch(id).and_then(|patch| {
-                let idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                 let z = patch.zones.get(idx)?;
                 let midi = z.root_midi.clamp(z.low_midi, z.high_midi);
                 let samplers: Vec<u16> = z

@@ -36,7 +36,11 @@ impl App {
 
     /// The frontend supplies the engine's observed clock, including while paused.
     pub fn playback_request(&self, observed_step: u64) -> Option<PlaybackRequest> {
-        self.playback_request_of(self.selected_node, self.scope, observed_step)
+        self.playback_request_of(
+            self.selected_node,
+            self.workspace.pattern_scope(),
+            observed_step,
+        )
     }
 
     /// Where playback is in one Pattern deck's node and scope.
@@ -58,7 +62,12 @@ impl App {
     }
 
     pub fn pattern_view_page(&self, observed_step: u64) -> Option<FollowPage> {
-        self.pattern_page_of(self.selected_node, self.scope, self.cursor, observed_step)
+        self.pattern_page_of(
+            self.selected_node,
+            self.workspace.pattern_scope(),
+            self.workspace.pattern_state().cursor,
+            observed_step,
+        )
     }
 
     /// The page one Pattern deck shows, following playback when it may.
@@ -74,10 +83,14 @@ impl App {
         if !self.session.follow.active()
             && !self.view_state.pattern_follow_cursor
             && node == self.selected_node
-            && scope == self.scope
+            && scope == self.workspace.pattern_scope()
         {
             let max_start = length.saturating_sub(page_steps);
-            let start = self.view_state.pattern_step_scroll.min(max_start);
+            let start = self
+                .workspace
+                .pattern_state()
+                .pattern_step_scroll
+                .min(max_start);
             return Some(FollowPage {
                 start,
                 count: page_steps.min(length.saturating_sub(start)).max(1),
@@ -193,7 +206,7 @@ impl App {
                     .and_then(|page| page.anchor)
                 {
                     let max_step = self.current_length().saturating_sub(1);
-                    self.cursor = step.min(max_step);
+                    self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 }
             }
             _ => {}
@@ -230,7 +243,7 @@ impl App {
             selected_lane: self.selected_lane,
             selected_placement: self.selected_placement,
             selected_node: self.selected_node,
-            pattern_cursor: self.cursor,
+            pattern_cursor: self.workspace.pattern_state().cursor,
             sample_cursor_frame: self.sample_ui.cursor_frame,
             selected_rack: self.selected_rack(),
             mixer_slot: self.view_state.mixer_slot,
@@ -261,7 +274,9 @@ impl App {
         if self.selected_lane != before.selected_lane {
             self.arrange_ui.lane_follow_cursor = true;
         }
-        if self.cursor != before.pattern_cursor || self.selected_node != before.selected_node {
+        if self.workspace.pattern_state().cursor != before.pattern_cursor
+            || self.selected_node != before.selected_node
+        {
             self.view_state.pattern_follow_cursor = true;
         }
         if self.sample_ui.cursor_frame != before.sample_cursor_frame {
@@ -288,8 +303,7 @@ impl App {
         {
             self.view_state.graph_row_scroll = None;
         }
-        if let Some(rack_id) = self.active_voice_rack_id() {
-            self.sync_active_rack_ui(Some(rack_id));
+        if self.active_voice_rack_id().is_some() {
             let ui = self.rack_ui_mut();
             if ui.patchbay_col != before.patchbay_col {
                 ui.patchbay_col_scroll = None;

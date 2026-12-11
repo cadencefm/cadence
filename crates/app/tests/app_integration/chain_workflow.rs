@@ -3,9 +3,7 @@
 //! inline unnamed node GC vs named Bank retention, and automatic derivation names.
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
-use cadence_app::{
-    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound,
-};
+use cadence_app::{workflow::SoundChoice, Action, App, ChainSite, PlacedSound};
 use cadence_core::material::{
     Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
@@ -40,14 +38,6 @@ fn chain_names(app: &App, placement: Id) -> Vec<String> {
         .chain(pl.node)
         .into_iter()
         .map(|id| project.node(id).unwrap().display_name())
-        .collect()
-}
-
-fn chain_rows(app: &App) -> Vec<(String, String)> {
-    app.control_descriptors()
-        .into_iter()
-        .filter(|c| matches!(c.target, ControlTarget::Chain { .. }))
-        .map(|c| (c.label, c.display))
         .collect()
 }
 
@@ -335,8 +325,8 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
 }
 
 #[test]
-fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
-    let (mut app, lane, placement, _) = pad_app();
+fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
+    let (mut app, _lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
@@ -344,85 +334,74 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
         name: None,
     })
     .unwrap();
-    app.open_lane(lane).unwrap();
-    assert_eq!(app.detail(), Detail::Lane(lane));
-    assert_eq!(
-        chain_rows(&app),
-        [
-            ("Notes".to_string(), "Notes".to_string()),
-            ("Swing 30%".to_string(), "Swing 30%".to_string()),
-        ]
-    );
+    app.open_placement(placement).unwrap();
+    let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
+    let mr = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view");
+    let stage_names: Vec<&str> = mr.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(stage_names, ["Notes", "Swing 30%"]);
 
-    // `c` asks only for the transform: its main input is given and the new stage is unnamed inline.
-    app.press_keys(["c"]).unwrap();
-    let form = app.authoring_view().unwrap();
-    assert_eq!(form.title, "ADD TRANSFORM · Pad ← Swing 30%");
-    assert_eq!(form.field, DraftField::Operation);
-    assert!(
-        form.fields
-            .iter()
-            .all(|f| f.label != DraftField::Name.label() && f.label != DraftField::Notes.label()),
-        "no name and no main input to fill in"
-    );
-    // `c` picks Chance and moves on to its probability; the seed keeps its default.
-    app.press_keys([
-        cadence_app::KeyStep::text("c25%"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
+    // Wrapping a new Chance stage onto the placement appends cleanly and updates chain order.
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Chance {
+            probability: 0.25,
+            seed: 0,
+        },
+        side: Vec::new(),
+        name: None,
+    })
     .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status());
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Swing 30%", "Chance 25%"]
     );
-    assert_eq!(app.detail(), Detail::Lane(lane), "still on the Lane deck");
 
-    // The cursor is on the new row: nudge it via pointer op, then remove it via `x`.
-    let chance_row = app.control_cursor();
-    let focused = app.control_descriptors()[chance_row].clone();
-    assert_eq!(focused.label, "Chance 25%");
-    assert_eq!(focused.display, "Chance 25%");
-    app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
-        row: chance_row,
-        delta: 1,
+    // Editing the Chance stage parameter updates it in-place, and Unwrap removes it cleanly.
+    let chance_node = app.placement(placement).unwrap().1.node;
+    app.apply(Action::SetParam {
+        address: cadence_core::params::ParamRef::Node {
+            node: chance_node,
+            param: cadence_core::params::NodeParam::ChanceProb,
+        },
+        value: 0.30,
     })
     .unwrap();
-    assert_eq!(chain_rows(&app)[2].1, "Chance 30%");
-    assert!(app
-        .hints()
-        .iter()
-        .any(|(keys, label)| keys.contains('C') && label.contains("wrap")));
-    app.press_keys(["x"]).unwrap();
+    assert_eq!(
+        chain_names(&app, placement),
+        ["Notes", "Swing 30%", "Chance 30%"]
+    );
+    app.apply(Action::Unwrap {
+        site: ChainSite::Placement(placement),
+        stage: chance_node,
+    })
+    .unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
-    assert_eq!(
-        app.control_descriptors()[app.control_cursor()].label,
-        "Swing 30%"
-    );
 
-    // On a lower row `c` adds between that row and the one above it.
-    let notes_row = app
-        .control_descriptors()
-        .iter()
-        .position(|c| c.label == "Notes")
-        .unwrap();
-    app.select_control(notes_row);
-    assert_eq!(
-        app.control_descriptors()[app.control_cursor()].label,
-        "Notes"
-    );
-    app.press_keys(["c", "r", "3", "Enter"]).unwrap();
+    // Wrapping an intermediate node inserts between Notes and Swing.
+    let swing_node = app.placement(placement).unwrap().1.node;
+    app.apply(Action::Wrap {
+        site: ChainSite::Node(swing_node),
+        transform: TransformOp::Ratchet { count: 3 },
+        side: Vec::new(),
+        name: None,
+    })
+    .unwrap();
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Ratchet ×3", "Swing 30%"]
     );
-    assert_eq!(chain_rows(&app)[1].1, "Ratchet ×3");
 }
 
 #[test]
 fn a_shared_chain_row_says_how_many_pointers_read_it() {
-    let (mut app, lane, placement, _) = pad_app();
+    let (mut app, _lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
@@ -454,10 +433,19 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         voice: None,
     })
     .unwrap();
-    app.open_lane(lane).unwrap();
-    let rows = chain_rows(&app);
-    assert_eq!(rows[1].1, "Swing 30% · 2 pointers");
-    assert_eq!(rows[0].1, "Notes");
+    app.open_placement(placement).unwrap();
+    let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
+    let mr = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view");
+    assert_eq!(mr.stages[0].name, "Notes");
+    assert_eq!(mr.stages[1].name, "Swing 30%");
+    assert_eq!(mr.stages[1].pointer_count, 2);
 }
 
 #[test]

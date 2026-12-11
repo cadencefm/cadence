@@ -955,88 +955,137 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
 
         let snap = build_snapshot(app.project(), 4);
 
-        // 1. Placement Detail deck: ContextMode, VoiceSlots, BYP / ×2 / ⚠ CTRL pills + warning banner.
+        // 1. Material Rack (`Panel`) + Score inline Placement bar + `Compare` overlay + `Trace step`:
+        //    multi-stage chain (`TripletDrive` ×2, bypassed `VelDip`, `BadCtrl` ← side curve).
         app.open_placement(hats_placement).unwrap();
-        let chain_idx = app
-            .control_descriptors()
+        let pat_tile = app
+            .frame_view(&snap, STATUS)
+            .decks
             .iter()
-            .rposition(|c| matches!(c.target, ControlTarget::Chain { .. }))
-            .expect("chain transform row");
-        app.select_control(chain_idx);
-        let fv_place = app.frame_view(&snap, STATUS);
-        let obj_place = fv_place
+            .find(|d| d.kind == DeckKind::Pattern)
+            .expect("Material Rack tile")
+            .id;
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleMaterialTrace { tile: pat_tile })
+            .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleScoreCompare)
+            .unwrap();
+        let fv_panel = app.frame_view(&snap, STATUS);
+        let pat_view = fv_panel
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Pattern(p) => Some(p),
                 _ => None,
             })
-            .expect("Placement ObjectDeckView");
+            .expect("Material Rack PatternDeckView");
+        let mr = pat_view
+            .material_rack
+            .as_ref()
+            .expect("MaterialRackView projected for placement chain");
         assert!(
-            !obj_place.warnings.is_empty(),
-            "unresolved Control transform must surface warnings on Placement detail"
+            mr.stages.iter().any(|s| s.bypassed),
+            "bypassed VelDip stage must be marked bypassed in Material Rack strip"
         );
         assert!(
-            obj_place
-                .controls
-                .iter()
-                .any(|c| c.driver_pills.iter().any(|p| p == "BYP")),
-            "bypassed Velocity stage must show BYP pill"
+            mr.stages.iter().any(|s| s.pointer_count >= 2),
+            "shared TripletDrive stage must surface multi-use count"
         );
         assert!(
-            obj_place
-                .controls
-                .iter()
-                .any(|c| c.driver_pills.iter().any(|p| p.starts_with('×'))),
-            "shared TripletDrive stage must show pointer-count badge"
+            !mr.trace_ribbon.is_empty(),
+            "Trace step ribbon must project upstream transform provenance"
         );
+        let arr_view = fv_panel
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(a) => Some(a),
+                _ => None,
+            })
+            .expect("Score ArrangeDeckView");
         assert!(
-            obj_place
-                .controls
-                .iter()
-                .any(|c| c.driver_pills.iter().any(|p| p == "⚠ CTRL")),
-            "unresolved Control stage must show ⚠ CTRL pill"
+            arr_view.inline_bar.is_some(),
+            "Score must render inline contextual bar for active placement"
         );
-        let px_place_dark = render_checked(
+        let px_panel_dark = render_checked(
             gpu,
-            "detail-01-placement-warnings-dark.png",
-            &fv_place,
+            "lenses-01-material-rack-panel-compare-dark.png",
+            &fv_panel,
             &dark,
             0.12,
         );
+        let mut fv_panel_light = fv_panel.clone();
+        fv_panel_light.chrome.theme = ThemeId::StudioLight;
         render_checked(
             gpu,
-            "detail-02-placement-warnings-light.png",
-            &fv_place,
+            "lenses-02-material-rack-panel-compare-light.png",
+            &fv_panel_light,
             &light,
             0.12,
         );
 
-        // 2. Lane Detail deck (`DeckKind::Lane`) with VoiceSlots, launch slots, chain, and preview.
+        // 1b. Material Rack + Score at `85%` and `150%` `ui_scale` for proportional scale verification.
+        let mut fv_panel_85 = fv_panel.clone();
+        fv_panel_85.chrome.ui_scale = 0.85;
+        render_checked(
+            gpu,
+            "lenses-03-material-rack-score-scale-85.png",
+            &fv_panel_85,
+            &dark,
+            0.12,
+        );
+        let mut fv_panel_150 = fv_panel.clone();
+        fv_panel_150.chrome.ui_scale = 1.50;
+        render_checked(
+            gpu,
+            "lenses-04-material-rack-score-scale-150.png",
+            &fv_panel_150,
+            &dark,
+            0.12,
+        );
+
+        // 2. Material Rack (`Patchbay` DAG rendered via `cable_graph.rs` SPOT).
+        app.apply_pointer_op(cadence_app::PointerOp::SetMaterialRackTab {
+            tile: pat_tile,
+            tab: cadence_app::MaterialRackTab::Patchbay,
+        })
+        .unwrap();
+        let fv_patchbay = app.frame_view(&snap, STATUS);
+        let px_patchbay = render_checked(
+            gpu,
+            "lenses-05-material-rack-patchbay-dark.png",
+            &fv_patchbay,
+            &dark,
+            0.12,
+        );
+        assert!(frame_diff_ratio(&px_panel_dark, &px_patchbay) > 0.01);
+        let mut fv_patchbay_light = fv_patchbay.clone();
+        fv_patchbay_light.chrome.theme = ThemeId::StudioLight;
+        render_checked(
+            gpu,
+            "lenses-06-material-rack-patchbay-light.png",
+            &fv_patchbay_light,
+            &light,
+            0.12,
+        );
+        app.apply_pointer_op(cadence_app::PointerOp::SetMaterialRackTab {
+            tile: pat_tile,
+            tab: cadence_app::MaterialRackTab::Panel,
+        })
+        .unwrap();
+
+        // 3. Lane focus opens Sound Rack + Score inline `Lane` bar.
         app.open_lane(hats_lane).unwrap();
         let fv_lane = app.frame_view(&snap, STATUS);
-        let px_lane = render_checked(gpu, "detail-03-lane-chain-dark.png", &fv_lane, &dark, 0.12);
-        assert!(frame_diff_ratio(&px_place_dark, &px_lane) > 0.005);
-
-        // 3. `c` on Placement detail opens the Add Transform authoring overlay.
-        app.open_placement(hats_placement).unwrap();
-        app.press_keys(["c"]).unwrap();
-        let fv_form = app.frame_view(&snap, STATUS);
-        assert!(matches!(
-            fv_form.overlay,
-            Some(OverlayView::Authoring(ref draft)) if draft.title.starts_with("ADD TRANSFORM")
-        ));
-        let px_form = render_checked(
+        let px_lane = render_checked(
             gpu,
-            "detail-04-add-transform-form.png",
-            &fv_form,
+            "lenses-07-score-lane-sound-rack-dark.png",
+            &fv_lane,
             &dark,
-            0.15,
+            0.12,
         );
-        assert!(frame_diff_ratio(&px_place_dark, &px_form) > 0.01);
-        app.press_keys(["Esc"]).unwrap();
+        assert!(frame_diff_ratio(&px_panel_dark, &px_lane) > 0.005);
 
-        // 4. `Detail::Section` Conductor Orbit stage (Dark & Studio Light) + `[Orbit | Roll]` toggle.
+        // 4. Standalone `Orbit` Lens opened by activating a Section (Dark, Light, and `150%` scale).
         app.apply(Action::CreateSection {
             name: "Groove".into(),
             start_step: 0,
@@ -1046,19 +1095,18 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         app.apply_pointer_op(cadence_app::PointerOp::OpenBankSectionDetail { index: 0 })
             .unwrap();
         let fv_sec_orbit = app.frame_view(&snap, STATUS);
-        let obj_sec = fv_sec_orbit
+        let orbit_sec = fv_sec_orbit
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
-            .expect("Section detail pane visible");
-        assert_eq!(obj_sec.kind, cadence_app::layout::DeckKind::Section);
-        assert!(obj_sec.orbit.is_some());
+            .expect("standalone Orbit Lens visible after section activation");
+        assert!(!orbit_sec.rings.is_empty());
         let px_sec_orbit_dark = render_checked(
             gpu,
-            "detail-05-section-conductor-orbit-dark.png",
+            "lenses-08-orbit-section-dark.png",
             &fv_sec_orbit,
             &dark,
             0.12,
@@ -1067,24 +1115,21 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         fv_sec_orbit_light.chrome.theme = ThemeId::StudioLight;
         render_checked(
             gpu,
-            "detail-06-section-conductor-orbit-light.png",
+            "lenses-09-orbit-section-light.png",
             &fv_sec_orbit_light,
             &light,
             0.12,
         );
-        app.apply_pointer_op(cadence_app::PointerOp::SetObjectStageMode(
-            cadence_app::ObjectStageMode::Roll,
-        ))
-        .unwrap();
-        let fv_sec_roll = app.frame_view(&snap, STATUS);
-        let px_sec_roll_dark = render_checked(
+        let mut fv_sec_orbit_150 = fv_sec_orbit.clone();
+        fv_sec_orbit_150.chrome.ui_scale = 1.50;
+        let px_sec_orbit_150 = render_checked(
             gpu,
-            "detail-07-section-evaluated-roll-dark.png",
-            &fv_sec_roll,
+            "lenses-10-orbit-section-scale-150.png",
+            &fv_sec_orbit_150,
             &dark,
             0.12,
         );
-        assert!(frame_diff_ratio(&px_sec_orbit_dark, &px_sec_roll_dark) > 0.01);
+        assert!(frame_diff_ratio(&px_sec_orbit_dark, &px_sec_orbit_150) > 0.01);
     });
 }
 

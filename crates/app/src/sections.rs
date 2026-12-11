@@ -319,27 +319,27 @@ impl App {
             .cloned()
     }
 
-    /// Open `Detail::Section(instance_id)` in the working deck (`focus = true` moves focus to it;
-    /// `focus = false` reveals/updates it while keeping the current deck focused).
+    /// Activate/inspect a section: focus it inside Score's inline contextual bar and open
+    /// the standalone `Orbit` Lens on that section's polyrhythmic rings (`focus = true`
+    /// focuses the `Orbit` Lens).
     pub(crate) fn open_section_detail(&mut self, id: Id, focus: bool) {
-        let target_id = self
-            .resolve_placed_section_for_id(id)
-            .map_or(id, |p| p.instance);
-        let deck = layout::Deck::new(
-            layout::DeckKind::Section,
-            layout::Target::Section(target_id),
-        );
+        let placed = self.resolve_placed_section_for_id(id);
+        let section_id = placed.as_ref().map_or(id, |p| p.section);
+        let instance_id = placed.as_ref().map(|p| p.instance);
+        if let Some(p) = &placed {
+            self.set_arrange_cursor(None, p.start_step);
+        }
+        self.workspace.score_state_mut().inline_focus =
+            crate::layout::ScoreInlineFocus::Section(section_id);
+        let detail = Detail::Orbit(instance_id);
         if focus {
-            self.go_to_deck(deck);
+            self.show_detail(detail);
         } else {
-            let saved_spot = self.layout.focus();
-            self.show_deck(deck);
-            if saved_spot != self.layout.focus() {
-                self.stash_focused();
-                let _ = self.layout.set_focus(saved_spot);
-                self.load_focused();
-                self.sync_view();
-            }
+            let prev_focus = self.workspace.layout.focus();
+            self.show_detail(detail);
+            self.workspace.layout.set_focus(prev_focus);
+            self.sync_selection_from_focused_tile();
+            self.sync_view();
         }
     }
 
@@ -641,8 +641,6 @@ impl App {
         let Home::Section(at) = block.home else {
             bail!("This block is already this {}'s own", placed.name);
         };
-        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(target_id);
-        let prev_cursor = self.control_cursor;
         let mut own_item = self
             .doc
             .project()
@@ -675,19 +673,15 @@ impl App {
             placed.name, placed.name
         );
         let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
-        if detail_focused {
-            self.selected_placement = Some(own_id);
-            self.show_detail(Detail::Placement(own_id));
-            let len = self.control_descriptors().len();
-            self.control_cursor = prev_cursor.min(len.saturating_sub(1));
-        } else {
-            self.select_at_cursor();
-        }
+        self.selected_placement = Some(own_id);
+        self.workspace.score_state_mut().inline_focus =
+            crate::layout::ScoreInlineFocus::Placement(own_id);
+        self.select_at_cursor();
         Ok(out)
     }
 
     /// Remove an instance-owned override block (`placement`) so the section's shared block plays
-    /// here again. Keeps the Placement deck focused on the revealed shared block when open.
+    /// here again.
     pub(crate) fn revert_section_block(&mut self, placement: Id) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
         let Home::Instance(at) = block.home else {
@@ -696,8 +690,6 @@ impl App {
         let placed = self
             .placed_section_of(block.home)
             .context("Section missing")?;
-        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(placement);
-        let prev_cursor = self.control_cursor;
         let lane = block.lane;
         let start_step = block.start_step().max(0) as u32;
         let subject = match &block.kind {
@@ -712,7 +704,6 @@ impl App {
             vec![Edit::RemovePlacement { id: placement }],
             status.clone(),
         )?;
-        // Find the revealed block on this lane at this step (normally the underlying section item).
         let revealed = self
             .doc
             .project()
@@ -725,18 +716,12 @@ impl App {
                     && played.instance.is_some_and(|inst| inst.id == at.id)
             })
             .map(cadence_core::material::Played::id);
-        if detail_focused {
-            if let Some(next_id) = revealed {
-                self.selected_placement = Some(next_id);
-                self.show_detail(Detail::Placement(next_id));
-                let len = self.control_descriptors().len();
-                self.control_cursor = prev_cursor.min(len.saturating_sub(1));
-            } else {
-                self.select_at_cursor();
-            }
-        } else {
-            self.select_at_cursor();
+        if let Some(next_id) = revealed {
+            self.selected_placement = Some(next_id);
+            self.workspace.score_state_mut().inline_focus =
+                crate::layout::ScoreInlineFocus::Placement(next_id);
         }
+        self.select_at_cursor();
         self.status = status;
         Ok(out)
     }

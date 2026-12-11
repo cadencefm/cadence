@@ -1543,6 +1543,13 @@ impl Project {
         self.evaluate_inner(&self.definition_context(), id, time, 0)
     }
 
+    /// Evaluate any node at integer `time` under an explicit [`EvalContext`] (honoring key,
+    /// harmony, song step, scoped `node_overrides`, and live parameter values).
+    pub fn evaluate_node_in(&self, ctx: &EvalContext<'_>, id: Id, time: i64) -> Result<NodeValue> {
+        self.node_type_in(id, ctx.override_scope)?;
+        self.evaluate_inner(ctx, id, time, 0)
+    }
+
     pub(super) fn evaluate_inner(
         &self,
         ctx: &EvalContext<'_>,

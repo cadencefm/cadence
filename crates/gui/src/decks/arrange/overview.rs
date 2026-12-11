@@ -378,6 +378,11 @@ mod tests {
             selected_box: None,
             selected_placements: Vec::new(),
             evaluated: None,
+            compare_available: false,
+            compare_active: false,
+            compare_label: None,
+            compare_overlay: None,
+            inline_bar: None,
         };
         let eval = ArrangeEvaluatedView {
             notes: vec![ArrangeEvalNote {

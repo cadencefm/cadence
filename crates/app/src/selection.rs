@@ -137,14 +137,14 @@ impl App {
     pub fn has_pattern_multi_selection(&self) -> bool {
         self.view_state
             .pattern_selection
-            .has_multi_selection(self.selected_node, self.scope)
+            .has_multi_selection(self.selected_node, self.workspace.pattern_scope())
     }
 
     #[inline]
     pub fn has_pattern_notes_multi_selection(&self) -> bool {
         self.view_state
             .pattern_selection
-            .matches_context(self.selected_node, self.scope)
+            .matches_context(self.selected_node, self.workspace.pattern_scope())
             && (!self.view_state.pattern_selection.selected_notes.is_empty()
                 || self.view_state.pattern_selection.note_box.is_some())
     }
@@ -170,7 +170,7 @@ impl App {
         let clamped_midi = midi.min(127);
         self.view_state
             .pattern_selection
-            .sync_context(self.selected_node, self.scope);
+            .sync_context(self.selected_node, self.workspace.pattern_scope());
         self.view_state.pattern_selection.clear_multi();
         self.view_state.pattern_selection.note_anchor = Some((clamped_step, clamped_midi));
         self.view_state.pattern_selection.step_anchor = Some(clamped_step);
@@ -183,7 +183,7 @@ impl App {
         let clamped_step = step.min(len - 1);
         self.view_state
             .pattern_selection
-            .sync_context(self.selected_node, self.scope);
+            .sync_context(self.selected_node, self.workspace.pattern_scope());
         self.view_state.pattern_selection.clear_multi();
         self.view_state.pattern_selection.step_anchor = Some(clamped_step);
     }
@@ -222,7 +222,9 @@ impl App {
         };
         let mut notes = BTreeSet::new();
         for step in s0..=s1 {
-            if let Ok(NodeValue::Notes(events)) = self.value_of(Some(node_id), self.scope, step) {
+            if let Ok(NodeValue::Notes(events)) =
+                self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
+            {
                 for v in step_voices_sorted_in_key(root_midi, &scale_vec, &events) {
                     if v.midi >= m0 && v.midi <= m1 {
                         notes.insert((step, v.midi));
@@ -234,11 +236,11 @@ impl App {
         let count = notes.len();
         self.view_state
             .pattern_selection
-            .sync_context(Some(node_id), self.scope);
+            .sync_context(Some(node_id), self.workspace.pattern_scope());
         self.view_state.pattern_selection.selected_notes = notes;
         self.view_state.pattern_selection.note_box = Some(((s0, s1), (m0, m1)));
         self.view_state.pattern_selection.step_range = Some((s0, s1));
-        self.cursor = s0;
+        self.workspace.pattern_state_mut().cursor = s0;
         self.clamp_note_voice();
         self.status = format!(
             "Selected {count} note{} (steps {}–{})",
@@ -252,7 +254,7 @@ impl App {
     pub(crate) fn extend_pattern_note_selection(&mut self, step: usize, midi: u8) {
         self.view_state
             .pattern_selection
-            .sync_context(self.selected_node, self.scope);
+            .sync_context(self.selected_node, self.workspace.pattern_scope());
         let fallback_midi = self
             .current_notes()
             .ok()
@@ -269,7 +271,7 @@ impl App {
             .view_state
             .pattern_selection
             .note_anchor
-            .unwrap_or((self.cursor, fallback_midi));
+            .unwrap_or((self.workspace.pattern_state().cursor, fallback_midi));
         self.view_state.pattern_selection.note_anchor = Some(anchor);
         self.select_pattern_notes_box(anchor.0, step, anchor.1, midi);
     }
@@ -284,11 +286,11 @@ impl App {
         let s1 = start_step.max(end_step).min(len - 1);
         self.view_state
             .pattern_selection
-            .sync_context(Some(node_id), self.scope);
+            .sync_context(Some(node_id), self.workspace.pattern_scope());
         self.view_state.pattern_selection.selected_notes.clear();
         self.view_state.pattern_selection.note_box = None;
         self.view_state.pattern_selection.step_range = Some((s0, s1));
-        self.cursor = s0;
+        self.workspace.pattern_state_mut().cursor = s0;
         let span = s1 - s0 + 1;
         self.status = format!(
             "Selected {span} step{} ({}–{})",
@@ -302,12 +304,12 @@ impl App {
     pub(crate) fn extend_pattern_step_selection(&mut self, step: usize) {
         self.view_state
             .pattern_selection
-            .sync_context(self.selected_node, self.scope);
+            .sync_context(self.selected_node, self.workspace.pattern_scope());
         let anchor = self
             .view_state
             .pattern_selection
             .step_anchor
-            .unwrap_or(self.cursor);
+            .unwrap_or(self.workspace.pattern_state().cursor);
         self.view_state.pattern_selection.step_anchor = Some(anchor);
         self.select_pattern_step_range(anchor, step);
     }
@@ -396,7 +398,7 @@ impl App {
     pub(crate) fn select_all_pattern_visual(&mut self) -> Result<()> {
         let node_id = self.selected_node.context("Select a node")?;
         let len = self.current_length().max(1);
-        let is_notes = matches!(self.scope, EditScope::Placement(_))
+        let is_notes = matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
             || matches!(self.doc.project().node_type(node_id), Ok(NodeType::Notes));
         if is_notes {
             self.select_pattern_notes_box(0, len - 1, 0, 127);
@@ -471,7 +473,9 @@ impl App {
         };
         let mut voices = Vec::new();
         for step in s0..=s1 {
-            if let Ok(NodeValue::Notes(events)) = self.value_of(Some(node_id), self.scope, step) {
+            if let Ok(NodeValue::Notes(events)) =
+                self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
+            {
                 for v in step_voices_sorted_in_key(root_midi, &scale_vec, &events) {
                     if selected.contains(&(step, v.midi)) {
                         voices.push(CopiedNoteVoice {
@@ -616,7 +620,7 @@ impl App {
             return Ok(Outcome::default());
         };
         ensure!(
-            self.scope == EditScope::Definition,
+            self.workspace.pattern_scope() == EditScope::Definition,
             "Switch to Definition scope to clear rhythm/value spans"
         );
         let node = self.node(node_id).context("Node missing")?.clone();
@@ -697,7 +701,10 @@ impl App {
                 .note_box
                 .map(|(sr, _)| sr)
                 .or(self.view_state.pattern_selection.step_range)
-                .unwrap_or((self.cursor, self.cursor + span.saturating_sub(1)));
+                .unwrap_or((
+                    self.workspace.pattern_state().cursor,
+                    self.workspace.pattern_state().cursor + span.saturating_sub(1),
+                ));
             let dest_start = s1 + 1;
             ensure!(
                 dest_start < len,
@@ -710,7 +717,7 @@ impl App {
             return Ok(Outcome::default());
         };
         ensure!(
-            self.scope == EditScope::Definition,
+            self.workspace.pattern_scope() == EditScope::Definition,
             "Switch to Definition scope to duplicate rhythm/value spans"
         );
         let start = s0.min(len - 1);
@@ -832,7 +839,7 @@ impl App {
         let mut new_selected = BTreeSet::new();
         for (dst_step, step_voices) in by_step {
             let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
-            self.cursor = dst_step;
+            self.workspace.pattern_state_mut().cursor = dst_step;
             let (step_root, step_scale) = {
                 let (r, s) = self.editing_key();
                 (r, s.to_vec())
@@ -857,7 +864,7 @@ impl App {
             }
             edits.push(self.edits_for_notes_at_step(dst_step, dst_events)?);
         }
-        self.cursor = start;
+        self.workspace.pattern_state_mut().cursor = start;
 
         let written_count = new_selected.len();
         let out = self.commit(
@@ -874,7 +881,7 @@ impl App {
         let max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
         self.view_state
             .pattern_selection
-            .sync_context(self.selected_node, self.scope);
+            .sync_context(self.selected_node, self.workspace.pattern_scope());
         self.view_state.pattern_selection.selected_notes = new_selected;
         self.view_state.pattern_selection.note_box = Some(((start, end_step), (min_m, max_m)));
         self.view_state.pattern_selection.step_range = Some((start, end_step));
@@ -949,10 +956,10 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        let saved_cursor = self.cursor;
+        let saved_cursor = self.workspace.pattern_state().cursor;
         let mut new_selected = BTreeSet::new();
         for (dst_step, dst_midi, v) in extracted {
-            self.cursor = dst_step;
+            self.workspace.pattern_state_mut().cursor = dst_step;
             let (step_root, step_scale) = {
                 let (r, s) = self.editing_key();
                 (r, s.to_vec())
@@ -980,7 +987,7 @@ impl App {
             );
             new_selected.insert((dst_step, resolved_midi));
         }
-        self.cursor = saved_cursor;
+        self.workspace.pattern_state_mut().cursor = saved_cursor;
 
         let mut edits = Vec::with_capacity(step_buffers.len());
         for (step, events) in step_buffers {
@@ -1005,7 +1012,7 @@ impl App {
         let new_max_s = new_selected.iter().map(|(s, _)| *s).max().unwrap_or(0);
         let new_min_m = new_selected.iter().map(|(_, m)| *m).min().unwrap_or(0);
         let new_max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
-        self.cursor = new_min_s;
+        self.workspace.pattern_state_mut().cursor = new_min_s;
         self.view_state.pattern_selection.selected_notes = new_selected;
         self.view_state.pattern_selection.note_box =
             Some(((new_min_s, new_max_s), (new_min_m, new_max_m)));

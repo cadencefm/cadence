@@ -208,29 +208,6 @@ impl App {
             {
                 return Some(site);
             }
-            match self.detail {
-                Detail::Placement(id) => {
-                    return self.placement(id).map(|_| ChainSite::Placement(id));
-                }
-                Detail::Lane(lane_id) => {
-                    if let Some(pid) = self
-                        .selected_placement
-                        .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == lane_id))
-                    {
-                        return Some(ChainSite::Placement(pid));
-                    }
-                    if self.lane(lane_id).is_some_and(|l| !l.launch.is_empty()) {
-                        return Some(ChainSite::Launch {
-                            lane: lane_id,
-                            slot: 0,
-                        });
-                    }
-                    if let Some(pl) = self.lane(lane_id).and_then(|l| l.placements.first()) {
-                        return Some(ChainSite::Placement(pl.id));
-                    }
-                }
-                _ => {}
-            }
         }
         if self.arrange_canvas_focused() {
             if let Some(id) = self.selected_placement {
@@ -285,29 +262,6 @@ impl App {
 
     /// Resolve the active node targeted by Rhythm/Contour extraction or Vary/Detach from the current deck.
     pub(crate) fn active_node_for_extract(&self) -> Option<Id> {
-        if self.deck_focused() {
-            match self.detail {
-                Detail::Placement(id) => {
-                    return self.placement(id).map(|(_, pl)| pl.node);
-                }
-                Detail::Lane(lane_id) => {
-                    if let Some(ControlTarget::Chain { node, .. } | ControlTarget::Node(node)) =
-                        self.selected_control().map(|c| c.target)
-                    {
-                        return Some(node);
-                    }
-                    if let Some(lane) = self.lane(lane_id) {
-                        if let Some(entry) = lane.launch.first() {
-                            return Some(entry.node);
-                        }
-                        if let Some(pl) = lane.placements.first() {
-                            return Some(pl.node);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
         if self.bank_focused() && !self.bank_target_is_material() {
             if let Some(node_id) = self
                 .doc
@@ -429,7 +383,6 @@ impl App {
         }
         self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         self.arrange_ui.view = view;
-        self.select_at_cursor();
         self.arrange_ui.event = selected;
         self.normalize_arrangement_event();
         self.status = format!("Arrange · {} · V chooses view", view.label());
@@ -747,8 +700,8 @@ impl App {
         self.set_arrangement_event_context(&note);
         self.selected_node = Some(source.node);
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Definition;
-        self.cursor = source.step;
+        self.workspace.set_pattern_scope(EditScope::Definition);
+        self.workspace.pattern_state_mut().cursor = source.step;
         self.query.clear();
         self.status = format!(
             "{} · source offset {} / step {} · Esc returns to event",
@@ -765,8 +718,9 @@ impl App {
         self.close_modal();
         self.set_arrangement_event_context(&note);
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Placement(note.key.placement);
-        self.cursor = note.local_step as usize;
+        self.workspace
+            .set_pattern_scope(EditScope::Placement(note.key.placement));
+        self.workspace.pattern_state_mut().cursor = note.local_step as usize;
         self.status =
             "Placement-local occurrence · underlying node stays unchanged · Esc returns to event"
                 .into();
@@ -850,9 +804,8 @@ impl App {
             format!("Created and placed '{name}' on '{lane_name}'"),
         )?;
         if let Some(pat_tile) = self.find_follow_tile(layout::DeckKind::Pattern) {
-            self.stash_focused();
-            if self.layout.set_focus(pat_tile) {
-                self.load_focused();
+            if self.workspace.layout.set_focus(pat_tile) {
+                self.sync_selection_from_focused_tile();
             }
         } else {
             self.show_workspace(Workspace::Pattern);
@@ -860,9 +813,10 @@ impl App {
         self.selected_lane = Some(lane_id);
         self.selected_placement = Some(placement_id);
         self.selected_node = Some(node_id);
+        self.workspace.sync_unpinned_focused_pattern_target(node_id);
         self.arrange_ui.step = start_step;
-        self.scope = EditScope::Definition;
-        self.cursor = 0;
+        self.workspace.set_pattern_scope(EditScope::Definition);
+        self.workspace.pattern_state_mut().cursor = 0;
         // Align the transport playhead to the snapped start of the newly created clip
         // instead of leaving it stranded at the first click's sub-bar step.
         if let Ok(cue_out) = self.cue_song(start_step as usize, self.session.perf.playing) {
@@ -967,7 +921,8 @@ impl App {
         self.set_selected_rack(RackRef::Rack(rack_id));
         self.selected_placement = None;
         if had_no_voice_racks {
-            self.layout
+            self.workspace
+                .layout
                 .promote_bank_placeholder_to_rack(RackRef::Rack(rack_id));
         }
         self.sync_view();
@@ -976,17 +931,24 @@ impl App {
     }
 
     fn find_follow_tile(&self, kind: layout::DeckKind) -> Option<layout::TileId> {
-        self.layout
+        self.workspace
+            .layout
             .visible()
             .into_iter()
             .find(|&id| {
-                self.layout.deck(id).is_some_and(|d| d.kind == kind) && !self.layout.is_pinned(id)
+                self.workspace
+                    .layout
+                    .deck(id)
+                    .is_some_and(|d| d.kind == kind)
+                    && !self.workspace.layout.is_pinned(id)
             })
             .or_else(|| {
-                self.layout
-                    .visible()
-                    .into_iter()
-                    .find(|&id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
+                self.workspace.layout.visible().into_iter().find(|&id| {
+                    self.workspace
+                        .layout
+                        .deck(id)
+                        .is_some_and(|d| d.kind == kind)
+                })
             })
     }
 }

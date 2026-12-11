@@ -16,14 +16,14 @@ impl App {
 
     pub(crate) fn focus_tile_if_focusable(&mut self, tile_id: TileId) {
         if self
+            .workspace
             .layout
             .deck(tile_id)
             .is_some_and(|d| d.kind.focusable())
         {
-            let prev = self.layout.focus();
-            self.stash_focused();
-            if self.layout.set_focus(tile_id) {
-                self.load_focused();
+            let prev = self.workspace.layout.focus();
+            if self.workspace.layout.set_focus(tile_id) {
+                self.sync_selection_from_focused_tile();
                 if tile_id != prev {
                     self.reset_midi_pickup();
                 }
@@ -76,10 +76,6 @@ impl App {
             }
             PointerOp::CycleTileKind(tile) => {
                 self.cycle_tile_kind(tile);
-                Ok(Outcome::default())
-            }
-            PointerOp::ToggleTileTree(tile) => {
-                self.toggle_tile_tree(tile);
                 Ok(Outcome::default())
             }
             PointerOp::ToggleTileForm(tile) => {
@@ -208,11 +204,91 @@ impl App {
                 };
                 let out = self.apply_create_section(name, start_step, default_len)?;
                 self.set_arrange_cursor(None, start_step);
-                if let Some(arrange_tile) = self.layout.find_kind(DeckKind::Arrange) {
-                    if let Some(tile) = self.layout.tile_mut(arrange_tile) {
+                if let Some(arrange_tile) = self.workspace.layout.find_kind(DeckKind::Arrange) {
+                    if let Some(tile) = self.workspace.layout.tile_mut(arrange_tile) {
                         tile.show_form = true;
                     }
                 }
+                Ok(out)
+            }
+            PointerOp::ToggleScoreCompare => {
+                let s = self.workspace.score_state_mut();
+                s.compare_transform = !s.compare_transform;
+                let on = s.compare_transform;
+                self.status = if on {
+                    "Score Compare ON (input vs output)".into()
+                } else {
+                    "Score Compare OFF".into()
+                };
+                Ok(Outcome::default())
+            }
+            PointerOp::SetScoreInlineFocus(focus) => {
+                self.workspace.score_state_mut().inline_focus = focus;
+                Ok(Outcome::default())
+            }
+            PointerOp::CyclePlacementPhase { placement_id } => self.nudge_control_target(
+                crate::controls::ControlTarget::PlacementPhase(placement_id),
+                1,
+                false,
+                false,
+            ),
+            PointerOp::TogglePlacementOwn { placement_id } => self.nudge_control_target(
+                crate::controls::ControlTarget::PlacementScope(placement_id),
+                1,
+                false,
+                false,
+            ),
+            PointerOp::OpenPlacementReplacePicker { placement_id } => {
+                self.open_replace(placement_id, crate::verbs::Replace::Node)
+            }
+            PointerOp::OpenPlacementLocalSteps { placement_id } => {
+                self.apply_open_local_scope(Some(placement_id))
+            }
+            PointerOp::OpenLaneReplaceRack { lane_id } => self.open_replace_lane_rack(lane_id),
+            PointerOp::OpenLaneRack { lane_id } => {
+                if let Some(rack_id) = self.lane(lane_id).map(|l| l.rack) {
+                    self.selected_lane = Some(lane_id);
+                    self.set_selected_rack(RackRef::Rack(rack_id));
+                    if let Some(rack_tile) = self.workspace.layout.find_kind(DeckKind::Rack) {
+                        if let Some(t) = self.workspace.layout.tile_mut(rack_tile) {
+                            t.deck.target = crate::layout::Target::Rack(RackRef::Rack(rack_id));
+                        }
+                        self.workspace.layout.set_focus(rack_tile);
+                        self.sync_selection_from_focused_tile();
+                    } else {
+                        self.show_detail(Detail::Rack(RackRef::Rack(rack_id)));
+                    }
+                    self.sync_view();
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::LoopSection { section_id } => self.apply_loop_section(section_id),
+            PointerOp::DuplicateSection { section_id } => {
+                let end_step = self
+                    .doc
+                    .project()
+                    .instances
+                    .iter()
+                    .filter_map(|i| {
+                        self.doc
+                            .project()
+                            .section(i.section)
+                            .map(|s| i.start_step.saturating_add(s.length_steps))
+                    })
+                    .max()
+                    .unwrap_or(0);
+                self.apply_place_section(section_id, end_step)
+            }
+            PointerOp::EditSection { section_id } => {
+                self.begin_workflow(WorkflowKind::EditSection(section_id))
+            }
+            PointerOp::NudgeLaneTranspose { lane_id, delta } => {
+                let addr = ParamRef::Lane {
+                    lane: lane_id,
+                    slot: cadence_core::params::VoiceSlotParam::Transpose,
+                };
+                let out = self.nudge_param(addr, delta, false, self.pointer_drag.active)?;
+                self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
             PointerOp::SelectArrangeLane { lane_id } => {
@@ -253,10 +329,22 @@ impl App {
                 start_step,
             } => {
                 self.select_arrange_placement(lane_id, placement_id, start_step);
+                let visit_inst = self
+                    .block(placement_id)
+                    .and_then(|b| b.home.instance())
+                    .map(|ia| ia.id)
+                    .or_else(|| self.placed_section_at(start_step).map(|s| s.instance));
                 if let Some(block) = self.block(placement_id) {
                     match block.kind {
                         BlockKind::Play { placement, .. } => {
                             self.select_node(placement.node)?;
+                            let mat = self.workspace.material_state_mut();
+                            mat.output_node = Some(placement.node);
+                            mat.placement = Some(placement_id);
+                            mat.lane = Some(lane_id);
+                            mat.visit_instance = visit_inst;
+                            mat.trace_song_step = Some(start_step);
+                            mat.edit_scope = crate::layout::MaterialEditScope::SharedSource;
                         }
                         BlockKind::Silence { .. } => {
                             self.select_placement(placement_id)?;
@@ -365,7 +453,7 @@ impl App {
                 let max_step = self.current_length().saturating_sub(1);
                 let clamped = step.min(max_step);
                 self.set_pattern_step_click_target(clamped);
-                self.cursor = clamped;
+                self.workspace.pattern_state_mut().cursor = clamped;
                 self.clamp_note_voice();
                 Ok(Outcome::default())
             }
@@ -373,7 +461,7 @@ impl App {
                 self.suspend_follow();
                 let max_step = self.current_length().saturating_sub(1);
                 let clamped = step.min(max_step);
-                self.cursor = clamped;
+                self.workspace.pattern_state_mut().cursor = clamped;
                 self.note_voice = voice;
                 self.clamp_note_voice();
                 if let Ok(events) = self.current_notes() {
@@ -392,7 +480,7 @@ impl App {
                 let max_step = self.current_length().saturating_sub(1);
                 let clamped = step.min(max_step);
                 self.set_pattern_note_click_target(clamped, midi);
-                self.cursor = clamped;
+                self.workspace.pattern_state_mut().cursor = clamped;
                 if let Some(v) = voice {
                     self.note_voice = v;
                 }
@@ -461,7 +549,7 @@ impl App {
                 let max_step = self.current_length().saturating_sub(1);
                 let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
                     node,
-                    scope: self.scope,
+                    scope: self.workspace.pattern_scope(),
                     step: step.min(max_step),
                 });
                 let out = self.paint_step_note_with_gate_and_key(step, midi, gate, key)?;
@@ -482,7 +570,7 @@ impl App {
                 let node = self.selected_node.unwrap_or(0);
                 let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
                     node,
-                    scope: self.scope,
+                    scope: self.workspace.pattern_scope(),
                     step: to_step,
                 });
                 let out = self.move_or_duplicate_step_note(
@@ -524,7 +612,7 @@ impl App {
                         return Ok(Outcome::default());
                     }
                     let idx = step % steps.len();
-                    self.cursor = idx;
+                    self.workspace.pattern_state_mut().cursor = idx;
                     return self.commit_edit(Edit::SetRhythm {
                         node: id,
                         step: idx,
@@ -532,7 +620,7 @@ impl App {
                     });
                 }
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 Ok(Outcome::default())
             }
             PointerOp::SetValuePoint { index, value } => self.pointer_set_value_point(index, value),
@@ -545,6 +633,118 @@ impl App {
             PointerOp::SelectPatternNodeInTile { tile, node_id } => {
                 self.select_pattern_node_in_tile(tile, node_id)?;
                 Ok(Outcome::default())
+            }
+            PointerOp::SetMaterialRackTab { tile, tab } => {
+                self.workspace.layout.set_focus(tile);
+                if let Some(mat) = self.workspace.material_state_for_tile_mut(tile) {
+                    mat.tab = tab;
+                }
+                self.sync_selection_from_focused_tile();
+                self.status = format!("Material Rack → {}", tab.label());
+                Ok(Outcome::default())
+            }
+            PointerOp::SelectMaterialStage {
+                tile,
+                node_id,
+                step,
+            } => {
+                self.select_material_stage_in_tile(tile, node_id, step, false)?;
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleMaterialStageMonitorPin { tile, node_id } => {
+                self.workspace.layout.set_focus(tile);
+                if let Some(mat) = self.workspace.material_state_for_tile_mut(tile) {
+                    let is_out = mat.output_node == Some(node_id);
+                    if is_out {
+                        mat.pin_output_monitor = !mat.pin_output_monitor;
+                        let on = mat.pin_output_monitor;
+                        self.status = if on {
+                            "Pinned Placement Out live monitor".into()
+                        } else {
+                            "Unpinned Placement Out live monitor".into()
+                        };
+                    } else if let Some(slot) =
+                        mat.pinned_stages.iter_mut().find(|s| **s == Some(node_id))
+                    {
+                        *slot = None;
+                        self.status = "Unpinned stage monitor".into();
+                    } else if let Some(empty) = mat.pinned_stages.iter_mut().find(|s| s.is_none()) {
+                        *empty = Some(node_id);
+                        self.status = "Pinned stage live monitor".into();
+                    } else {
+                        mat.pinned_stages[0] = mat.pinned_stages[1];
+                        mat.pinned_stages[1] = Some(node_id);
+                        self.status = "Pinned stage live monitor".into();
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::SetMaterialEditScope { tile, scope } => {
+                self.workspace.layout.set_focus(tile);
+                let local_pid = match scope {
+                    crate::layout::MaterialEditScope::PlacementLocal(pid)
+                        if self.placement(pid).is_some() =>
+                    {
+                        Some(pid)
+                    }
+                    _ => None,
+                };
+                if let Some(deck) = self.workspace.layout.deck_mut(tile) {
+                    deck.state.material.edit_scope = scope;
+                    deck.state.local = local_pid;
+                    if let Some(pid) = local_pid {
+                        deck.state.material.placement = Some(pid);
+                    }
+                }
+                self.sync_selection_from_focused_tile();
+                self.status = match scope {
+                    crate::layout::MaterialEditScope::SharedSource => {
+                        "Scope → Shared source".into()
+                    }
+                    crate::layout::MaterialEditScope::SharedSection(_) => {
+                        "Scope → Shared section".into()
+                    }
+                    crate::layout::MaterialEditScope::ThisVisit(_) => "Scope → This visit".into(),
+                    crate::layout::MaterialEditScope::PlacementLocal(_) => {
+                        "Scope → Local steps".into()
+                    }
+                };
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleMaterialTrace { tile } => {
+                self.workspace.layout.set_focus(tile);
+                if let Some(mat) = self.workspace.material_state_for_tile_mut(tile) {
+                    mat.trace_open = !mat.trace_open;
+                    let on = mat.trace_open;
+                    self.status = if on {
+                        "Trace step ribbon shown".into()
+                    } else {
+                        "Trace step ribbon hidden".into()
+                    };
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::ForkMaterialNode { tile, node_id } => {
+                self.fork_material_node_in_scope(tile, node_id)
+            }
+            PointerOp::ClearMaterialScopeOverride {
+                tile,
+                authored_node,
+            } => self.clear_material_scope_override(tile, authored_node),
+            PointerOp::OpenMaterialAddStagePicker { tile, anchor_node } => {
+                self.workspace.layout.set_focus(tile);
+                self.open_material_add_stage_picker(tile, anchor_node)
+            }
+            PointerOp::OpenMaterialSideInputPicker {
+                tile,
+                target_node,
+                side_index,
+            } => {
+                self.workspace.layout.set_focus(tile);
+                self.open_material_side_input_picker(tile, target_node, side_index)
+            }
+            PointerOp::OpenMaterialUsesPicker { node_id } => {
+                self.open_material_uses_picker(node_id)
             }
             PointerOp::BranchPatternNode {
                 tile,
@@ -584,7 +784,7 @@ impl App {
                     self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
                 }
                 self.set_rack_tab(tab);
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 if tab == RackTab::Patchbay {
                     if let Some(rack_id) = self.active_voice_rack_id() {
                         if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
@@ -598,7 +798,7 @@ impl App {
                 if let Some(rack_id) = self.active_voice_rack_id() {
                     self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
                 }
-                self.rack_ui.kit_grid = false;
+                self.workspace.rack_ui_mut().kit_grid = false;
                 self.set_rack_panel_slot(slot);
                 Ok(Outcome::default())
             }
@@ -606,13 +806,15 @@ impl App {
                 if let Some(rack_id) = self.active_voice_rack_id() {
                     self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
                     if let Some(patch) = self.voice_patch(rack_id).cloned() {
-                        self.rack_ui.zone_cursor = patch.clamp_zone_index(index);
-                        self.rack_ui.kit_grid = false;
-                        self.rack_ui.panel_slot = 0;
-                        self.rack_ui.patchbay_cable_id = None;
+                        self.workspace.rack_ui_mut().zone_cursor = patch.clamp_zone_index(index);
+                        self.workspace.rack_ui_mut().kit_grid = false;
+                        self.workspace.rack_ui_mut().panel_slot = 0;
+                        self.workspace.rack_ui_mut().patchbay_cable_id = None;
                         self.clamp_rack_state(&patch);
                         let len = self.control_descriptors().len();
-                        self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+                        self.workspace.set_control_cursor(
+                            self.workspace.control_cursor().min(len.saturating_sub(1)),
+                        );
                         self.update_zone_tab_status(rack_id);
                     }
                 }
@@ -623,7 +825,7 @@ impl App {
                     return Ok(Outcome::default());
                 };
                 let target = self.voice_patch(rack_id).and_then(|patch| {
-                    let z_idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                    let z_idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
                     let z = patch.zones.get(z_idx)?;
                     let m = z.module(module_id)?;
                     Some((z.id, m.bypassed, m.kind.tag().is_bypassable()))
@@ -664,10 +866,10 @@ impl App {
                 self.apply_rack_set_zone_solo(rack_id, zone_id, !solo)
             }
             PointerOp::ToggleRackKitGrid => {
-                self.rack_ui.kit_grid = !self.rack_ui.kit_grid;
-                if self.rack_ui.kit_grid {
-                    self.rack_ui.tab = RackTab::Panel;
-                    self.rack_ui.panel_slot = 0;
+                self.workspace.rack_ui_mut().kit_grid = !self.workspace.rack_ui().kit_grid;
+                if self.workspace.rack_ui().kit_grid {
+                    self.workspace.rack_ui_mut().tab = RackTab::Panel;
+                    self.workspace.rack_ui_mut().panel_slot = 0;
                     self.status = "Kit Zone Grid · click any voice to inspect its circuit".into();
                 } else {
                     self.status = "Rack Macro Circuit".into();
@@ -677,14 +879,16 @@ impl App {
             PointerOp::SelectRackKitZone(index) => {
                 if let Some(rack_id) = self.active_voice_rack_id() {
                     if let Some(patch) = self.voice_patch(rack_id).cloned() {
-                        self.rack_ui.zone_cursor = patch.clamp_zone_index(index);
-                        self.rack_ui.tab = RackTab::Panel;
-                        self.rack_ui.panel_slot = 0;
-                        self.rack_ui.kit_grid = false;
-                        self.rack_ui.patchbay_cable_id = None;
+                        self.workspace.rack_ui_mut().zone_cursor = patch.clamp_zone_index(index);
+                        self.workspace.rack_ui_mut().tab = RackTab::Panel;
+                        self.workspace.rack_ui_mut().panel_slot = 0;
+                        self.workspace.rack_ui_mut().kit_grid = false;
+                        self.workspace.rack_ui_mut().patchbay_cable_id = None;
                         self.clamp_rack_state(&patch);
                         let len = self.control_descriptors().len();
-                        self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+                        self.workspace.set_control_cursor(
+                            self.workspace.control_cursor().min(len.saturating_sub(1)),
+                        );
                         self.update_zone_tab_status(rack_id);
                     }
                 }
@@ -755,14 +959,14 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SetRackStripScroll(first) => {
-                self.rack_ui.strip_scroll = first;
+                self.workspace.rack_ui_mut().strip_scroll = first;
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackCable(cable_id) => {
                 if let Some(rack_id) = self.active_voice_rack_id() {
                     if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                         if zone.cable(cable_id).is_some() {
-                            self.rack_ui.patchbay_cable_id = Some(cable_id);
+                            self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
                             self.status = self.describe_patchbay_cable(&zone, cable_id);
                         }
                     }
@@ -772,18 +976,25 @@ impl App {
             PointerOp::SelectPatchbayNode { col, row, open } => {
                 let c = col.min(3);
                 if !open {
-                    if (self.rack_ui.patchbay_zoom - 1.0).abs() > 1e-4 {
-                        self.rack_ui
+                    if (self.workspace.rack_ui().patchbay_zoom - 1.0).abs() > 1e-4 {
+                        let fallback_col = self.workspace.rack_ui().patchbay_col;
+                        self.workspace
+                            .rack_ui_mut()
                             .patchbay_col_scroll
-                            .get_or_insert(self.rack_ui.patchbay_col);
+                            .get_or_insert(fallback_col);
                     }
-                    if c != self.rack_ui.patchbay_col || self.rack_ui.patchbay_row == 0 {
-                        self.rack_ui.patchbay_row_scroll.get_or_insert(0);
+                    if c != self.workspace.rack_ui().patchbay_col
+                        || self.workspace.rack_ui().patchbay_row == 0
+                    {
+                        self.workspace
+                            .rack_ui_mut()
+                            .patchbay_row_scroll
+                            .get_or_insert(0);
                     }
                 }
-                self.rack_ui.patchbay_col = c;
-                self.rack_ui.patchbay_row = row;
-                self.rack_ui.patchbay_cable_id = None;
+                self.workspace.rack_ui_mut().patchbay_col = c;
+                self.workspace.rack_ui_mut().patchbay_row = row;
+                self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 if let Some(rack_id) = self.active_voice_rack_id() {
                     if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                         let focused_mod = self.clamp_patchbay_state(&zone);
@@ -809,8 +1020,8 @@ impl App {
                     .active_rack_zone(rack_id)
                     .context("Active rack zone missing")?
                     .id;
-                if self.rack_ui.patchbay_cable_id == Some(cable_id) {
-                    self.rack_ui.patchbay_cable_id = None;
+                if self.workspace.rack_ui().patchbay_cable_id == Some(cable_id) {
+                    self.workspace.rack_ui_mut().patchbay_cable_id = None;
                 }
                 self.apply_rack_disconnect_cable(rack_id, zone_id, cable_id)
             }
@@ -1226,6 +1437,41 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::SelectOrbitPlacement {
+                lane_id,
+                placement_id,
+                start_step,
+                open,
+            } => {
+                self.selected_lane = Some(lane_id);
+                self.selected_placement = Some(placement_id);
+                self.set_arrange_cursor(Some(lane_id), start_step);
+                self.workspace.score_state_mut().inline_focus =
+                    crate::layout::ScoreInlineFocus::Placement(placement_id);
+                if let Some(block) = self.block(placement_id) {
+                    if let Some(play) = block.as_play() {
+                        let node_id = play.node;
+                        self.selected_node = Some(node_id);
+                        if open {
+                            self.open_placement(placement_id)?;
+                        } else {
+                            self.sync_view();
+                        }
+                    } else {
+                        self.sync_view();
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenOrbitLens { instance_id } => {
+                let target_inst = instance_id.or_else(|| self.active_orbit_instance_id());
+                if let Some(inst) = target_inst {
+                    self.open_section_detail(inst, true);
+                } else {
+                    self.show_detail(Detail::Orbit(None));
+                }
+                Ok(Outcome::default())
+            }
             PointerOp::KeepTakeSelection => self.keep_take_selection(),
             PointerOp::ToggleTakeArmed => self.toggle_take_armed(),
             PointerOp::SelectGraphNode { col, row, open } => {
@@ -1405,7 +1651,7 @@ impl App {
                         field,
                     }) => self.pointer_coalesce_key(CoalesceKey::NoteSculpt {
                         node: node_id,
-                        scope: self.scope,
+                        scope: self.workspace.pattern_scope(),
                         step,
                         field,
                     }),
@@ -1435,41 +1681,6 @@ impl App {
                 self.toggle_phrase_bloom_halo(None)
             }
 
-            // ── Conductor Orbit & Object Stage ──
-            PointerOp::SetObjectStageMode(mode) => {
-                self.view_state.object_stage_mode = mode;
-                self.status = match mode {
-                    crate::ObjectStageMode::Orbit => "Stage · Conductor Orbit".into(),
-                    crate::ObjectStageMode::Roll => "Stage · Linear Roll".into(),
-                };
-                Ok(Outcome::default())
-            }
-            PointerOp::SelectOrbitPlacement {
-                lane_id,
-                placement_id,
-                start_step,
-                open,
-            } => {
-                let view = self
-                    .doc
-                    .project()
-                    .instance_at(u64::from(start_step))
-                    .map(|(inst, _)| inst.id);
-                if let Some(block) = self.doc.project().block(placement_id, view) {
-                    let start = block.start_step().max(0) as u32;
-                    self.select_arrange_placement(lane_id, placement_id, start);
-                    if open && self.detail == Detail::Placement(placement_id) {
-                        if let BlockKind::Play { placement, .. } = block.kind {
-                            self.select_node(placement.node)?;
-                        } else {
-                            self.open_placement(placement_id)?;
-                        }
-                    } else {
-                        self.open_placement(placement_id)?;
-                    }
-                }
-                Ok(Outcome::default())
-            }
             PointerOp::SetPlacementOffset {
                 placement_id,
                 offset_steps,
@@ -1486,26 +1697,6 @@ impl App {
                 )?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
-            }
-            PointerOp::WrapFocusedChain => match self.detail {
-                Detail::Placement(id) => self.placement_add_transform(id),
-                Detail::Lane(id) => self.lane_add_transform(id),
-                Detail::Rack(rack) => self.open_mixer_add_picker(rack),
-                _ => Ok(Outcome::default()),
-            },
-            PointerOp::OpenPlacementExceptionBar {
-                placement_id,
-                bar_offset,
-            } => {
-                let spb = self.doc.project().time_signature.steps_per_bar();
-                self.push_back();
-                self.set_placement_context(placement_id)?;
-                self.show_workspace(Workspace::Pattern);
-                self.scope = EditScope::Placement(placement_id);
-                self.cursor =
-                    (bar_offset as usize * spb).min(self.current_length().saturating_sub(1));
-                self.clamp_note_voice();
-                Ok(Outcome::default())
             }
 
             // ── Scroll & Zoom ──
@@ -1540,27 +1731,6 @@ impl App {
 
     fn pointer_open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
         match kind {
-            DeckKind::Lane => {
-                if let Some(id) = self.selected_lane {
-                    self.open_lane(id)?;
-                }
-                Ok(Outcome::default())
-            }
-            DeckKind::Placement => {
-                if let Some(id) = self.selected_placement {
-                    self.open_placement(id)?;
-                }
-                Ok(Outcome::default())
-            }
-            DeckKind::Section => {
-                if let Some(sec) = self
-                    .section_at_cursor()
-                    .or_else(|| self.form().into_iter().next())
-                {
-                    self.open_section_detail(sec.instance, true);
-                }
-                Ok(Outcome::default())
-            }
             DeckKind::Rack => {
                 self.open_rack(self.selected_rack)?;
                 Ok(Outcome::default())
@@ -1594,8 +1764,8 @@ impl App {
         let Some(back_idx) = entries.get(index).and_then(|(_, idx)| *idx) else {
             return;
         };
-        if let Some(nav) = self.back.get(back_idx).cloned() {
-            self.back.truncate(back_idx);
+        if let Some(nav) = self.workspace.back.get(back_idx).cloned() {
+            self.workspace.back.truncate(back_idx);
             self.restore_navigation(nav);
         }
     }
@@ -1672,7 +1842,12 @@ impl App {
         }
     }
 
-    fn select_arrange_placement(&mut self, lane_id: Id, placement_id: Id, start_step: u32) {
+    pub(crate) fn select_arrange_placement(
+        &mut self,
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+    ) {
         let prev_node = self.selected_node;
         self.suspend_follow();
         if self.lane(lane_id).is_some() {
@@ -1689,7 +1864,7 @@ impl App {
             if let Some(play) = block.as_play() {
                 self.selected_node = Some(play.node);
             }
-            self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
+            self.sync_pattern_pitch_for_switched_node(prev_node, self.workspace.pattern_scope());
             self.follow_deck();
         }
     }
@@ -1709,7 +1884,7 @@ impl App {
         let node = self.selected_node.unwrap_or(0);
         let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
             node,
-            scope: self.scope,
+            scope: self.workspace.pattern_scope(),
             step: clamped_step,
         });
         let out = self.set_step_voice_gate_with_key(step, voice, gate, key)?;
@@ -1728,7 +1903,7 @@ impl App {
         let node = self.selected_node.unwrap_or(0);
         let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
             node,
-            scope: self.scope,
+            scope: self.workspace.pattern_scope(),
             step: clamped_step,
         });
         let out = self.set_step_voice_velocity_with_key(step, voice, velocity, key)?;

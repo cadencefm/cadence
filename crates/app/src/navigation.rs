@@ -4,7 +4,11 @@ use super::*;
 impl App {
     pub(super) fn navigation(&self) -> Navigation {
         Navigation {
-            layout: self.layout.clone(),
+            layout: self.workspace.layout.clone(),
+            fallback_pattern_state: self.workspace.fallback_pattern_state,
+            fallback_rack_ui: self.workspace.fallback_rack_ui,
+            fallback_score_state: self.workspace.fallback_score_state,
+            fallback_control_cursor: self.workspace.fallback_control_cursor,
             arrange: ArrangeNav {
                 view: self.arrange_ui.view,
                 step: self.arrange_ui.step,
@@ -14,28 +18,33 @@ impl App {
                 inspecting: self.is_arrangement_inspection(),
             },
             selection: SelectionNav {
-                scope: self.scope,
                 node: self.selected_node,
                 lane: self.selected_lane,
                 placement: self.selected_placement,
                 rack: self.selected_rack,
             },
             cursors: CursorNav {
-                step: self.cursor,
                 note_voice: self.note_voice,
-                control: self.control_cursor,
-                source: self.source_cursor,
                 mixer_slot: self.view_state.mixer_slot,
                 macro_binding: self.view_state.macro_binding_cursor,
             },
-            rack_ui: self.rack_ui,
             query: self.query.clone(),
         }
     }
     pub(super) fn restore_navigation(&mut self, n: Navigation) {
+        let next_scope = n
+            .layout
+            .active_tile_id_for_kind(layout::DeckKind::Pattern)
+            .and_then(|id| n.layout.deck(id))
+            .map_or(n.fallback_pattern_state.local, |d| d.state.local);
+        let next_cursor = n
+            .layout
+            .active_tile_id_for_kind(layout::DeckKind::Pattern)
+            .and_then(|id| n.layout.deck(id))
+            .map_or(n.fallback_pattern_state.cursor, |d| d.state.cursor);
         if self.selected_node != n.selection.node
-            || self.scope != n.selection.scope
-            || self.cursor != n.cursors.step
+            || self.workspace.pattern_state().local != next_scope
+            || self.workspace.pattern_state().cursor != next_cursor
             || self.arrange_ui.step != n.arrange.step
             || self.selected_lane != n.selection.lane
             || self.selected_placement != n.selection.placement
@@ -51,28 +60,27 @@ impl App {
         if n.arrange.inspecting {
             self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         }
-        self.scope = n.selection.scope;
         self.selected_node = n.selection.node;
         self.selected_lane = n.selection.lane;
         self.selected_placement = n.selection.placement;
         self.selected_rack = n.selection.rack;
-        self.cursor = n.cursors.step;
         self.note_voice = n.cursors.note_voice;
-        self.control_cursor = n.cursors.control;
-        self.source_cursor = n.cursors.source;
         self.view_state.mixer_slot = n.cursors.mixer_slot;
         self.view_state.macro_binding_cursor = n.cursors.macro_binding;
-        self.rack_ui = n.rack_ui;
         self.query = n.query;
-        self.layout = n.layout;
+        self.workspace.layout = n.layout;
+        self.workspace.fallback_pattern_state = n.fallback_pattern_state;
+        self.workspace.fallback_rack_ui = n.fallback_rack_ui;
+        self.workspace.fallback_score_state = n.fallback_score_state;
+        self.workspace.fallback_control_cursor = n.fallback_control_cursor;
         // Derive the view first, so selection repair sees the restored decks.
         self.sync_view();
         self.normalize_focus();
     }
     pub(super) fn push_back(&mut self) {
-        self.back.push(self.navigation());
-        if self.back.len() > 32 {
-            self.back.remove(0);
+        self.workspace.back.push(self.navigation());
+        if self.workspace.back.len() > 32 {
+            self.workspace.back.remove(0);
         }
     }
     /// Open an object's deck in the working spot, or focus it where it is.
@@ -86,14 +94,16 @@ impl App {
             return;
         }
         self.suspend_follow();
-        if matches!(self.scope, EditScope::Placement(_)) && !self.overlays.has_search_origin() {
+        if matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
+            && !self.overlays.has_search_origin()
+        {
             self.push_back();
         }
         self.selected_node = node;
-        self.scope = EditScope::Definition;
-        self.cursor = 0;
-        self.source_cursor = 0;
-        self.view_state.pattern_pitch_scroll = 0;
+        self.workspace.set_pattern_scope(EditScope::Definition);
+        self.workspace.pattern_state_mut().cursor = 0;
+        self.workspace.pattern_state_mut().source_cursor = 0;
+        self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
         self.view_state.pattern_pitch_range_lock = None;
         if let Some(id) = node {
             self.sync_kit_octave_for_node(id, EditScope::Definition, true);
@@ -107,7 +117,7 @@ impl App {
     pub(super) fn set_deck_visible(&mut self, visible: bool) -> Result<()> {
         if visible {
             // An object deck already on screen takes focus, pinned ones first.
-            let tiles = self.layout.tiles();
+            let tiles = self.workspace.layout.tiles();
             let shown = tiles
                 .iter()
                 .find(|t| t.pinned && t.deck.kind.is_object())
@@ -121,22 +131,25 @@ impl App {
                 Detail::Rack(self.selected_rack)
             } else if let Some(id) = self.selected_voice_rack_id() {
                 Detail::Rack(RackRef::Rack(id))
-            } else if let Some(id) = self.selected_lane {
-                Detail::Lane(id)
             } else {
                 Detail::Rack(self.selected_rack)
             };
             self.push_back();
             self.show_detail(target);
             self.status = "Deck open".into();
-        } else if self.layout.focused().is_some_and(|d| d.kind.is_object()) {
+        } else if self
+            .workspace
+            .layout
+            .focused()
+            .is_some_and(|d| d.kind.is_object())
+        {
             self.close_deck()?;
         }
         Ok(())
     }
     pub(super) fn pin_deck(&mut self, pinned: bool) -> Result<()> {
-        let focused = self.layout.focus();
-        if self.layout.is_pinned(focused) != pinned {
+        let focused = self.workspace.layout.focus();
+        if self.workspace.layout.is_pinned(focused) != pinned {
             self.toggle_deck_pin()?;
         }
         Ok(())
@@ -157,9 +170,9 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        let next =
-            (self.source_cursor as isize + delta).clamp(0, sources.len() as isize - 1) as usize;
-        self.source_cursor = next;
+        let next = (self.workspace.pattern_state().source_cursor as isize + delta)
+            .clamp(0, sources.len() as isize - 1) as usize;
+        self.workspace.pattern_state_mut().source_cursor = next;
         if let Some(src) = self.node(sources[next]) {
             self.status = format!(
                 "Source {}/{}: {} ({}) · Enter opens",
@@ -199,7 +212,9 @@ impl App {
                 }
             }
             Some(kind) if kind.is_object() => {
-                if matches!(self.detail, Detail::Rack(_)) && self.rack_ui.tab == RackTab::Patchbay {
+                if matches!(self.detail, Detail::Rack(_))
+                    && self.workspace.rack_ui().tab == RackTab::Patchbay
+                {
                     if let Some(patch) = self
                         .detail_voice_rack_id()
                         .and_then(|id| self.voice_patch(id))
@@ -211,14 +226,14 @@ impl App {
                     }
                     return;
                 }
-                self.control_cursor = if end {
+                self.workspace.set_control_cursor(if end {
                     self.control_descriptors().len().saturating_sub(1)
                 } else {
                     0
-                };
+                });
             }
             Some(layout::DeckKind::Pattern) => {
-                self.cursor = if end {
+                self.workspace.pattern_state_mut().cursor = if end {
                     self.current_length().saturating_sub(1)
                 } else {
                     0
@@ -301,7 +316,7 @@ impl App {
             .is_some_and(|id| self.block(id).is_none())
         {
             self.selected_placement = None;
-            self.scope = EditScope::Definition;
+            self.workspace.set_pattern_scope(EditScope::Definition);
         }
         if self.rack_ref(self.selected_rack).is_none() {
             self.selected_rack = self
@@ -312,7 +327,7 @@ impl App {
                 .map_or(RackRef::Master, |r| RackRef::Rack(r.id));
         }
         self.retain_decks();
-        let placement_context = match self.scope {
+        let placement_context = match self.workspace.pattern_scope() {
             EditScope::Placement(id) => self.placement(id).map(|(l, p)| (p.node, l.rack)),
             EditScope::Definition if self.arrange_canvas_focused() => self
                 .selected_placement
@@ -328,10 +343,15 @@ impl App {
             }
         }
         self.sync_view();
-        if matches!(self.scope, EditScope::Placement(id) if self.placement(id).is_none()) {
-            self.scope = EditScope::Definition;
+        if matches!(self.workspace.pattern_scope(), EditScope::Placement(id) if self.placement(id).is_none())
+        {
+            self.workspace.set_pattern_scope(EditScope::Definition);
         }
-        self.cursor = self.cursor.min(self.current_length().saturating_sub(1));
+        self.workspace.pattern_state_mut().cursor = self
+            .workspace
+            .pattern_state()
+            .cursor
+            .min(self.current_length().saturating_sub(1));
         self.clamp_note_voice();
         self.clamp_mixer_slot();
         self.clamp_macro_binding_cursor();
@@ -349,7 +369,8 @@ impl App {
             self.clamp_rack_state(&patch);
         }
         let count = self.control_descriptors().len();
-        self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
+        self.workspace
+            .set_control_cursor(self.workspace.control_cursor().min(count.saturating_sub(1)));
     }
     /// Reset `pattern_pitch_scroll` and align keyboard octave onto a multi-zone Kit's pad span
     /// whenever the session's active `selected_node` switches to a different node (SPOT).
@@ -359,7 +380,7 @@ impl App {
         scope: EditScope,
     ) {
         if self.selected_node != prev_node {
-            self.view_state.pattern_pitch_scroll = 0;
+            self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
             self.view_state.pattern_pitch_range_lock = None;
         }
         if let Some(id) = self.selected_node {
@@ -373,17 +394,41 @@ impl App {
         self.push_back();
         self.selected_node = Some(id);
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Definition;
-        self.cursor = 0;
+        self.workspace.set_pattern_scope(EditScope::Definition);
+        self.workspace.pattern_state_mut().cursor = 0;
         self.query.clear();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         Ok(())
     }
     pub(super) fn select_placement(&mut self, id: Id) -> Result<()> {
-        ensure!(self.block(id).is_some(), "Placement missing");
+        let block = self.block(id).context("Placement missing")?;
         self.push_back();
         self.set_placement_context(id)?;
-        self.show_detail(Detail::Placement(id));
+        self.workspace.score_state_mut().inline_focus =
+            crate::layout::ScoreInlineFocus::Placement(id);
+        if let Some(pl) = block.as_play() {
+            let visit_inst = block.home.instance().map(|ia| ia.id);
+            let mat = self.workspace.material_state_mut();
+            mat.output_node = Some(pl.node);
+            mat.placement = Some(id);
+            mat.lane = Some(block.lane);
+            mat.visit_instance = visit_inst;
+            if let Some(pat_tile) = self.workspace.layout.find_kind(layout::DeckKind::Pattern) {
+                self.workspace.layout.set_focus(pat_tile);
+                if let Some(deck) = self.workspace.layout.deck_mut(pat_tile) {
+                    deck.target = layout::Target::Node(pl.node);
+                }
+                self.sync_selection_from_focused_tile();
+            } else {
+                self.show_workspace(Workspace::Pattern);
+            }
+        } else if let Some(arr_tile) = self.workspace.layout.find_kind(layout::DeckKind::Arrange) {
+            self.workspace.layout.set_focus(arr_tile);
+            self.sync_selection_from_focused_tile();
+        } else {
+            self.show_workspace(Workspace::Arrange);
+        }
+        self.sync_view();
         Ok(())
     }
     pub(super) fn set_placement_context(&mut self, id: Id) -> Result<()> {
@@ -418,9 +463,9 @@ impl App {
         self.show_detail(Detail::Rack(rack));
         if switched {
             if is_voice {
-                self.rack_ui.panel_slot = 0;
+                self.workspace.rack_ui_mut().panel_slot = 0;
             }
-            self.control_cursor = 0;
+            self.workspace.set_control_cursor(0);
         }
         self.status = if is_voice {
             format!("Rack '{name}' · Drag knobs · V tab · Q/R-Click pie")
@@ -435,7 +480,7 @@ impl App {
         self.push_back();
         self.selected_rack = owner;
         self.show_detail(Detail::Effect(device));
-        self.control_cursor = 0;
+        self.workspace.set_control_cursor(0);
         self.status = format!("Effect '{name}' · Drag knobs/plot · W bypass · Q/R-Click pie");
         Ok(())
     }
@@ -462,9 +507,10 @@ impl App {
             self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         }
         self.normalize_arrangement_event();
-        self.show_detail(Detail::Lane(id));
-        self.control_cursor = 0;
-        self.status = format!("Lane '{lane_name}' · {rack_name} · Drag knobs · Q/R-Click pie");
+        self.workspace.score_state_mut().inline_focus = crate::layout::ScoreInlineFocus::Lane(id);
+        self.show_detail(Detail::Rack(RackRef::Rack(rack_id)));
+        self.workspace.set_control_cursor(0);
+        self.status = format!("Lane '{lane_name}' · Sound Rack '{rack_name}'");
         Ok(())
     }
     pub fn open_placement(&mut self, id: Id) -> Result<()> {
@@ -477,14 +523,14 @@ impl App {
         let out = self.focus_docked_deck(deck)?;
         if deck == DeckKind::Pattern {
             if let Some(id) = self.selected_node {
-                self.sync_kit_octave_for_node(id, self.scope, true);
+                self.sync_kit_octave_for_node(id, self.workspace.pattern_scope(), true);
             }
         }
         Ok(out)
     }
 
     pub fn set_zoomed(&mut self, zoomed: bool) {
-        self.layout.set_zoom(zoomed);
+        self.workspace.layout.set_zoom(zoomed);
         self.sync_view();
     }
 
@@ -493,15 +539,15 @@ impl App {
     }
 
     pub fn set_rack_tab(&mut self, tab: RackTab) {
-        self.rack_ui.tab = tab;
-        self.control_cursor = 0;
+        self.workspace.rack_ui_mut().tab = tab;
+        self.workspace.set_control_cursor(0);
         self.reset_midi_pickup();
         self.status = format!("Rack tab: {}", tab.label());
     }
 
     pub fn set_rack_panel_slot(&mut self, slot: usize) {
-        self.rack_ui.panel_slot = slot;
-        self.control_cursor = 0;
+        self.workspace.rack_ui_mut().panel_slot = slot;
+        self.workspace.set_control_cursor(0);
         if let Some(patch) = self
             .detail_voice_rack_id()
             .or_else(|| self.selected_voice_rack_id())
@@ -634,7 +680,8 @@ impl App {
 
     pub fn select_control(&mut self, idx: usize) {
         let count = self.control_descriptors().len();
-        self.control_cursor = idx.min(count.saturating_sub(1));
+        self.workspace
+            .set_control_cursor(idx.min(count.saturating_sub(1)));
     }
 
     pub fn set_mixer_slot(&mut self, slot: MixerSlot) {
@@ -680,9 +727,10 @@ impl App {
             Some(kind) if kind.is_object() => {
                 let count = self.control_descriptors().len();
                 if count > 0 {
-                    self.control_cursor = (self.control_cursor as isize + delta)
-                        .clamp(0, count as isize - 1)
-                        as usize;
+                    self.workspace.set_control_cursor(
+                        (self.workspace.control_cursor() as isize + delta)
+                            .clamp(0, count as isize - 1) as usize,
+                    );
                 }
                 return;
             }
@@ -700,9 +748,10 @@ impl App {
                 self.select_at_cursor();
             }
             Some(layout::DeckKind::Pattern) => {
-                self.cursor = (self.cursor as isize + delta)
-                    .clamp(0, self.current_length().saturating_sub(1) as isize)
-                    as usize;
+                self.workspace.pattern_state_mut().cursor =
+                    (self.workspace.pattern_state().cursor as isize + delta)
+                        .clamp(0, self.current_length().saturating_sub(1) as isize)
+                        as usize;
             }
             Some(layout::DeckKind::Mixer) => {
                 let ids = self.all_racks();
@@ -738,6 +787,7 @@ impl App {
             self.selected_rack = RackRef::Rack(rack_id);
         }
         let pattern_deck_node = self
+            .workspace
             .layout
             .focused()
             .filter(|d| d.kind == layout::DeckKind::Pattern)
@@ -756,7 +806,7 @@ impl App {
             self.selected_node = Some(placement.node);
         }
         if self.selected_node != prev_node {
-            self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
+            self.sync_pattern_pitch_for_switched_node(prev_node, self.workspace.pattern_scope());
         }
         self.normalize_arrangement_event();
         if !self.session.follow.active() {
@@ -770,19 +820,19 @@ impl App {
         }
         if self.deck_focused()
             && matches!(self.detail, Detail::Rack(_))
-            && self.rack_ui.tab == RackTab::Patchbay
-            && self.rack_ui.patchbay_cable_id.is_some()
+            && self.workspace.rack_ui().tab == RackTab::Patchbay
+            && self.workspace.rack_ui().patchbay_cable_id.is_some()
         {
-            self.rack_ui.patchbay_cable_id = None;
+            self.workspace.rack_ui_mut().patchbay_cable_id = None;
             self.status = "Patchbay · cable deselected".into();
             return Ok(Outcome::default());
         }
-        if self.layout.zoomed() {
-            self.layout.set_zoom(false);
+        if self.workspace.layout.zoomed() {
+            self.workspace.layout.set_zoom(false);
             self.sync_view();
             return Ok(Outcome::default());
         }
-        if let Some(navigation) = self.back.pop() {
+        if let Some(navigation) = self.workspace.back.pop() {
             self.restore_navigation(navigation);
         } else {
             self.status = "At the start of the trail".into();
@@ -796,7 +846,11 @@ impl App {
             return Ok(Outcome::default());
         }
         if self.deck_focused() {
-            let Some(control) = self.control_descriptors().get(self.control_cursor).cloned() else {
+            let Some(control) = self
+                .control_descriptors()
+                .get(self.workspace.control_cursor())
+                .cloned()
+            else {
                 return Ok(Outcome::default());
             };
             match control.target {
@@ -829,8 +883,8 @@ impl App {
                     self.push_back();
                     self.set_placement_context(id)?;
                     self.show_workspace(Workspace::Pattern);
-                    self.scope = EditScope::Placement(id);
-                    self.cursor = 0;
+                    self.workspace.set_pattern_scope(EditScope::Placement(id));
+                    self.workspace.pattern_state_mut().cursor = 0;
                     self.clamp_note_voice();
                     if let Some(node_id) = self.selected_node {
                         self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
@@ -929,13 +983,17 @@ impl App {
                 Ok(Outcome::default())
             }
             Some(layout::DeckKind::Pattern) => {
-                if self.scope == EditScope::Definition {
+                if self.workspace.pattern_scope() == EditScope::Definition {
                     if let Some(node) = self.selected_node_object() {
                         if matches!(node.body, NodeBody::Apply { .. }) {
                             let sources = node.body.sources();
                             if !sources.is_empty() {
-                                let idx = self.source_cursor.min(sources.len() - 1);
-                                self.source_cursor = idx;
+                                let idx = self
+                                    .workspace
+                                    .pattern_state()
+                                    .source_cursor
+                                    .min(sources.len() - 1);
+                                self.workspace.pattern_state_mut().source_cursor = idx;
                                 self.select_node(sources[idx])?;
                                 return Ok(Outcome::default());
                             }
@@ -1021,24 +1079,13 @@ impl App {
                 Detail::Effect(dev) => return self.effect(dev).map(|(r, _)| r),
                 _ => return None,
             },
-            Some(layout::DeckKind::Lane) => match self.detail {
-                Detail::Lane(id) => self.lane(id).map(|l| l.rack),
-                _ => None,
-            },
-            Some(layout::DeckKind::Placement) => match self.detail {
-                Detail::Placement(id) => self
-                    .block(id)
-                    .and_then(|b| self.lane(b.lane))
-                    .map(|l| l.rack),
-                _ => None,
-            },
             Some(layout::DeckKind::Sample) => self
                 .focused_sample_target()
                 .map(|(rack, _, _)| rack)
                 .or_else(|| self.active_voice_rack_id()),
             Some(layout::DeckKind::Pattern) => self
                 .selected_node
-                .and_then(|node| self.node_rack_id(node, self.scope))
+                .and_then(|node| self.node_rack_id(node, self.workspace.pattern_scope()))
                 .or_else(|| self.active_voice_rack_id()),
             Some(layout::DeckKind::Arrange) => self
                 .selected_lane_object()

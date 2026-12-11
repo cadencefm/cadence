@@ -9,7 +9,7 @@ use crate::decks::build_display_list;
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{
     eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit,
-    HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit,
+    HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, OrbitHit, OverlayHit, PatternHit,
     RackHit, RadialHit, SampleHit, TakeHit,
 };
 use crate::theme::Theme;

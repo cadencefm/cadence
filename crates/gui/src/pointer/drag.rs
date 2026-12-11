@@ -94,8 +94,7 @@ impl PointerController {
             }
             // Select the row/entity before starting a stepped or continuous control drag.
             if let HitTarget::Rack(RackHit::ControlRow(row))
-            | HitTarget::Effect(EffectHit::ControlRow(row))
-            | HitTarget::Object(ObjectHit::ControlRow(row)) = target
+            | HitTarget::Effect(EffectHit::ControlRow(row)) = target
             {
                 apply_op(
                     app,
@@ -294,8 +293,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Rack(RackHit::ControlRow(row))
-        | HitTarget::Effect(EffectHit::ControlRow(row))
-        | HitTarget::Object(ObjectHit::ControlRow(row)) => {
+        | HitTarget::Effect(EffectHit::ControlRow(row)) => {
             if let Some((kind, norm)) =
                 resolve_control_drag_target_for_tile(target, tile, app, frame)
             {
@@ -323,7 +321,7 @@ pub(super) fn promote_drag(
             last_pos: origin,
             accum_px: 0.0,
         }),
-        HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+        HitTarget::Orbit(OrbitHit::PhaseHandle {
             placement_id,
             cycle_steps,
             center_x_bits,

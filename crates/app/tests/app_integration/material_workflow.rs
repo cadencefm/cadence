@@ -855,10 +855,11 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         }),
     })
     .unwrap();
-    app.open_lane(lane).unwrap();
-    // Detail::Lane controls: 0 = Rack, 1 = Transpose, 2 = Dynamics, 3 = Feel.
-    app.apply_pointer_op(PointerOp::NudgeControlRow { row: 1, delta: 1 })
-        .unwrap();
+    app.apply_pointer_op(PointerOp::NudgeLaneTranspose {
+        lane_id: lane,
+        delta: 1,
+    })
+    .unwrap();
     assert_eq!(app.project().lanes[0].voice.transpose, Some(6));
     assert_eq!(app.project().lanes[0].voice.dynamics, Some(0.8));
     assert_eq!(app.project().nodes[0], source);

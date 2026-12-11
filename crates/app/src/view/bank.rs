@@ -298,7 +298,7 @@ impl App {
 
         BankDeckView {
             jam_active: self.is_jam(),
-            zoomed: self.layout.zoomed(),
+            zoomed: self.workspace.layout.zoomed(),
             staging_count: self.staging().map(<[_]>::len),
             selected_lane_idx,
             selected_launch_idx: self.view_state.bank_launch_idx,

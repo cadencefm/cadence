@@ -112,9 +112,7 @@ impl From<EditScope> for EditScopeDto {
 pub enum DetailDto {
     #[default]
     None,
-    Lane(Id),
-    Placement(Id),
-    Section(Id),
+    Orbit(Option<Id>),
     Rack(RackRefDto),
     Effect(Id),
 }
@@ -123,9 +121,7 @@ impl From<Detail> for DetailDto {
     fn from(d: Detail) -> Self {
         match d {
             Detail::None => Self::None,
-            Detail::Lane(id) => Self::Lane(id),
-            Detail::Placement(id) => Self::Placement(id),
-            Detail::Section(id) => Self::Section(id),
+            Detail::Orbit(inst) => Self::Orbit(inst),
             Detail::Rack(r) => Self::Rack(RackRefDto::from(r)),
             Detail::Effect(id) => Self::Effect(id),
         }

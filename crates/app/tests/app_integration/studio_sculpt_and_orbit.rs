@@ -16,7 +16,7 @@ use super::common::{hermetic_app, snap_view};
 use cadence_app::layout::DeckKind;
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
-use cadence_app::{Action, App, ArrangeView, ObjectStageMode, PointerOp, RackTab, RadialTarget};
+use cadence_app::{Action, App, ArrangeView, PointerOp, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{OutParam, RackRef};
 use cadence_core::params::ParamRef;
@@ -251,31 +251,29 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
 }
 
 #[test]
-fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() {
+fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     let (_dir, mut app) = temp_demo_app("conductor_orbit.json");
 
-    // 1. Opening `Detail::Section` via Arrange section header (`OpenArrangeSection`) projects
-    //    `ObjectDeckView` with `ConductorOrbitView` concentric phase rings in `ObjectStageMode::Orbit`.
+    // 1. Opening a Section via Arrange section header (`OpenArrangeSection`) opens the standalone
+    //    `Orbit` Lens (`DeckKind::Orbit`, `DeckView::Orbit`) with concentric polyrhythmic rings.
     let instance_id = app.project().instances[0].id;
     app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
 
     let (target_lane, target_placement, target_start_step) = {
         let fv = snap_view(&app);
-        let obj = fv
+        let orbit = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
-            .expect("Detail::Section ObjectDeckView");
-        assert_eq!(obj.stage_mode, ObjectStageMode::Orbit);
-        let orbit = obj.orbit.as_ref().expect("Section ConductorOrbitView");
+            .expect("standalone Orbit DeckView");
         assert!(
             !orbit.rings.is_empty(),
-            "Section Conductor Orbit must populate active placement phase rings"
+            "Section Orbit Lens must populate active placement phase rings"
         );
         let r0 = &orbit.rings[0];
         (r0.lane_id, r0.placement_id, r0.start_step)
@@ -284,17 +282,15 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
     // 2. Angular phase rotation (`SetPlacementOffset`) coalesces drag updates into ONE Undo step!
     let read_ring_offset = |app: &App, pid: Id| -> i32 {
         let fv = snap_view(app);
-        let obj = fv
+        let orbit = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
             .unwrap();
-        obj.orbit
-            .as_ref()
-            .unwrap()
+        orbit
             .rings
             .iter()
             .find(|r| r.placement_id == pid)
@@ -319,22 +315,33 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
         "single Undo must revert all coalesced OrbitPhase drag updates"
     );
 
-    // 3. `[Orbit | Roll]` toggle via `V` Lens Pie (`v -> e` Linear Roll, `v -> w` Conductor Orbit)
-    //    and `PointerOp::SelectOrbitPlacement { open: true }` hops directly to `Detail::Placement`!
-    app.press_keys(["v", "e"]).unwrap();
+    // 3. `SelectOrbitPlacement { open: false }` highlights that placement as hero ring in Orbit,
+    //    and `open: true` focuses its Material Rack while keeping Orbit live!
+    app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+        lane_id: target_lane,
+        placement_id: target_placement,
+        start_step: target_start_step,
+        open: false,
+    })
+    .unwrap();
     {
-        let fv_roll = snap_view(&app);
-        let obj_roll = fv_roll
+        let fv_pl = snap_view(&app);
+        let orbit_pl = fv_pl
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
             .unwrap();
-        assert_eq!(obj_roll.stage_mode, ObjectStageMode::Roll);
+        assert!(
+            orbit_pl
+                .rings
+                .iter()
+                .any(|r| r.placement_id == target_placement && r.is_hero),
+            "selecting an Orbit ring must highlight that placement as hero ring"
+        );
     }
-    app.press_keys(["v", "w"]).unwrap();
     app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
@@ -342,31 +349,12 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
         open: true,
     })
     .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Placement));
-    {
-        let fv_pl = snap_view(&app);
-        let obj_pl = fv_pl
-            .decks
-            .iter()
-            .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
-                _ => None,
-            })
-            .unwrap();
-        let orbit_pl = obj_pl.orbit.as_ref().expect("Placement ConductorOrbitView");
-        assert!(
-            orbit_pl
-                .rings
-                .iter()
-                .any(|r| r.placement_id == target_placement && r.is_hero),
-            "Detail::Placement Conductor Orbit must highlight focused placement as hero ring"
-        );
-    }
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
-    // 4. `OpenBankSectionDetail` also opens `Detail::Section` cleanly.
+    // 4. `OpenBankSectionDetail` also opens standalone `Orbit` Lens cleanly.
     app.apply_pointer_op(PointerOp::OpenBankSectionDetail { index: 0 })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
 }
 
 #[test]
@@ -438,7 +426,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
 
     // 1. Out-of-section `selected_placement` isolation:
     //    Select placement 3 (`Bass` at steps 64..256 in section `Motion`, instance 2),
-    //    then open `Detail::Section` for `Seed` (instance 1, steps 0..64).
+    //    then open standalone `Orbit` Lens for `Seed` (instance 1, steps 0..64).
     app.apply_pointer_op(PointerOp::SelectArrangePlacement {
         lane_id: 2,
         placement_id: 3,
@@ -447,18 +435,17 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     .unwrap();
     app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 1 })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
     {
         let fv = snap_view(&app);
-        let obj = fv
+        let orbit = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
-            .expect("Seed Section ObjectDeckView");
-        let orbit = obj.orbit.as_ref().expect("Seed ConductorOrbitView");
+            .expect("Seed Orbit DeckView");
         assert!(
             orbit.rings.iter().all(|r| r.placement_id != 3 && !r.is_hero),
             "Seed section orbit must exclude out-of-section placement 3 and render section peers without hero hijack: {:?}",
@@ -482,15 +469,14 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         .unwrap();
     {
         let fv = snap_view(&app);
-        let obj = fv
+        let orbit = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Orbit(o) => Some(o),
                 _ => None,
             })
-            .expect("Motion Section ObjectDeckView");
-        let orbit = obj.orbit.as_ref().expect("Motion ConductorOrbitView");
+            .expect("Motion Orbit DeckView");
         let lead_ring = orbit
             .rings
             .iter()
@@ -510,34 +496,61 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         );
     }
 
-    // 3. `Detail::Placement` Chain Stage Pie (`RadialTarget::ChainStage`) & 1-click stage opening:
-    //    Placement 2 plays derived node 9; its chain pills expose `RadialTarget::ChainStage`.
+    // 3. Opening placement 2 focuses Material Rack on its derived chain with stage chips,
+    //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Pattern` & `Bypass`.
     app.open_placement(2).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Placement));
-    let transform_row = {
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    let (stage_node_id, pat_tile_id) = {
         let fv = snap_view(&app);
-        let obj = fv
+        let slot = fv
+            .decks
+            .iter()
+            .find(|d| d.kind == DeckKind::Pattern)
+            .expect("Material Rack tile");
+        let DeckView::Pattern(ref pat) = slot.view else {
+            unreachable!();
+        };
+        let mr = pat
+            .material_rack
+            .as_ref()
+            .expect("MaterialRackView for placement 2");
+        let stage = mr
+            .stages
+            .iter()
+            .find(|s| s.can_bypass)
+            .expect("transform stage chip on placement 2");
+        (stage.id, slot.id)
+    };
+    app.apply_pointer_op(PointerOp::SelectMaterialStage {
+        tile: pat_tile_id,
+        node_id: stage_node_id,
+        step: None,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::ToggleScoreCompare).unwrap();
+    {
+        let fv_cmp = snap_view(&app);
+        let arr = fv_cmp
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Object(o) => Some(o),
+                DeckView::Arrange(a) => Some(a),
                 _ => None,
             })
-            .expect("Placement 2 ObjectDeckView");
-        obj.chain_pills
-            .iter()
-            .find(|p| p.kind == cadence_app::view::ObjectChainPillKind::Stage)
-            .expect("transform stage pill on placement 2")
-            .control_index
-    };
-    let stage_target = app
-        .radial_target_for_object_control(transform_row)
-        .expect("ChainStage radial target for transform pill");
-    assert!(
-        matches!(stage_target, RadialTarget::ChainStage { .. }),
-        "transform chain pill must resolve to RadialTarget::ChainStage, got {stage_target:?}"
+            .expect("Score deck");
+        assert!(
+            arr.compare_active,
+            "Compare toggle must activate on transform stage"
+        );
+    }
+    app.open_radial(
+        RadialTarget::ChainStage {
+            node_id: stage_node_id,
+            site: cadence_app::ChainSite::Placement(2),
+            curve_id: None,
+        },
+        cadence_app::RadialOrigin::Keyboard,
     );
-    app.open_radial(stage_target, cadence_app::RadialOrigin::Keyboard);
     let stage_ring = app.radial().unwrap().active_ring().unwrap();
     assert!(
         stage_ring
@@ -555,12 +568,6 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         "ChainStage pie must offer Stage Bypass/Enable"
     );
     app.press_keys(["Esc"]).unwrap();
-
-    // Single-click (`SelectControlRow` on chain item via pointer) opens Pattern directly!
-    app.apply_pointer_op(PointerOp::SelectControlRow(transform_row))
-        .unwrap();
-    app.apply_pointer_op(PointerOp::OpenFocusedControl).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
     // 4. `F` (`Fit / Frame Zoom`) on non-zoomable or zoomed split panes NEVER maximizes/hides split panes!
     app.press_keys(["z", "d", "4"]).unwrap();
@@ -624,5 +631,5 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         "Palette must index `Open Section: ~Seed`"
     );
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
 }

@@ -17,7 +17,6 @@ fn deck_controls(app: &App) -> Vec<ControlView> {
         .into_iter()
         .find_map(|d| match d.view {
             DeckView::Rack(r) => Some(r.controls),
-            DeckView::Object(o) => Some(o.controls),
             DeckView::Effect(e) => Some(e.controls),
             _ => None,
         })
@@ -1179,18 +1178,12 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
                     assert_eq!(app.selected_node(), Some(node));
                 }
                 ParamRef::Lane { lane, .. } => {
-                    let focused_target = app.control_descriptors()[app.control_cursor()]
-                        .target
-                        .clone();
-                    assert_eq!(app.detail(), Detail::Lane(lane));
-                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
+                    let lane_rack = app.lane(lane).unwrap().rack;
+                    assert_eq!(app.selected_lane(), Some(lane));
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lane_rack)));
                 }
                 ParamRef::Placement { placement, .. } => {
-                    let focused_target = app.control_descriptors()[app.control_cursor()]
-                        .target
-                        .clone();
-                    assert_eq!(app.detail(), Detail::Placement(placement));
-                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
+                    assert_eq!(app.selected_placement(), Some(placement));
                 }
                 ParamRef::Song { .. } => {
                     let fv = app.frame_view(&AudioSnapshot::default(), "test");
@@ -1198,11 +1191,7 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
                     app.press_keys(["Esc"]).unwrap();
                 }
                 ParamRef::Section { .. } => {
-                    let focused_target = app.control_descriptors()[app.control_cursor()]
-                        .target
-                        .clone();
-                    assert!(matches!(app.detail(), Detail::Section(_)));
-                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
+                    assert!(matches!(app.detail(), Detail::Orbit(_)));
                 }
                 ParamRef::Macro { .. } => unreachable!("macros are not bound to macros"),
             }

@@ -98,7 +98,8 @@ impl MidiFeedbackCache {
 impl App {
     /// Whether the Devices Deck (`g -> D` / `Ctrl+d`) currently has focus.
     pub fn devices_focused(&self) -> bool {
-        self.layout
+        self.workspace
+            .layout
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Midi)
     }

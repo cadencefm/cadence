@@ -523,7 +523,7 @@ impl App {
                 .enumerate()
                 .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
         };
-        let focused_kind = self.layout.focused().map(|d| d.kind);
+        let focused_kind = self.workspace.layout.focused().map(|d| d.kind);
         let primary = match focused_kind {
             Some(crate::layout::DeckKind::Pattern) => self
                 .selected_node

@@ -615,13 +615,18 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         "expected unresolved control target warning, got {warnings:?}"
     );
 
-    // FrameView projects the Placement deck cleanly with the active chain stages.
+    // FrameView projects the Material Rack cleanly with the active chain stages + Score inline bar.
     app.open_placement(pl_id).unwrap();
     let view = app.frame_view(&AudioSnapshot::default(), "test");
-    assert!(view
+    let mr = view
         .decks
         .iter()
-        .any(|d| matches!(d.view, DeckView::Object(_))));
+        .find_map(|d| match &d.view {
+            DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view projected for placement");
+    assert!(mr.stages.len() >= 3);
 
     // Bypassing both offending stages clears all warnings.
     app.apply(Action::SetNodeBypass {

@@ -8,8 +8,8 @@ use cadence_app::drafts::{
 };
 use cadence_app::view::{OverlayView, HELP_ENTRIES};
 use cadence_app::{
-    Action, App, ControlTarget, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MemoryHostIo, PointerOp, RackTab,
+    Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    MemoryHostIo, PointerOp, RackTab,
 };
 use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
@@ -452,37 +452,26 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     .unwrap();
     assert!(!app.playing());
 
-    // 2. Detail::Placement `Starts` and `Length` exact ValueInput via Enter!
+    // 2. Score `Starts` exact ValueInput via `e` on a selected placement + `ResizeArrangePlacement`!
     let pl_id = app.project().lanes[0].placements.last().unwrap().id;
+    let pl_lane = app.project().lanes[0].id;
+    let pl_step = app.project().lanes[0].placements.last().unwrap().start_step;
+    app.press_keys(["1"]).unwrap();
+    app.set_arrange_cursor(Some(pl_lane), pl_step.max(0) as u32);
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
-    assert_eq!(app.detail(), Detail::Placement(pl_id));
-
-    let start_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementStart(id) if id == pl_id))
-        .expect("PlacementStart control");
-    app.set_control_cursor(start_idx);
-    app.press_keys(["Enter", "2", "0", "b", "Enter"]).unwrap();
+    assert_eq!(app.selected_placement(), Some(pl_id));
+    app.press_keys(["1"]).unwrap();
+    app.press_keys(["e", "2", "0", "b", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.placement(pl_id).unwrap().1.start_step, 19 * 16);
 
-    let len_idx = app
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, ControlTarget::PlacementLength(id) if id == pl_id))
-        .expect("PlacementLength control");
-    app.set_control_cursor(len_idx);
-    app.press_keys(["Enter", "2", "4", "s", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert_eq!(app.placement(pl_id).unwrap().1.length_steps, 24);
-
-    // Rejects length < 4 steps and keeps ValueInput open with error.
-    app.set_control_cursor(len_idx);
-    app.press_keys(["Enter", "2", "s", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "VALUE ENTRY");
-    app.press_keys(["Esc"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::ResizeArrangePlacement {
+        lane_id: pl_lane,
+        placement_id: pl_id,
+        new_length_steps: 24,
+    })
+    .unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.length_steps, 24);
 
     // 3. GrooveBrowser `s` restores preview and opens Save Filter Groove ValueInput!

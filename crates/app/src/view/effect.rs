@@ -1734,7 +1734,7 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.control_cursor = macro_row;
+        app.workspace.set_control_cursor(macro_row);
         app.press_keys(["Enter"]).unwrap();
         assert!(app.macros_focused());
         assert_eq!(app.view_state.macro_cursor, 2);

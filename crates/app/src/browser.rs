@@ -706,7 +706,6 @@ impl App {
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.origin);
-                    self.sync_active_rack_ui(Some(id));
                     {
                         let ui = self.rack_ui_mut();
                         ui.zone_cursor = created_idx;
@@ -717,7 +716,9 @@ impl App {
                         self.clamp_rack_state(&v);
                     }
                     let count = self.control_descriptors().len();
-                    self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
+                    self.workspace.set_control_cursor(
+                        self.workspace.control_cursor().min(count.saturating_sub(1)),
+                    );
                     if let Some(loader) = &self.assets.browser_loader {
                         loader.active.store(0, Ordering::Release);
                     }

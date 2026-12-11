@@ -9,7 +9,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
     // Focus Cutoff or first parameter on the Sound Rack deck.
-    app.control_cursor = 0;
+    app.workspace.set_control_cursor(0);
     let target_addr = match app.control_descriptors()[0].target {
         ControlTarget::Param(addr) => addr,
         _ => panic!("expected param control"),
@@ -169,7 +169,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .unwrap()
         .id;
     app.select_node(note_node_id).unwrap();
-    app.cursor = 0;
+    app.workspace.pattern_state_mut().cursor = 0;
 
     // Enable MIDI record.
     app.toggle_midi_record();
@@ -184,7 +184,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         })
         .unwrap();
     assert!(out1.changed);
-    assert_eq!(app.cursor, 1);
+    assert_eq!(app.workspace.pattern_state().cursor, 1);
 
     // Playing: two simultaneous notes on the same heard step stack into a real chord!
     app.apply(Action::Play { playing: true }).unwrap();
@@ -409,7 +409,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
     })
     .unwrap();
     app.select_node(var_id).unwrap();
-    app.cursor = 2;
+    app.workspace.pattern_state_mut().cursor = 2;
     app.toggle_midi_record();
 
     // Recording a MIDI note into a Variation writes Edit::SetVariationStep onto step 2.
@@ -508,9 +508,9 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
 
     // 3. 1-key MIDI Learn covers Patchbay Cable, Pattern Node, and SongProperties Song targets.
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.rack_ui.tab = RackTab::Patchbay;
+    app.workspace.rack_ui_mut().tab = RackTab::Patchbay;
     let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
-    app.rack_ui.patchbay_cable_id = Some(cable_id);
+    app.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {

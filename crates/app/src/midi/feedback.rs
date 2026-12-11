@@ -50,11 +50,8 @@ impl App {
         if self.macros_focused() {
             return Some(slot as u8);
         }
-        let in_object_deck = self.deck_focused()
-            && matches!(
-                self.detail,
-                Detail::Rack(_) | Detail::Effect(_) | Detail::Lane(_) | Detail::Placement(_)
-            );
+        let in_object_deck =
+            self.deck_focused() && matches!(self.detail, Detail::Rack(_) | Detail::Effect(_));
         if !in_object_deck && self.doc.project().macro_control(slot as u8).is_some() {
             return Some(slot as u8);
         }
@@ -105,17 +102,8 @@ impl App {
                 .collect();
         }
 
-        // 1. If a Rack, Effect, Lane, Placement, or Section object deck is focused, map its visible Param controls!
-        if self.deck_focused()
-            && matches!(
-                self.detail,
-                Detail::Rack(_)
-                    | Detail::Effect(_)
-                    | Detail::Lane(_)
-                    | Detail::Placement(_)
-                    | Detail::Section(_)
-            )
-        {
+        // 1. If a Rack or Effect deck is focused, map its visible Param controls!
+        if self.deck_focused() && matches!(self.detail, Detail::Rack(_) | Detail::Effect(_)) {
             if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
                 if self.rack_ui_for(rack_id).tab == RackTab::Patchbay {
                     if let Some(zone) = self.active_rack_zone(rack_id) {
@@ -164,6 +152,67 @@ impl App {
             }
             if !out.is_empty() {
                 return out;
+            }
+        }
+
+        // 1a. If Orbit Lens or Score's inline Section focus is active, map that section's
+        // conductor slots + pinned section/instance values.
+        let active_section_inst = if self.deck_focused() {
+            if let Detail::Orbit(inst_opt) = self.detail {
+                inst_opt.or_else(|| self.active_orbit_instance_id())
+            } else {
+                None
+            }
+        } else if self.arrange_canvas_focused() {
+            if let crate::layout::ScoreInlineFocus::Section(sec_id) =
+                self.workspace.score_state().inline_focus
+            {
+                self.resolve_placed_section_for_id(sec_id)
+                    .map(|p| p.instance)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(inst_id) = active_section_inst {
+            if let Some(placed) = self.resolve_placed_section_for_id(inst_id) {
+                let mut out = Vec::new();
+                for &slot in ConductorSlotParam::ALL {
+                    let addr = ParamRef::Section {
+                        section: placed.section,
+                        slot,
+                    };
+                    if addr.is_automatable() {
+                        out.push((self.param_label(addr), addr));
+                        if out.len() >= 8 {
+                            return out;
+                        }
+                    }
+                }
+                if let Some(sec) = self.doc.project().section(placed.section) {
+                    for &(addr, _) in &sec.values {
+                        if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
+                            out.push((self.param_label(addr), addr));
+                            if out.len() >= 8 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+                if let Some(inst) = self.doc.project().instance(placed.instance) {
+                    for &(addr, _) in &inst.values {
+                        if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
+                            out.push((self.param_label(addr), addr));
+                            if out.len() >= 8 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
             }
         }
 

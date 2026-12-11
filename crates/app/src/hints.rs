@@ -5,7 +5,6 @@ use crate::commands::NormalScope;
 /// Dynamic view flags that select contextual hint labels within a [`NormalScope`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NormalHintFlags {
-    pub on_chain: bool,
     pub recording: bool,
     pub visual_take: bool,
     pub take_armed: bool,
@@ -79,41 +78,6 @@ pub(crate) fn normal_hints_for_scope(
             ("F", "fit"),
             ("Q", "pie"),
         ],
-        NormalScope::DetailPlacement => vec![
-            ("Drag", "knobs / phase"),
-            ("V", "Orbit / Roll"),
-            if flags.on_chain {
-                ("C / W / X", "wrap / byp / unwrap")
-            } else {
-                ("C", "wrap transform")
-            },
-            ("E / 0", "exact / reset"),
-            ("D / R", "dup / replace"),
-            ("A", "audition"),
-            ("Q", "pie"),
-        ],
-        NormalScope::DetailSection => vec![
-            ("Drag", "knobs / phase"),
-            ("V", "Orbit / Roll"),
-            ("D", "repeat section"),
-            ("E / 0", "exact / reset"),
-            ("R", "edit section"),
-            ("A", "cue section"),
-            ("Q", "pie"),
-        ],
-        NormalScope::DetailLane => vec![
-            ("Drag", "knobs"),
-            if flags.on_chain {
-                ("C / W / X", "wrap / byp / unwrap")
-            } else {
-                ("C", "wrap transform")
-            },
-            ("W / S", "mute / solo"),
-            ("E / 0", "exact / reset"),
-            ("R", "rename / inst"),
-            ("A", "audition"),
-            ("Q", "pie"),
-        ],
         NormalScope::DetailRackBus => vec![
             ("Drag", "knobs"),
             ("C", "add FX/send/duck"),
@@ -155,6 +119,13 @@ pub(crate) fn normal_hints_for_scope(
             ("R", "rename"),
             ("A", "audition"),
             ("V / Q", "tab / bind pie"),
+        ],
+        NormalScope::Orbit => vec![
+            ("Drag handle", "phase"),
+            ("Alt+Click", "reset phase"),
+            ("Click / Dbl", "select / material"),
+            ("Q / R-Click", "pie"),
+            ("Esc", "back"),
         ],
         NormalScope::Sample => {
             if flags.recording {
@@ -704,10 +675,6 @@ impl App {
                 ],
                 WorkspaceMode::Normal => {
                     let flags = NormalHintFlags {
-                        on_chain: matches!(
-                            self.selected_control().map(|c| c.target),
-                            Some(ControlTarget::Chain { .. })
-                        ),
                         recording: self.capture.recording.is_active(),
                         visual_take: self.session.takes.visual_anchor.is_some(),
                         take_armed: self.session.takes.armed,

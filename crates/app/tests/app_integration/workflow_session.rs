@@ -718,16 +718,11 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert_eq!(sl.voice.transpose, Some(7));
     assert!((sl.voice.dynamics.unwrap() - 0.85).abs() < 1e-4);
 
-    // 4. Picker `A` auditions candidate sounds on `Replace::Rack` (via `r` on Rack row).
+    // 4. Picker `A` auditions candidate sounds on `Replace::Rack` (via Score inline Lane Swap picker).
     let mut demo = demo_app();
-    demo.press_keys(["1", "Enter"]).unwrap();
-    let rack_row = demo
-        .control_descriptors()
-        .iter()
-        .position(|c| matches!(c.target, cadence_app::ControlTarget::Rack(_)))
-        .expect("Rack control row in Detail::Placement");
-    demo.set_control_cursor(rack_row);
-    demo.press_keys(["r"]).unwrap();
+    let lane0 = demo.project().lanes[0].id;
+    demo.apply_pointer_op(cadence_app::PointerOp::OpenLaneReplaceRack { lane_id: lane0 })
+        .unwrap();
     assert!(
         demo.picker_view().is_some_and(|pv| pv.audition),
         "Replace::Rack picker must enable audition"
