@@ -608,8 +608,10 @@ impl App {
                     .and_then(|e| hub.preview_cache.get(&e.path).cloned())
                     .unwrap_or_else(|| match hub.tab {
                         crate::FileHubTab::Import => {
-                            let formats: Vec<&str> = cadence_formats::supported_import_formats()
-                                .iter()
+                            let formats: Vec<&str> = self
+                                .io
+                                .supported_import_formats()
+                                .into_iter()
                                 .map(|spec| spec.label)
                                 .collect();
                             if formats.is_empty() {

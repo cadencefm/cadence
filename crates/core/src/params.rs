@@ -1136,14 +1136,8 @@ impl ConductorSlotParam {
             "Conductor {} value cannot be empty",
             self.label()
         );
-        let lower = trimmed.to_ascii_lowercase();
         let value = match self {
-            Self::Tempo => lower
-                .strip_suffix("bpm")
-                .unwrap_or(&lower)
-                .trim()
-                .parse::<f32>()
-                .with_context(|| format!("Invalid Tempo value '{raw}'"))?,
+            Self::Tempo => crate::domain::Bpm::parse(trimmed)?.as_f32(),
             Self::Feel => parse_percent_or_unit(trimmed)?,
         };
         self.validate_native(value)?;

@@ -46,7 +46,14 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
     app.set_preset_catalog(PresetCatalog::empty());
 
     // 1. WorkflowDraft with an empty PresetCatalog ALWAYS offers bare defaults first!
@@ -200,7 +207,14 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = common::factory_sample_library(Some(&save_path), false);
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
 
     // Create three Rack instruments: Synth preset, Sampler instrument, and multi-zone Kit preset.
     app.apply(Action::CreateInstrument {

@@ -217,8 +217,8 @@ impl App {
                 {
                     return self.load_or_confirm_take(path);
                 }
-                if cadence_formats::find_import_format_for_path(&path).is_some()
-                    || cadence_formats::is_known_import_path(&path)
+                if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
+                    || self.io.is_known_import_path(&path)
                 {
                     self.load_or_confirm_project(path, true)
                 } else {
@@ -325,8 +325,8 @@ impl App {
         if is_take_jsonl_path(path) {
             return self.load_or_confirm_take(path.to_path_buf());
         }
-        if cadence_formats::find_import_format_for_path(path).is_some()
-            || cadence_formats::is_known_import_path(path)
+        if crate::find_import_format_for_path(self.io.as_ref(), path).is_some()
+            || self.io.is_known_import_path(path)
         {
             return self.load_or_confirm_project(path.to_path_buf(), true);
         }

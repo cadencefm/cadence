@@ -75,7 +75,7 @@ default = ["audio", "midi", "gui", "rbs"]
 audio = ["cadence-engine/audio"]
 midi = ["cadence-engine/midi"]
 gui = ["dep:cadence-gui", "dep:rfd"]
-rbs = ["cadence-formats/rbs", "cadence-app/rbs"]
+rbs = ["cadence-formats/rbs"]
 
 [dependencies]
 anyhow.workspace = true

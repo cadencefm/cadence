@@ -191,6 +191,41 @@ impl PresetCatalog {
         Self::default()
     }
 
+    /// Resolve local/bundled preset root directories without touching host user config (`$HOME`):
+    /// 1. `<project_dir>/presets`
+    /// 2. `./presets`
+    /// 3. `<CADENCE_WORKSPACE_DIR>/presets` (workspace dev/test root)
+    /// 4. `<exe_dir>/presets`
+    pub fn bundled_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |candidate: PathBuf| {
+            let resolved = candidate.canonicalize().unwrap_or(candidate);
+            if resolved.is_dir() && !roots.iter().any(|r| r == &resolved) {
+                roots.push(resolved);
+            }
+        };
+
+        if let Some(proj) = project_path {
+            if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
+                push_unique(parent.join("presets"));
+            }
+        }
+        Self::push_builtin_roots(&mut push_unique);
+        roots
+    }
+
+    fn push_builtin_roots(push_unique: &mut impl FnMut(PathBuf)) {
+        push_unique(PathBuf::from("presets"));
+        if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
+            push_unique(Path::new(ws).join("presets"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                push_unique(dir.join("presets"));
+            }
+        }
+    }
+
     /// Resolve prioritized existing preset root directories:
     /// 1. `<project_dir>/presets`
     /// 2. Explicit `extra_dirs`
@@ -228,15 +263,7 @@ impl PresetCatalog {
         if let Some(cfg_dir) = UserConfig::default_config_dir() {
             push_unique(cfg_dir.join("presets"));
         }
-        push_unique(PathBuf::from("presets"));
-        if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
-            push_unique(Path::new(ws).join("presets"));
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                push_unique(dir.join("presets"));
-            }
-        }
+        Self::push_builtin_roots(&mut push_unique);
         roots
     }
 

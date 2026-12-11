@@ -4,6 +4,7 @@
 pub mod ctl;
 #[cfg(feature = "gui")]
 mod gui;
+mod io;
 mod kit_render;
 pub mod mcp;
 pub mod protocol;
@@ -12,13 +13,14 @@ mod script;
 
 #[cfg(feature = "gui")]
 pub use gui::run_gui;
+pub use io::FormatsHostIo;
 pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };
 pub use protocol::{
     execute_host_request, execute_host_request_bytes, process_requests, CapturedScreenshot,
     HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
-    ScreenshotCapture, ScreenshotRequest,
+    RenderReportDto, ScreenshotCapture, ScreenshotRequest,
 };
 pub use recording::HostRecorder;
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};

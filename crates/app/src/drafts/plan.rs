@@ -16,7 +16,7 @@ use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
     ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
     VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES,
-    MAX_PLACEMENTS, MAX_SECTIONS, SWING_AMOUNT, TEMPO_BPM, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+    MAX_PLACEMENTS, MAX_SECTIONS, SWING_AMOUNT, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
 use cadence_core::mixer::{
     ChannelKind, ChannelRef, MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUPS,
@@ -1136,12 +1136,7 @@ impl WorkflowPlan {
                     );
                 }
                 if let Some(tempo) = conductor.tempo {
-                    ensure!(
-                        tempo.is_finite() && TEMPO_BPM.contains(&tempo),
-                        "Section tempo must be {}..={} BPM",
-                        *TEMPO_BPM.start(),
-                        *TEMPO_BPM.end()
-                    );
+                    cadence_core::domain::Bpm::new(tempo).context("Section tempo out of bounds")?;
                 }
                 if let Some(feel) = conductor.feel {
                     ensure!(

@@ -8,14 +8,13 @@
 ## Dependency Overview
 
 ```text
-Stage 2 (Core Domain & Edge-Codec Architecture — ARCHITECTURE.md Systems 1, 2, 6)
-  ├── 2A. Parse-Don't-Validate Core Types & Zero-serde Edge Quarantine (cadence-formats)
+Stage 2 (Core Domain & Unified Racks — ARCHITECTURE.md Systems 1, 2, 6)
   ├── 2B. Unified Sound Rack-as-Channel Model & Engine (incl. per-module bypass & per-zone mute/solo)
   ├── 2C. Scoped Material node_overrides & Pure Stage Provenance (trace_step / Compare)
   └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
 
-Stage 3 (Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3 & 4)
-  ├── 3A. Quarantine Wire RPC Action to Host Edge (zero serde in cadence-app)
+Stage 3 (Edge serde Quarantine, Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
+  ├── 3A. Final Edge serde Quarantine (cadence-formats disk DTOs + Host wire RPC; zero serde in core/app)
   ├── 3B. App Sub-Controller Decomposition, Unified Score / Material Rack / Sound Rack Lenses & Draft Prune
   └── 3C. Composable 3-Primitive OverlayStack, Banded Palette Ranking & Settings Hygiene
 
@@ -31,12 +30,7 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ---
 
-## Stage 2 — Core Domain & Edge-Codec Architecture (`ARCHITECTURE.md` Systems 1, 2, 6)
-
-### 2A. Parse-Don't-Validate Core Types & Zero-`serde` Edge Quarantine
-- [ ] **Introduce validated domain primitives in `cadence-core`:** Encode `Bpm`, `EntityName<N>`, `TimeSignature`, `NoteGate`, `Velocity`, and mandatory structural `Out` fields with private fields and fallible constructors so invalid states cannot exist in memory.
-- [ ] **Move all on-disk `serde` DTOs into `cadence-formats`:** Migrate native `.cadence.json` project/bundle, preset, filter-groove, MIDI-profile, config, and `.take.jsonl` `serde` DTOs (`#[serde(deny_unknown_fields)]`, `TryFrom<Dto>` / `From<&Domain>`) into `crates/formats`, share `PresetCatalog::default_roots` with `rbs/mod.rs:68`, and strip `serde` / `serde_json` from `crates/core/Cargo.toml` and `crates/engine/Cargo.toml`.
-- [ ] **Make `HostIo` speak typed domain values:** Update `HostIo` to return/accept validated domain snapshots (`Project`, `InstrumentPreset`, `UserConfig`, `ImportedProject`) bridged by `CoreHostIo` + `cadence-formats`, allowing `crates/app/Cargo.toml` to drop `cadence-formats`.
+## Stage 2 — Core Domain & Unified Racks (`ARCHITECTURE.md` Systems 1, 2, 6)
 
 ### 2B. Unified Sound Rack-as-Channel Model & Engine *(subsumes former Tier 4B)*
 - [ ] **Unify `InstrumentInstance`, `Channel`, and `MasterChannel` into `Rack` (`Sound Rack`):** Model every signal strip as `Rack { role: Voice | Bus | Return | Master, zones, chain, out: OutStrip, sends, output, panel_pins }`, letting Bus/Return/Master Racks host modulators and all 8 `StereoEffect` processors natively in the same modular chain, with Lanes targeting Voice Racks directly and acyclic `Bus → Bus` PDC routing.
@@ -53,11 +47,12 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ---
 
-## Stage 3 — Controller Decomposition & Pure Rust Ops (`ARCHITECTURE.md` Systems 3 & 4)
+## Stage 3 — Edge `serde` Quarantine, Controller Decomposition & Pure Rust Ops (`ARCHITECTURE.md` Systems 3, 4, 6)
 
-### 3A. Quarantine Wire RPC `Action` to Host Edge (Zero `serde` in `cadence-app`)
+### 3A. Final Edge `serde` Quarantine (Zero `serde` in `cadence-core` & `cadence-app`)
+- [ ] **Move all on-disk `serde` DTOs into `cadence-formats`:** Author strict `#[serde(deny_unknown_fields)]` DTOs (`TryFrom<Dto>` / `From<&Domain>`) **once** against the finalized Stage 2 domain schema (`Rack`, `node_overrides`, `ParamRef`) for native `.cadence.json` projects/bundles, presets, filter grooves, MIDI profiles, user config, and `.take.jsonl`, and make `HostIo` speak strictly typed domain snapshots.
 - [ ] **Split wire RPC DTOs from internal controller operations:** Move the serialized JSON wire RPC schema (`--script`, `--stdio`, `--ctl`, `cadence mcp`) strictly to `src/host/protocol`, translating wire DTOs onto pure Rust `cadence-app` commands and `Document` `EditTx` commits.
-- [ ] **Eliminate `self.apply(Action::...)` internal ceremony (352 sites) & overlapping command enums:** Unify internal verbs, pointer ops, radial actions, and palette commands onto pure Rust `Command` / `PointerOp` parameterized by `EntityRef` / `ParamRef` / `FocusContext`, and remove `serde` + `serde_json` from `crates/app/Cargo.toml`.
+- [ ] **Eliminate `self.apply(Action::...)` internal ceremony (352 sites) & overlapping command enums:** Unify internal verbs, pointer ops, radial actions, and palette commands onto pure Rust `Command` / `PointerOp` parameterized by `EntityRef` / `ParamRef` / `FocusContext`, and remove `serde` + `serde_json` from both `crates/core/Cargo.toml` and `crates/app/Cargo.toml`.
 
 ### 3B. `App` Sub-Controller Decomposition, Unified `Score` / `Material Rack` / `Sound Rack` Lenses & Draft Prune
 - [ ] **Decompose `App` into privately encapsulated sub-controllers:** Move fields and impl blocks out of the monolithic `App` struct into cohesive owners (`Document`, `LiveSession` with unified `Audition` state machine, `CaptureSession`, `Workspace`, `OverlayStack`, `AssetCatalog`).

@@ -1,6 +1,6 @@
 //! Integration tests for File Hub, Settings asset directory management,
 //! portable bundles, preset/MIDI JSON routing, bounded previews, and dirty guards.
-use crate::common::{self, demo_app, hermetic_app, hermetic_app_with_roots, snap_view};
+use crate::common::{self, hermetic_app, hermetic_app_with_roots, snap_view};
 
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{FileHubView, OverlayView};
@@ -715,14 +715,149 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
 
 #[test]
 fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
-    let mut app = demo_app();
+    struct MockExternalFormatHostIo(MemoryHostIo);
+
+    impl HostIo for MockExternalFormatHostIo {
+        fn current_dir(&self) -> anyhow::Result<PathBuf> {
+            self.0.current_dir()
+        }
+        fn home_dir(&self) -> Option<PathBuf> {
+            self.0.home_dir()
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.0.exists(path)
+        }
+        fn is_dir(&self, path: &Path) -> bool {
+            self.0.is_dir(path)
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            self.0.is_file(path)
+        }
+        fn file_len(&self, path: &Path) -> anyhow::Result<u64> {
+            self.0.file_len(path)
+        }
+        fn canonicalize(&self, path: &Path) -> anyhow::Result<PathBuf> {
+            self.0.canonicalize(path)
+        }
+        fn read_dir(&self, path: &Path) -> anyhow::Result<Vec<cadence_app::DirEntryInfo>> {
+            self.0.read_dir(path)
+        }
+        fn read_bounded(&self, path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+            self.0.read_bounded(path, max_bytes)
+        }
+        fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> anyhow::Result<()> {
+            self.0.write_atomic(path, max_bytes, payload)
+        }
+        fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
+            self.0.create_dir_all(path)
+        }
+        fn remove_file(&self, path: &Path) -> anyhow::Result<()> {
+            self.0.remove_file(path)
+        }
+        fn config_path(&self) -> PathBuf {
+            self.0.config_path()
+        }
+        fn save_user_config(
+            &self,
+            config: &cadence_core::config::UserConfig,
+        ) -> anyhow::Result<PathBuf> {
+            self.0.save_user_config(config)
+        }
+        fn discover_presets(
+            &self,
+            extra_dirs: &[PathBuf],
+            project_path: Option<&Path>,
+            config: &cadence_core::config::UserConfig,
+        ) -> cadence_core::presets::PresetCatalog {
+            self.0.discover_presets(extra_dirs, project_path, config)
+        }
+        fn discover_samples(
+            &self,
+            extra_dirs: &[PathBuf],
+            project_path: Option<&Path>,
+            config: &cadence_core::config::UserConfig,
+        ) -> cadence_core::sampler::SampleLibrary {
+            self.0.discover_samples(extra_dirs, project_path, config)
+        }
+        fn load_filter_grooves(
+            &self,
+            roots: &[PathBuf],
+        ) -> cadence_core::filter_patterns::FilterGrooveCatalog {
+            self.0.load_filter_grooves(roots)
+        }
+        fn save_portable_bundle(
+            &self,
+            project: &Project,
+            flags: &cadence_core::mixer::LiveFlags,
+            asset_base: &Path,
+            library: &cadence_core::sampler::SampleLibrary,
+            resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
+            target_dir: &Path,
+        ) -> anyhow::Result<cadence_core::bundle::BundleReport> {
+            self.0
+                .save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+        }
+        fn next_session_take_path(&self, takes_dir: &Path) -> anyhow::Result<PathBuf> {
+            self.0.next_session_take_path(takes_dir)
+        }
+        fn open_take_sink(
+            &self,
+            path: &Path,
+        ) -> anyhow::Result<Box<dyn cadence_core::take::TakeJournalSink>> {
+            self.0.open_take_sink(path)
+        }
+        fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
+            self.0.prune_takes_dir(takes_dir, max_keep)
+        }
+        fn load_sample_file(
+            &self,
+            path: &Path,
+            label: Option<String>,
+        ) -> anyhow::Result<Arc<cadence_core::sampler::SampleData>> {
+            self.0.load_sample_file(path, label)
+        }
+        fn supported_import_formats(&self) -> Vec<cadence_app::ImportFormatSpec> {
+            vec![cadence_app::ImportFormatSpec {
+                id: "ext",
+                label: "Mock External .ext",
+                badge: "EXT",
+                extensions: &["ext"],
+                max_bytes: 1024 * 1024,
+            }]
+        }
+        fn is_known_import_path(&self, path: &Path) -> bool {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ext"))
+        }
+        fn import_bytes_with_presets(
+            &self,
+            _ext: &str,
+            _bytes: &[u8],
+            fallback_title: &str,
+            _catalog: &cadence_core::presets::PresetCatalog,
+        ) -> anyhow::Result<cadence_app::ImportedProject> {
+            let mut project = Project::empty();
+            project.title = fallback_title.to_string();
+            Ok(cadence_app::ImportedProject {
+                format_id: "ext",
+                project,
+                status_line: format!("Imported {fallback_title}"),
+                notices: Vec::new(),
+            })
+        }
+    }
+
+    let io = Arc::new(MockExternalFormatHostIo(MemoryHostIo::new("/virtual")));
+    let mut app =
+        App::new_with_host_io(Project::demo(), PathBuf::from("/virtual/demo.json"), io).unwrap();
     app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
     assert!(app.dirty());
 
     let snap = AudioSnapshot::default();
     app.apply_file_dialog_result(
         FileDialogRequest::OpenProject,
-        PathBuf::from("nonexistent_song.rbs"),
+        PathBuf::from("nonexistent_song.ext"),
     )
     .unwrap();
     let fv = app.frame_view(&snap, "ok");
@@ -734,20 +869,16 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     app.press_keys(["Esc"]).unwrap();
     assert!(app.frame_view(&snap, "ok").overlay.is_none());
 
-    // Direct `Action::ImportExternal` executes immediately (failing cleanly on missing file or disabled feature).
+    // Direct `Action::ImportExternal` executes immediately (failing cleanly on missing file).
     let err = app
         .apply(Action::ImportExternal {
-            path: PathBuf::from("nonexistent_song.rbs"),
+            path: PathBuf::from("nonexistent_song.ext"),
         })
         .unwrap_err();
     assert!(
-        err.to_string().contains("nonexistent_song.rbs")
+        err.to_string().contains("nonexistent_song.ext")
             || err.to_string().to_ascii_lowercase().contains("import")
-            || err
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("no such file")
-            || err.to_string().to_ascii_lowercase().contains("rbs"),
+            || err.to_string().to_ascii_lowercase().contains("not found"),
         "direct Action::ImportExternal should attempt import immediately, got: {err:#}"
     );
 }

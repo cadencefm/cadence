@@ -104,7 +104,10 @@ pub use file_hub::{
     ExportMode, ExportScopeKind, ExportSummary, FileDialogRequest, FileEntryKind, FileHubTab,
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
-pub use host_io::{CoreHostIo, DirEntryInfo, HostIo, MemoryHostIo};
+pub use host_io::{
+    find_import_format_by_ext, find_import_format_for_path, CoreHostIo, DirEntryInfo, HostIo,
+    ImportFormatSpec, ImportedProject, MemoryHostIo,
+};
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use layout::DeckKind;
@@ -1452,7 +1455,7 @@ impl App {
             ),
             ConfirmAction::Open(_) => ("OPEN PROJECT", "Open the selected project?".into()),
             ConfirmAction::ImportExternal(path) => {
-                let label = cadence_formats::find_import_format_for_path(path)
+                let label = find_import_format_for_path(self.io.as_ref(), path)
                     .map_or("external song", |spec| spec.label);
                 let msg = if self.dirty() && self.doc.is_untitled() {
                     format!("Unsaved changes in this untitled project will be lost.\nChoose Save As… before importing {label}.")

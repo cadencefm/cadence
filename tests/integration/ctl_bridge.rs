@@ -156,7 +156,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let mut app = App::new_with_host_io(
         Project::demo(),
         "/virtual/studio/session.json".into(),
-        Arc::clone(&io) as Arc<dyn HostIo>,
+        cadence::host::FormatsHostIo::wrap(Arc::clone(&io) as Arc<dyn HostIo>),
     )
     .unwrap();
 

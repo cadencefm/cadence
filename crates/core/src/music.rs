@@ -62,14 +62,39 @@ pub fn format_tick_duration(ticks: u32) -> String {
 /// Musical meter in 16th-note step units (`denominator ∈ {2, 4, 8, 16}`,
 /// `1 <= numerator <= 32`, `steps_per_bar <= MAX_STEPS_PER_BAR`).
 ///
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimeSignatureWire {
+    numerator: u8,
+    denominator: u8,
+}
+
+impl TryFrom<TimeSignatureWire> for TimeSignature {
+    type Error = anyhow::Error;
+
+    fn try_from(raw: TimeSignatureWire) -> Result<Self> {
+        Self::new(raw.numerator, raw.denominator)
+    }
+}
+
+impl From<TimeSignature> for TimeSignatureWire {
+    #[inline]
+    fn from(ts: TimeSignature) -> Self {
+        Self {
+            numerator: ts.numerator,
+            denominator: ts.denominator,
+        }
+    }
+}
+
 /// Compound `/8` meters (`6/8`, `9/8`, `12/8`, ...) group beats by dotted quarter
 /// (`6` sixteenth steps per beat); simple meters and odd `/8` meters (`3/8`, `5/8`, `7/8`)
 /// group beats by `16 / denominator` steps per beat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "TimeSignatureWire", into = "TimeSignatureWire")]
 pub struct TimeSignature {
-    pub numerator: u8,
-    pub denominator: u8,
+    numerator: u8,
+    denominator: u8,
 }
 
 impl Default for TimeSignature {
@@ -144,35 +169,38 @@ impl TimeSignature {
     ];
 
     pub fn new(numerator: u8, denominator: u8) -> Result<Self> {
+        ensure!(
+            matches!(denominator, 2 | 4 | 8 | 16),
+            "Time signature denominator must be 2, 4, 8, or 16, got {denominator}"
+        );
+        ensure!(
+            (1..=32).contains(&numerator),
+            "Time signature numerator must be 1..=32, got {numerator}"
+        );
         let ts = Self {
             numerator,
             denominator,
         };
-        ts.validate()?;
+        let spb = ts.steps_per_bar();
+        ensure!(
+            (1..=MAX_STEPS_PER_BAR).contains(&spb),
+            "Time signature {numerator}/{denominator} has {spb} steps/bar (max {MAX_STEPS_PER_BAR})"
+        );
         Ok(ts)
     }
 
+    #[inline]
+    pub const fn numerator(self) -> u8 {
+        self.numerator
+    }
+
+    #[inline]
+    pub const fn denominator(self) -> u8 {
+        self.denominator
+    }
+
     pub fn validate(self) -> Result<()> {
-        ensure!(
-            matches!(self.denominator, 2 | 4 | 8 | 16),
-            "Time signature denominator must be 2, 4, 8, or 16, got {}",
-            self.denominator
-        );
-        ensure!(
-            (1..=32).contains(&self.numerator),
-            "Time signature numerator must be 1..=32, got {}",
-            self.numerator
-        );
-        let spb = self.steps_per_bar();
-        ensure!(
-            (1..=MAX_STEPS_PER_BAR).contains(&spb),
-            "Time signature {}/{} has {} steps/bar (max {})",
-            self.numerator,
-            self.denominator,
-            spb,
-            MAX_STEPS_PER_BAR
-        );
-        Ok(())
+        Self::new(self.numerator, self.denominator).map(|_| ())
     }
 
     /// Number of 16th-note steps in one full bar.
@@ -185,12 +213,7 @@ impl TimeSignature {
             16 => 1,
             _ => 4,
         };
-        let n = if self.numerator == 0 {
-            4
-        } else {
-            self.numerator as usize
-        };
-        n * unit
+        (self.numerator as usize) * unit
     }
 
     /// True for compound `/8` meters (`6/8`, `9/8`, `12/8`, ...).
@@ -1920,14 +1943,8 @@ pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
         "Note sub-step offset must be finite and within [0.0, 1.0)"
     );
     event.pitch.validate("Note")?;
-    ensure!(
-        event.velocity.is_finite() && (0.0..=1.0).contains(&event.velocity),
-        "Velocity must be between 0 and 1"
-    );
-    ensure!(
-        event.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&event.gate),
-        "Gate length must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
-    );
+    crate::domain::Velocity::new(event.velocity)?;
+    crate::domain::NoteGate::new(event.gate)?;
     ensure!(
         (1..=16).contains(&event.condition.every)
             && (1..=event.condition.every).contains(&event.condition.turn),
@@ -1949,14 +1966,8 @@ pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
     );
     for tone in &event.chord {
         tone.pitch.validate("Chord tone")?;
-        ensure!(
-            tone.velocity.is_finite() && (0.0..=1.0).contains(&tone.velocity),
-            "Chord tone velocity must be between 0 and 1"
-        );
-        ensure!(
-            tone.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&tone.gate),
-            "Chord tone gate must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
-        );
+        crate::domain::Velocity::new(tone.velocity).context("Chord tone velocity invalid")?;
+        crate::domain::NoteGate::new(tone.gate).context("Chord tone gate invalid")?;
     }
     Ok(())
 }
@@ -2194,5 +2205,30 @@ mod tests {
         let db_maj7 = analyze_chord(&[61, 65, 68, 72]).expect("Dbmaj7");
         assert_eq!(db_maj7.name_in_key(true), "D♭maj7");
         assert_eq!(db_maj7.name_in_key(false), "C♯maj7");
+    }
+
+    #[test]
+    fn time_signature_enforces_invariants_on_construction_and_deserialization() {
+        let ts = TimeSignature::new(7, 8).unwrap();
+        assert_eq!(ts.numerator(), 7);
+        assert_eq!(ts.denominator(), 8);
+        assert_eq!(ts.steps_per_bar(), 14);
+        let json = serde_json::to_string(&ts).unwrap();
+        assert_eq!(serde_json::from_str::<TimeSignature>(&json).unwrap(), ts);
+
+        // Parse-don't-validate: invalid meters and unknown fields fail at deserialization time.
+        assert!(
+            serde_json::from_str::<TimeSignature>(r#"{"numerator":0,"denominator":4}"#).is_err()
+        );
+        assert!(
+            serde_json::from_str::<TimeSignature>(r#"{"numerator":4,"denominator":3}"#).is_err()
+        );
+        assert!(
+            serde_json::from_str::<TimeSignature>(r#"{"numerator":17,"denominator":4}"#).is_err()
+        );
+        assert!(serde_json::from_str::<TimeSignature>(
+            r#"{"numerator":4,"denominator":4,"extra":1}"#
+        )
+        .is_err());
     }
 }

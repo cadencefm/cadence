@@ -4,6 +4,7 @@ pub mod arrangement_view;
 pub mod assets;
 pub mod bundle;
 pub mod config;
+pub mod domain;
 pub mod dsp;
 pub mod evaluate;
 pub mod filter_patterns;

@@ -7,14 +7,13 @@ use cadence::host::{
         ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
     },
 };
-use cadence_app::{load_document, Action, App, CoreHostIo, KeySequence, KeyStep};
+use cadence_app::{load_document, Action, App, KeySequence, KeyStep};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// Maximum JSONL `--script` file size (16 MiB) to bound memory before replay.
@@ -384,9 +383,9 @@ fn write_render_report(
     report_path: &Path,
     report: &cadence_engine::audio::RenderReport,
 ) -> Result<()> {
+    let dto = host::RenderReportDto::from(report);
     cadence_core::store::write_atomic(report_path, MAX_RENDER_REPORT_BYTES, |buf| {
-        serde_json::to_writer_pretty(&mut *buf, report)
-            .context("Serializing render report JSON")?;
+        serde_json::to_writer_pretty(&mut *buf, &dto).context("Serializing render report JSON")?;
         buf.push(b'\n');
         Ok(())
     })
@@ -677,7 +676,7 @@ fn run() -> Result<()> {
             LiveFlags::default(),
             path.clone(),
             library,
-            Arc::new(CoreHostIo),
+            host::FormatsHostIo::default_os(),
         )?
         .save_project(path)?;
         println!("Wrote demo project to {}", path.display());
@@ -830,7 +829,7 @@ fn run() -> Result<()> {
         flags,
         save_path.clone(),
         library,
-        Arc::new(CoreHostIo),
+        host::FormatsHostIo::default_os(),
     )?;
     app.set_filter_grooves(process_grooves);
     if let Some((catalog, _)) = custom_presets {

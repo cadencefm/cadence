@@ -1699,7 +1699,7 @@ impl Project {
     }
 
     pub fn step_seconds(&self) -> f64 {
-        15.0 / self.bpm
+        crate::dsp::step_seconds_at_bpm(self.bpm)
     }
 
     pub fn node(&self, id: Id) -> Option<&Node> {

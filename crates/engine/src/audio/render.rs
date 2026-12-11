@@ -15,7 +15,6 @@ use cadence_core::runtime::{
     MIN_AUDIO_SAMPLE_RATE,
 };
 use cadence_core::score::ScoreWindow;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -34,7 +33,7 @@ pub fn render_wav_with_samples(
 /// `hot` latches when a 32-bit float bus exceeds 0 dBFS (`> 1.0`) on input or output
 /// (informational headroom, not audible clipping). `clipped` latches strictly on
 /// non-finite samples anywhere OR Master post-insert post-fader output `> 1.0`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderChannelReport {
     pub channel: ChannelRef,
     pub name: String,
@@ -47,7 +46,7 @@ pub struct RenderChannelReport {
 }
 
 /// Whole-render dynamics telemetry for an active Compressor or Limiter insert device.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderEffectReport {
     pub device_id: u64,
     pub channel: ChannelRef,
@@ -58,7 +57,7 @@ pub struct RenderEffectReport {
 
 /// Measurements of written 16-bit PCM, normalized by i16::MAX. RMS and DC
 /// include silence; these are sample statistics, not perceptual loudness.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderSignalReport {
     pub frames: u64,
     pub peak: [f64; 2],
@@ -67,7 +66,7 @@ pub struct RenderSignalReport {
     pub full_scale_samples: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderReport {
     pub bars: u32,
     pub sample_rate: u32,
@@ -1090,7 +1089,7 @@ pub fn write_stereo_wav_16bit(
 }
 
 /// Statistics returned after atomically finalizing a 24-bit recorded stereo WAV clip.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RecordedWavStats {
     pub frames: u64,
     pub sample_rate: u32,

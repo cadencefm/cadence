@@ -1658,16 +1658,7 @@ impl App {
                 if trimmed.is_empty() {
                     return keep(None);
                 }
-                let bpm: f64 = trimmed
-                    .trim_end_matches("bpm")
-                    .trim_end_matches("BPM")
-                    .trim()
-                    .parse()
-                    .context("Enter BPM between 20 and 300")?;
-                ensure!(
-                    bpm.is_finite() && (20.0..=300.0).contains(&bpm),
-                    "Tempo must be 20..300 BPM"
-                );
+                let bpm = cadence_core::domain::Bpm::parse(trimmed)?.as_f64();
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bpm:.1} BPM")),
                     op: ParsedValueOp::SongBpm(bpm),
@@ -1743,20 +1734,10 @@ impl App {
                 })
             }
             ValueInputTarget::SettingsDefaultBpm => {
-                use cadence_core::config::{MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
                 if trimmed.is_empty() {
                     return keep(None);
                 }
-                let bpm: f64 = trimmed
-                    .trim_end_matches("bpm")
-                    .trim_end_matches("BPM")
-                    .trim()
-                    .parse()
-                    .context("Enter BPM between 20 and 300")?;
-                ensure!(
-                    bpm.is_finite() && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&bpm),
-                    "Default tempo must be {MIN_DEFAULT_BPM}..{MAX_DEFAULT_BPM} BPM"
-                );
+                let bpm = cadence_core::domain::Bpm::parse(trimmed)?.as_f64();
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bpm:.0} BPM")),
                     op: ParsedValueOp::SettingsDefaultBpm(bpm),

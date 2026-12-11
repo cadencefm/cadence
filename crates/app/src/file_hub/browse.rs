@@ -64,7 +64,7 @@ fn scan_dir_entries(
                     .to_ascii_lowercase();
                 let kind = if is_take_jsonl_path(&path) {
                     Some(FileEntryKind::Take)
-                } else if let Some(spec) = cadence_formats::find_import_format_by_ext(&ext) {
+                } else if let Some(spec) = crate::find_import_format_by_ext(io, &ext) {
                     Some(FileEntryKind::ExternalImport(spec.badge))
                 } else if ext == "json" {
                     Some(classify_json(&path))
@@ -212,8 +212,8 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
         }
         FileEntryKind::ExternalImport(_) => {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let Some(spec) = cadence_formats::find_import_format_for_path(path) else {
-                return match cadence_formats::peek_import_header_bytes(ext, &[], "External Song") {
+            let Some(spec) = crate::find_import_format_for_path(io, path) else {
+                return match io.peek_import_header_bytes(ext, &[], "External Song") {
                     Ok(line) => line,
                     Err(err) => format!("{err}"),
                 };
@@ -224,7 +224,7 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 .unwrap_or(spec.label);
             let parsed = io
                 .read_bounded(path, spec.max_bytes)
-                .and_then(|bytes| cadence_formats::peek_import_header_bytes(ext, &bytes, fallback));
+                .and_then(|bytes| io.peek_import_header_bytes(ext, &bytes, fallback));
             match parsed {
                 Ok(line) => line,
                 Err(err) => format!("{} ({err})", spec.label),
@@ -421,8 +421,7 @@ impl App {
                 if !io.exists(recent) {
                     continue;
                 }
-                let kind = if let Some(spec) = cadence_formats::find_import_format_for_path(recent)
-                {
+                let kind = if let Some(spec) = crate::find_import_format_for_path(io, recent) {
                     FileEntryKind::ExternalImport(spec.badge)
                 } else {
                     FileEntryKind::Project

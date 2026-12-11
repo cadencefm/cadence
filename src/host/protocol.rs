@@ -819,6 +819,16 @@ fn execute_listen_bars(
     let overall_rms = ((report.output.rms[0].powi(2) + report.output.rms[1].powi(2)) * 0.5).sqrt();
     let clipped = any_bar_clipped || report.channels.iter().any(|c| c.clipped);
     let duration_sec = wav_stats.frames as f64 / f64::from(sample_rate);
+    let channel_dtos: Vec<RenderChannelReportDto<'_>> = report
+        .channels
+        .iter()
+        .map(RenderChannelReportDto::from)
+        .collect();
+    let effect_dtos: Vec<RenderEffectReportDto> = report
+        .effects
+        .iter()
+        .map(RenderEffectReportDto::from)
+        .collect();
 
     Ok(serde_json::json!({
         "id": id,
@@ -840,10 +850,120 @@ fn execute_listen_bars(
             "rms": report.output.rms,
             "rms_db": lin_to_db_f64(overall_rms),
             "bars": per_bar,
-            "channels": report.channels,
-            "effects": report.effects,
+            "channels": channel_dtos,
+            "effects": effect_dtos,
         }
     }))
+}
+
+/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderChannelReport`].
+#[derive(Serialize)]
+pub struct RenderChannelReportDto<'a> {
+    pub channel: cadence_core::mixer::ChannelRef,
+    pub name: &'a str,
+    pub input_peak_hold: [f32; 2],
+    pub output_peak_hold: [f32; 2],
+    pub output_rms: [f32; 2],
+    pub stereo_correlation: f32,
+    pub hot: bool,
+    pub clipped: bool,
+}
+
+impl<'a> From<&'a cadence_engine::audio::RenderChannelReport> for RenderChannelReportDto<'a> {
+    fn from(ch: &'a cadence_engine::audio::RenderChannelReport) -> Self {
+        Self {
+            channel: ch.channel,
+            name: &ch.name,
+            input_peak_hold: ch.input_peak_hold,
+            output_peak_hold: ch.output_peak_hold,
+            output_rms: ch.output_rms,
+            stereo_correlation: ch.stereo_correlation,
+            hot: ch.hot,
+            clipped: ch.clipped,
+        }
+    }
+}
+
+/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderEffectReport`].
+#[derive(Serialize)]
+pub struct RenderEffectReportDto {
+    pub device_id: u64,
+    pub channel: cadence_core::mixer::ChannelRef,
+    pub kind: cadence_core::mixer::EffectKind,
+    pub max_gr_db: f32,
+    pub avg_gr_db: f32,
+}
+
+impl From<&cadence_engine::audio::RenderEffectReport> for RenderEffectReportDto {
+    fn from(fx: &cadence_engine::audio::RenderEffectReport) -> Self {
+        Self {
+            device_id: fx.device_id,
+            channel: fx.channel,
+            kind: fx.kind,
+            max_gr_db: fx.max_gr_db,
+            avg_gr_db: fx.avg_gr_db,
+        }
+    }
+}
+
+/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderSignalReport`].
+#[derive(Serialize)]
+pub struct RenderSignalReportDto {
+    pub frames: u64,
+    pub peak: [f64; 2],
+    pub rms: [f64; 2],
+    pub dc: [f64; 2],
+    pub full_scale_samples: u64,
+}
+
+impl From<&cadence_engine::audio::RenderSignalReport> for RenderSignalReportDto {
+    fn from(sig: &cadence_engine::audio::RenderSignalReport) -> Self {
+        Self {
+            frames: sig.frames,
+            peak: sig.peak,
+            rms: sig.rms,
+            dc: sig.dc,
+            full_scale_samples: sig.full_scale_samples,
+        }
+    }
+}
+
+/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderReport`].
+#[derive(Serialize)]
+pub struct RenderReportDto<'a> {
+    pub bars: u32,
+    pub sample_rate: u32,
+    pub frames: u64,
+    pub channels: Vec<RenderChannelReportDto<'a>>,
+    pub effects: Vec<RenderEffectReportDto>,
+    pub output: RenderSignalReportDto,
+    pub tail: RenderSignalReportDto,
+    pub tail_start_frame: u64,
+    pub tail_end_frame: u64,
+}
+
+impl<'a> From<&'a cadence_engine::audio::RenderReport> for RenderReportDto<'a> {
+    fn from(report: &'a cadence_engine::audio::RenderReport) -> Self {
+        Self {
+            bars: report.bars,
+            sample_rate: report.sample_rate,
+            frames: report.frames,
+            channels: report
+                .channels
+                .iter()
+                .map(RenderChannelReportDto::from)
+                .collect(),
+            effects: report
+                .effects
+                .iter()
+                .map(RenderEffectReportDto::from)
+                .collect(),
+            output: RenderSignalReportDto::from(&report.output),
+            tail: RenderSignalReportDto::from(&report.tail),
+            tail_start_frame: report.tail_start_frame,
+            tail_end_frame: report.tail_end_frame,
+        }
+    }
 }
 
 fn error_response(

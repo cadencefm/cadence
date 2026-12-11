@@ -8,7 +8,7 @@ use crate::mixer::{
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 
 pub use crate::material::MAX_INSTRUMENTS;
 pub const MAX_BARS: usize = crate::material::MAX_BARS;
@@ -354,10 +354,7 @@ impl ScoreWindow {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.bpm.is_finite() && crate::material::TEMPO_BPM.contains(&self.bpm),
-            "Tempo must be finite and between 20 and 300 BPM"
-        );
+        crate::domain::Bpm::new(self.bpm)?;
         ensure!(
             (1..=MAX_BARS).contains(&self.bars),
             "Score bars must be 1..={MAX_BARS}"
@@ -455,10 +452,7 @@ impl ScoreWindow {
             "Score step_bpm length must be empty or match step_ranges"
         );
         for &bpm in &self.step_bpm {
-            ensure!(
-                bpm.is_finite() && crate::material::TEMPO_BPM.contains(&bpm),
-                "Per-step tempo must be finite and between 20 and 300 BPM"
-            );
+            crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
         }
         for ev in &self.events {
             ensure!(
@@ -473,11 +467,8 @@ impl ScoreWindow {
                 ev.offset
             );
             ensure!(ev.midi <= 127, "Score event midi {} out of bounds", ev.midi);
-            ensure!(
-                ev.velocity.is_finite() && (0.0..=1.0).contains(&ev.velocity),
-                "Score event velocity {} out of bounds",
-                ev.velocity
-            );
+            crate::domain::Velocity::new(ev.velocity)
+                .with_context(|| format!("Score event velocity {} out of bounds", ev.velocity))?;
             ensure!(
                 ev.gate.is_finite() && ev.gate > 0.0,
                 "Score event gate {} must be finite and > 0",
@@ -492,8 +483,7 @@ impl ScoreWindow {
             for tone in &ev.chord[..usize::from(ev.chord_len)] {
                 ensure!(
                     tone.midi <= 127
-                        && tone.velocity.is_finite()
-                        && (0.0..=1.0).contains(&tone.velocity)
+                        && crate::domain::Velocity::new(tone.velocity).is_ok()
                         && tone.gate.is_finite()
                         && tone.gate > 0.0,
                     "Score event chord tone out of bounds"

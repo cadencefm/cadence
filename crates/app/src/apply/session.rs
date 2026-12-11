@@ -117,8 +117,8 @@ impl App {
     }
 
     pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
-        if cadence_formats::find_import_format_for_path(&path).is_some()
-            || cadence_formats::is_known_import_path(&path)
+        if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
+            || self.io.is_known_import_path(&path)
         {
             return self.apply_import_external(path);
         }
@@ -131,9 +131,11 @@ impl App {
 
     pub(super) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let Some(spec) = cadence_formats::find_import_format_for_path(&path) else {
-            // Surface `cadence_formats`'s format-specific disabled-feature or unsupported-format error.
-            let _ = cadence_formats::import_bytes_with_presets(ext, &[], "", &self.assets.presets)?;
+        let Some(spec) = crate::find_import_format_for_path(self.io.as_ref(), &path) else {
+            // Surface the host's format-specific disabled-feature or unsupported-format error.
+            let _ = self
+                .io
+                .import_bytes_with_presets(ext, &[], "", &self.assets.presets)?;
             anyhow::bail!("Unsupported import format for {}", path.display());
         };
         let bytes = self
@@ -144,12 +146,9 @@ impl App {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(spec.label);
-        let imported = cadence_formats::import_bytes_with_presets(
-            ext,
-            &bytes,
-            fallback,
-            &self.assets.presets,
-        )?;
+        let imported =
+            self.io
+                .import_bytes_with_presets(ext, &bytes, fallback, &self.assets.presets)?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
         let json_path = path.with_extension("cadence.json");
         self.record_recent_project(&path);

@@ -6,7 +6,7 @@ use super::{
     DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
     MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS,
     MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
 use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
 use crate::music::{self, StepChange, StepCondition};
@@ -603,12 +603,7 @@ impl Project {
             self.version
         );
         valid_name(&self.title)?;
-        ensure!(
-            self.bpm.is_finite() && TEMPO_BPM.contains(&self.bpm),
-            "Tempo must be finite and within {}..={} BPM",
-            *TEMPO_BPM.start(),
-            *TEMPO_BPM.end()
-        );
+        crate::domain::Bpm::new(self.bpm)?;
         self.time_signature
             .validate()
             .context("Invalid song time signature")?;
@@ -1023,12 +1018,7 @@ impl Project {
             );
         }
         if let Some(tempo) = conductor.tempo {
-            ensure!(
-                tempo.is_finite() && TEMPO_BPM.contains(&tempo),
-                "Tempo of {owner} must be finite and within {}..={} BPM",
-                *TEMPO_BPM.start(),
-                *TEMPO_BPM.end()
-            );
+            crate::domain::Bpm::new(tempo).with_context(|| format!("Invalid tempo of {owner}"))?;
         }
         if let Some(feel) = conductor.feel {
             ensure!(
@@ -1154,16 +1144,9 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
                 *DEGREE_OFFSET.start(),
                 *DEGREE_OFFSET.end()
             );
-            ensure!(
-                velocity.is_finite() && (0.0..=1.0).contains(velocity),
-                "Notes from values velocity must be between 0 and 1"
-            );
-            ensure!(
-                gate.is_finite() && (music::MIN_GATE_STEPS..=music::MAX_GATE_STEPS).contains(gate),
-                "Notes from values gate must be between {} and {} steps",
-                music::MIN_GATE_STEPS,
-                music::MAX_GATE_STEPS
-            );
+            crate::domain::Velocity::new(*velocity)
+                .context("Notes from values velocity invalid")?;
+            crate::domain::NoteGate::new(*gate).context("Notes from values gate invalid")?;
         }
         TransformOp::TimeScale { num, den } => ensure!(
             TIME_SCALE_FACTOR.contains(num) && TIME_SCALE_FACTOR.contains(den),

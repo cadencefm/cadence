@@ -482,7 +482,6 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "cadence-core",
- "cadence-formats",
  "hound",
  "serde",
  "serde_json",
@@ -511,8 +510,6 @@ dependencies = [
  "cpal",
  "hound",
  "midir",
- "serde",
- "serde_json",
  "tempfile",
 ]
 

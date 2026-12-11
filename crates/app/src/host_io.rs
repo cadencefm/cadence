@@ -20,6 +20,42 @@ use std::sync::{Arc, RwLock};
 
 pub use cadence_core::store::DirEntryInfo;
 
+/// Static metadata describing an enabled external song import format exposed by [`HostIo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportFormatSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub badge: &'static str,
+    pub extensions: &'static [&'static str],
+    pub max_bytes: u64,
+}
+
+/// Result of importing an external song format into a validated Cadence [`Project`].
+#[derive(Clone, Debug)]
+pub struct ImportedProject {
+    pub format_id: &'static str,
+    pub project: Project,
+    pub status_line: String,
+    pub notices: Vec<String>,
+}
+
+/// Look up an enabled external import format by file extension (case-insensitive, without leading dot).
+pub fn find_import_format_by_ext(io: &dyn HostIo, ext: &str) -> Option<ImportFormatSpec> {
+    let trimmed = ext.trim_start_matches('.');
+    io.supported_import_formats().into_iter().find(|spec| {
+        spec.extensions
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+    })
+}
+
+/// Look up an enabled external import format for `path` from its file extension.
+pub fn find_import_format_for_path(io: &dyn HostIo, path: &Path) -> Option<ImportFormatSpec> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(|ext| find_import_format_by_ext(io, ext))
+}
+
 /// Narrow host I/O trait injected into [`crate::App`].
 pub trait HostIo: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
@@ -63,6 +99,40 @@ pub trait HostIo: Send + Sync {
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>>;
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
+
+    /// External song import formats enabled by the host shell.
+    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
+        Vec::new()
+    }
+
+    /// True if `path` has a file extension belonging to a known external song format
+    /// (even if its feature is disabled in this build).
+    fn is_known_import_path(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Format a concise human-readable header preview line for an external format payload.
+    fn peek_import_header_bytes(
+        &self,
+        ext: &str,
+        _bytes: &[u8],
+        _fallback_title: &str,
+    ) -> Result<String> {
+        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        bail!("Unsupported import format '.{ext_lower}'")
+    }
+
+    /// Import an in-memory external song payload into a validated Cadence [`Project`].
+    fn import_bytes_with_presets(
+        &self,
+        ext: &str,
+        _bytes: &[u8],
+        _fallback_title: &str,
+        _catalog: &PresetCatalog,
+    ) -> Result<ImportedProject> {
+        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        bail!("Unsupported import format '.{ext_lower}'")
+    }
 }
 
 /// Default host I/O adapter delegating to `cadence-core`'s bounded OS persistence helpers.

@@ -5,14 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Frontend-neutral modeless session controller, authoring drafts, and deck view models for Cadence"
 
-[features]
-default = []
-rbs = ["cadence-formats/rbs"]
-
 [dependencies]
 anyhow.workspace = true
 cadence-core.workspace = true
-cadence-formats.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

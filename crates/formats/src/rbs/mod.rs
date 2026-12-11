@@ -48,7 +48,7 @@ use cadence_core::material::Project;
 use cadence_core::presets::PresetCatalog;
 use parse_iff::{parse_rbs_iff, peek_rbs_iff_header};
 use parse_smf::{parse_rbs_1x_smf, peek_rbs_1x_header};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) const TICKS_PER_BAR: u32 = 768;
 pub(super) const POS_PER_BAR: u32 = 32; // 32nd-note resolution in TRAK chunks (2 positions per 16th step)
@@ -66,22 +66,7 @@ pub const MAX_RBS_BYTES: u64 = 16 * 1024 * 1024;
 /// Scan only local/bundled preset roots without touching host user config (`$HOME`),
 /// keeping convenience byte/file import wrappers deterministic and isolated.
 pub(super) fn bundled_preset_catalog(project_path: Option<&Path>) -> PresetCatalog {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Some(proj) = project_path {
-        if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
-            roots.push(parent.join("presets"));
-        }
-    }
-    roots.push(PathBuf::from("presets"));
-    if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
-        roots.push(Path::new(ws).join("presets"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.join("presets"));
-        }
-    }
-    PresetCatalog::from_roots(&roots)
+    PresetCatalog::from_roots(&PresetCatalog::bundled_roots(project_path))
 }
 
 fn ensure_rbs_bounds(bytes: &[u8]) -> Result<()> {
