@@ -43,7 +43,7 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
     assert!(fv.chrome.output_observed);
     assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Arrange));
     assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Pattern));
-    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Rack));
+    assert_eq!(fv.decks.len(), 2);
 
     let arrange = fv
         .decks
@@ -2034,6 +2034,8 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
     let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
+    let tile = app.workspace.layout.find_kind(DeckKind::Pattern).unwrap();
+    app.toggle_tile_pin(tile).unwrap();
     app.arrange_ui.zoom = 2.0;
     app.workspace.pattern_state_mut().set_pattern_zoom(2.0);
     for deck in [
@@ -2243,7 +2245,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
 }
 
 #[test]
-fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
+fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     let mut app = demo_app();
     let r0 = app.project().voice_racks().next().unwrap().id;
     let snap = AudioSnapshot {
@@ -2272,10 +2274,9 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
         ..AudioSnapshot::default()
     };
 
-    // Default Compose preset (no Output Scope): Auto compact top-bar meter is visible; DSP CPU pill is visible;
+    // Default Compose preset (no Output Scope): Auto compact top-bar meter is visible,
     // Arrange lane meters are hidden.
     let fv_default = app.frame_view(&snap, "Metal · 48 kHz");
-    assert!(fv_default.chrome.show_dsp_cpu);
     assert!(fv_default.chrome.show_compact_meter);
     let arr0 = fv_default
         .decks
@@ -2309,7 +2310,7 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             .show_compact_meter
     );
 
-    // Palette / helpers toggle Always/Off meter, DSP CPU, and Arrange lane meters cleanly.
+    // Palette / helpers toggle Always/Off meter and Arrange lane meters cleanly.
     app.cycle_top_bar_meter(1);
     assert_eq!(
         app.config.top_bar_meter,
@@ -2332,9 +2333,6 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             .chrome
             .show_compact_meter
     );
-
-    app.set_top_bar_cpu_visible(false);
-    assert!(!app.frame_view(&snap, "Metal · 48 kHz").chrome.show_dsp_cpu);
 
     app.set_arrange_lane_meters_visible(true);
     let fv_lane_meters = app.frame_view(&snap, "Metal · 48 kHz");
@@ -3140,6 +3138,27 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
             _ => None,
         })
         .expect("SampleDeckView");
+    {
+        use crate::SampleToolbarField;
+        let mut controls = sv1.clone();
+        controls.bpm = 120.0;
+        controls.steps_per_bar = 16;
+        assert_eq!(controls.crop_bars(), 0.5);
+        controls.sample_rate = 0;
+        assert_eq!(controls.crop_bars(), 0.0);
+        controls.min_gap_ms = cadence_core::dsp::MIN_TRANSIENT_GAP_MS;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::MinGap), Some(0.0));
+        controls.min_gap_ms = cadence_core::dsp::MAX_TRANSIENT_GAP_MS;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::MinGap), Some(1.0));
+        controls.loop_xfade_ms = 75.0;
+        assert_eq!(
+            controls.toolbar_norm(SampleToolbarField::LoopXfade),
+            Some(0.75)
+        );
+        controls.cursor_frame = frames - 1;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::Cursor), Some(1.0));
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::SnapZero), None);
+    }
     assert_eq!(sv1.peaks.len(), sv1.rms_peaks.len());
     assert!(!sv1.rms_peaks.is_empty());
     for (&(mn, mx), &rms) in sv1.peaks.iter().zip(sv1.rms_peaks.iter()) {

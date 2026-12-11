@@ -9,9 +9,12 @@ use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{
     default_zero_snap_radius, detect_grid_slices, detect_transient_slices, fade_sample_buffers,
     normalize_sample_buffers, reverse_sample_buffers, slice_regions, snap_to_zero_crossing,
-    trim_sample_buffers, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
+    trim_sample_buffers, MAX_NORMALIZE_TARGET_DBFS, MAX_TRANSIENT_GAP_MS,
+    MIN_NORMALIZE_TARGET_DBFS, MIN_TRANSIENT_GAP_MS,
 };
-use cadence_core::rack::{module_sample_key, SampleLoopMode, SamplerModule, MAX_ZONES};
+use cadence_core::rack::{
+    module_sample_key, ModuleParam, SampleLoopMode, SamplerModule, MAX_ZONES,
+};
 use cadence_core::sampler::{
     encode_wav_with_metadata_bytes, normalize_slices, update_wav_riff_metadata_bytes,
     SampleMetadata, SamplePreview, SampleSlice, MAX_SAMPLE_FILE_BYTES, MAX_SAMPLE_SLICES,
@@ -340,9 +343,7 @@ impl App {
         } else {
             "FREE"
         };
-        self.status = format!(
-            "Sample · {time_str} (f{cursor}){slice_hint} · {snap} · Drag flags/knobs · A play · C slice · Q/R-Click pie"
-        );
+        self.status = format!("Sample · {time_str} (f{cursor}){slice_hint} · {snap}");
     }
 
     /// Snap `frame` to nearest zero-crossing inside `[min_frame, max_frame]` if `snap_zero` is enabled.
@@ -923,21 +924,18 @@ impl App {
             SampleToolbarField::Sensitivity => {
                 let step = if coarse { 0.15 } else { 0.05 };
                 self.sample_ui.sensitivity =
-                    (self.sample_ui.sensitivity + sign * step).clamp(0.05, 1.0);
+                    (self.sample_ui.sensitivity + sign * step).clamp(0.0, 1.0);
                 self.status = format!(
-                    "Transient sensitivity: {:.0}% · press d to re-slice",
+                    "Transient sensitivity: {:.0}%",
                     self.sample_ui.sensitivity * 100.0
                 );
                 Ok(Outcome::default())
             }
             SampleToolbarField::MinGap => {
                 let step = if coarse { 50.0 } else { 10.0 };
-                self.sample_ui.min_gap_ms =
-                    (self.sample_ui.min_gap_ms + sign * step).clamp(10.0, 500.0);
-                self.status = format!(
-                    "Transient min gap: {:.0}ms · press d to re-slice",
-                    self.sample_ui.min_gap_ms
-                );
+                self.sample_ui.min_gap_ms = (self.sample_ui.min_gap_ms + sign * step)
+                    .clamp(MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS);
+                self.status = format!("Transient min gap: {:.0}ms", self.sample_ui.min_gap_ms);
                 Ok(Outcome::default())
             }
             SampleToolbarField::GridDivisions => {
@@ -945,10 +943,7 @@ impl App {
                 let delta = if dir < 0 { -step } else { step };
                 self.sample_ui.grid_divisions =
                     (self.sample_ui.grid_divisions as isize + delta).clamp(2, 32) as usize;
-                self.status = format!(
-                    "Grid divisions: {} · press D to grid-slice",
-                    self.sample_ui.grid_divisions
-                );
+                self.status = format!("Grid divisions: {}", self.sample_ui.grid_divisions);
                 Ok(Outcome::default())
             }
             SampleToolbarField::SnapZero => {
@@ -968,10 +963,10 @@ impl App {
             SampleToolbarField::LoopXfade => {
                 let smp = self
                     .sampler_module_at(inst, zone, module)
-                    .context("Sampler module missing")?
-                    .clone();
+                    .context("Sampler module missing")?;
                 let step = if coarse { 5.0 } else { 1.0 };
-                let next = (smp.loop_xfade_ms + sign * step).clamp(0.0, 50.0);
+                let (min, max) = ModuleParam::LoopXfade.range();
+                let next = (smp.loop_xfade_ms + sign * step).clamp(min, max);
                 self.commit_sampler_edit(
                     inst,
                     zone,
@@ -1266,12 +1261,12 @@ impl App {
         loop_xfade_ms: Option<f32>,
         coalesce: Option<(CoalesceKey, bool)>,
     ) -> Result<Outcome> {
-        let frames = self
+        if let Some(ms) = loop_xfade_ms {
+            ModuleParam::LoopXfade.validate_native(ms)?;
+        }
+        let (frames, sr) = self
             .loaded_sample_for(instrument, zone, module)
-            .map_or(0, |s| s.frames);
-        let sr = self
-            .loaded_sample_for(instrument, zone, module)
-            .map_or(0, |s| s.sample_rate);
+            .map_or((0, 0), |s| (s.frames, s.sample_rate));
         let mut summary = Vec::new();
         if let Some(s) = sample_start {
             summary.push(format!("start {}", format_sample_time(s, sr)));
@@ -1343,7 +1338,7 @@ impl App {
                     smp.loop_start = smp.loop_end.saturating_sub(1);
                 }
                 if let Some(xf) = loop_xfade_ms {
-                    smp.loop_xfade_ms = xf.clamp(0.0, 50.0);
+                    smp.loop_xfade_ms = xf;
                 }
             },
             label,
@@ -1911,5 +1906,52 @@ impl App {
         self.status = format!("{label} (Cmd/Ctrl+Z undoes)");
         out.samples_changed = true;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::rack::{ModuleKindTag, RackPatch};
+
+    #[test]
+    fn sampler_crossfade_uses_the_same_domain_for_region_edits_and_nudges() {
+        let mut project = Project::demo();
+        let rack = project.voice_racks().next().unwrap().id;
+        let voice = RackPatch::default_sampler();
+        let zone = voice.zones[0].id;
+        let module = voice.zones[0]
+            .modules
+            .iter()
+            .find(|m| m.kind.tag() == ModuleKindTag::Sampler)
+            .unwrap()
+            .id;
+        project
+            .apply(Edit::UpdateRackVoice { id: rack, voice })
+            .unwrap();
+        let mut app = App::new_in_memory(project, "sample-crossfade.json".into()).unwrap();
+        app.open_sample_deck_for(rack, zone, module).unwrap();
+        let set = |app: &mut App, ms| {
+            app.apply_set_sampler_region(rack, zone, module, None, None, None, None, None, Some(ms))
+        };
+        let (_, max) = ModuleParam::LoopXfade.range();
+        set(&mut app, max - 1.).unwrap();
+        app.sample_ui.toolbar_field = SampleToolbarField::LoopXfade;
+        app.nudge_sample_deck(1, true, false).unwrap();
+        assert_eq!(
+            app.sampler_module_at(rack, zone, module)
+                .unwrap()
+                .loop_xfade_ms,
+            max
+        );
+        for rejected in [-1., max + 1., f32::NAN, f32::INFINITY] {
+            assert!(set(&mut app, rejected).is_err());
+            assert_eq!(
+                app.sampler_module_at(rack, zone, module)
+                    .unwrap()
+                    .loop_xfade_ms,
+                max
+            );
+        }
     }
 }

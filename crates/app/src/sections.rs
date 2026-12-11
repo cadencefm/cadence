@@ -1042,7 +1042,6 @@ mod tests {
     #[test]
     fn bank_2_sections_align_badges_keys_and_never_leak_bank_1_slots() {
         let mut app = app_with_sections_and_lanes(12, 2);
-        app.press_keys(["z", "d", "2"]).unwrap(); // Arrange + Bank visible
         app.press_keys(["Ctrl+j"]).unwrap(); // Enter Jam mode
 
         let snap = AudioSnapshot::default();

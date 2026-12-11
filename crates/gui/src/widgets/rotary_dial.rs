@@ -99,18 +99,18 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
             cap_rect,
             QuadStyle::gradient(cap_top, cap_bot)
                 .with_radius(cap_r)
-                .with_border(cap_border, 1.0),
+                .with_border(cap_border, theme.stroke.hairline),
         );
     }
 
     // 2. Full 270° recessed track rail (always visible even at 0%).
     let track_col = if spec.disabled {
-        theme.dimmed(theme.border.subtle, 0.55)
+        theme.dimmed(theme.border.subtle, theme.opacity.secondary)
     } else {
         theme.border.hairline
     };
     let track_pts = sample_rotary_arc(spec.cx, spec.cy, spec.radius, 0.0, 1.0, segments);
-    dl.polyline(&track_pts, spec.stroke, track_col, 0.0, None);
+    dl.polyline(&track_pts, spec.stroke, track_col, theme.glow.none, None);
 
     // 3. Bipolar `12 o'clock` center detent tick.
     if spec.bipolar {
@@ -124,8 +124,8 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
         dl.polyline(
             &[det_in, det_out],
             1.4,
-            theme.dimmed(theme.text.secondary, 0.72),
-            0.0,
+            theme.dimmed(theme.text.secondary, theme.opacity.prominent),
+            theme.glow.none,
             None,
         );
     }
@@ -141,7 +141,7 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
         let val_steps = ((span * segments as f32).ceil() as usize).max(2);
         let val_pts = sample_rotary_arc(spec.cx, spec.cy, spec.radius, arc_from, arc_to, val_steps);
         let static_col = if automated {
-            theme.dimmed(spec.accent, 0.46)
+            theme.dimmed(spec.accent, theme.opacity.muted)
         } else {
             spec.accent
         };
@@ -157,11 +157,18 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
 
     // 5. Crisp pointer indicator: outer-rim dot when centered text sits inside, else perimeter tick.
     let tick_col = if spec.disabled {
-        theme.dimmed(theme.text.muted, 0.45)
+        theme.dimmed(theme.text.muted, theme.opacity.muted)
     } else if spec.active {
         theme.text.primary
     } else {
-        theme.dimmed(theme.text.primary, if automated { 0.58 } else { 0.88 })
+        theme.dimmed(
+            theme.text.primary,
+            if automated {
+                theme.opacity.secondary
+            } else {
+                theme.opacity.strong
+            },
+        )
     };
     if spec.rim_dot_only {
         let dot_r = (spec.stroke * 0.72).clamp(1.6, 3.0);
@@ -183,7 +190,7 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
             &[p_in, p_out],
             if spec.radius >= 20.0 { 2.0 } else { 1.6 },
             tick_col,
-            0.0,
+            theme.glow.none,
             None,
         );
     }

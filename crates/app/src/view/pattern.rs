@@ -40,7 +40,7 @@ pub struct PatternDeckView {
     pub page_start: usize,
     pub page_steps: usize,
     pub cursor: usize,
-    pub edit_mode: bool,
+    pub phrase_bloom_active: bool,
     pub selected_voice: usize,
     pub voice_readout: Option<String>,
     pub focused: bool,
@@ -319,7 +319,7 @@ pub enum PatternContentView {
         /// Concurrent pitched ghost notes from unmuted non-kit sibling lanes.
         ghost_notes: Vec<GhostNoteView>,
         ghosts_visible: bool,
-        /// Persistent non-blocking 9-petal `Phrase Bloom` polar continuation ring (`W E R T` / `S D F G` / `A`).
+        /// Persistent non-blocking 10-petal `Phrase Bloom` polar continuation ring (`W E R T` / `S D F G` / `A` / `X`).
         compose_halo: Option<ComposeContinuationView>,
         /// True when the `/` rational Tuplet Subdivision Prompt (`÷2..5`) is active.
         tuplet_split_prompt: bool,
@@ -363,7 +363,7 @@ pub struct GhostNoteView {
     pub lane_id: Id,
 }
 
-/// One petal of the 9-petal `Phrase Bloom` polar continuation ring (`uiopymnbr`).
+/// One petal of the 10-petal `Phrase Bloom` polar continuation ring.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComposePetalView {
     pub key: char,
@@ -374,7 +374,7 @@ pub struct ComposePetalView {
     pub target_pitches: Vec<u8>,
 }
 
-/// Persistent note-anchored 9-petal `Phrase Bloom` Compose Halo view.
+/// Persistent note-anchored 10-petal `Phrase Bloom` Compose Halo view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComposeContinuationView {
     pub anchor_step_rel: Option<usize>,
@@ -389,6 +389,8 @@ pub struct ComposeContinuationView {
 /// One resolved note event with fractional sub-step timing `offset ∈ [0.0, 1.0)`.
 #[derive(Clone, Debug)]
 pub struct SubStepNoteView {
+    /// Pitch-sorted index in the owning step. Retriggers share the same authored voice.
+    pub voice: usize,
     pub step_rel: usize,
     pub step_index: usize,
     pub offset: f32,
@@ -458,6 +460,7 @@ pub(super) struct PatternViewTarget {
     pub cursor: usize,
     pub source_cursor: usize,
     pub focused: bool,
+    pub pinned: bool,
     pub zoom: f32,
     pub step_scroll: usize,
     pub material: MaterialRackState,
@@ -485,64 +488,53 @@ fn format_step_event_badge(
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-struct SubNoteCollector<'a> {
-    min_midi: &'a mut u8,
-    max_midi: &'a mut u8,
-    sub_notes: &'a mut Vec<SubStepNoteView>,
-}
-
-impl SubNoteCollector<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn push_event(
-        &mut self,
-        root_midi: u8,
-        scale: &[i8],
-        rel: usize,
-        step_index: usize,
-        ev_idx: usize,
-        offset: f32,
-        ev: &NoteEvent,
-        selected: bool,
-        focused_slot: Option<crate::editing::StepVoiceSlot>,
-    ) {
-        let emidi = ev.pitch.midi(root_midi, scale);
-        let prefers_flats = key_prefers_flats(root_midi, scale);
-        *self.min_midi = (*self.min_midi).min(emidi);
-        *self.max_midi = (*self.max_midi).max(emidi);
-        self.sub_notes.push(SubStepNoteView {
-            step_rel: rel,
-            step_index,
-            offset: offset.clamp(0.0, 0.9999),
-            midi: emidi,
-            note_name: note_name_in_key(emidi, prefers_flats),
-            velocity: ev.velocity.as_f32(),
-            gate: ev.gate.as_f32(),
-            primary: true,
-            selected,
-            focused_voice: focused_slot == Some(crate::editing::StepVoiceSlot::Event(ev_idx)),
-        });
-        for (tone_idx, tone) in ev.chord.iter().enumerate() {
-            let cmidi = tone.pitch.midi(root_midi, scale);
-            *self.min_midi = (*self.min_midi).min(cmidi);
-            *self.max_midi = (*self.max_midi).max(cmidi);
-            self.sub_notes.push(SubStepNoteView {
+/// Project the exact voice order used by the editor. A repeated pitch may name
+/// multiple distinct voices within the same step.
+fn append_sub_notes(
+    sub_notes: &mut Vec<SubStepNoteView>,
+    sorted: &[crate::editing::StepVoiceInfo],
+    voices: &[PatternVoiceView],
+    rel: usize,
+    step_index: usize,
+    selected: bool,
+    expand_retriggers: bool,
+) {
+    let start = sub_notes.len();
+    for (voice, (item, view)) in sorted.iter().zip(voices).enumerate() {
+        let offset = item.properties.offset;
+        let repeats = if expand_retriggers {
+            item.properties.retrigger.max(1)
+        } else {
+            1
+        };
+        let span = if repeats > 1 {
+            sorted
+                .iter()
+                .map(|v| v.properties.offset)
+                .filter(|&other| other > offset + 1e-6)
+                .fold(1.0, f32::min)
+                - offset
+        } else {
+            0.0
+        };
+        for repeat in 0..repeats {
+            let t = offset + span.max(1e-4) * (f32::from(repeat) / f32::from(repeats));
+            sub_notes.push(SubStepNoteView {
+                voice,
                 step_rel: rel,
                 step_index,
-                offset: offset.clamp(0.0, 0.9999),
-                midi: cmidi,
-                note_name: note_name_in_key(cmidi, prefers_flats),
-                velocity: tone.velocity.as_f32(),
-                gate: tone.gate.as_f32(),
-                primary: false,
+                offset: t.clamp(0.0, 0.9999),
+                midi: view.midi,
+                note_name: view.note_name.clone(),
+                velocity: view.velocity,
+                gate: view.gate,
+                primary: matches!(item.slot, crate::editing::StepVoiceSlot::Event(_)),
                 selected,
-                focused_voice: focused_slot
-                    == Some(crate::editing::StepVoiceSlot::Chord {
-                        event: ev_idx,
-                        tone: tone_idx,
-                    }),
+                focused_voice: repeat == 0 && view.selected,
             });
         }
     }
+    sub_notes[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
 }
 
 impl App {
@@ -557,6 +549,7 @@ impl App {
             cursor,
             source_cursor,
             focused,
+            pinned,
             zoom,
             step_scroll,
             material,
@@ -612,7 +605,7 @@ impl App {
                 page_start: 0,
                 page_steps: steps_per_bar,
                 cursor: 0,
-                edit_mode: false,
+                phrase_bloom_active: false,
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
@@ -655,12 +648,18 @@ impl App {
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
-        let page_start = if !focused
-            || (!self.session.follow.active()
+        // Only active Follow may move an unfocused, unpinned tile. Keep its
+        // independent scroll origin intact when pinning or suspending Follow.
+        let follow_active = self.session.follow.active();
+        let local_viewport = if focused {
+            !follow_active
                 && !self.view_state.pattern_follow_cursor
                 && Some(node.id) == self.selected_node
-                && scope == self.workspace.pattern_scope())
-        {
+                && scope == self.workspace.pattern_scope()
+        } else {
+            pinned || !follow_active
+        };
+        let page_start = if local_viewport {
             step_scroll.min(length.saturating_sub(visible_steps))
         } else {
             page.map_or((cursor / visible_steps) * visible_steps, |p| p.start)
@@ -839,7 +838,6 @@ impl App {
                     let mut steps = Vec::with_capacity(page_steps);
                     let mut sub_notes = Vec::new();
                     let mut has_substep_detail = false;
-                    let mut ev_buf = Vec::with_capacity(4);
                     let mut min_midi = 127u8;
                     let mut max_midi = 0u8;
                     let base_period = if is_variation {
@@ -938,85 +936,21 @@ impl App {
                                 node.body,
                                 NodeBody::Notes { .. } | NodeBody::Variation { .. }
                             );
-                        let mut collector = SubNoteCollector {
-                            min_midi: &mut min_midi,
-                            max_midi: &mut max_midi,
-                            sub_notes: &mut sub_notes,
-                        };
-                        let focused_slot = (step_index == cursor)
-                            .then(|| sorted_voices.get(clamped_voice).map(|v| v.slot))
-                            .flatten();
-                        if (is_placement_scope && overridden) || authored_definition {
-                            if events.len() > 1
-                                || events.iter().any(|e| e.offset > 0.001 || e.retrigger > 1)
-                            {
-                                has_substep_detail = true;
-                            }
-                            let mut sorted_idx: Vec<usize> = (0..events.len()).collect();
-                            sorted_idx
-                                .sort_by(|&a, &b| events[a].offset.total_cmp(&events[b].offset));
-                            for (pos, &ev_idx) in sorted_idx.iter().enumerate() {
-                                let ev = &events[ev_idx];
-                                let repeats = ev.retrigger.max(1);
-                                let next_offset = sorted_idx[pos + 1..]
-                                    .iter()
-                                    .map(|&other_idx| events[other_idx].offset)
-                                    .find(|&other_off| other_off > ev.offset + 1e-6)
-                                    .unwrap_or(1.0_f32);
-                                let span = (next_offset - ev.offset).max(1e-4);
-                                for r in 0..repeats {
-                                    let off = (ev.offset
-                                        + span * (f32::from(r) / f32::from(repeats)))
-                                    .clamp(0.0, 0.9999);
-                                    collector.push_event(
-                                        step_root,
-                                        step_scale,
-                                        rel,
-                                        step_index,
-                                        ev_idx,
-                                        off,
-                                        ev,
-                                        step_index == cursor,
-                                        if r == 0 { focused_slot } else { None },
-                                    );
-                                }
-                            }
-                        } else {
-                            let eval_time = match scope {
-                                EditScope::Definition => Some(step_index as i64),
-                                EditScope::Placement(pid) => self.placement(pid).map(|(_, pl)| {
-                                    pl.pattern_time(i64::from(pl.start_step) + step_index as i64)
-                                }),
-                            };
-                            if let Some(t) = eval_time {
-                                ev_buf.clear();
-                                if cadence_core::evaluate::evaluate_notes_into(
-                                    project,
-                                    node.id,
-                                    t,
-                                    &mut ev_buf,
-                                )
-                                .is_ok()
-                                {
-                                    if ev_buf.len() > 1 || ev_buf.iter().any(|e| e.offset > 0.001) {
-                                        has_substep_detail = true;
-                                    }
-                                    for (ev_idx, ev) in ev_buf.iter().enumerate() {
-                                        collector.push_event(
-                                            step_root,
-                                            step_scale,
-                                            rel,
-                                            step_index,
-                                            ev_idx,
-                                            ev.offset,
-                                            &ev.event,
-                                            step_index == cursor,
-                                            None,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        let expand_retriggers =
+                            (is_placement_scope && overridden) || authored_definition;
+                        has_substep_detail |= events.len() > 1
+                            || events.iter().any(|event| {
+                                event.offset > 0.001 || (expand_retriggers && event.retrigger > 1)
+                            });
+                        append_sub_notes(
+                            &mut sub_notes,
+                            &sorted_voices,
+                            &voices,
+                            rel,
+                            step_index,
+                            step_index == cursor,
+                            expand_retriggers,
+                        );
 
                         let chord_symbol = if voices.len() >= 2 {
                             let voice_midis: Vec<u8> = voices.iter().map(|v| v.midi).collect();
@@ -1223,7 +1157,7 @@ impl App {
             page_start,
             page_steps,
             cursor,
-            edit_mode: focused && self.is_compose_halo_active(),
+            phrase_bloom_active: focused && self.is_compose_halo_active(),
             selected_voice,
             voice_readout,
             focused,
@@ -1487,7 +1421,7 @@ impl App {
                 detail,
                 stream_kind,
                 bypassed,
-                can_bypass,
+                can_bypass: can_bypass && edit_scope.local_placement().is_none(),
                 pointer_count: pointer_counts.get(&effective).copied().unwrap_or(0),
                 active: effective == focused_id || authored == focused_id,
                 is_output,
@@ -3174,6 +3108,37 @@ mod tests {
     }
 
     #[test]
+    fn unfocused_material_follows_transport_only_while_unpinned_and_follow_is_active() {
+        let mut app = App::new_in_memory(Project::demo(), "material-follow.json".into()).unwrap();
+        // Moving lead plays at song step 83, outside the independently scrolled window.
+        use crate::layout::{Deck, DeckKind, Target};
+        let mut deck = Deck::new(DeckKind::Pattern, Target::Node(4));
+        deck.state.pattern_step_scroll = 7;
+        let snap = AudioSnapshot {
+            playing: true,
+            absolute_step: 83,
+            sample_rate: 48_000,
+            ..AudioSnapshot::default()
+        };
+        let page = |app: &App, pinned| {
+            let DeckView::Pattern(pattern) = app.build_deck_view(&deck, false, pinned, &snap)
+            else {
+                panic!("expected a Material Rack");
+            };
+            assert!(!pattern.focused);
+            pattern.page_start
+        };
+        app.apply(crate::Action::SetFollow { enabled: true })
+            .unwrap();
+        assert_eq!(page(&app, false), 80);
+        assert_eq!(page(&app, true), 7);
+        app.apply(crate::Action::SetFollow { enabled: false })
+            .unwrap();
+        assert_eq!(page(&app, false), 7);
+        assert_eq!(page(&app, true), 7);
+    }
+
+    #[test]
     fn placement_pattern_view_resolves_degree_pitches_in_section_override_key() {
         use cadence_core::material::{Key, Section, SectionInstance};
         use cadence_core::music::{ChordTone, Pitch};
@@ -3225,6 +3190,7 @@ mod tests {
                 cursor: 0,
                 source_cursor: 0,
                 focused: true,
+                pinned: false,
                 zoom: 1.0,
                 step_scroll: 0,
                 material: MaterialRackState::default(),

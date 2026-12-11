@@ -1677,21 +1677,15 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
     let theme = Theme::cadence_dark();
     let mut ctrl = PointerController::new();
 
-    // Ensure >= 9 material nodes exist (`Project::demo()` has 9 nodes), keep Arrange top +
-    // unpinned Follow Pattern bottom-left, switch the bottom-right tile to Bank, and focus Arrange.
     assert!(app.project().nodes.len() >= 9);
     let initial_node = app.project().nodes[0].id;
     app.apply(Action::SelectNode { node: initial_node })
         .unwrap();
-    let rack_tile = snapshot_frame(&app)
-        .decks
-        .iter()
-        .find(|d| d.kind == DeckKind::Rack)
-        .expect("default Compose layout has Rack tile")
-        .id;
-    app.apply_pointer_op(PointerOp::SetTileKind {
-        tile: rack_tile,
-        kind: DeckKind::Bank,
+    let material = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::SplitTile {
+        tile: material,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Bank),
     })
     .unwrap();
     app.press_keys(["1"]).unwrap();
@@ -2144,7 +2138,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
     // 1. Default Compose workspace exposes 4 top-bar PresetPills + AddTile + split gutters.
     let f0 = snapshot_frame(&app);
     assert_eq!(f0.active_preset, Some(WorkspacePreset::Compose));
-    assert_eq!(f0.decks.len(), 3);
+    assert_eq!(f0.decks.len(), 2);
     let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
 
     let mix_pill = dl0
@@ -2193,6 +2187,13 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
     );
     let f1 = snapshot_frame(&app);
     assert_eq!(f1.active_preset, Some(WorkspacePreset::Compose));
+    app.apply_pointer_op(PointerOp::SplitTile {
+        tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Rack),
+    })
+    .unwrap();
+    let f1 = snapshot_frame(&app);
     let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
 
     // 2. Drag vertical split gutter downward and confirm BSP root split ratio updates live.
@@ -3260,7 +3261,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
     let theme = Theme::cadence_dark();
     let mut ctrl = PointerController::new();
 
-    // 1. Switch to Song Map preset (`Graph` alongside `Arrange` / `Rack` / `Mixer`).
+    // 1. Switch to Song Map preset with the graph, Score and Material Rack.
     app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
         .unwrap();
     let f0 = snapshot_frame(&app);
@@ -3355,14 +3356,14 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
 
     // 3. Focusing another deck while Graph is unpinned causes Graph's selected chain to Follow live.
     let first_rack_ref = RackRef::Rack(app.project().voice_racks().next().unwrap().id);
-    let rack_tile = snapshot_frame(&app)
+    let score_tile = snapshot_frame(&app)
         .decks
         .iter()
-        .find(|d| d.kind == DeckKind::Rack)
-        .map(|d| d.id);
-    if let Some(rt) = rack_tile {
-        app.apply_pointer_op(PointerOp::FocusTile(rt)).unwrap();
-    }
+        .find(|d| d.kind == DeckKind::Arrange)
+        .unwrap()
+        .id;
+    app.apply_pointer_op(PointerOp::FocusTile(score_tile))
+        .unwrap();
     app.apply(Action::SelectRack {
         rack: first_rack_ref,
     })
@@ -3424,7 +3425,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
                     &f_mac,
                     dl_mac.hits(),
                 );
-                primary_param_for_hit_for_tile(e.target, tile, &app, &f_mac)
+                primary_param_for_hit_for_tile(e.target, tile, &f_mac)
                     .is_some_and(|a| a.is_automatable())
             } else {
                 false
@@ -3440,7 +3441,6 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             &f_mac,
             dl_mac.hits(),
         ),
-        &app,
         &f_mac,
     )
     .expect("target ParamRef");
@@ -3568,7 +3568,6 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
         pat_body.bounds.center(),
         Some(pattern_tile),
         None,
-        &app,
         &frame,
     );
     assert!(
@@ -3883,4 +3882,655 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
         );
         app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
     }
+}
+
+#[test]
+fn normalized_material_output_drags_to_mixer_and_undo_removes_only_the_wire() {
+    use cadence_app::layout::WorkspacePreset;
+    let mut app = demo_app();
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+        .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(PointerOp::SetTileKind {
+        tile: score,
+        kind: DeckKind::Pattern,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        tile: score,
+        node_id: 7,
+    })
+    .unwrap();
+    let before = app.project().clone();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1600.0, 1000.0, 1.0, &Theme::cadence_dark());
+    let hits = dl.hits();
+    let chip = hits
+        .find_target(HitTarget::Pattern(PatternHit::StageChip {
+            tile: score,
+            node_id: 7,
+        }))
+        .expect("Energy output");
+    let [from_x, from_y] = chip.bounds.center();
+    let (address, [to_x, to_y]) = hits
+        .entries()
+        .iter()
+        .find_map(|e| {
+            let HitTarget::Mixer(MixerHit::Fader(rack)) = e.target else {
+                return None;
+            };
+            let address = ParamRef::Out {
+                rack,
+                param: OutParam::Gain,
+            };
+            (app.project().driver(address).is_none() && address.is_automatable())
+                .then_some((address, e.bounds.center()))
+        })
+        .expect("Unbound mixer gain");
+    let mut ctrl = PointerController::new();
+    let mods = PointerMods::default();
+    for event in [
+        PointerEvent::ButtonDown {
+            x: from_x,
+            y: from_y,
+            button: PointerButtonKind::Left,
+            mods,
+        },
+        PointerEvent::Move {
+            x: to_x,
+            y: to_y,
+            mods,
+        },
+        PointerEvent::ButtonUp {
+            x: from_x,
+            y: from_y,
+            button: PointerButtonKind::Left,
+            mods,
+        },
+    ] {
+        ctrl.handle_event(event, &mut app, &frame, hits);
+    }
+    assert_eq!(
+        app.project(),
+        &before,
+        "release off the fader must discard the preview"
+    );
+    let result = PointerController::new().apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 8,
+        },
+        &mut app,
+        &frame,
+        hits,
+    );
+    assert!(result.outcome.changed, "{:?}", app.status());
+    assert_eq!(app.project().driver(address).unwrap().node, 7);
+    assert!(app
+        .apply_pointer_op(PointerOp::BindControl {
+            source: BindingSource::Values(8),
+            address
+        })
+        .is_err());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
+}
+
+#[test]
+fn rack_modulator_wires_require_the_owning_rack_and_reject_duplicates() {
+    let mut project = Project::demo();
+    let id = project.voice_racks().next().unwrap().id;
+    let rack = RackRef::Rack(id);
+    project
+        .rack_mut(id)
+        .unwrap()
+        .modulators
+        .push(cadence_core::mixer::RackModulator::lfo(1, "Panning"));
+    let mut app = App::new_in_memory(project.clone(), "modulator.json".into()).unwrap();
+    let bind = |owner| PointerOp::BindControl {
+        source: BindingSource::RackMod { rack, id: 1 },
+        address: ParamRef::Out {
+            rack: owner,
+            param: OutParam::Pan,
+        },
+    };
+    assert!(app.apply_pointer_op(bind(RackRef::Master)).is_err());
+    app.apply_pointer_op(bind(rack)).unwrap();
+    assert_eq!(app.project().rack(id).unwrap().mod_links.len(), 1);
+    assert!(app.apply_pointer_op(bind(rack)).is_err());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &project);
+}
+
+#[test]
+fn compact_material_strip_keeps_selected_stage_and_adjacent_sources_reachable() {
+    use cadence_core::material::{Node, NodeBody, TransformOp};
+    let mut project = Project::demo();
+    let mut main = project.nodes[0].id;
+    for id in 8000..8012 {
+        project.nodes.push(Node::named(
+            id,
+            format!("Shift {id}"),
+            NodeBody::Apply {
+                main,
+                op: TransformOp::Shift { steps: 1 },
+                side: vec![],
+                bypassed: false,
+            },
+        ));
+        main = id;
+    }
+    let mut app = App::new_in_memory(project, "long-chain.json".into()).unwrap();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        tile,
+        node_id: main,
+    })
+    .unwrap();
+    for scale in [0.85, 1.0, 1.5] {
+        let mut frame = snapshot_frame(&app);
+        frame.chrome.ui_scale = scale;
+        let dl = build_display_list(&frame, 480.0, 860.0, 1.0, &Theme::cadence_dark());
+        for node_id in [main, main - 1] {
+            assert!(
+                dl.hits()
+                    .find_target(HitTarget::Pattern(PatternHit::StageChip { tile, node_id }))
+                    .is_some(),
+                "missing stage {node_id} at {scale}"
+            );
+        }
+        assert!(dl
+            .hits()
+            .find_target(HitTarget::Pattern(PatternHit::AddStage {
+                tile,
+                anchor_node: main
+            }))
+            .is_some());
+    }
+}
+
+fn note_drag_project() -> (App, u64) {
+    use cadence_core::domain::Velocity;
+    use cadence_core::material::{NodeBody, NoteEvent};
+    let mut app = demo_app();
+    app.apply(Action::CreateNode {
+        name: Some("Chord Sequence".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                NoteEvent::midi(1, 60).with_velocity(Velocity::new(0.4).unwrap()),
+                NoteEvent::midi(2, 60).with_velocity(Velocity::new(0.9).unwrap()),
+                NoteEvent::midi(4, 67),
+            ],
+        },
+    })
+    .unwrap();
+    let id = app.selected_node().unwrap();
+    app.apply(Action::SelectNode { node: id }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    (app, id)
+}
+
+fn roll_note_positions(app: &App, id: u64) -> Vec<(u32, u8, u8)> {
+    let cadence_core::material::NodeBody::Notes { events, .. } =
+        &app.project().node(id).unwrap().body
+    else {
+        panic!("expected notes")
+    };
+    let mut notes =
+        events
+            .iter()
+            .flat_map(|event| {
+                let pitch = |p| app.project().midi_of(p);
+                std::iter::once((event.step, pitch(event.pitch), event.velocity.to_midi_u7()))
+                    .chain(event.chord.iter().map(move |tone| {
+                        (event.step, pitch(tone.pitch), tone.velocity.to_midi_u7())
+                    }))
+            })
+            .collect::<Vec<_>>();
+    notes.sort_unstable();
+    notes
+}
+
+#[test]
+fn piano_roll_drag_crosses_occupied_pitches_without_losing_or_picking_up_notes() {
+    for group in [false, true] {
+        let (mut app, id) = note_drag_project();
+        app.set_zoomed(true);
+        if group {
+            // Select two notes, keeping the stationary step 1 note outside the box.
+            app.apply_pointer_op(PointerOp::MarqueeSelectPatternNotes {
+                start_step: 2,
+                end_step: 4,
+                min_midi: 60,
+                max_midi: 67,
+            })
+            .unwrap();
+        }
+        let original = app.project().clone();
+        let frame = snapshot_frame(&app);
+        let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+        let roll = dl
+            .hits()
+            .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+            .unwrap()
+            .bounds;
+        let width = roll.w / find_pattern_view(&frame).unwrap().page_steps as f32;
+        let source = if group { 2 } else { 1 };
+        let hit = dl.hits().entries().iter().find(|e| {
+            matches!(e.target, HitTarget::Pattern(PatternHit::NoteBar{step,midi:60,..}) if step == source)
+        }).unwrap();
+        let [start, y] = hit.bounds.center();
+        let mut controller = PointerController::new();
+        let mut send = |app: &mut App, event: PointerEvent| {
+            controller.handle_event(event, app, &frame, dl.hits());
+        };
+        let mods = PointerMods::default();
+        let button = PointerButtonKind::Left;
+        send(
+            &mut app,
+            PointerEvent::ButtonDown {
+                x: start,
+                y,
+                button,
+                mods,
+            },
+        );
+        let direction = if group { -1.0 } else { 1.0 };
+        let blocked = start + direction * width;
+        let free = start + 2.0 * direction * width;
+        send(
+            &mut app,
+            PointerEvent::Move {
+                x: blocked,
+                y,
+                mods,
+            },
+        );
+        assert_eq!(
+            app.project(),
+            &original,
+            "occupied destination must preserve all pitches"
+        );
+        for x in [free, blocked, start, blocked, free] {
+            send(&mut app, PointerEvent::Move { x, y, mods });
+        }
+        send(
+            &mut app,
+            PointerEvent::ButtonUp {
+                x: free,
+                y,
+                button,
+                mods,
+            },
+        );
+        let expected = if group {
+            vec![(0, 60, 114), (1, 60, 51), (2, 67, 102)]
+        } else {
+            vec![(2, 60, 114), (3, 60, 51), (4, 67, 102)]
+        };
+        assert_eq!(roll_note_positions(&app, id), expected);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &original);
+    }
+}
+
+#[test]
+fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
+    let (mut app, id) = note_drag_project();
+    let primary = snapshot_frame(&app).focused;
+    app.apply_pointer_op(PointerOp::ToggleTilePin(primary))
+        .unwrap();
+    app.apply_pointer_op(PointerOp::SplitTile {
+        tile: primary,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Pattern),
+    })
+    .unwrap();
+    let sibling = snapshot_frame(&app).focused;
+    app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        tile: sibling,
+        node_id: id,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::ZoomDeckHorizontal {
+        deck: DeckKind::Pattern,
+        factor: 2.0,
+    })
+    .unwrap();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 2200.0, 1400.0, 1.0, &Theme::cadence_dark());
+    let rolls: Vec<_> = dl
+        .hits()
+        .entries()
+        .iter()
+        .filter(|e| e.target == HitTarget::Pattern(PatternHit::PianoRollBody))
+        .map(|e| e.bounds)
+        .collect();
+    assert_eq!(rolls.len(), 2);
+    let body = rolls[0];
+    let note = dl
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e.target,
+                HitTarget::Pattern(PatternHit::NoteBar {
+                    step: 1,
+                    midi: 60,
+                    ..
+                })
+            ) && !e.bounds.intersect(body).is_empty()
+        })
+        .unwrap();
+    let [x, y] = note.bounds.center();
+    let tile = resolve_tile_at(x, y, note.target, &frame, dl.hits()).unwrap();
+    let width = body.w
+        / find_pattern_view_for_tile(&frame, Some(tile))
+            .unwrap()
+            .page_steps as f32;
+    let mut ctrl = PointerController::new();
+    let drag = |ctrl: &mut PointerController, app: &mut App, shift: bool| {
+        ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::Drag {
+                from_x: x,
+                from_y: y,
+                to_x: x + 2.0 * width,
+                to_y: y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods {
+                    shift,
+                    ..Default::default()
+                },
+                steps: 3,
+            },
+            app,
+            &frame,
+            dl.hits(),
+        );
+    };
+    drag(&mut ctrl, &mut app, false);
+    assert_eq!(
+        roll_note_positions(&app, id),
+        vec![(2, 60, 114), (3, 60, 51), (4, 67, 102)]
+    );
+    app.apply(Action::Undo).unwrap();
+    drag(&mut ctrl, &mut app, true);
+    assert_eq!(
+        app.view_state()
+            .pattern_selection
+            .selected_notes
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![(1, 60), (2, 60)]
+    );
+}
+
+#[test]
+fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
+    use cadence_core::domain::Velocity;
+    use cadence_core::material::NoteEvent;
+    use cadence_core::music::{ChordTone, Pitch};
+    let (mut app, id) = note_drag_project();
+    app.apply(Action::SetNote {
+        node: id,
+        step: 1,
+        events: vec![NoteEvent::midi(1, 60)
+            .with_velocity(Velocity::new(0.4).unwrap())
+            .with_chord(vec![ChordTone {
+                pitch: Pitch::Midi(61),
+                velocity: Velocity::new(0.9).unwrap(),
+                gate: Default::default(),
+            }])],
+    })
+    .unwrap();
+    app.set_zoomed(true);
+    let original = app.project().clone();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+    let note_position = |wanted| {
+        dl.hits().entries().iter().find(|entry| {
+        matches!(entry.target, HitTarget::Pattern(PatternHit::NoteBar{step:1,midi,..}) if midi==wanted)
+    }).unwrap().bounds.center()
+    };
+    let [x, start] = note_position(60);
+    let [_, occupied] = note_position(61);
+    let mut controller = PointerController::new();
+    controller.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: x,
+            from_y: start,
+            to_x: x,
+            to_y: occupied + (occupied - start),
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 2,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(
+        roll_note_positions(&app, id),
+        vec![(1, 61, 114), (1, 62, 51), (2, 60, 114), (4, 67, 102)]
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+}
+
+#[test]
+fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
+    use cadence_core::domain::{NoteGate, Velocity};
+    use cadence_core::material::{NodeBody, NoteEvent};
+
+    let (mut app, id) = note_drag_project();
+    let hit = |offset, velocity| {
+        NoteEvent::midi(1, 60)
+            .with_offset(offset)
+            .with_gate(NoteGate::new(0.25).unwrap())
+            .with_velocity(Velocity::new(velocity).unwrap())
+    };
+    app.apply(Action::SetNote {
+        node: id,
+        step: 1,
+        events: vec![hit(0.0, 0.4), hit(0.5, 0.7)],
+    })
+    .unwrap();
+    app.set_zoomed(true);
+    let original = app.project().clone();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 2200.0, 1200.0, 1.0, &Theme::cadence_dark());
+    let target = |voice| {
+        HitTarget::Pattern(PatternHit::NoteBar {
+            step: 1,
+            midi: 60,
+            voice,
+        })
+    };
+    let [first_x, _] = dl.hits().find_target(target(0)).unwrap().bounds.center();
+    let [x, y] = dl
+        .hits()
+        .find_target(target(1))
+        .expect("second onset needs a separate hit")
+        .bounds
+        .center();
+    assert!(x > first_x);
+    let roll = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .unwrap()
+        .bounds;
+    let width = roll.w / find_pattern_view(&frame).unwrap().page_steps as f32;
+    let onsets = |app: &App| {
+        let NodeBody::Notes { events, .. } = &app.project().node(id).unwrap().body else {
+            panic!("expected notes")
+        };
+        events
+            .iter()
+            .filter(|e| app.project().midi_of(e.pitch) == 60)
+            .map(|e| (e.step, e.offset, e.velocity.as_f32()))
+            .collect::<Vec<_>>()
+    };
+    let drag = |app: &mut App, start: [f32; 2], distance: f32, alt: bool| {
+        PointerController::new().apply_synthetic_gesture(
+            SyntheticPointerGesture::Drag {
+                from_x: start[0],
+                from_y: start[1],
+                to_x: start[0] + distance,
+                to_y: start[1],
+                button: PointerButtonKind::Left,
+                mods: PointerMods {
+                    alt,
+                    ..Default::default()
+                },
+                steps: 4,
+            },
+            app,
+            &frame,
+            dl.hits(),
+        );
+    };
+    for duplicate in [false, true] {
+        // Step 2 already holds C4 at onset zero. Its voice index is unrelated to
+        // the half-step hit moving through the same pitch on the way to step 3.
+        drag(&mut app, [x, y], 2.0 * width, duplicate);
+        let mut expected = vec![(1, 0.0, 0.4), (2, 0.0, 0.9), (3, 0.5, 0.7)];
+        if duplicate {
+            expected.insert(1, (1, 0.5, 0.7));
+        }
+        assert_eq!(onsets(&app), expected);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &original);
+    }
+    let edge = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NoteResizeRight {
+            step: 1,
+            voice: 1,
+            midi: 60,
+        }))
+        .unwrap()
+        .bounds
+        .center();
+    drag(&mut app, edge, width * 0.5, false);
+    let NodeBody::Notes { events, .. } = &app.project().node(id).unwrap().body else {
+        panic!("expected notes")
+    };
+    let lengths = events
+        .iter()
+        .filter(|e| e.step == 1)
+        .map(|e| e.gate.as_f32())
+        .collect::<Vec<_>>();
+    assert_eq!(lengths, [0.25, 0.75]);
+    app.apply(Action::Undo).unwrap();
+    PointerController::new().apply_synthetic_gesture(
+        SyntheticPointerGesture::DoubleClick {
+            x,
+            y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(onsets(&app), vec![(1, 0.0, 0.4), (2, 0.0, 0.9)]);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+}
+
+#[test]
+fn shift_marquee_then_dragging_one_gate_resizes_the_selection_and_undoes_once() {
+    use cadence_core::material::NodeBody;
+    let (mut app, id) = note_drag_project();
+    app.set_zoomed(true);
+    for (step, gate) in [(1, 0.5), (2, 1.5)] {
+        app.apply_pointer_op(PointerOp::SetPatternNoteGate {
+            step,
+            voice: 0,
+            gate,
+        })
+        .unwrap();
+    }
+    let before = app.project().clone();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+    let roll = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .unwrap()
+        .bounds;
+    let width = roll.w / find_pattern_view(&frame).unwrap().page_steps as f32;
+    let y = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NoteBar {
+            step: 1,
+            voice: 0,
+            midi: 60,
+        }))
+        .unwrap()
+        .bounds
+        .center()[1];
+    let mut ctrl = PointerController::new();
+    let drag = |from_x, from_y, to_x, to_y, shift| SyntheticPointerGesture::Drag {
+        from_x,
+        from_y,
+        to_x,
+        to_y,
+        button: PointerButtonKind::Left,
+        mods: PointerMods {
+            shift,
+            ..PointerMods::default()
+        },
+        steps: 8,
+    };
+    ctrl.apply_synthetic_gesture(
+        drag(roll.x + width * 0.75, y, roll.x + width * 2.25, y, true),
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let frame = snapshot_frame(&app);
+    assert_eq!(
+        find_pattern_view(&frame).unwrap().selected_notes,
+        [(1, 60), (2, 60)]
+    );
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+    let [x, y] = visible_hit_point_in(
+        dl.hits(),
+        HitTarget::Pattern(PatternHit::NoteResizeRight {
+            step: 2,
+            voice: 0,
+            midi: 60,
+        }),
+    );
+    ctrl.apply_synthetic_gesture(
+        drag(x, y, x + width * 0.5, y, false),
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let NodeBody::Notes { events, .. } = &app.project().node(id).unwrap().body else {
+        panic!("expected Notes")
+    };
+    let gates = events.iter().map(|e| e.gate.as_f32()).collect::<Vec<_>>();
+    assert_eq!(
+        gates,
+        [1.0, 2.0, cadence_app::view::NoteGate::DEFAULT.as_f32()]
+    );
+    assert_eq!(
+        find_pattern_view(&snapshot_frame(&app))
+            .unwrap()
+            .selected_notes,
+        [(1, 60), (2, 60)]
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
 }

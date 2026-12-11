@@ -5,7 +5,7 @@
 //! theme switching a single struct swap.
 
 use crate::font::global_slug_atlas;
-pub use crate::metrics::FontTokens;
+pub use crate::metrics::{FontTokens, SpaceTokens};
 
 /// ITU-R BT.709 relative luminance channel weights `(R, G, B)`.
 pub const REC709_LUMA_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -243,8 +243,67 @@ pub struct RadiusTokens {
     pub note: f32,
 }
 
+/// Structural strokes remain crisp at every user scale.
+#[derive(Clone, Copy, Debug)]
+pub struct StrokeTokens {
+    pub hairline: f32,
+    pub focus: f32,
+    pub accent: f32,
+}
+
+impl StrokeTokens {
+    const STUDIO: Self = Self {
+        hairline: 1.0,
+        focus: 1.4,
+        accent: 2.0,
+    };
+}
+
+/// Opacity levels for layering marks over the canvas. The light palette needs
+/// more ink to retain contrast against bright grid and panel backgrounds.
+#[derive(Clone, Copy, Debug)]
+pub struct OpacityTokens {
+    pub trace: f32,
+    pub faint: f32,
+    pub ghost: f32,
+    pub muted: f32,
+    pub secondary: f32,
+    pub subdued: f32,
+    pub prominent: f32,
+    pub strong: f32,
+    pub solid: f32,
+}
+
+impl OpacityTokens {
+    const DARK: Self = Self {
+        trace: 0.14,
+        faint: 0.25,
+        ghost: 0.35,
+        muted: 0.45,
+        secondary: 0.55,
+        subdued: 0.65,
+        prominent: 0.75,
+        strong: 0.85,
+        solid: 0.94,
+    };
+    const LIGHT: Self = Self {
+        trace: 0.16,
+        faint: 0.28,
+        ghost: 0.39,
+        muted: 0.50,
+        secondary: 0.60,
+        subdued: 0.70,
+        prominent: 0.80,
+        strong: 0.90,
+        solid: 0.96,
+    };
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GlowTokens {
+    pub none: f32,
+    pub subtle: f32,
+    pub active: f32,
     pub playhead: f32,
     pub scope: f32,
     pub active_note: f32,
@@ -269,6 +328,9 @@ pub struct Theme {
     pub tracks: [Color; 8],
     pub radii: RadiusTokens,
     pub glow: GlowTokens,
+    pub stroke: StrokeTokens,
+    pub opacity: OpacityTokens,
+    pub space: SpaceTokens,
     pub font: FontTokens,
 }
 
@@ -281,6 +343,7 @@ impl Default for Theme {
 impl Theme {
     /// Default Cadence slate + phosphor theme.
     pub fn cadence_dark() -> Self {
+        let font = FontTokens::from_metrics(global_slug_atlas().metrics(false), 1.0);
         Self {
             name: "Cadence Dark",
             surface: SurfaceTokens {
@@ -371,7 +434,13 @@ impl Theme {
                 badge: 3.0,
                 note: 3.0,
             },
+            stroke: StrokeTokens::STUDIO,
+            opacity: OpacityTokens::DARK,
+            space: SpaceTokens::for_font(font),
             glow: GlowTokens {
+                none: 0.0,
+                subtle: 0.08,
+                active: 0.18,
                 playhead: 0.72,
                 scope: 0.52,
                 active_note: 0.45,
@@ -382,7 +451,7 @@ impl Theme {
                 jam_border: 0.45,
                 bloom_strength: 0.42,
             },
-            font: FontTokens::from_metrics(global_slug_atlas().metrics(false), 1.0),
+            font,
         }
     }
 
@@ -574,7 +643,11 @@ impl Theme {
             Color::hex(0x3B5EC4),
             Color::hex(0xA63D85),
         ];
+        t.opacity = OpacityTokens::LIGHT;
         t.glow = GlowTokens {
+            none: 0.0,
+            subtle: 0.025,
+            active: 0.07,
             playhead: 0.28,
             scope: 0.18,
             active_note: 0.16,
@@ -613,7 +686,13 @@ impl Theme {
     /// Map a 7-bit hardware MIDI RGB LED triplet (`0..=127`) into a sRGB `Color`.
     pub fn hardware_led(&self, r: u8, g: u8, b: u8, alpha: f32) -> Color {
         let scale = |v: u8| ((u16::from(v.min(127)) * 255) / 127) as u8;
-        Color::rgb(scale(r), scale(g), scale(b)).with_alpha(alpha)
+        let led = Color::rgb(scale(r), scale(g), scale(b));
+        let ink = if self.is_light() && Self::contrast_ratio(led, self.surface.elevated) < 3.0 {
+            led.mix(self.text.primary, 0.48)
+        } else {
+            led
+        };
+        ink.with_alpha(alpha)
     }
 
     /// Return a frame-calibrated theme copy carrying updated `skrifa`-derived [`FontTokens`]
@@ -621,6 +700,7 @@ impl Theme {
     pub fn with_font_tokens(&self, font: FontTokens) -> Self {
         let mut next = self.clone();
         next.font = font;
+        next.space = SpaceTokens::for_font(font);
         next
     }
 
@@ -639,6 +719,16 @@ impl Theme {
     /// Estimate character advance width in logical pixels for layout truncation.
     pub fn char_width(&self, font_size: f32) -> f32 {
         font_size * self.font.mono_advance_ratio
+    }
+
+    #[inline]
+    pub fn line_height(&self, size: f32) -> f32 {
+        self.font.line_height(size)
+    }
+
+    #[inline]
+    pub fn fit_chars(&self, width: f32, font: f32) -> usize {
+        (width.max(0.0) / self.char_width(font).max(1.0)).floor() as usize
     }
 
     /// Relative ITU-R BT.709 linear luminance (`0.0..=1.0`) for WCAG contrast checks.
@@ -687,6 +777,15 @@ impl Theme {
     #[inline]
     pub fn blend(&self, a: Color, b: Color, t: f32) -> Color {
         a.mix(b, t)
+    }
+
+    /// Floating sheets and HUDs isolate text from meters and waveforms underneath.
+    pub fn sheet_surface(&self) -> (Color, Color, Color) {
+        (
+            self.glass.fill_top.with_alpha(1.0),
+            self.glass.fill_bottom.with_alpha(1.0),
+            self.border.hairline,
+        )
     }
 
     /// Polarity-aware highlighted/sounding accent: lifts toward specular white on dark themes
@@ -857,23 +956,19 @@ impl Theme {
 
     /// Polarity-aware `(background, border, text)` triplet for accented pills, badges, and tabs.
     pub fn pill_colors(&self, accent: Color, active: bool) -> (Color, Color, Color) {
-        if active {
-            let bg = if self.is_light() {
-                self.surface.elevated.mix(accent, 0.18)
-            } else {
-                self.surface.elevated.mix(accent, 0.28)
-            };
-            (bg, self.focus_ring(accent), self.text.primary)
-        } else if self.is_light() {
-            let bg = self.surface.elevated.mix(accent, 0.11);
-            let border = self.surface.elevated.mix(accent, 0.56);
-            let text = accent.scale_rgb(0.84);
-            (bg, border, text)
+        let (tint, border, ink) = match (self.is_light(), active) {
+            (true, true) => (0.18, self.focus_ring(accent), self.text.primary),
+            (false, true) => (0.28, self.focus_ring(accent), self.text.primary),
+            (true, false) => (0.11, self.border.hairline, accent.scale_rgb(0.84)),
+            (false, false) => (0.15, self.border.hairline, accent),
+        };
+        let bg = self.surface.elevated.mix(accent, tint);
+        let fg = if Self::contrast_ratio(ink, bg) >= 4.5 {
+            ink
         } else {
-            let bg = self.surface.elevated.mix(accent, 0.15);
-            let border = self.surface.elevated.mix(accent, 0.62);
-            (bg, border, accent)
-        }
+            self.text.primary
+        };
+        (bg, border, fg)
     }
 
     /// Polarity-aware `(background, border, text)` triplet for list and form rows.

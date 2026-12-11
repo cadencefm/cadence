@@ -18,7 +18,7 @@ pub(super) fn draw_groove_browser(
     );
     let count_text = format!("{}/{} Grooves", view.items.len(), view.total_count);
     let empty_message = if view.query.is_empty() {
-        "No filter grooves loaded · save custom grooves with S on a Filter deck".to_string()
+        "No filter grooves loaded".to_string()
     } else {
         format!("No filter grooves match '/{}'", view.query)
     };
@@ -48,12 +48,12 @@ pub(super) fn draw_groove_browser(
         searching: view.searching,
         query: &view.query,
         live_preview_name: view.live_preview_name.as_deref(),
-        original_status_text: "● ORIGINAL GROOVE  (↑/↓ previews live · zero undo until Enter)",
+        original_status_text: "● ORIGINAL GROOVE",
         count_text: &count_text,
         count_min_w: 96.0,
         count_max_w: 180.0,
         categories: &[],
-        search_placeholder: "/ filter grooves by name, category, 1/32, smooth, or punch…",
+        search_placeholder: "Filter grooves by name, category, 1/32, smooth, or punch…",
         empty_message: &empty_message,
         cursor: view.cursor,
         scroll_offset: view.scroll_offset,
@@ -62,12 +62,7 @@ pub(super) fn draw_groove_browser(
         inspector_min_w: 280.0,
         inspector_max_w: 390.0,
         preview_error: view.preview_error.as_deref(),
-        footer_searching:
-            "type filter  ·  ↑/↓ preview  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc cancel search",
-        footer_filtered:
-            "↑/↓ preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load  ·  Esc clear",
-        footer_normal:
-            "↑/↓ preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load (1 undo)  ·  Esc restore",
+        actions: &view.actions,
     };
 
     draw_split_preview_browser(dl, rect, &spec, theme, |dl, insp_inner| {
@@ -131,11 +126,11 @@ fn draw_groove_inspector(
     let card_rect = Rect::new(area.x, area.y + 50.0, area.w, card_h);
     dl.panel(
         card_rect,
-        theme.dimmed(theme.surface.canvas, 0.85),
+        theme.dimmed(theme.surface.canvas, theme.opacity.strong),
         theme.border.subtle,
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     let plot = card_rect.inset(8.0, 8.0);
     let env_col = if prev.env_amount < 0.0 {

@@ -329,7 +329,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         other => panic!("expected lightweight InlineRename ValueInput, got {other:?}"),
     };
     assert!(
-        vi.title.starts_with("Rename Rack"),
+        vi.title == "RENAME · Rack" && vi.select_all,
         "expected Rename Rack inline popover title, got {:?}",
         vi.title
     );
@@ -1109,7 +1109,6 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Release Focused Lane Override",
         "Release All Lane Overrides",
         "New Placed Lane",
-        "Toggle Contextual Key Hints",
         "Default New-Project Scale",
         "Delete Sound Rack",
         "Rename Node",

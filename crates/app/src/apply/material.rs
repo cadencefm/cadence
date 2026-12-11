@@ -154,10 +154,30 @@ impl App {
         })
     }
 
+    /// Route a new definition directly into the invoking lens. Creation
+    /// detaches inspection from the previous placement, including in a pin.
+    fn focus_new_material(&mut self, id: Id, tile: Option<crate::layout::TileId>) -> Result<()> {
+        if let Some(tile) = tile {
+            let mat = self
+                .workspace
+                .material_state_for_tile_mut(tile)
+                .context("Material Rack closed")?;
+            mat.reset_for_retarget();
+            self.select_material_stage_in_tile(tile, id, None, true)
+        } else {
+            self.select_node(id)?;
+            let mat = self.workspace.material_state_mut();
+            mat.reset_for_retarget();
+            mat.output_node = Some(id);
+            Ok(())
+        }
+    }
+
     pub(crate) fn apply_create_node(
         &mut self,
         name: Option<String>,
         body: NodeBody,
+        tile: Option<crate::layout::TileId>,
     ) -> Result<Outcome> {
         let project = self.doc.project();
         // Standalone newly created nodes have 0 incoming pointers, so ensure a non-empty name
@@ -174,7 +194,7 @@ impl App {
             }],
             format!("Created node '{resolved_name}'"),
         )?;
-        self.select_node(id)?;
+        self.focus_new_material(id, tile)?;
         Ok(out)
     }
 
@@ -183,12 +203,21 @@ impl App {
         node_id: Id,
         name: Option<String>,
     ) -> Result<Outcome> {
+        let (edit, label) = self.plan_node_rename(node_id, name.as_deref())?;
+        self.commit(vec![edit], label)
+    }
+
+    pub(crate) fn plan_node_rename(
+        &self,
+        node_id: Id,
+        name: Option<&str>,
+    ) -> Result<(Edit, String)> {
         let project = self.doc.project();
         let existing = project.node(node_id).context("Node missing")?;
         let old_label = existing.display_name();
         let next_name = match name {
             Some(raw) if !raw.trim().is_empty() => {
-                let clean = crate::drafts::form::validate_printable_name("Node", &raw, 120)?;
+                let clean = crate::drafts::form::validate_printable_name("Node", raw, 120)?;
                 ensure!(
                     !project.nodes.iter().any(|n| n.id != node_id
                         && n.name_str().is_some_and(|s| s.eq_ignore_ascii_case(&clean))),
@@ -208,13 +237,13 @@ impl App {
             Some(clean) => format!("Renamed node '{old_label}' → '{clean}'"),
             None => format!("Cleared name on '{old_label}' (inline)"),
         };
-        self.commit(
-            vec![Edit::RenameNode {
+        Ok((
+            Edit::RenameNode {
                 id: node_id,
                 name: next_name,
-            }],
+            },
             label,
-        )
+        ))
     }
 
     pub(crate) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
@@ -1003,7 +1032,12 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_fork_node(&mut self, source: Id, name: Option<String>) -> Result<Outcome> {
+    pub(crate) fn apply_fork_node(
+        &mut self,
+        source: Id,
+        name: Option<String>,
+        tile: Option<crate::layout::TileId>,
+    ) -> Result<Outcome> {
         let project = self.doc.project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} fork"))?;
@@ -1016,7 +1050,7 @@ impl App {
             }],
             "Forked definition; referenced inputs remain shared".into(),
         )?;
-        self.select_node(id)?;
+        self.focus_new_material(id, tile)?;
         Ok(out)
     }
 

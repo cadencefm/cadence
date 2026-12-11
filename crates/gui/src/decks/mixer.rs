@@ -67,12 +67,10 @@ pub fn compute_strip_layout(
     area_w: f32,
     total_channels: usize,
     has_master: bool,
-    ui_scale: f32,
 ) -> MixerStripLayout {
-    let s = crate::metrics::sanitize_ui_scale(ui_scale);
-    let min_strip_w = (MIXER_MIN_STRIP_W * s).round();
-    let max_strip_w = (MIXER_MAX_STRIP_W * s).round();
-    let fallback_min_w = (64.0 * s).round();
+    let min_strip_w = MIXER_MIN_STRIP_W;
+    let max_strip_w = MIXER_MAX_STRIP_W;
+    let fallback_min_w = 64.0;
     let safe_w = if area_w.is_finite() {
         area_w.max(0.0)
     } else {
@@ -80,7 +78,7 @@ pub fn compute_strip_layout(
     };
     let can_pin_master =
         has_master && total_channels >= 2 && safe_w >= 2.0 * min_strip_w + MASTER_DIVIDER_W;
-    let bank_slots = mixer_bank_capacity_for_width(safe_w / s, total_channels, has_master);
+    let bank_slots = mixer_bank_capacity_for_width(safe_w, total_channels, has_master);
 
     if can_pin_master {
         let bank_len = total_channels - 1;
@@ -282,9 +280,9 @@ fn draw_overflow_rail(
         (bg, bdr, fg)
     } else {
         (
-            theme.dimmed(theme.surface.recessed, 0.55),
-            theme.dimmed(theme.border.subtle, 0.45),
-            theme.dimmed(theme.text.muted, 0.30),
+            theme.dimmed(theme.surface.recessed, theme.opacity.secondary),
+            theme.dimmed(theme.border.subtle, theme.opacity.muted),
+            theme.dimmed(theme.text.muted, theme.opacity.faint),
         )
     };
     dl.panel(
@@ -292,8 +290,12 @@ fn draw_overflow_rail(
         fill,
         border,
         theme.radii.badge,
-        1.0,
-        if active { 0.08 } else { 0.0 },
+        theme.stroke.hairline,
+        if active {
+            theme.glow.subtle
+        } else {
+            theme.glow.none
+        },
     );
     let cy = rect.y + rect.h * 0.5;
     let arrow_y = if active && rect.h >= 54.0 {
@@ -313,7 +315,7 @@ fn draw_overflow_rail(
         dl.text(
             Rect::new(rect.x, cy + 2.0, rect.w, 14.0),
             format!("{hidden_count}"),
-            theme.font.small - 1.5,
+            theme.font.micro,
             true,
             arrow_col,
             TextAlign::Center,
@@ -398,18 +400,12 @@ pub fn draw_mixer_with_scroll(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let est_inner_w = (area.w - crate::chrome::DECK_FRAME_INSET_X).max(0.0);
+    let est_inner_w = (area.w - crate::chrome::DECK_FRAME_INSET_X).max(0.0) / theme.ui_scale();
     let has_master = view
         .racks
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
-    let pre_layout = compute_strip_layout(
-        0.0,
-        est_inner_w,
-        view.racks.len(),
-        has_master,
-        theme.ui_scale(),
-    );
+    let pre_layout = compute_strip_layout(0.0, est_inner_w, view.racks.len(), has_master);
     let (pre_bank_len, pre_first, pre_shown) =
         resolve_bank_window(view, &pre_layout, bank_follow_selection);
     let badge = if pre_layout.bank_overflows && pre_shown > 0 {
@@ -446,7 +442,7 @@ pub fn draw_mixer_with_scroll(
     if inner.w < 120.0 || inner.h < 90.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         let selected_ch = view.racks.get(view.selected_index);
         let visible_chip_rows = mixer_detail_visible_rows(inner.h);
         let telemetry_h = if inner.h >= 120.0 {
@@ -457,20 +453,15 @@ pub fn draw_mixer_with_scroll(
         let (strips_and_routing, telemetry_area) = inner.split_bottom(telemetry_h);
         let show_routing_gutter = strips_and_routing.h >= 240.0 && view.racks.len() >= 2;
         let routing_h = if show_routing_gutter {
-            theme.scale_px(30.0).clamp(24.0, 38.0)
+            theme.scale_px(30.0)
         } else {
             0.0
         };
         let (strips_area, routing_area) = strips_and_routing.split_bottom(routing_h);
         let strip_h = (strips_area.h - 4.0).max(0.0);
 
-        let layout = compute_strip_layout(
-            strips_area.x,
-            strips_area.w,
-            view.racks.len(),
-            has_master,
-            theme.ui_scale(),
-        );
+        let layout =
+            compute_strip_layout(strips_area.x, strips_area.w, view.racks.len(), has_master);
         let (bank_len, first, shown_bank) =
             resolve_bank_window(view, &layout, bank_follow_selection);
         let left_hidden = first;
@@ -771,7 +762,7 @@ fn draw_routing_gutter(
                     draw_dashed_polyline(dl, &pts_arr, width, col, 5.0, 3.0, emissive);
                     if highlighted && (x1 - x0).abs() >= 48.0 {
                         let lbl = format!("{:.0}%", amount * 100.0);
-                        let pfont = (theme.font.caption - 1.5).max(8.0);
+                        let pfont = theme.font.nano;
                         let pw = (lbl.len() as f32 * theme.char_width(pfont) + 8.0).max(24.0);
                         let ph = 12.0;
                         let candidate_ts = [0.50_f32, 0.36, 0.64, 0.26, 0.74];
@@ -797,7 +788,7 @@ fn draw_routing_gutter(
                         });
                         if let Some(pr) = chosen {
                             let (pbg, pbdr, pfg) = theme.pill_colors(base_col, false);
-                            dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+                            dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, theme.glow.none);
                             dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
                             drawn_send_pills.push(pr);
                         }
@@ -810,7 +801,7 @@ fn draw_routing_gutter(
 
             // Directional edge indicator when a focused link connects to a scrolled-off strip.
             if highlighted {
-                let arrow_font = (theme.font.caption - 1.0).max(8.5);
+                let arrow_font = theme.font.micro;
                 if matches!(src_loc, PinLoc::OffLeft) || matches!(dst_loc, PinLoc::OffLeft) {
                     dl.text(
                         Rect::new(off_left_x - 6.0, area.y + area.h * 0.35, 12.0, 12.0),
@@ -867,7 +858,7 @@ fn draw_routing_gutter(
             } else if connected_to_focus {
                 theme.accent.routing
             } else if is_bus_input {
-                theme.dimmed(theme.accent.routing, 0.72)
+                theme.dimmed(theme.accent.routing, theme.opacity.prominent)
             } else {
                 theme.text.muted
             };
@@ -878,8 +869,12 @@ fn draw_routing_gutter(
                     theme.surface.elevated,
                     pin_col,
                     r,
-                    1.2,
-                    if selected { 0.16 } else { 0.0 },
+                    theme.stroke.focus,
+                    if selected {
+                        theme.glow.active
+                    } else {
+                        theme.glow.none
+                    },
                 );
             } else {
                 dl.rounded(dot, pin_col, r);
@@ -951,7 +946,7 @@ fn draw_console_telemetry_bar(
         None => String::new(),
     };
 
-    let cw = theme.char_width(theme.font.small - 0.5);
+    let cw = theme.char_width(theme.font.caption);
     let scroll_badge_w = scroll_badge
         .as_ref()
         .map_or(0.0, |s| s.chars().count() as f32 * cw + 12.0);
@@ -982,13 +977,13 @@ fn draw_console_telemetry_bar(
             theme.surface.recessed,
             theme.border.subtle,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             sc_rect.inset(4.0, 0.0),
             sb_text,
-            theme.font.small - 1.0,
+            theme.font.caption,
             true,
             theme.text.secondary,
             TextAlign::Center,
@@ -1018,7 +1013,7 @@ fn draw_strip_chip_bay(
     let scroll =
         mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll);
     let slot_accent = theme.accent.focus;
-    let font = (theme.font.small - 2.0).max(8.5);
+    let font = theme.font.micro;
     let cw = theme.char_width(font);
 
     dl.with_clip(bay, |dl| {
@@ -1035,7 +1030,7 @@ fn draw_strip_chip_bay(
             } else {
                 (
                     theme.surface.recessed,
-                    theme.dimmed(row.accent, if row.dimmed { 0.22 } else { 0.40 }),
+                    theme.border.hairline,
                     theme.text.secondary,
                 )
             };
@@ -1044,8 +1039,16 @@ fn draw_strip_chip_bay(
                 bg,
                 border,
                 theme.radii.badge,
-                if is_active { 1.3 } else { 1.0 },
-                if is_active { 0.16 } else { 0.0 },
+                if is_active {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
+                if is_active {
+                    theme.glow.active
+                } else {
+                    theme.glow.none
+                },
             );
 
             // Left semantic accent pip.
@@ -1054,7 +1057,14 @@ fn draw_strip_chip_bay(
                 if is_active {
                     chip_accent
                 } else {
-                    theme.dimmed(row.accent, if row.dimmed { 0.35 } else { 0.80 })
+                    theme.dimmed(
+                        row.accent,
+                        if row.dimmed {
+                            theme.opacity.ghost
+                        } else {
+                            theme.opacity.strong
+                        },
+                    )
                 },
                 1.0,
             );
@@ -1136,7 +1146,7 @@ fn draw_strip_chip_bay(
                 ov_h,
             );
             let (obg, obdr, ofg) = theme.pill_colors(theme.accent.focus, false);
-            dl.panel(ov_r, obg, obdr, theme.radii.badge, 0.8, 0.0);
+            dl.panel(ov_r, obg, obdr, theme.radii.badge, 0.8, theme.glow.none);
             dl.text(ov_r, ov_lbl, ov_font, true, ofg, TextAlign::Center);
         }
 
@@ -1158,7 +1168,7 @@ fn draw_strip_chip_bay(
                     hint,
                     font,
                     false,
-                    theme.dimmed(theme.text.muted, 0.72),
+                    theme.dimmed(theme.text.muted, theme.opacity.prominent),
                     TextAlign::Center,
                 );
             }
@@ -1220,10 +1230,8 @@ fn draw_strip(
         theme.subtle_border(theme.meter.hot)
     } else if ch.selected {
         theme.subtle_border(rcol)
-    } else if is_master {
-        theme.subtle_border(theme.accent.focus)
     } else {
-        theme.border.subtle
+        theme.border.hairline
     };
     dl.quad_full(
         rect,
@@ -1231,10 +1239,10 @@ fn draw_strip(
             .with_radius(theme.radii.pill)
             .with_border(
                 border,
-                if ch.selected || clipped || hot || is_master {
-                    1.5
+                if ch.selected || clipped || hot {
+                    theme.stroke.focus
                 } else {
-                    1.0
+                    theme.stroke.hairline
                 },
             )
             .with_emissive(if clipped {
@@ -1305,7 +1313,7 @@ fn draw_strip(
     let pan_automated = ch.effective_pan.is_some();
     let any_automated = automated || pan_automated;
     let pill_row = Rect::new(hdr.x + 2.0, hdr.y + 18.0, (hdr.w - 4.0).max(20.0), 15.0);
-    let badge_font = theme.font.small - 2.0;
+    let badge_font = theme.font.micro;
 
     if clipped || hot {
         let gap = 3.0;
@@ -1321,8 +1329,8 @@ fn draw_strip(
                 role_bg,
                 theme.subtle_border(theme.accent.modulation),
                 theme.radii.badge,
-                1.0,
-                0.12,
+                theme.stroke.hairline,
+                theme.glow.subtle,
             );
         } else {
             dl.rounded(role_rect, role_bg, theme.radii.badge);
@@ -1356,7 +1364,7 @@ fn draw_strip(
             st_bg,
             theme.focus_ring(status_col),
             theme.radii.badge,
-            1.0,
+            theme.stroke.hairline,
             status_glow,
         );
         dl.text(
@@ -1376,8 +1384,8 @@ fn draw_strip(
                 role_bg,
                 theme.subtle_border(theme.accent.modulation),
                 theme.radii.badge,
-                1.0,
-                0.12,
+                theme.stroke.hairline,
+                theme.glow.subtle,
             );
         } else {
             dl.rounded(role_pill, role_bg, theme.radii.badge);
@@ -1467,7 +1475,7 @@ fn draw_strip(
 
         // Optional dB scale labels on wider console strips, spaced >= 12 px apart so labels never overlap.
         if show_scale {
-            let sfont = theme.font.small - 2.5;
+            let sfont = theme.font.nano;
             let mut last_y = f32::NEG_INFINITY;
             for (norm, is_headroom, is_zero, label) in METER_SCALE_MARKS {
                 if is_headroom && headroom_h < 13.0 {
@@ -1516,7 +1524,7 @@ fn draw_strip(
                 theme.translucent_tint(slot_accent, 0.35),
                 theme.subtle_border(slot_accent),
                 theme.radii.badge,
-                1.2,
+                theme.stroke.focus,
                 slot_glow * 0.75,
             );
         }
@@ -1547,7 +1555,14 @@ fn draw_strip(
                 if above_h > 0.5 {
                     dl.rounded(
                         Rect::new(track.x, fill_top, track.w, above_h),
-                        theme.dimmed(boost_col, if automated { 0.45 } else { 0.88 }),
+                        theme.dimmed(
+                            boost_col,
+                            if automated {
+                                theme.opacity.muted
+                            } else {
+                                theme.opacity.strong
+                            },
+                        ),
                         2.0,
                     );
                 }
@@ -1578,9 +1593,9 @@ fn draw_strip(
             if eff_fill_h > 0.5 {
                 dl.rounded_glow(
                     Rect::new(track.x, track.bottom() - eff_fill_h, track.w, eff_fill_h),
-                    theme.dimmed(theme.accent.modulation, 0.88),
+                    theme.dimmed(theme.accent.modulation, theme.opacity.strong),
                     2.0,
-                    0.28,
+                    theme.glow.focus_border,
                 );
             }
         }
@@ -1588,7 +1603,7 @@ fn draw_strip(
         // Crisp 0 dB unity detent tick across the fader track (under thumb, above fill).
         dl.fill(
             Rect::new(fx, y_zero, fader_w, 1.0),
-            theme.dimmed(theme.meter.zero_db, 0.65),
+            theme.dimmed(theme.meter.zero_db, theme.opacity.subdued),
         );
 
         let thumb_y =
@@ -1606,7 +1621,7 @@ fn draw_strip(
             },
             theme.surface.canvas,
             2.0,
-            1.0,
+            theme.stroke.hairline,
             if ch.selected { 0.35 } else { 0.0 },
         );
 
@@ -1687,13 +1702,17 @@ fn draw_strip(
             gr_bg,
             gr_border,
             theme.radii.badge,
-            1.0,
-            if active_gr { 0.14 } else { 0.0 },
+            theme.stroke.hairline,
+            if active_gr {
+                theme.glow.active
+            } else {
+                theme.glow.none
+            },
         );
         dl.text(
             pill,
             gr_text,
-            theme.font.small - 2.0,
+            theme.font.micro,
             active_gr,
             gr_fg,
             TextAlign::Center,
@@ -1719,14 +1738,14 @@ fn draw_strip(
             theme.tint_surface(slot_accent, 0.40),
             theme.subtle_border(slot_accent),
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
     }
     dl.text(
         db_rect,
         db_text,
-        theme.font.small - 1.0,
+        theme.font.caption,
         ch.selected || automated || boosted,
         db_col,
         TextAlign::Center,
@@ -1740,7 +1759,7 @@ fn draw_strip(
             theme.tint_surface(slot_accent, 0.45),
             theme.focus_ring(slot_accent),
             theme.radii.badge,
-            1.2,
+            theme.stroke.focus,
             slot_glow * 0.8,
         );
     }
@@ -1755,13 +1774,13 @@ fn draw_strip(
         theme.surface.recessed,
         theme.border.hairline,
         3.0,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     let mid_x = pan_track.x + pan_track.w * 0.5;
     dl.fill(
         Rect::new(mid_x - 0.5, pan_track.y - 1.5, 1.0, pan_track.h + 3.0),
-        theme.dimmed(theme.text.secondary, 0.55),
+        theme.dimmed(theme.text.secondary, theme.opacity.secondary),
     );
     let pan_x = (mid_x + ch.pan.clamp(-1.0, 1.0) * (pan_track.w * 0.5))
         .clamp(pan_track.x + 2.0, pan_track.right() - 2.0);
@@ -1775,9 +1794,16 @@ fn draw_strip(
     if pw >= 1.0 {
         dl.rounded_glow(
             Rect::new(px0, pan_track.y + 0.5, pw, pan_track.h - 1.0),
-            theme.dimmed(pan_col, if pan_automated { 0.34 } else { 0.92 }),
+            theme.dimmed(
+                pan_col,
+                if pan_automated {
+                    theme.opacity.ghost
+                } else {
+                    theme.opacity.solid
+                },
+            ),
             2.0,
-            0.0,
+            theme.glow.none,
         );
     }
     let thumb_w = if pan_focused { 5.0 } else { 4.0 };
@@ -1809,7 +1835,7 @@ fn draw_strip(
         let ew = (eff_x - mid_x).abs().max(2.0);
         dl.rounded_glow(
             Rect::new(ex0, pan_track.y, ew, pan_track.h),
-            theme.dimmed(theme.accent.modulation, 0.86),
+            theme.dimmed(theme.accent.modulation, theme.opacity.strong),
             2.0,
             0.35,
         );
@@ -1865,13 +1891,13 @@ fn draw_strip(
             bg,
             border,
             theme.radii.badge,
-            1.0,
+            theme.stroke.hairline,
             if active { glow } else { 0.0 },
         );
         dl.text(
             rect,
             label,
-            theme.font.small - 1.0,
+            theme.font.caption,
             active,
             fg,
             TextAlign::Center,
@@ -2040,7 +2066,7 @@ mod tests {
 
         // 1. Standard Mix split width (1060px): 13 bank + pinned Master overflows -> 9 bank + Master + `<` & `>` rails.
         let area = Rect::new(0.0, 0.0, 1075.0, 400.0);
-        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true, 1.0);
+        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true);
         assert!(layout_a.master_pinned);
         assert!(layout_a.bank_overflows);
         assert_eq!(layout_a.bank_slots, 9);
@@ -2124,7 +2150,7 @@ mod tests {
         );
 
         // 2. Small 4-rack project caps strips at MIXER_MAX_STRIP_W (112px) without ballooning.
-        let small = compute_strip_layout(0.0, 1060.0, 4, true, 1.0);
+        let small = compute_strip_layout(0.0, 1060.0, 4, true);
         assert!(small.master_pinned && !small.bank_overflows);
         assert!((small.strip_w - MIXER_MAX_STRIP_W).abs() < 0.01);
         assert!((small.master_x - (1060.0 - MIXER_MAX_STRIP_W)).abs() < 0.01);

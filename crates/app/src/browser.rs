@@ -1,12 +1,33 @@
 //! Bounded asynchronous sample browsing. Selection/decoding is session state;
 //! only explicit acceptance writes an instrument patch or a pending workflow.
 use super::*;
+use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome, PreviewSession};
 use std::sync::atomic::Ordering;
 use std::sync::{
     atomic::AtomicU64,
     mpsc::{self, Receiver, SyncSender},
 };
 use std::thread;
+
+/// The actions offered by a browser, shared by pointer and keyboard input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BrowserAction {
+    Load,
+    Audition,
+    Save,
+    Fork,
+}
+
+impl BrowserAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Load => "Load",
+            Self::Audition => "Audition",
+            Self::Save => "Save",
+            Self::Fork => "Fork",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum BrowserTarget {
@@ -31,6 +52,7 @@ pub struct BrowserEntryView {
 }
 #[derive(Clone, Debug)]
 pub struct BrowserView {
+    pub actions: Vec<BrowserAction>,
     pub title: String,
     pub destination: String,
     pub query: String,
@@ -106,8 +128,8 @@ impl BrowserLoader {
 }
 pub(super) struct BrowserState {
     target: BrowserTarget,
-    origin: Navigation,
-    pub(super) searching: bool,
+    session: PreviewSession<Navigation>,
+    pub(crate) input: FilterInput,
     pub(crate) scroll_offset: Option<usize>,
     selected_path: Option<PathBuf>,
     sample: Option<Arc<SampleData>>,
@@ -119,6 +141,76 @@ pub(super) struct BrowserState {
     accept_when_ready: bool,
 }
 impl App {
+    pub(crate) fn activate_browser_action(&mut self, action: BrowserAction) -> Result<Outcome> {
+        match (self.overlays.top(), action) {
+            (Some(ActiveOverlay::Browser(_)), BrowserAction::Load) => {
+                self.accept_browser_selection()
+            }
+            (Some(ActiveOverlay::Browser(_)), BrowserAction::Audition) => {
+                self.audition_browser_selection()
+            }
+            (Some(ActiveOverlay::PresetBrowser(_)), BrowserAction::Load) => {
+                self.commit_preset_browser()
+            }
+            (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Audition) => {
+                self.audition_rack_preview(browser.rack_id)
+            }
+            (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Save) => {
+                let rack = browser.rack_id;
+                let mut out = self.cancel_active_preview_browser()?;
+                out.merge(self.begin_workflow(WorkflowKind::SavePreset(rack))?);
+                Ok(out)
+            }
+            (Some(ActiveOverlay::GrooveBrowser(_)), BrowserAction::Load) => {
+                self.commit_groove_browser()
+            }
+            (Some(ActiveOverlay::GrooveBrowser(_)), BrowserAction::Fork) => {
+                self.fork_from_groove_browser()
+            }
+            (Some(ActiveOverlay::GrooveBrowser(browser)), BrowserAction::Save) => {
+                let device = browser.device_id;
+                let mut out = self.cancel_active_preview_browser()?;
+                out.merge(self.begin_save_filter_groove(device)?);
+                Ok(out)
+            }
+            _ => Ok(Outcome::default()),
+        }
+    }
+
+    fn audition_browser_selection(&mut self) -> Result<Outcome> {
+        let sample_and_info = {
+            let Some(state) = self.overlays.browser_mut() else {
+                return Ok(Outcome::default());
+            };
+            if let Some(sample) = &state.sample {
+                let path = state
+                    .selected_path
+                    .clone()
+                    .unwrap_or_else(|| sample.resolved_path.clone());
+                let label = self
+                    .assets
+                    .library
+                    .selected_entry()
+                    .map_or_else(|| sample.name.clone(), |e| e.name.clone());
+                Some((Arc::clone(sample), path, label))
+            } else if state.loading {
+                state.audition_when_ready = true;
+                None
+            } else {
+                state.error = Some("Choose a decodable sample to audition".into());
+                None
+            }
+        };
+        if let Some((sample, path, label)) = sample_and_info {
+            return self.toggle_sample_preview(
+                preview::PreviewAuditionTarget::BrowserSample { path },
+                cadence_core::sampler::SamplePreview::full(sample),
+                label,
+            );
+        }
+        Ok(Outcome::default())
+    }
+
     pub fn is_sample_browser(&self) -> bool {
         self.overlays.browser().is_some()
     }
@@ -190,10 +282,11 @@ impl App {
             )
         });
         Some(BrowserView {
+            actions: vec![BrowserAction::Audition, BrowserAction::Load],
             title: "SAMPLE BROWSER".into(),
             destination,
             query: self.assets.library.query.clone(),
-            searching: state.searching,
+            searching: state.input.searching(),
             total: self.assets.library.total_count(),
             filtered: self.assets.library.filtered_count(),
             first,
@@ -210,12 +303,12 @@ impl App {
                 "Preparing audition…".into()
             } else if state.loading {
                 "Loading waveform and metadata…".into()
-            } else if state.searching {
-                "Type to filter · Enter apply filter · Esc clear search".into()
+            } else if state.input.searching() {
+                "Filtering samples".into()
             } else if !self.assets.library.query.is_empty() {
-                "A audition · Enter choose · Esc clear filter".into()
+                "Filtered samples".into()
             } else {
-                "A audition · Enter choose · Esc back".into()
+                "Ready".into()
             },
         })
     }
@@ -265,6 +358,7 @@ impl App {
         self.begin_sample_browser(target)
     }
     pub(super) fn begin_sample_browser(&mut self, target: BrowserTarget) -> Result<Outcome> {
+        let mut out = self.cancel_active_preview_browser()?;
         if self.assets.browser_loader.is_none() {
             self.assets.browser_loader = Some(BrowserLoader::new(Arc::clone(&self.io))?);
         }
@@ -313,11 +407,12 @@ impl App {
                 self.assets.library.cursor = position;
             }
         }
-        let origin = self.navigation();
+        let session = PreviewSession::capture(&self.doc, self.navigation());
+        self.status = "Sample Browser".into();
         self.overlays.open_browser(Box::new(BrowserState {
             target,
-            origin,
-            searching: false,
+            session,
+            input: FilterInput::default(),
             scroll_offset: None,
             selected_path: None,
             sample: None,
@@ -330,7 +425,7 @@ impl App {
         }));
         self.input.count = None;
         self.refresh_browser_selection(false)?;
-        let mut out = self.release_held();
+        out.merge(self.release_held());
         out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
@@ -507,14 +602,6 @@ impl App {
         self.submit_browser_job();
         Ok(out)
     }
-    pub(crate) fn browser_move(&mut self, delta: isize) -> Result<Outcome> {
-        if let Some(b) = self.overlays.browser_mut() {
-            b.scroll_offset = None;
-        }
-        self.assets.library.move_cursor(delta);
-        self.refresh_browser_selection(false)?;
-        Ok(self.stop_preview_audition_silent())
-    }
     fn browser_query(&mut self, query: String) -> Result<Outcome> {
         if let Some(b) = self.overlays.browser_mut() {
             b.scroll_offset = None;
@@ -537,16 +624,27 @@ impl App {
             loader.active.store(0, Ordering::Release);
         }
         if let Some(taken) = self.overlays.take_browser() {
-            if !matches!(taken.target, BrowserTarget::Workflow)
-                || self.overlays.workflow().is_none()
+            if taken.session.is_current(&self.doc)
+                && (!matches!(taken.target, BrowserTarget::Workflow)
+                    || self.overlays.workflow().is_none())
             {
-                self.restore_navigation(taken.origin);
+                self.restore_navigation(taken.session.original);
             }
         }
         self.status = "Sample browsing cancelled · rack unchanged".into();
         self.stop_preview_audition_silent()
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
+        if self
+            .overlays
+            .browser()
+            .is_some_and(|state| !state.session.is_current(&self.doc))
+        {
+            let out = self.close_browser();
+            self.status =
+                "Project changed during sample selection. Reopen the browser to load.".into();
+            return Ok(out);
+        }
         let Some(state) = self.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
@@ -619,7 +717,7 @@ impl App {
                         .overlays
                         .take_browser()
                         .context("Browser state missing")?;
-                    self.restore_navigation(taken.origin);
+                    self.restore_navigation(taken.session.original);
                     if let Some(loader) = &self.assets.browser_loader {
                         loader.active.store(0, Ordering::Release);
                     }
@@ -704,7 +802,7 @@ impl App {
                         .overlays
                         .take_browser()
                         .context("Browser state missing")?;
-                    self.restore_navigation(taken.origin);
+                    self.restore_navigation(taken.session.original);
                     {
                         let ui = self.rack_ui_mut();
                         ui.zone_cursor = created_idx;
@@ -741,12 +839,9 @@ impl App {
             loader.active.store(0, Ordering::Release);
         }
         let mut out = if matches!(target, BrowserTarget::Workflow) {
-            let (mut draft, origin) = self
-                .overlays
-                .take_workflow()
-                .context("Rack draft missing")?;
+            let draft = self.overlays.workflow_mut().context("Rack draft missing")?;
             let next = draft.set_sample(self.doc.project(), path, entry.name);
-            self.open_workflow_draft(*draft, origin);
+            self.status = draft.kind().title().to_owned();
             self.apply_workflow_outcome(next)?
         } else {
             let draft = WorkflowDraft::rack_with_sample(
@@ -756,131 +851,45 @@ impl App {
                 entry.name,
                 &self.assets.presets,
             );
-            self.open_workflow_draft(draft, Some(taken.origin));
+            self.open_workflow_draft(draft, Some(taken.session.original));
             Outcome::default()
         };
         out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
     pub(super) fn handle_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key.code == KeyCode::Esc {
-            if self.overlays.browser().is_some_and(|b| b.searching) {
-                if let Some(b) = self.overlays.browser_mut() {
-                    b.searching = false;
-                }
-                return self.browser_query(String::new());
-            }
-            if !self.assets.library.query.is_empty() {
-                return self.browser_query(String::new());
-            }
-            return Ok(self.close_browser());
-        }
-        if key.modifiers.contains(KeyModifiers::ALT) {
+        let Some(browser) = self.overlays.browser_mut() else {
             return Ok(Outcome::default());
-        }
-        if key.kind == KeyEventKind::Repeat
-            && matches!(
-                key.code,
-                KeyCode::Enter | KeyCode::Char('a' | 'A' | 'r' | 'R' | ' ')
-            )
-        {
-            return Ok(Outcome::default());
-        }
-        let searching = self.overlays.browser().is_some_and(|b| b.searching);
-        if searching {
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u') {
-                return Ok(Outcome::default());
+        };
+        let library = &self.assets.library;
+        browser.scroll_offset = None;
+        match browser.input.command(
+            key,
+            &library.query,
+            library.cursor,
+            || library.filtered_count(),
+            16,
+            256,
+        ) {
+            FilterCommand::Query(query) => return self.browser_query(query),
+            FilterCommand::Select(row) => {
+                self.assets.library.cursor = row;
+                self.refresh_browser_selection(false)?;
+                return Ok(self.stop_preview_audition_silent());
             }
-            match key.code {
-                KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(b) = self.overlays.browser_mut() {
-                        b.searching = false;
-                    }
+            FilterCommand::Action(action) => match action {
+                FilterListKeyOutcome::CancelBrowser => return Ok(self.close_browser()),
+                FilterListKeyOutcome::CommitBrowser => {
+                    return self.activate_browser_action(BrowserAction::Load)
                 }
-                KeyCode::Up => return self.browser_move(-1),
-                KeyCode::Down => return self.browser_move(1),
-                KeyCode::Backspace => {
-                    let mut q = self.assets.library.query.clone();
-                    q.pop();
-                    return self.browser_query(q);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return self.browser_query(String::new())
-                }
-                KeyCode::Char(c)
-                    if !c.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && self.assets.library.query.len() < 256 =>
-                {
-                    let mut q = self.assets.library.query.clone();
-                    q.push(c);
-                    return self.browser_query(q);
-                }
-                _ => {}
-            }
-            return Ok(Outcome::default());
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return Ok(Outcome::default());
+                FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+                FilterListKeyOutcome::Unhandled if key.kind != KeyEventKind::Repeat => {}
+                _ => return Ok(Outcome::default()),
+            },
         }
         match key.code {
-            KeyCode::Char('/') => {
-                if let Some(b) = self.overlays.browser_mut() {
-                    b.searching = true;
-                }
-            }
-            KeyCode::Down => return self.browser_move(1),
-            KeyCode::Up => return self.browser_move(-1),
-            KeyCode::PageDown => return self.browser_move(16),
-            KeyCode::PageUp => return self.browser_move(-16),
-            KeyCode::Home => {} // handled globally before browser dispatch
-            KeyCode::Char('G') | KeyCode::End => {
-                self.assets.library.cursor = self.assets.library.filtered_count().saturating_sub(1);
-                self.refresh_browser_selection(false)?;
-                return Ok(self.stop_preview_audition_silent());
-            }
-            KeyCode::Char('0') => {
-                self.assets.library.cursor = 0;
-                self.refresh_browser_selection(false)?;
-                return Ok(self.stop_preview_audition_silent());
-            }
-            KeyCode::Char(' ') => {
-                return self.toggle_play_or_stop_preview();
-            }
-            KeyCode::Enter => return self.accept_browser_selection(),
             KeyCode::Char('a' | 'A') => {
-                let sample_and_info = {
-                    let Some(state) = self.overlays.browser_mut() else {
-                        return Ok(Outcome::default());
-                    };
-                    if let Some(sample) = &state.sample {
-                        let path = state
-                            .selected_path
-                            .clone()
-                            .unwrap_or_else(|| sample.resolved_path.clone());
-                        let label = self
-                            .assets
-                            .library
-                            .selected_entry()
-                            .map_or_else(|| sample.name.clone(), |e| e.name.clone());
-                        Some((Arc::clone(sample), path, label))
-                    } else if state.loading {
-                        state.audition_when_ready = true;
-                        None
-                    } else {
-                        state.error = Some("Choose a decodable sample to audition".into());
-                        None
-                    }
-                };
-                if let Some((sample, path, label)) = sample_and_info {
-                    return self.toggle_sample_preview(
-                        preview::PreviewAuditionTarget::BrowserSample { path },
-                        cadence_core::sampler::SamplePreview::full(sample),
-                        label,
-                    );
-                }
+                return self.activate_browser_action(BrowserAction::Audition)
             }
             KeyCode::Char('r') => self.refresh_browser_selection(true)?,
             KeyCode::Char('R') => {

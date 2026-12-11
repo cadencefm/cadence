@@ -621,9 +621,6 @@ pub enum RadialCommand {
     MacroAddBinding {
         index: u8,
     },
-    MidiLearnMacro {
-        index: u8,
-    },
     ClearMacro {
         index: u8,
     },
@@ -666,26 +663,7 @@ pub enum RadialCommand {
     NavigateEdge {
         end: bool,
     },
-    TransportToggleFollow,
-    TransportCueBar,
-    TransportLoopSection,
-    TransportClearLoop,
-    TransportCancelAllPending,
-    TransportCycleLaunchBoundary,
-    TransportOpenCyclePicker,
-    TransportToggleEditTiming,
-    TransportCycleEndRule,
-    TransportStop,
-    TransportToggleTakeArmed,
-    TransportRestartLoop,
-    TransportToggleAudioRecord,
-    TransportOpenRecordDialog,
-    TransportCycleInputMonitor,
-    TransportCueCursor {
-        play: bool,
-    },
-    TransportClearMeters,
-    TransportOpenBounceDialog,
+    Transport(crate::TransportCommand),
     WindowCycleFocus,
     WindowZoomActive,
     WindowTogglePin,

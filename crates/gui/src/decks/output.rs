@@ -6,7 +6,9 @@ use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::layout_stack::CardShell;
-use crate::widgets::studio::{GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
+use crate::widgets::studio::{
+    correlation_height, GrMeter, MeterOrientation, Oscilloscope, StereoMeter,
+};
 use cadence_app::view::{OutputDeckView, UiModeKind, METER_SCALE_MARKS};
 
 pub(crate) use crate::widgets::studio::METER_ZERO_DB_NORM;
@@ -42,7 +44,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         return;
     }
 
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         let meter_w = (inner.w * 0.44)
             .clamp(270.0, 460.0)
             .min((inner.w * 0.58).max(160.0));
@@ -127,7 +129,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         // Channel labels ("L", "R", "±") and fixed-width dB / phase correlation readouts
         // aligned 1:1 with StereoMeter's internal bar geometry.
         let (bars_h, corr_row) = if show_corr && meter_block_h >= 16.0 {
-            let corr_h = (meter_block_h * 0.24).clamp(4.0, 6.0);
+            let corr_h = correlation_height(meter_block_h, theme);
             let bh = (meter_block_h - corr_h - 2.0).max(2.0);
             (bh, Some((meter_rect.bottom() - corr_h - 1.5, corr_h + 3.0)))
         } else {
@@ -202,7 +204,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         let inner_track = meter_rect.inset(1.0, 0.0);
         if show_ruler {
             let ruler_y = meter_rect.bottom() + 1.0;
-            let font_sz = theme.font.nano.max(theme.font.small - 2.5);
+            let font_sz = theme.font.nano;
             let cw = theme.char_width(font_sz);
             let mut last_right = f32::NEG_INFINITY;
             for &(norm, is_headroom, is_zero, label) in METER_SCALE_MARKS.iter().rev() {
@@ -264,7 +266,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
                     pbg,
                     theme.focus_ring(accent),
                     theme.radii.badge,
-                    1.0,
+                    theme.stroke.hairline,
                     glow,
                 );
                 dl.text(prect, label, theme.font.micro, true, pfg, TextAlign::Center);
@@ -318,11 +320,11 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
                 .hold_summary
                 .as_deref()
                 .unwrap_or("Unity 32-bit float · 0 dBFS DAC/WAV");
-            let max_chars = (left_w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize;
+            let max_chars = (left_w / theme.char_width(theme.font.caption)).max(8.0) as usize;
             dl.text(
                 Rect::new(row.x, row.y, left_w, row.h),
                 trim_label(hold_str, max_chars),
-                theme.font.small - 0.5,
+                theme.font.caption,
                 view.clipped,
                 if view.clipped {
                     theme.meter.clip

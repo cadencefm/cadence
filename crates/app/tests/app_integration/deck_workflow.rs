@@ -631,8 +631,7 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
     use cadence_app::layout::{DeckKind, Target};
     let mut a = demo_app();
     let moving = node_id(&a, "Moving lead");
-    // Compose preset starts with Arrange (pinned) + Pattern (Follow) + Rack (Follow).
-    assert_eq!(a.layout().tile_count(), 3);
+    assert_eq!(a.layout().tile_count(), 2);
     a.apply(Action::SelectNode { node: moving }).unwrap();
     a.press_keys(["z", "w"]).unwrap();
     assert!(a.layout().tiles().into_iter().any(|t| t.pinned

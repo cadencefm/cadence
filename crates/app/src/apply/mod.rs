@@ -42,9 +42,43 @@ pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<RackPre
 
 impl App {
     pub fn apply(&mut self, action: Action) -> Result<Outcome> {
+        // External edits can read a whole Rack to build an Edit. End audition
+        // before resolving those targets so the replacement never enters history.
+        let preview = if self.has_preview_browser()
+            && !matches!(
+                action,
+                Action::GetState
+                    | Action::Inspect { .. }
+                    | Action::InspectAssets
+                    | Action::InspectArrangementEvent { .. }
+                    | Action::Play { .. }
+                    | Action::Stop
+                    | Action::AudioPanic
+                    | Action::Advance { .. }
+                    | Action::CueBar { .. }
+                    | Action::CueSong { .. }
+                    | Action::CueSelection { .. }
+                    | Action::SetLaneMuted { .. }
+                    | Action::SetLaneSolo { .. }
+                    | Action::SetRackMuted { .. }
+                    | Action::SetRackSolo { .. }
+                    | Action::ClearMeters { .. }
+                    | Action::SetFollow { .. }
+                    | Action::ToggleFollow
+            ) {
+            Some(self.cancel_active_preview_browser()?)
+        } else {
+            None
+        };
         let res = self.apply_inner(action);
         self.sync_viewports();
-        res
+        match preview {
+            Some(mut before) => {
+                before.merge(res?);
+                Ok(before)
+            }
+            None => res,
+        }
     }
 
     pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
@@ -164,7 +198,7 @@ impl App {
             }
             Action::Edit { edit } => self.commit_edit(edit),
             Action::Transaction { edits } => self.commit_transaction(edits),
-            Action::CreateNode { name, body } => self.apply_create_node(name, body),
+            Action::CreateNode { name, body } => self.apply_create_node(name, body, None),
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
             Action::DeleteNode { node } => self.delete_node_safe(node),
             Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
@@ -184,7 +218,7 @@ impl App {
             Action::SetVariationStep { node, step, events } => {
                 self.apply_set_variation_step(node, step, events)
             }
-            Action::ForkNode { source, name } => self.apply_fork_node(source, name),
+            Action::ForkNode { source, name } => self.apply_fork_node(source, name, None),
             Action::FreezeNode {
                 source,
                 name,

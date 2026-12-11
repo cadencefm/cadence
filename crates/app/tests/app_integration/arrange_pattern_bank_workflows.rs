@@ -104,13 +104,18 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
         "Bank X drops from lane.launch without deleting the underlying Node"
     );
 
-    // Empty project guard: with 0 lanes in Bank Launchpad, drop keys do not leak to Material, and `c` opens workflow.
+    // An empty Launchpad adds a playable lane and its rack in one transaction.
     let mut empty = hermetic_app(Project::empty(), dir.path().join("empty_bank.json"));
     empty.press_keys(["g", "w"]).unwrap();
     empty.press_keys(["X"]).unwrap();
     assert_eq!(empty.mode_name(), "STUDIO");
     empty.press_keys(["c"]).unwrap();
-    assert_eq!(empty.mode_name(), "WORKFLOW");
+    assert_eq!(empty.mode_name(), "STUDIO");
+    assert_eq!(empty.project().lanes.len(), 1);
+    assert_eq!(empty.project().voice_rack_count(), 1);
+    empty.apply(Action::Undo).unwrap();
+    assert!(empty.project().lanes.is_empty());
+    assert_eq!(empty.project().voice_rack_count(), 0);
 }
 
 #[test]
@@ -513,8 +518,11 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
         _ => unreachable!(),
     };
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: midi0,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: midi0,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: midi0 + 2,
     })

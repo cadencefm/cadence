@@ -6,6 +6,9 @@ use cadence_core::material::{ContextMode, Launchable, Node, Sheet, VoiceSlots, M
 use cadence_core::music::{EndRule, StepChange};
 use std::collections::HashMap;
 
+const KEYBOARD_ZOOM_FACTOR: f32 = 1.25;
+pub const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
+
 /// An active live override in Song mode that was kept via `Alt+c`/`Alt+C` and
 /// grows bar-by-bar with the playhead as a single coalesced undo entry until
 /// released or stopped.
@@ -94,7 +97,7 @@ impl App {
         ((default_bars as f32 / zoom).round() as usize).clamp(1, max_visible_bars)
     }
 
-    /// Effective Arrange zoom factor relative to the default `song_bars.min(16)`-bar viewport.
+    /// Effective Score zoom factor relative to the default `song_bars.min(16)`-bar viewport.
     pub fn arrange_effective_zoom(&self) -> f32 {
         let default_bars = self.doc.project().bars.get().clamp(1, 16) as f32;
         default_bars / self.arrange_visible_bars().max(1) as f32
@@ -120,7 +123,7 @@ impl App {
         ((default_steps as f32 / zoom).round() as usize).clamp(min_steps, max_steps)
     }
 
-    /// Effective Pattern zoom factor relative to the default 1-bar viewport.
+    /// Effective Material Rack zoom factor relative to the default 1-bar viewport.
     pub fn pattern_effective_zoom(&self, length: usize) -> f32 {
         let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
         let default_steps = length.clamp(1, bar_steps) as f32;
@@ -139,11 +142,11 @@ impl App {
             let default_steps = max_steps.min(bar_steps);
             let cur_steps = self.pattern_visible_steps(length);
             let target_steps = if direction > 0 {
-                ((cur_steps as f32 / 1.25).round() as usize)
+                ((cur_steps as f32 / KEYBOARD_ZOOM_FACTOR).round() as usize)
                     .min(cur_steps.saturating_sub(1))
                     .max(min_steps)
             } else {
-                ((cur_steps as f32 * 1.25).round() as usize)
+                ((cur_steps as f32 * KEYBOARD_ZOOM_FACTOR).round() as usize)
                     .max(cur_steps.saturating_add(1))
                     .min(max_steps)
             };
@@ -152,13 +155,13 @@ impl App {
             self.workspace.pattern_state_mut().set_pattern_zoom(
                 (default_steps as f32 / target_steps as f32).clamp(min_zoom, max_zoom),
             );
-            let pct = self.workspace.pattern_state().pattern_zoom() * 100.0;
+            let pct = self.pattern_effective_zoom(length) * 100.0;
             let unit = if target_steps == 1 { "step" } else { "steps" };
             if target_steps == length {
                 self.status =
-                    format!("Pattern zoom {pct:.0}% · full pattern ({target_steps} {unit})");
+                    format!("Material Rack zoom {pct:.0}% · full pattern ({target_steps} {unit})");
             } else {
-                self.status = format!("Pattern zoom {pct:.0}% · {target_steps} {unit}");
+                self.status = format!("Material Rack zoom {pct:.0}% · {target_steps} {unit}");
             }
         } else if self.arrange_canvas_focused() {
             let song_bars = self.doc.project().bars.get();
@@ -166,11 +169,11 @@ impl App {
             let default_bars = song_bars.min(16).min(max_visible_bars);
             let cur_bars = self.arrange_visible_bars();
             let target_bars = if direction > 0 {
-                ((cur_bars as f32 / 1.25).round() as usize)
+                ((cur_bars as f32 / KEYBOARD_ZOOM_FACTOR).round() as usize)
                     .min(cur_bars.saturating_sub(1))
                     .max(1)
             } else {
-                ((cur_bars as f32 * 1.25).round() as usize)
+                ((cur_bars as f32 * KEYBOARD_ZOOM_FACTOR).round() as usize)
                     .max(cur_bars.saturating_add(1))
                     .min(max_visible_bars)
             };
@@ -180,22 +183,30 @@ impl App {
                 (default_bars as f32 / target_bars as f32).clamp(min_zoom, max_zoom);
             self.arrange_ui.page_steps = None;
             self.sync_arrange_viewport();
-            let pct = self.arrange_ui.zoom * 100.0;
+            let pct = self.arrange_effective_zoom() * 100.0;
             let unit = if target_bars == 1 { "bar" } else { "bars" };
             if target_bars == song_bars {
-                self.status = format!("Arrange zoom {pct:.0}% · full song ({target_bars} {unit})");
+                self.status = format!("Score zoom {pct:.0}% · full song ({target_bars} {unit})");
             } else {
-                self.status = format!("Arrange zoom {pct:.0}% · {target_bars} {unit}");
+                self.status = format!("Score zoom {pct:.0}% · {target_bars} {unit}");
             }
         } else if self.sample_deck_focused() {
             self.zoom_sample_deck(direction);
         } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Graph) {
-            let factor = if direction > 0 { 1.15 } else { 1.0 / 1.15 };
+            let factor = if direction > 0 {
+                WHEEL_ZOOM_BASE_FACTOR
+            } else {
+                1.0 / WHEEL_ZOOM_BASE_FACTOR
+            };
             self.zoom_deck_horizontal(crate::layout::DeckKind::Graph, factor);
         } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Rack)
             && self.rack_ui().tab == crate::RackTab::Patchbay
         {
-            let factor = if direction > 0 { 1.15 } else { 1.0 / 1.15 };
+            let factor = if direction > 0 {
+                WHEEL_ZOOM_BASE_FACTOR
+            } else {
+                1.0 / WHEEL_ZOOM_BASE_FACTOR
+            };
             self.zoom_deck_horizontal(crate::layout::DeckKind::Rack, factor);
         } else {
             self.status =
@@ -245,12 +256,12 @@ impl App {
                 self.arrange_ui.page_steps = None;
                 let visible = self.arrange_visible_bars();
                 self.sync_arrange_viewport();
-                let pct = self.arrange_ui.zoom * 100.0;
+                let pct = self.arrange_effective_zoom() * 100.0;
                 let unit = if visible == 1 { "bar" } else { "bars" };
                 self.status = if visible == song_bars {
-                    format!("Arrange zoom {pct:.0}% · full song ({visible} {unit})")
+                    format!("Score zoom {pct:.0}% · full song ({visible} {unit})")
                 } else {
-                    format!("Arrange zoom {pct:.0}% · {visible} {unit}")
+                    format!("Score zoom {pct:.0}% · {visible} {unit}")
                 };
             }
             crate::layout::DeckKind::Pattern => {
@@ -270,12 +281,12 @@ impl App {
                     .pattern_state_mut()
                     .set_pattern_zoom(snap_unity((cur * factor).clamp(min_zoom, max_zoom)));
                 let visible = self.pattern_visible_steps(length);
-                let pct = self.workspace.pattern_state().pattern_zoom() * 100.0;
+                let pct = self.pattern_effective_zoom(length) * 100.0;
                 let unit = if visible == 1 { "step" } else { "steps" };
                 self.status = if visible == length {
-                    format!("Pattern zoom {pct:.0}% · full pattern ({visible} {unit})")
+                    format!("Material Rack zoom {pct:.0}% · full pattern ({visible} {unit})")
                 } else {
-                    format!("Pattern zoom {pct:.0}% · {visible} {unit}")
+                    format!("Material Rack zoom {pct:.0}% · {visible} {unit}")
                 };
             }
             crate::layout::DeckKind::Sample => {
@@ -373,7 +384,7 @@ impl App {
                     crate::state::ARRANGE_V_ZOOM_MAX,
                 ));
                 self.arrange_ui.v_zoom = next;
-                self.status = format!("Arrange vertical zoom {:.0}%", next * 100.0);
+                self.status = format!("Score vertical zoom {:.0}%", next * 100.0);
             }
             crate::layout::DeckKind::Pattern => {
                 let prev = crate::state::sanitize_zoom(
@@ -390,7 +401,7 @@ impl App {
                     self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
                     self.view_state.pattern_pitch_range_lock = None;
                 }
-                self.status = format!("Pattern vertical zoom {:.0}%", next * 100.0);
+                self.status = format!("Material Rack vertical zoom {:.0}%", next * 100.0);
             }
             crate::layout::DeckKind::Sample => {
                 let prev = crate::state::sanitize_zoom(
@@ -453,9 +464,9 @@ impl App {
                 let song_bars = self.doc.project().bars.get();
                 let unit = if visible == 1 { "bar" } else { "bars" };
                 self.status = if visible == song_bars {
-                    format!("Arrange zoom 100% · full song ({visible} {unit})")
+                    format!("Score zoom 100% · full song ({visible} {unit})")
                 } else {
-                    format!("Arrange zoom 100% · {visible} {unit}")
+                    format!("Score zoom 100% · {visible} {unit}")
                 };
             }
             crate::layout::DeckKind::Pattern => {
@@ -467,9 +478,9 @@ impl App {
                 let steps = self.pattern_visible_steps(length);
                 let unit = if steps == 1 { "step" } else { "steps" };
                 self.status = if steps == length {
-                    format!("Pattern zoom 100% · full pattern ({steps} {unit})")
+                    format!("Material Rack zoom 100% · full pattern ({steps} {unit})")
                 } else {
-                    format!("Pattern zoom 100% · {steps} {unit}")
+                    format!("Material Rack zoom 100% · {steps} {unit}")
                 };
             }
             crate::layout::DeckKind::Sample => {

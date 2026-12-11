@@ -11,18 +11,20 @@ use std::collections::HashMap;
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let resolved: HashMap<cadence_core::rack::ModuleSampleKey, PathBuf> = self
-            .assets
-            .samples
-            .iter()
-            .map(|(&id, data)| (id, data.resolved_path.clone()))
-            .collect();
+        let preview = self.overlays.preview_document(&self.doc);
+        let resolved: HashMap<_, _>;
+        let (project, paths) = if let Some(base) = preview {
+            (&base.project, &base.samples)
+        } else {
+            resolved = self.assets.sample_paths();
+            (self.doc.project(), &resolved)
+        };
         let report = self.io.save_portable_bundle(
-            self.doc.project(),
+            project,
             self.doc.flags(),
             self.doc.asset_base(),
             &self.assets.library,
-            &resolved,
+            paths,
             target_dir,
         )?;
         self.record_recent_project(&report.project_path);

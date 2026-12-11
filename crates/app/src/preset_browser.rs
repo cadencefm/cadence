@@ -2,7 +2,7 @@
 //! category filtering (`All` / `Synth` / `Sampler` / `Drums` / `Kit` / `Modular`), universal `/` search,
 //! live audition (`A`), and single-transaction undoable commit on `Enter` / zero-trace restore on `Esc`.
 use super::*;
-use crate::preview_browser::{FilterListKeyOutcome, FilterListState, PreviewSession};
+use crate::preview_browser::{FilterListKeyOutcome, FilterPicker, ProjectPreview};
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
 use cadence_core::presets::RackPreset;
@@ -21,6 +21,7 @@ pub struct PresetBrowserItemView {
 
 #[derive(Clone, Debug)]
 pub struct PresetBrowserView {
+    pub actions: Vec<BrowserAction>,
     pub rack_name: String,
     pub engine_label: &'static str,
     pub categories: Vec<(&'static str, bool)>,
@@ -56,10 +57,9 @@ pub(crate) struct OriginalPresetState {
 pub(crate) struct PresetBrowserState {
     pub rack_id: Id,
     pub rack_name: String,
-    pub session: PreviewSession<OriginalPresetState>,
-    pub all_entries: Vec<PresetBrowserItem>,
+    pub session: ProjectPreview<OriginalPresetState>,
     pub category_idx: usize,
-    pub list: FilterListState,
+    pub list: FilterPicker<PresetBrowserItem>,
 }
 
 fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
@@ -116,38 +116,35 @@ impl PresetBrowserState {
             .unwrap_or("All")
     }
 
-    pub(crate) fn visible_indices_for_query(&self, raw_query: &str) -> Vec<usize> {
-        let q = raw_query.trim();
-        let cat = self.active_category();
-        self.all_entries
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                matches_preset_category(item, cat)
-                    && (q.is_empty()
-                        || matches_query(
-                            q,
-                            &format!(
-                                "{} {} {} {}",
-                                item.name, item.category, item.id, item.summary
-                            ),
-                        ))
-            })
-            .map(|(i, _)| i)
-            .collect()
+    fn filter(&self) -> impl Fn(&PresetBrowserItem, &str) -> bool + 'static {
+        let category = self.active_category();
+        move |item, query| {
+            matches_preset_category(item, category)
+                && (query.is_empty()
+                    || matches_query(
+                        query,
+                        &format!(
+                            "{} {} {} {}",
+                            item.name, item.category, item.id, item.summary
+                        ),
+                    ))
+        }
     }
 
-    pub(crate) fn visible_indices(&self) -> Vec<usize> {
-        self.visible_indices_for_query(&self.list.query)
+    pub(crate) fn visible_count(&self) -> usize {
+        self.list.visible_count(self.filter())
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        self.list.visible_indices(self.filter())
     }
 
     pub(crate) fn selected_item(&self) -> Option<&PresetBrowserItem> {
-        let vis = self.visible_indices();
-        vis.get(self.list.cursor).map(|&idx| &self.all_entries[idx])
+        self.list.selected(self.filter())
     }
 
     pub(crate) fn clamp_cursor(&mut self) {
-        let count = self.visible_indices().len();
+        let count = self.visible_count();
         self.list.clamp_cursor(count);
     }
 }
@@ -345,9 +342,10 @@ fn build_preset_browser_entries(
 impl App {
     /// Open the unified Sound Rack Preset Browser for the focused/selected Voice Rack.
     pub(crate) fn open_preset_browser(&mut self) -> Result<Outcome> {
+        let mut out = self.cancel_active_preview_browser()?;
         let Some(rack_id) = self.active_voice_rack_id() else {
             self.status = "Select a Voice Rack first · 3 opens Sound Rack".into();
-            return Ok(Outcome::default());
+            return Ok(out);
         };
         let rack = self
             .rack(rack_id)
@@ -357,8 +355,8 @@ impl App {
             .context("Selected Rack has no voice stage")?;
         let rack_name = rack.name.clone();
         let original_patch = voice.clone();
-        let session = PreviewSession::capture(
-            &self.doc,
+        let session = ProjectPreview::capture(
+            self,
             OriginalPresetState {
                 patch: original_patch.clone(),
                 rack_ui: *self.rack_ui_for(rack_id),
@@ -376,15 +374,11 @@ impl App {
             rack_id,
             rack_name: rack_name.clone(),
             session,
-            all_entries,
             category_idx: 0,
-            list: FilterListState::new(initial_cursor),
+            list: FilterPicker::new(all_entries, initial_cursor),
         })));
-        let out = self.apply_preset_browser_preview()?;
-        self.status = format!(
-            "Presets · {} (RACK) · ←/→ category · ↑/↓ preview · s save · R reload · A audition · Enter load · Esc restore",
-            rack_name
-        );
+        out.merge(self.apply_preset_browser_preview()?);
+        self.status = format!("Presets · {rack_name}");
         Ok(out)
     }
 
@@ -465,7 +459,8 @@ impl App {
         }) else {
             return Ok(Outcome::default());
         };
-        let original_patch = &session.original_state.patch;
+        let base = session.checked_original(&self.doc)?;
+        let original_patch = &base.state.patch;
         let (target_name, target_patch) = match chosen {
             Some((name, patch)) => (Some(name), patch),
             None => (None, original_patch.clone()),
@@ -477,9 +472,9 @@ impl App {
             session.restore_into(&mut self.doc)
         } else {
             self.doc.preview_rack_voice_from(
-                &session.original_project,
-                &session.original_flags,
-                &session.original_compiled,
+                &base.document.project,
+                &base.document.flags,
+                &base.document.compiled,
                 rack_id,
                 target_patch.clone(),
             )
@@ -501,8 +496,7 @@ impl App {
                     pb.session.record_preview(is_original, target_name.clone());
                 }
                 if let Some(name) = target_name {
-                    self.status =
-                        format!("Previewing '{name}' · A audition · Enter load · Esc restore");
+                    self.status = format!("Previewing '{name}'");
                 }
                 let mut out = Outcome {
                     changed: true,
@@ -528,10 +522,7 @@ impl App {
     /// Cancel the Preset Browser, restoring the exact original `Project` (including all
     /// zone/module/cable modulations, parameter links, and macro bindings) + audio/sample state
     /// with ZERO undo stack entries and unchanged `dirty()` / `revision()`.
-    pub(crate) fn cancel_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(pb) = self.overlays.take_preset_browser() else {
-            return Ok(Outcome::default());
-        };
+    pub(crate) fn restore_preset_preview(&mut self, pb: PresetBrowserState) -> Result<Outcome> {
         let previous = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
         *self.rack_ui_mut() = orig.rack_ui;
@@ -597,25 +588,7 @@ impl App {
 
     pub(super) fn handle_preset_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
         let list_outcome = if let Some(pb) = self.overlays.preset_browser_mut() {
-            let cat = pb.active_category();
-            let entries = pb.all_entries.clone();
-            pb.list.handle_key(key, |q| {
-                let qt = q.trim();
-                entries
-                    .iter()
-                    .filter(|item| {
-                        matches_preset_category(item, cat)
-                            && (qt.is_empty()
-                                || matches_query(
-                                    qt,
-                                    &format!(
-                                        "{} {} {} {}",
-                                        item.name, item.category, item.id, item.summary
-                                    ),
-                                ))
-                    })
-                    .count()
-            })
+            pb.list.handle_key(key, pb.filter())
         } else {
             return Ok(Outcome::default());
         };
@@ -623,13 +596,15 @@ impl App {
         match list_outcome {
             FilterListKeyOutcome::Ignored => return Ok(Outcome::default()),
             FilterListKeyOutcome::SearchStarted => {
-                self.status = "Filter presets · Enter applies · Esc restores".into();
+                self.status = "Filtering presets".into();
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.apply_preset_browser_preview(),
             FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
-            FilterListKeyOutcome::CommitBrowser => return self.commit_preset_browser(),
-            FilterListKeyOutcome::CancelBrowser => return self.cancel_preset_browser(),
+            FilterListKeyOutcome::CommitBrowser => {
+                return self.activate_browser_action(BrowserAction::Load)
+            }
+            FilterListKeyOutcome::CancelBrowser => return self.cancel_active_preview_browser(),
             FilterListKeyOutcome::Unhandled => {}
         }
 
@@ -660,12 +635,12 @@ impl App {
                 let count = self.reload_presets_with_status();
                 let entries = build_preset_browser_entries(&self.assets.presets);
                 if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.all_entries = entries;
+                    pb.list.entries = entries;
                     if let Some(prev_id) = prev_selected_id {
                         let vis = pb.visible_indices();
                         if let Some(pos) = vis
                             .iter()
-                            .position(|&idx| pb.all_entries[idx].id == prev_id)
+                            .position(|&idx| pb.list.entries[idx].id == prev_id)
                         {
                             pb.list.cursor = pos;
                         }
@@ -678,21 +653,8 @@ impl App {
                 );
                 Ok(out)
             }
-            KeyCode::Char('s') if !repeat => {
-                let Some(rack_id) = self.overlays.preset_browser().map(|pb| pb.rack_id) else {
-                    return Ok(Outcome::default());
-                };
-                let mut out = self.cancel_preset_browser()?;
-                let wf_out = self.begin_workflow(WorkflowKind::SavePreset(rack_id))?;
-                out.merge(wf_out);
-                Ok(out)
-            }
-            KeyCode::Char('A') if !repeat => {
-                let Some(rack_id) = self.overlays.preset_browser().map(|pb| pb.rack_id) else {
-                    return Ok(Outcome::default());
-                };
-                self.audition_rack_preview(rack_id)
-            }
+            KeyCode::Char('s') if !repeat => self.activate_browser_action(BrowserAction::Save),
+            KeyCode::Char('A') if !repeat => self.activate_browser_action(BrowserAction::Audition),
             _ => Ok(Outcome::default()),
         }
     }
@@ -704,12 +666,12 @@ impl App {
             .iter()
             .enumerate()
             .map(|(row_idx, &entry_idx)| {
-                let item = &pb.all_entries[entry_idx];
+                let item = &pb.list.entries[entry_idx];
                 PresetBrowserItemView {
                     name: item.name.clone(),
                     category: item.category.clone(),
                     summary: item.summary.clone(),
-                    is_original: item.preset.patch == pb.session.original_state.patch,
+                    is_original: item.preset.patch == pb.session.original().state.patch,
                     selected: row_idx == pb.list.cursor,
                 }
             })
@@ -725,16 +687,21 @@ impl App {
             .collect();
         let active_category = pb.active_category();
         Some(PresetBrowserView {
+            actions: vec![
+                BrowserAction::Save,
+                BrowserAction::Audition,
+                BrowserAction::Load,
+            ],
             rack_name: pb.rack_name.clone(),
             engine_label: "RACK",
             categories,
             active_category,
             all_categories: pb.category_idx == 0 || active_category.is_empty(),
             query: pb.list.query.clone(),
-            searching: pb.list.searching,
+            searching: pb.list.searching(),
             live_preview_name: pb.session.previewed_name.clone(),
             preview_error: pb.session.preview_error.clone(),
-            total_count: pb.all_entries.len(),
+            total_count: pb.list.entries.len(),
             items,
             cursor: pb.list.cursor,
             scroll_offset: pb.list.scroll_offset,

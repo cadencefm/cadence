@@ -276,13 +276,8 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     );
 
     // Verify Take deck hints advertise `Enter`, `X`, and `T → R`.
-    let fv_hints = snap_view(&app);
-    let hint_keys: Vec<&str> = fv_hints
-        .chrome
-        .hints
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .collect();
+    let hints = app.hints();
+    let hint_keys: Vec<&str> = hints.iter().map(|(k, _)| k.as_str()).collect();
     assert!(
         hint_keys.iter().any(|k| k.contains("Enter")),
         "Take hints must advertise Enter: {hint_keys:?}"

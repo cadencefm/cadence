@@ -6,7 +6,6 @@ use cadence_core::rack::{module_sample_key, ModuleKind, MAX_CHOKE_GROUPS};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ParsedZoneField {
-    Name(String),
     LowMidi(u8),
     HighMidi(u8),
     LowVel(f32),
@@ -80,10 +79,6 @@ impl App {
         let trimmed = raw.trim();
         ensure!(self.voice_rack(id).is_some(), "Sound Rack missing");
         match field {
-            ZoneControl::Name => {
-                let clean = crate::drafts::form::validate_printable_name("Zone", trimmed, 32)?;
-                Ok((ParsedZoneField::Name(clean.clone()), clean))
-            }
             ZoneControl::LowMidi => {
                 let midi = parse_midi_token(trimmed)?;
                 Ok((ParsedZoneField::LowMidi(midi), format_midi_note(midi)))
@@ -111,7 +106,7 @@ impl App {
                 };
                 Ok((ParsedZoneField::ChokeGroup(group), preview))
             }
-            ZoneControl::SamplePath => {
+            ZoneControl::Name | ZoneControl::SamplePath => {
                 bail!("Control does not accept direct text entry")
             }
         }
@@ -128,10 +123,6 @@ impl App {
         let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
         let zone = &mut rack.zones[idx];
         let label = match parsed {
-            ParsedZoneField::Name(clean) => {
-                zone.name = clean;
-                format!("Renamed zone z{} → {}", zone.id, zone.name)
-            }
             ParsedZoneField::LowMidi(midi) => {
                 zone.set_low_midi(midi);
                 format!(

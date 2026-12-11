@@ -2394,6 +2394,34 @@ fn square_lfo_pan_is_independent_of_callback_partition() {
 }
 
 #[test]
+fn bus_and_return_scopes_follow_post_fader_pan_and_gain() {
+    let mut score = stereo_score();
+    let src = score.rack_mut(1).unwrap();
+    src.out.output = RackRef::Rack(3);
+    src.out.sends.push(RackSend {
+        target: 4,
+        amount: 0.5,
+    });
+    let bus = score.rack_mut(3).unwrap();
+    bus.out.gain = 0.5;
+    bus.out.pan = -1.0;
+    score.rack_mut(4).unwrap().out.gain = 0.75;
+    let mut mixer = MixerEngine::new(&score, RATE);
+    mixer.update_controls(&score, 0.0, 0.0, score.bpm);
+    let input = [[[0.5; 2]; AUDIO_SUB_BLOCK_FRAMES]; 2];
+    let mut output = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    mixer.process_block(&input, 1, &[], &[], &mut output);
+    let (active, scopes) = mixer.post_fader_scopes();
+    assert_eq!(active, 0b1100);
+    for &sample in &scopes[2] {
+        close(sample, 0.125);
+    }
+    for &sample in &scopes[3] {
+        close(sample, 0.1875);
+    }
+}
+
+#[test]
 fn rack_meter_reports_retriggered_phase_and_lane_gated_envelope_without_allocating() {
     use cadence_core::mixer::RackModulator;
     use cadence_core::rack::{EnvMode, EnvModule, LfoShape, TriggerMode};

@@ -6,14 +6,13 @@ use super::{
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
-use crate::state::ActiveOverlay;
+use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
     App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
-use cadence_core::midi_map::MidiTarget;
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
@@ -434,27 +433,6 @@ impl App {
         }
     }
 
-    /// Read the live normalized (`0.0..=1.0`) position of an interactive `Sculpt` or `NoteSculpt`
-    /// petal at `index` on the active ring (`None` if disabled or not a sculpt petal).
-    pub fn radial_petal_scrub_norm(&self, index: usize) -> Option<f32> {
-        let petal = self.radial()?.active_ring()?.petals.get(index)?;
-        match petal.kind {
-            RadialPetalKind::Sculpt {
-                address,
-                disabled: false,
-                ..
-            } => Some(self.read_param_normalized(address).unwrap_or(0.5)),
-            RadialPetalKind::NoteSculpt {
-                node_id,
-                step,
-                field,
-            } => self
-                .read_note_sculpt_field(node_id, step, field)
-                .map(|(norm, _, _)| norm),
-            _ => None,
-        }
-    }
-
     /// Directly scrub the `Sculpt` or `NoteSculpt` petal at `index` on the active ring to
     /// normalized `norm` (`0.0..=1.0`), coalescing pointer drags into a single Undo transaction.
     pub(crate) fn scrub_radial_petal_norm(
@@ -704,7 +682,7 @@ impl App {
                         self.doc.project().nodes.iter().filter_map(Node::name_str),
                     )
                 });
-                self.apply_fork_node(node_id, name)
+                self.apply_fork_node(node_id, name, None)
             }
             RadialCommand::AuditionNode { node_id } => {
                 if self.audition_node() == Some(node_id) {
@@ -818,9 +796,7 @@ impl App {
             }
             RadialCommand::InspectNode { node_id } => {
                 self.selected_node = Some(node_id);
-                self.help_ui.overlay_scroll = 0;
-                self.open_sheet_overlay(ActiveOverlay::Inspect);
-                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
+                self.open_card_overlay(OverlayCard::Inspect, 0);
                 Ok(Outcome::default())
             }
 
@@ -993,20 +969,8 @@ impl App {
                 self.view_state.macro_cursor = usize::from(index);
                 self.open_macro_bind_picker(index)
             }
-            RadialCommand::MidiLearnMacro { index } => {
-                let label = self.param_label(ParamRef::Macro { index });
-                Ok(self.arm_midi_learn_target(
-                    MidiTarget::ProjectMacro {
-                        slot: usize::from(index),
-                    },
-                    label,
-                ))
-            }
             RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
-            RadialCommand::MidiLearnParam { address } => {
-                let label = self.param_label(address);
-                Ok(self.arm_midi_learn_target(MidiTarget::Param { address }, label))
-            }
+            RadialCommand::MidiLearnParam { address } => self.arm_midi_learn_param(address),
             RadialCommand::BindParamToMacro { address, slot } => {
                 self.apply_bind_macro(slot, address, 0.0, 1.0)
             }
@@ -1063,24 +1027,7 @@ impl App {
                 self.normalize_focus();
                 Ok(Outcome::default())
             }
-            RadialCommand::TransportToggleFollow => Ok(self.toggle_follow()),
-            RadialCommand::TransportCueBar => self.begin_cue_bar_value_input(),
-            RadialCommand::TransportLoopSection => self.loop_section_at_cursor(),
-            RadialCommand::TransportClearLoop => self.clear_loop_region(),
-            RadialCommand::TransportCancelAllPending => self.cancel_pending(true),
-            RadialCommand::TransportCycleLaunchBoundary => self.cycle_launch_boundary(1),
-            RadialCommand::TransportOpenCyclePicker => self.open_cycle_boundary_picker(),
-            RadialCommand::TransportToggleEditTiming => self.toggle_edit_timing(),
-            RadialCommand::TransportCycleEndRule => self.set_end_rule(self.end_rule().next()),
-            RadialCommand::TransportStop => self.apply_stop(),
-            RadialCommand::TransportToggleTakeArmed => self.toggle_take_armed(),
-            RadialCommand::TransportRestartLoop => self.apply_restart_loop(),
-            RadialCommand::TransportToggleAudioRecord => self.toggle_audio_recording(),
-            RadialCommand::TransportOpenRecordDialog => self.open_record_dialog(),
-            RadialCommand::TransportCycleInputMonitor => self.cycle_input_monitor(),
-            RadialCommand::TransportCueCursor { play } => self.cue_selection(play),
-            RadialCommand::TransportClearMeters => Ok(self.clear_meters(None)),
-            RadialCommand::TransportOpenBounceDialog => self.open_bounce_dialog(),
+            RadialCommand::Transport(command) => self.execute_transport(command),
             RadialCommand::WindowCycleFocus => {
                 self.cycle_focus();
                 Ok(Outcome::default())

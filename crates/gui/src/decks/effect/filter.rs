@@ -1,7 +1,7 @@
 //! Rhythmic Filter / PCF frequency response and step-envelope visualizer for the GPU Effect deck.
 use super::{
     build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
-    draw_freq_ticks_and_grid, draw_handle_callout_pill, sample_curve_y, split_side_card,
+    draw_freq_ticks_and_grid, draw_handle_callout_pill, sample_curve_y, EffectPresentation,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
@@ -12,6 +12,7 @@ pub(super) fn draw_filter_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -37,13 +38,12 @@ pub(super) fn draw_filter_visual(
         env.as_ref(),
     );
     let (left_card, right_card) = if env.is_some() {
-        split_side_card(area, (area.w * 0.42).clamp(210.0, 360.0))
+        presentation.split_side_card(area, (area.w * 0.42).clamp(210.0, 360.0))
     } else {
         (area, None)
     };
 
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let curve_col = if bypassed {
         theme.text.muted
     } else {
@@ -60,7 +60,7 @@ pub(super) fn draw_filter_visual(
                 let yn = ((db - bounds[0]) / (bounds[1] - bounds[0])).clamp(0.0, 1.0);
                 plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
             };
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             for (db, label) in [(18.0, "+18"), (0.0, "0dB"), (-24.0, "-24"), (-48.0, "-48")] {
                 let y = y_of_db(db);
                 let is_zero = db == 0.0;
@@ -132,7 +132,14 @@ pub(super) fn draw_filter_visual(
                 // Static cutoff vertical guide & 2D handle ring.
                 dl.fill(
                     Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
-                    theme.dimmed(curve_col, if bypassed { 0.30 } else { 0.52 }),
+                    theme.dimmed(
+                        curve_col,
+                        if bypassed {
+                            theme.opacity.faint
+                        } else {
+                            theme.opacity.secondary
+                        },
+                    ),
                 );
 
                 if let Some(mod_norm) = mod_cutoff_norm {
@@ -156,7 +163,7 @@ pub(super) fn draw_filter_visual(
                         );
                         dl.fill(
                             Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-                            theme.dimmed(theme.accent.modulation, 0.75),
+                            theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
                         );
                         draw_control_handle(
                             dl, base_x, base_y, curve_col, false, false, 0.35, theme,
@@ -205,11 +212,13 @@ pub(super) fn draw_filter_visual(
                         theme,
                     );
                 }
-                dl.push_hit_circle(
-                    [base_x, base_y],
-                    10.0,
-                    HitTarget::Effect(EffectHit::FilterCutoffHandle),
-                );
+                if presentation == EffectPresentation::Editor {
+                    dl.push_hit_circle(
+                        [base_x, base_y],
+                        10.0,
+                        HitTarget::Effect(EffectHit::FilterCutoffHandle),
+                    );
+                }
             });
         }
     }
@@ -276,7 +285,7 @@ fn draw_filter_env_steps(
     let (meta_row, meter_row) = footer.split_top(13.0);
     let atk_tag = if ev.smooth_attack { "Smooth" } else { "Punch" };
     let left_txt = format!("{:+.1} oct · {:.0}ms", ev.env_amount, ev.env_decay_ms);
-    let font_sz = theme.font.small - 2.0;
+    let font_sz = theme.font.micro;
     dl.text(
         meta_row,
         &left_txt,
@@ -348,7 +357,7 @@ pub(crate) fn draw_filter_env_plot(
         );
         dl.fill(
             Rect::new(plot.x, plot.y + plot.h * 0.5, plot.w, 1.0),
-            theme.dimmed(theme.grid_line(false), 0.70),
+            theme.dimmed(theme.grid_line(false), theme.opacity.subdued),
         );
 
         let n = steps.len();
@@ -370,7 +379,7 @@ pub(crate) fn draw_filter_env_plot(
             if i > 0 && i % group == 0 {
                 dl.fill(
                     Rect::new(plot.x + i as f32 * cell_w, plot.y, 1.0, plot.h - 1.0),
-                    theme.dimmed(theme.grid_line(false), 0.60),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.secondary),
                 );
             }
             if is_active && !bypassed {
@@ -401,7 +410,7 @@ pub(crate) fn draw_filter_env_plot(
                 dl.rounded_glow(Rect::new(bx, by, bar_w, bh), col, 1.5, glow);
             } else {
                 let col = if is_active && !bypassed {
-                    theme.dimmed(theme.accent.playhead, 0.85)
+                    theme.dimmed(theme.accent.playhead, theme.opacity.strong)
                 } else {
                     theme.border.hairline
                 };

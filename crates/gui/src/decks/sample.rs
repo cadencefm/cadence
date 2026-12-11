@@ -108,7 +108,7 @@ pub fn draw_sample_with_zoom(
             }
             CapturePhase::Idle => (
                 "SAMPLE  ·  INPUT MONITOR",
-                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag} · T → Record"),
+                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag}"),
                 theme.accent.focus,
             ),
         };
@@ -139,7 +139,7 @@ pub fn draw_sample_with_zoom(
         } else if view.load_error.is_some() {
             format!("{} · load error", trim_label(&view.sample_name, 24))
         } else {
-            "No sample loaded · Click Browse or Cmd/Ctrl+B · T → Record".into()
+            "No sample loaded".into()
         };
 
         let accent = if view.load_error.is_some() {
@@ -168,7 +168,7 @@ pub fn draw_sample_with_zoom(
         return;
     }
 
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         if let Some(rec) = active_rec {
             draw_recording_monitor(dl, inner, rec, theme);
             return;
@@ -259,7 +259,7 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
     let msg = if let Some(err) = &view.load_error {
         format!("Sample error: {err}")
     } else {
-        "Click Browse or press Cmd/Ctrl+B to assign a sample · T → Record".into()
+        "Assign a sample or record live input.".into()
     };
     dl.text(
         body,
@@ -282,7 +282,14 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
             22.0,
         );
         let (bg, border, fg) = theme.pill_colors(theme.accent.focus, false);
-        dl.panel(btn, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            btn,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(
             btn.inset(8.0, 0.0),
             "Browse Samples…",
@@ -303,7 +310,7 @@ fn draw_top_strip(
     theme: &Theme,
 ) {
     // Right-aligned semantic status badges first so we know how much width remains for the breadcrumb.
-    let cw = theme.char_width(theme.font.small - 0.5);
+    let cw = theme.char_width(theme.font.caption);
     let mut right_x = rect.right();
 
     let mut draw_right_pill =
@@ -322,11 +329,18 @@ fn draw_top_strip(
                     theme.text.muted,
                 ),
             };
-            dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                pr,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(
                 pr.inset(5.0, 0.0),
                 label,
-                theme.font.small - 0.5,
+                theme.font.caption,
                 true,
                 fg,
                 TextAlign::Center,
@@ -405,22 +419,7 @@ fn draw_top_strip(
     // Left breadcrumb + cropped musical length + pre-formatted root/crop + active slice summary.
     let left_w = (right_x - rect.x - 4.0).max(0.0);
     if left_w > 40.0 {
-        let crop_frames = view.sample_end.saturating_sub(view.sample_start);
-        let crop_secs = if view.sample_rate > 0 {
-            crop_frames as f64 / f64::from(view.sample_rate)
-        } else {
-            0.0
-        };
-        let bar_secs = if view.bpm > 0.0 {
-            (f64::from(view.steps_per_bar.max(1)) * 15.0) / view.bpm
-        } else {
-            0.0
-        };
-        let bars = if bar_secs > 0.0 {
-            crop_secs / bar_secs
-        } else {
-            0.0
-        };
+        let bars = view.crop_bars();
         let cropped = view.sample_start > 0 || view.sample_end < view.total_frames;
         let span_str = if cropped {
             format!(
@@ -481,7 +480,7 @@ fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: 
         rect,
         QuadStyle::gradient(bot_c, top_c)
             .with_radius(theme.radii.badge)
-            .with_border(theme.border.hairline, 1.0),
+            .with_border(theme.border.hairline, theme.stroke.hairline),
     );
     let plot = rect.inset(2.0, 2.0);
     if plot.is_empty() || view.total_frames == 0 {
@@ -515,7 +514,7 @@ fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: 
             let col = if sl.active {
                 theme.accent.warning_key
             } else {
-                theme.dimmed(theme.accent.modulation, 0.72)
+                theme.dimmed(theme.accent.modulation, theme.opacity.prominent)
             };
             dl.fill(Rect::new(x, plot.y, 1.0, plot.h), col);
         }
@@ -536,8 +535,8 @@ fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: 
                 theme.subtle_border(theme.accent.focus)
             },
             1.5,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
 
         // Edit cursor hairline on minimap
@@ -598,7 +597,7 @@ fn draw_waveform_canvas(
             let end_secs = vis_end as f64 / sr;
             let last_idx = (end_secs / step_secs).ceil() as i64;
             let mut last_lbl_right = wave_body.x - 100.0;
-            let cw = theme.char_width(theme.font.small - 1.0);
+            let cw = theme.char_width(theme.font.caption);
 
             for tick_i in first_idx..=last_idx {
                 let t = tick_i as f64 * step_secs;
@@ -612,7 +611,7 @@ fn draw_waveform_canvas(
                 }
                 dl.fill(
                     Rect::new(x, wave_body.y, 1.0, wave_body.h),
-                    theme.dimmed(theme.grid_line(false), 0.55),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.secondary),
                 );
                 if !ruler.is_empty() {
                     dl.fill(
@@ -638,7 +637,7 @@ fn draw_waveform_canvas(
                         dl.text(
                             Rect::new(lx, ruler.y, lw, ruler.h - 2.0),
                             lbl,
-                            theme.font.small - 1.0,
+                            theme.font.caption,
                             false,
                             theme.text.muted,
                             TextAlign::Left,
@@ -653,7 +652,7 @@ fn draw_waveform_canvas(
         let mid_y = wave_body.y + wave_body.h * 0.5;
         dl.fill(
             Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
-            theme.dimmed(theme.border.grid_beat, 0.80),
+            theme.dimmed(theme.border.grid_beat, theme.opacity.strong),
         );
         for frac in [0.25_f32, 0.75] {
             dl.fill(
@@ -663,7 +662,7 @@ fn draw_waveform_canvas(
                     wave_body.w,
                     1.0,
                 ),
-                theme.dimmed(theme.border.hairline, 0.55),
+                theme.dimmed(theme.border.hairline, theme.opacity.secondary),
             );
         }
 
@@ -739,7 +738,7 @@ fn draw_waveform_canvas(
                 if start_in_view {
                     dl.fill(
                         Rect::new(lx0, wave_body.y, 1.5, wave_body.h),
-                        theme.dimmed(theme.accent.playhead, 0.85),
+                        theme.dimmed(theme.accent.playhead, theme.opacity.strong),
                     );
                     let handle_x =
                         (lx0 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
@@ -758,7 +757,7 @@ fn draw_waveform_canvas(
                         dl.text(
                             tag,
                             "{L",
-                            theme.font.small - 1.5,
+                            theme.font.micro,
                             true,
                             ltag_fg,
                             TextAlign::Center,
@@ -769,7 +768,7 @@ fn draw_waveform_canvas(
                 if end_in_view {
                     dl.fill(
                         Rect::new((lx1 - 1.5).max(wave_body.x), wave_body.y, 1.5, wave_body.h),
-                        theme.dimmed(theme.accent.playhead, 0.85),
+                        theme.dimmed(theme.accent.playhead, theme.opacity.strong),
                     );
                     let handle_x =
                         (lx1 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
@@ -788,7 +787,7 @@ fn draw_waveform_canvas(
                         dl.text(
                             tag,
                             "L}",
-                            theme.font.small - 1.5,
+                            theme.font.micro,
                             true,
                             ltag_fg,
                             TextAlign::Center,
@@ -847,11 +846,15 @@ fn draw_waveform_canvas(
                     theme.accent.warning_key,
                 );
                 let flag = Rect::new(crop_sx, wave_body.bottom() - 16.0, 14.0, 14.0);
-                dl.rounded(flag, theme.dimmed(theme.accent.warning_key, 0.90), 2.0);
+                dl.rounded(
+                    flag,
+                    theme.dimmed(theme.accent.warning_key, theme.opacity.solid),
+                    2.0,
+                );
                 dl.text(
                     flag,
                     "[",
-                    theme.font.small - 1.0,
+                    theme.font.caption,
                     true,
                     theme.text.inverted,
                     TextAlign::Center,
@@ -882,11 +885,15 @@ fn draw_waveform_canvas(
                     14.0,
                     14.0,
                 );
-                dl.rounded(flag, theme.dimmed(theme.accent.warning_key, 0.90), 2.0);
+                dl.rounded(
+                    flag,
+                    theme.dimmed(theme.accent.warning_key, theme.opacity.solid),
+                    2.0,
+                );
                 dl.text(
                     flag,
                     "]",
-                    theme.font.small - 1.0,
+                    theme.font.caption,
                     true,
                     theme.text.inverted,
                     TextAlign::Center,
@@ -937,7 +944,7 @@ fn draw_slice_markers(
     if slices.is_empty() {
         return;
     }
-    let cw = theme.char_width(theme.font.small - 1.5);
+    let cw = theme.char_width(theme.font.micro);
     let mut last_pill_right = wave_body.x - 100.0;
 
     for sl in slices {
@@ -953,7 +960,14 @@ fn draw_slice_markers(
         let line_w = if sl.active { 1.75 } else { 1.0 };
         dl.fill(
             Rect::new(x, wave_body.y, line_w, wave_body.h),
-            theme.dimmed(col, if sl.active { 0.95 } else { 0.72 }),
+            theme.dimmed(
+                col,
+                if sl.active {
+                    theme.opacity.solid
+                } else {
+                    theme.opacity.prominent
+                },
+            ),
         );
         let grab_x = (x - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
         dl.push_hit_rect(
@@ -992,11 +1006,18 @@ fn draw_slice_markers(
                 let (pbg, pbdr, pfg) = theme.pill_colors(col, false);
                 (pbg, pbdr, pfg)
             };
-            dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                pr,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(
                 pr.inset(3.0, 0.0),
                 pill_text,
-                theme.font.small - 1.5,
+                theme.font.micro,
                 true,
                 fg,
                 TextAlign::Center,
@@ -1034,7 +1055,14 @@ fn draw_toolbar(
             card,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(theme.radii.pill)
-                .with_border(border, if selected { 1.5 } else { 1.0 })
+                .with_border(
+                    border,
+                    if selected {
+                        theme.stroke.focus
+                    } else {
+                        theme.stroke.hairline
+                    },
+                )
                 .with_emissive(if selected {
                     theme.glow.focus_border * 0.45
                 } else {
@@ -1069,19 +1097,7 @@ fn draw_toolbar(
         } else {
             field.label()
         };
-        let knob_norm = match field {
-            SampleToolbarField::Cursor => Some(if view.total_frames > 1 {
-                (view.cursor_frame as f32 / (view.total_frames - 1) as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }),
-            SampleToolbarField::Sensitivity => {
-                Some(((view.sensitivity - 0.05) / 0.95).clamp(0.0, 1.0))
-            }
-            SampleToolbarField::MinGap => Some(((view.min_gap_ms - 10.0) / 490.0).clamp(0.0, 1.0)),
-            SampleToolbarField::LoopXfade => Some((view.loop_xfade_ms / 250.0).clamp(0.0, 1.0)),
-            SampleToolbarField::GridDivisions | SampleToolbarField::SnapZero => None,
-        };
+        let knob_norm = view.toolbar_norm(field);
 
         let text_area = if let Some(base_norm) = knob_norm.filter(|_| inner.w >= 72.0) {
             let radius = (inner.h * 0.36).clamp(7.0, 11.5);
@@ -1126,7 +1142,7 @@ fn draw_toolbar(
             dl.text(
                 top_r,
                 field_lbl,
-                theme.font.small - 1.5,
+                theme.font.micro,
                 selected,
                 if selected {
                     theme.accent.focus
@@ -1138,7 +1154,7 @@ fn draw_toolbar(
             dl.text(
                 bot_r,
                 value_str,
-                theme.font.small - 0.5,
+                theme.font.caption,
                 true,
                 if selected {
                     theme.text.primary
@@ -1151,7 +1167,7 @@ fn draw_toolbar(
             dl.text(
                 text_area,
                 format!("{} {}", trim_label(field_lbl, 4), value_str),
-                theme.font.small - 1.5,
+                theme.font.micro,
                 selected,
                 if selected {
                     theme.text.primary
@@ -1168,11 +1184,18 @@ fn draw_toolbar(
         let edit_x = rect.right() - kit_w - if kit_w > 0.0 { 6.0 } else { 0.0 } - edit_w;
         let edit_rect = Rect::new(edit_x, rect.y + 2.0, edit_w, (rect.h - 2.0).max(20.0));
         let (ebg, ebdr, efg) = theme.pill_colors(theme.accent.routing, false);
-        dl.panel(edit_rect, ebg, ebdr, theme.radii.pill, 1.0, 0.0);
+        dl.panel(
+            edit_rect,
+            ebg,
+            ebdr,
+            theme.radii.pill,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(
             edit_rect.inset(4.0, 0.0),
             "WAV EDIT",
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
             efg,
             TextAlign::Center,
@@ -1203,8 +1226,12 @@ fn draw_toolbar(
             kbg,
             kbdr,
             theme.radii.pill,
-            1.0,
-            if ready { 0.14 } else { 0.0 },
+            theme.stroke.hairline,
+            if ready {
+                theme.glow.active
+            } else {
+                theme.glow.none
+            },
         );
         dl.text(
             kit_rect.inset(6.0, 0.0),
@@ -1213,7 +1240,7 @@ fn draw_toolbar(
             } else {
                 "SLICE".into()
             },
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
             kfg,
             TextAlign::Center,
@@ -1252,7 +1279,7 @@ fn draw_recording_monitor(
     };
 
     // 1. Top status strip: phase pill + target/device breadcrumb + right status pills.
-    let cw = theme.char_width(theme.font.small - 0.5);
+    let cw = theme.char_width(theme.font.caption);
     let mut right_x = top_strip.right();
     let mut draw_right_pill = |dl: &mut DisplayList, label: &str, accent: Option<Color>| {
         let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
@@ -1269,11 +1296,18 @@ fn draw_recording_monitor(
                 theme.text.muted,
             ),
         };
-        dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            pr,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(
             pr.inset(5.0, 0.0),
             label,
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
             fg,
             TextAlign::Center,
@@ -1320,17 +1354,17 @@ fn draw_recording_monitor(
         pbg,
         theme.focus_ring(phase_col),
         theme.radii.badge,
-        1.1,
+        theme.stroke.hairline,
         if rec.phase == CapturePhase::Recording {
-            0.25
+            theme.glow.focus_border
         } else {
-            0.0
+            theme.glow.none
         },
     );
     dl.text(
         pr,
         phase_lbl,
-        theme.font.small - 0.5,
+        theme.font.caption,
         true,
         pfg,
         TextAlign::Center,
@@ -1401,9 +1435,9 @@ fn draw_recording_monitor(
             CapturePhase::Armed => "Armed for punch-in",
             CapturePhase::Idle => "Ready · 24-bit WAV",
         };
-        let hint_w =
-            (right_status.chars().count() as f32 * theme.char_width(theme.font.small - 0.5) + 8.0)
-                .min(frect.w * 0.42);
+        let hint_w = (right_status.chars().count() as f32 * theme.char_width(theme.font.caption)
+            + 8.0)
+            .min(frect.w * 0.42);
         let (l_rect, r_rect) = frect.split_right(hint_w);
         dl.text(
             l_rect,
@@ -1420,9 +1454,9 @@ fn draw_recording_monitor(
             r_rect,
             trim_label(
                 right_status,
-                (r_rect.w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize,
+                (r_rect.w / theme.char_width(theme.font.caption)).max(8.0) as usize,
             ),
-            theme.font.small - 0.5,
+            theme.font.caption,
             matches!(
                 rec.phase,
                 CapturePhase::Recording | CapturePhase::Armed | CapturePhase::Finishing
@@ -1467,7 +1501,7 @@ fn draw_recording_meter_strip(
         dl.text(
             Rect::new(inner.x, ry, ch_lbl_w, row_h),
             lbl,
-            theme.font.small - 1.5,
+            theme.font.micro,
             true,
             theme.text.muted,
             TextAlign::Left,
@@ -1480,7 +1514,7 @@ fn draw_recording_meter_strip(
         dl.text(
             Rect::new(inner.right() - readout_w, ry, readout_w, row_h),
             db_str,
-            theme.font.small - 1.0,
+            theme.font.caption,
             rec.clipped && idx == 0,
             if rec.clipped && idx == 0 {
                 theme.meter.clip
@@ -1536,7 +1570,7 @@ fn draw_recording_canvas(
             );
             let step_secs = pick_ruler_interval_secs(axis_secs, wave_body.w);
             let max_tick = (axis_secs / step_secs).ceil() as usize;
-            let cw = theme.char_width(theme.font.small - 1.0);
+            let cw = theme.char_width(theme.font.caption);
             let mut last_lbl_right = wave_body.x - 100.0;
             for ti in 0..=max_tick {
                 let t = ti as f64 * step_secs;
@@ -1546,7 +1580,7 @@ fn draw_recording_canvas(
                 let x = wave_body.x + ((t / axis_secs) as f32).clamp(0.0, 1.0) * wave_body.w;
                 dl.fill(
                     Rect::new(x, wave_body.y, 1.0, wave_body.h),
-                    theme.dimmed(theme.grid_line(false), 0.50),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.muted),
                 );
                 dl.fill(
                     Rect::new(x, ruler.bottom() - 5.0, 1.0, 5.0),
@@ -1562,7 +1596,7 @@ fn draw_recording_canvas(
                     dl.text(
                         Rect::new(x + 3.0, ruler.y, lw, ruler.h - 2.0),
                         lbl,
-                        theme.font.small - 1.0,
+                        theme.font.caption,
                         false,
                         theme.text.muted,
                         TextAlign::Left,
@@ -1576,7 +1610,7 @@ fn draw_recording_canvas(
         let mid_y = wave_body.y + wave_body.h * 0.5;
         dl.fill(
             Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
-            theme.dimmed(theme.border.grid_beat, 0.80),
+            theme.dimmed(theme.border.grid_beat, theme.opacity.strong),
         );
         for frac in [0.25_f32, 0.75] {
             dl.fill(
@@ -1586,7 +1620,7 @@ fn draw_recording_canvas(
                     wave_body.w,
                     1.0,
                 ),
-                theme.dimmed(theme.border.hairline, 0.55),
+                theme.dimmed(theme.border.hairline, theme.opacity.secondary),
             );
         }
 
@@ -1642,7 +1676,7 @@ fn draw_recording_canvas(
                 dl.text(
                     Rect::new(inset.x + 6.0, inset.y + 3.0, inset.w - 12.0, 12.0),
                     "LIVE IN",
-                    theme.font.small - 2.0,
+                    theme.font.micro,
                     true,
                     theme.text.muted,
                     TextAlign::Left,
@@ -1677,13 +1711,9 @@ fn draw_recording_canvas(
                     None => "ARMED  ·  WAITING FOR TRANSPORT  ·  LIVE INPUT SCOPE".into(),
                 }
             } else {
-                format!(
-                    "LIVE INPUT MONITOR  ·  PRESS T → RECORD INTO {}",
-                    trim_label(&rec.target_label, 24)
-                )
+                format!("LIVE INPUT  ·  {}", trim_label(&rec.target_label, 24))
             };
-            let bw = (banner.chars().count() as f32 * theme.char_width(theme.font.small - 0.5)
-                + 18.0)
+            let bw = (banner.chars().count() as f32 * theme.char_width(theme.font.caption) + 18.0)
                 .min(wave_body.w - 16.0);
             if bw >= 80.0 {
                 let br = Rect::new(wave_body.x + 8.0, wave_body.y + 8.0, bw, 20.0);
@@ -1692,17 +1722,16 @@ fn draw_recording_canvas(
                     theme.translucent_overlay(0.88),
                     theme.subtle_border(scope_col),
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.text(
                     br.inset(6.0, 0.0),
                     trim_label(
                         &banner,
-                        ((br.w - 12.0) / theme.char_width(theme.font.small - 0.5)).max(8.0)
-                            as usize,
+                        ((br.w - 12.0) / theme.char_width(theme.font.caption)).max(8.0) as usize,
                     ),
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     true,
                     scope_col,
                     TextAlign::Center,

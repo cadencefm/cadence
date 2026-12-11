@@ -20,7 +20,6 @@ const BASE_NANO_PX: f32 = 8.25;
 const COMPACT_VIEWPORT_MIN_W: f32 = 1000.0;
 const COMPACT_VIEWPORT_MIN_H: f32 = 640.0;
 const COMPACT_DENSITY_SCALE: f32 = 0.92;
-const EFFECTIVE_SCALE_MIN: f32 = 0.78;
 
 /// Base chrome, workspace, ribbon, padding, and control heights at `ui_scale = 1.0` with viewport caps/floors.
 pub const LAYOUT_GAP: f32 = 6.0;
@@ -62,6 +61,7 @@ pub struct FontTokens {
     pub micro: f32,
     pub nano: f32,
     pub mono_advance_ratio: f32,
+    pub line_height_em: f32,
 }
 
 impl FontTokens {
@@ -84,13 +84,47 @@ impl FontTokens {
             micro: BASE_MICRO_PX * s,
             nano: BASE_NANO_PX * s,
             mono_advance_ratio: metrics.advance_em,
+            line_height_em: metrics.line_height_em,
         }
+    }
+
+    #[inline]
+    pub fn line_height(self, size: f32) -> f32 {
+        (size * self.line_height_em).ceil().max(1.0)
     }
 
     /// Exact single-cell monospace advance width in logical pixels at `font_size`.
     #[inline]
     pub fn char_width(self, font_size: f32) -> f32 {
         (font_size * self.mono_advance_ratio).max(0.0)
+    }
+}
+
+/// Spacing and control heights measured at the active typography density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceTokens {
+    pub xs: f32,
+    pub sm: f32,
+    pub md: f32,
+    pub lg: f32,
+    pub gap: f32,
+    pub row_h: f32,
+    pub pill_h: f32,
+}
+
+impl SpaceTokens {
+    pub fn for_font(font: FontTokens) -> Self {
+        let scale = font.ui_scale;
+        let line_h = font.line_height(font.body);
+        Self {
+            xs: (BASE_PAD_XS * scale).round().max(MIN_PAD_XS),
+            sm: (BASE_PAD_SM * scale).round().max(MIN_PAD_SM),
+            md: (BASE_PAD_MD * scale).round().max(MIN_PAD_MD),
+            lg: (BASE_PAD_LG * scale).round().max(MIN_PAD_LG),
+            gap: (LAYOUT_GAP * scale).round(),
+            row_h: (line_h + ROW_PAD_Y * scale).round().max(MIN_ROW_H),
+            pill_h: (line_h + PILL_PAD_Y * scale).round().max(MIN_PILL_H),
+        }
     }
 }
 
@@ -121,6 +155,13 @@ pub struct UiMetrics {
     pub pill_h: f32,
 }
 
+/// Shared scale for pane capacity estimates and actual content geometry.
+pub(crate) fn effective_ui_scale(viewport: Rect, ui_scale: f32) -> f32 {
+    let compact = viewport.w < COMPACT_VIEWPORT_MIN_W || viewport.h < COMPACT_VIEWPORT_MIN_H;
+    let density = if compact { COMPACT_DENSITY_SCALE } else { 1.0 };
+    (sanitize_ui_scale(ui_scale) * density).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+}
+
 impl UiMetrics {
     /// Compute viewport-aware UI metrics for the embedded [`FontFamily`] and user `ui_scale`.
     pub fn for_family(viewport: Rect, ui_scale: f32, font_family: FontFamily) -> Self {
@@ -142,12 +183,10 @@ impl UiMetrics {
         font_metrics: &FontMetrics,
     ) -> Self {
         let s = sanitize_ui_scale(ui_scale);
-        let compact = viewport.w < COMPACT_VIEWPORT_MIN_W || viewport.h < COMPACT_VIEWPORT_MIN_H;
-        let density = if compact { COMPACT_DENSITY_SCALE } else { 1.0 };
-        let eff_scale = (s * density).clamp(EFFECTIVE_SCALE_MIN, UI_SCALE_MAX);
+        let eff_scale = effective_ui_scale(viewport, s);
 
         let font = FontTokens::from_family(font_family, font_metrics, eff_scale);
-        let body_line_h = font_metrics.line_height_px(font.body);
+        let space = SpaceTokens::for_font(font);
 
         let (top_chrome_h, bottom_chrome_h, trail_h, output_h) =
             scaled_chrome_heights(s, viewport.h);
@@ -171,14 +210,12 @@ impl UiMetrics {
             ribbon_h: (BASE_RIBBON_H * eff_scale)
                 .round()
                 .min(viewport.h * RIBBON_MAX_VIEWPORT_RATIO),
-            pad_xs: (BASE_PAD_XS * eff_scale).round().max(MIN_PAD_XS),
-            pad_sm: (BASE_PAD_SM * eff_scale).round().max(MIN_PAD_SM),
-            pad_md: (BASE_PAD_MD * eff_scale).round().max(MIN_PAD_MD),
-            pad_lg: (BASE_PAD_LG * eff_scale).round().max(MIN_PAD_LG),
-            row_h: (body_line_h + ROW_PAD_Y * eff_scale).round().max(MIN_ROW_H),
-            pill_h: (body_line_h + PILL_PAD_Y * eff_scale)
-                .round()
-                .max(MIN_PILL_H),
+            pad_xs: space.xs,
+            pad_sm: space.sm,
+            pad_md: space.md,
+            pad_lg: space.lg,
+            row_h: space.row_h,
+            pill_h: space.pill_h,
         }
     }
 

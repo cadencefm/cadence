@@ -45,7 +45,7 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
-        let was_suppressed = app.is_hover_suppressed_until_move();
+        let was_suppressed = frame.interaction.hover_suppressed;
         let wheel_hover = hits
             .hit_test(x, y)
             .map(|entry| HoverState {
@@ -56,7 +56,7 @@ impl PointerController {
                 layer: entry.layer,
             })
             .or(self.hovered);
-        let wheel_ctx = build_hovered_context([x, y], wheel_hover, app, frame, hits);
+        let wheel_ctx = build_hovered_context([x, y], wheel_hover, frame, hits);
         if !was_suppressed {
             app.set_hovered_context(Some(wheel_ctx));
         }
@@ -73,21 +73,21 @@ impl PointerController {
             };
 
         // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
-        if matches!(frame.overlay, Some(OverlayView::Radial(_))) || app.radial().is_some() {
+        if matches!(frame.overlay, Some(OverlayView::Radial(_))) {
             self.reset_wheel_accum();
             return self.idle_result(frame, false);
         }
 
         let raw_dx = sanitize_wheel_delta(delta_x);
         let raw_dy = sanitize_wheel_delta(delta_y);
-        if raw_dx.abs() < 1e-4 && raw_dy.abs() < 1e-4 {
+        if raw_dx.abs() < MOTION_EPSILON && raw_dy.abs() < MOTION_EPSILON {
             return self.idle_result(frame, false);
         }
         self.last_click = None;
 
         let (dx, dy) = apply_dominant_axis_deadzone(raw_dx, raw_dy);
 
-        let overlay_open = frame.overlay.is_some() || app.has_blocking_overlay();
+        let overlay_open = frame.overlay.is_some() || frame.interaction.blocking_overlay;
         let deck = resolve_deck_at(x, y, frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;
@@ -223,7 +223,7 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
         let factor = (1.0 + delta).clamp(PINCH_MIN_FACTOR, PINCH_MAX_FACTOR);
-        if (factor - 1.0).abs() < 1e-4 {
+        if (factor - 1.0).abs() < MOTION_EPSILON {
             return self.idle_result(frame, false);
         }
         self.last_click = None;

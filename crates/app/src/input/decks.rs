@@ -275,7 +275,7 @@ impl App {
 
     pub(super) fn bank_parts_add(&mut self) -> Result<Outcome> {
         if self.doc.project().lanes.is_empty() {
-            return self.begin_workflow(WorkflowKind::Lane);
+            return self.quick_add_lane();
         }
         let lane_count = self.doc.project().lanes.len();
         self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);

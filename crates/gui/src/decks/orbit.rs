@@ -106,7 +106,7 @@ pub fn draw_orbit(
         );
         dl.fill(
             Rect::new(header_row.x, header_row.bottom() - 1.0, header_row.w, 1.0),
-            theme.dimmed(theme.border.subtle, 0.78),
+            theme.dimmed(theme.border.subtle, theme.opacity.prominent),
         );
 
         let (_, body) = rest.split_top(theme.scale_px(4.0).min(rest.h));
@@ -135,11 +135,17 @@ pub fn draw_orbit(
             let p0 = orbit_point(cx, cy, inner_r * 0.55, norm);
             let p1 = orbit_point(cx, cy, outer_r + tick_extend, norm);
             let col = if q == 0 {
-                theme.dimmed(theme.accent.playhead, 0.52)
+                theme.dimmed(theme.accent.playhead, theme.opacity.secondary)
             } else {
-                theme.dimmed(theme.border.grid_beat, 0.48)
+                theme.dimmed(theme.border.grid_beat, theme.opacity.muted)
             };
-            dl.polyline(&[p0, p1], if q == 0 { 1.4 } else { 1.0 }, col, 0.0, None);
+            dl.polyline(
+                &[p0, p1],
+                if q == 0 { 1.4 } else { 1.0 },
+                col,
+                theme.glow.none,
+                None,
+            );
         }
 
         // Center hub anchor dot.
@@ -187,7 +193,11 @@ pub fn draw_orbit(
                 &circle_pts,
                 if active { 2.2 } else { 1.4 },
                 theme.dimmed(ring_accent, track_alpha),
-                if active && !ring.muted { 0.12 } else { 0.0 },
+                if active && !ring.muted {
+                    theme.glow.subtle
+                } else {
+                    theme.glow.none
+                },
                 None,
             );
 
@@ -209,7 +219,11 @@ pub fn draw_orbit(
                         &gate_pts,
                         if active { 2.8 } else { 2.0 },
                         theme.dimmed(note_col, 0.38 + 0.44 * note.velocity),
-                        if active { 0.16 } else { 0.06 },
+                        if active {
+                            theme.glow.active
+                        } else {
+                            theme.glow.subtle
+                        },
                         None,
                     );
                 }
@@ -262,8 +276,16 @@ pub fn draw_orbit(
                 theme.surface.elevated,
                 ring_accent,
                 hr,
-                if active { 1.6 } else { 1.2 },
-                if active { 0.26 } else { 0.08 },
+                if active {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
+                if active {
+                    theme.glow.focus_border
+                } else {
+                    theme.glow.subtle
+                },
             );
             let hit_pad = theme.scale_px(4.5);
             dl.push_hit_rect(
@@ -437,14 +459,28 @@ fn draw_orbit_callouts(
             dl.polyline(
                 &pts,
                 if active { 1.35 } else { 1.05 },
-                theme.dimmed(accent, if active { 0.68 } else { 0.38 }),
-                0.0,
+                theme.dimmed(
+                    accent,
+                    if active {
+                        theme.opacity.subdued
+                    } else {
+                        theme.opacity.ghost
+                    },
+                ),
+                theme.glow.none,
                 None,
             );
             let node_r = theme.scale_px(2.2);
             dl.rounded(
                 Rect::new(rx - node_r, ry - node_r, node_r * 2.0, node_r * 2.0),
-                theme.dimmed(accent, if active { 0.88 } else { 0.58 }),
+                theme.dimmed(
+                    accent,
+                    if active {
+                        theme.opacity.strong
+                    } else {
+                        theme.opacity.secondary
+                    },
+                ),
                 node_r,
             );
         }
@@ -455,8 +491,16 @@ fn draw_orbit_callouts(
             bg,
             border,
             theme.radii.badge,
-            if active { 1.4 } else { 1.0 },
-            if active { 0.16 } else { 0.0 },
+            if active {
+                theme.stroke.focus
+            } else {
+                theme.stroke.hairline
+            },
+            if active {
+                theme.glow.active
+            } else {
+                theme.glow.none
+            },
         );
 
         // Crisp vertical left accent strip matching Material graph & pill anatomy.

@@ -233,6 +233,30 @@ impl App {
         None
     }
 
+    /// A macro slot can learn a controller before its first binding exists.
+    /// Other controls must still be present when the gesture lands.
+    pub(crate) fn arm_midi_learn_param(&mut self, address: ParamRef) -> Result<Outcome> {
+        let target = match address {
+            ParamRef::Macro { index } => {
+                let slot = usize::from(index);
+                ensure!(
+                    slot < cadence_core::macros::MAX_PROJECT_MACROS,
+                    "Macro slot missing"
+                );
+                MidiTarget::ProjectMacro { slot }
+            }
+            _ => {
+                self.doc.project().validate_address(address)?;
+                ensure!(
+                    address.is_automatable(),
+                    "Choose an automatable control for MIDI Learn"
+                );
+                MidiTarget::Param { address }
+            }
+        };
+        Ok(self.arm_midi_learn_target(target, self.param_label(address)))
+    }
+
     /// Arm MIDI Learn for an explicit `(target, label)` pair and emit controller OLED feedback.
     pub(crate) fn arm_midi_learn_target(&mut self, target: MidiTarget, label: String) -> Outcome {
         let mut out = Outcome::default();
@@ -262,9 +286,9 @@ impl App {
         let Some((target, label)) = self.learn_target_from_focus() else {
             self.status = if self.devices_focused() && self.capture.devices.tab == DevicesTab::Audio
             {
-                "Switch to MIDI tab (H/L) or focus a parameter to MIDI Learn".into()
+                "Switch to the MIDI tab or focus a parameter for MIDI Learn".into()
             } else if self.devices_focused() {
-                "Focus a mapping row to re-learn, or press a to add a MIDI mapping".into()
+                "Select a MIDI mapping to re-learn or add one with C".into()
             } else {
                 "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn".into()
             };

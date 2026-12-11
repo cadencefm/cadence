@@ -5,7 +5,7 @@ use crate::decks::vis::{
     draw_handle_callout_pill_avoiding, draw_log_freq_grid, draw_zero_db_line,
 };
 use crate::display::{build_curve_pts, sample_curve_y, DisplayList, Rect, TextAlign};
-use crate::hit::{HitTarget, RackHit};
+use crate::hit::{HitTarget, RackHit, SampleHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::Oscilloscope;
 use cadence_app::view::{FreqAxisView, SampleLoopMode};
@@ -95,7 +95,7 @@ pub(super) fn draw_wave_plot(
         }
         dl.fill(
             Rect::new(plot.x, zero_y, plot.w, 1.0),
-            theme.dimmed(theme.grid_line(true), 0.72),
+            theme.dimmed(theme.grid_line(true), theme.opacity.prominent),
         );
 
         let pts = build_curve_pts(values, bounds, plot);
@@ -203,12 +203,12 @@ pub(super) fn draw_filter_plot(
 
             dl.fill(
                 Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
-                theme.dimmed(theme.accent.warning_key, 0.48),
+                theme.dimmed(theme.accent.warning_key, theme.opacity.muted),
             );
             if mod_cutoff_norm.is_some() {
                 dl.fill(
                     Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-                    theme.dimmed(theme.accent.modulation, 0.72),
+                    theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
                 );
             }
             draw_control_handle(
@@ -255,7 +255,7 @@ pub(super) fn draw_filter_plot(
             let base_y = sample_curve_y(values, cutoff_norm, bounds, plot);
             dl.fill(
                 Rect::new(base_x - 0.5, plot.y, 1.0, plot.h),
-                theme.dimmed(theme.accent.warning_key, 0.48),
+                theme.dimmed(theme.accent.warning_key, theme.opacity.muted),
             );
             if let Some(mod_norm) = mod_cutoff_norm {
                 let mn = mod_norm.clamp(0.0, 1.0);
@@ -263,7 +263,7 @@ pub(super) fn draw_filter_plot(
                 let mod_y = sample_curve_y(values, mn, bounds, plot);
                 dl.fill(
                     Rect::new(mod_x - 0.5, plot.y, 1.2, plot.h),
-                    theme.dimmed(theme.accent.modulation, 0.72),
+                    theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
                 );
                 draw_control_handle(
                     dl,
@@ -368,8 +368,8 @@ pub(super) fn draw_resonator_plot(
             );
             dl.gradient_v(
                 Rect::new(x - stem_w * 0.5, top_y, stem_w, h),
-                theme.dimmed(stem_color, 0.88),
-                theme.dimmed(stem_color, 0.22),
+                theme.dimmed(stem_color, theme.opacity.strong),
+                theme.dimmed(stem_color, theme.opacity.faint),
                 0.75,
                 0.0,
             );
@@ -385,7 +385,7 @@ pub(super) fn draw_resonator_plot(
             dl.polyline(
                 &env_pts,
                 1.15,
-                theme.dimmed(accent, 0.52),
+                theme.dimmed(accent, theme.opacity.secondary),
                 theme.glow.scope * 0.35,
                 Some((baseline, 0.09)),
             );
@@ -449,7 +449,7 @@ pub(super) fn draw_noise_band_plot(
         let lp_y = sample_curve_y(band_curve, lowpass_norm, bounds, plot);
         dl.fill(
             Rect::new(hp_x - 0.5, plot.y, 1.0, plot.h),
-            theme.dimmed(theme.accent.focus, 0.65),
+            theme.dimmed(theme.accent.focus, theme.opacity.subdued),
         );
         draw_control_handle(
             dl,
@@ -463,7 +463,7 @@ pub(super) fn draw_noise_band_plot(
         );
         dl.fill(
             Rect::new(lp_x - 0.5, plot.y, 1.0, plot.h),
-            theme.dimmed(theme.accent.warning_key, 0.65),
+            theme.dimmed(theme.accent.warning_key, theme.opacity.subdued),
         );
         draw_control_handle(
             dl,
@@ -524,7 +524,7 @@ pub(super) fn draw_env_plot(
             if base_y - py > 3.0 {
                 dl.fill(
                     Rect::new(px - 0.5, py, 1.0, (base_y - py).max(0.0)),
-                    theme.dimmed(theme.accent.playhead, 0.22),
+                    theme.dimmed(theme.accent.playhead, theme.opacity.faint),
                 );
             }
             draw_control_handle(
@@ -570,7 +570,7 @@ pub(super) struct SamplerPlotSpec<'a> {
     pub loop_mode: SampleLoopMode,
     pub loop_start: f32,
     pub loop_end: f32,
-    pub quick_card: bool,
+    pub quick_slot: Option<usize>,
 }
 
 pub(super) fn draw_sampler_plot(
@@ -589,7 +589,7 @@ pub(super) fn draw_sampler_plot(
         loop_mode,
         loop_start,
         loop_end,
-        quick_card,
+        quick_slot,
     } = *spec;
 
     dl.with_clip(plot, |dl| {
@@ -598,42 +598,36 @@ pub(super) fn draw_sampler_plot(
             theme.grid_line(false),
         );
         if peaks.is_empty() {
-            let font = theme.font.small - 1.0;
-            let prompt = if quick_card {
-                "Click header or press Cmd/Ctrl+B to browse"
+            let font = theme.font.caption;
+            let label = if theme.fit_chars(plot.w - theme.space.sm, font) >= 14 {
+                "Browse samples"
             } else {
-                "Click Sample below or press Cmd/Ctrl+B to browse"
+                "Browse"
             };
-            let single_w = prompt.chars().count() as f32 * theme.char_width(font) + 12.0;
-            if quick_card && plot.w < single_w && plot.h >= 28.0 {
-                let line_h = (font + 4.0).max(12.0);
-                let y0 = plot.y + ((plot.h - line_h * 2.0) * 0.5).max(0.0);
-                dl.text(
-                    Rect::new(plot.x, y0, plot.w, line_h),
-                    "Click header or press",
-                    font,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Center,
-                );
-                dl.text(
-                    Rect::new(plot.x, y0 + line_h, plot.w, line_h),
-                    "Cmd/Ctrl+B to browse",
-                    font,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Center,
-                );
-            } else {
-                dl.text(
-                    plot,
-                    prompt,
-                    font,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Center,
-                );
-            }
+            let width = (theme.char_width(font) * label.chars().count() as f32 + theme.space.lg)
+                .min(plot.w);
+            let height = theme.space.pill_h.min(plot.h);
+            let button = Rect::new(
+                plot.x + (plot.w - width) * 0.5,
+                plot.y + (plot.h - height) * 0.5,
+                width,
+                height,
+            );
+            let (bg, border, fg) = theme.pill_colors(theme.accent.focus, false);
+            dl.panel(
+                button,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(button, label, font, true, fg, TextAlign::Center);
+            let target = match quick_slot {
+                Some(slot) => HitTarget::Rack(RackHit::BrowseModule(slot)),
+                None => HitTarget::Sample(SampleHit::Browse),
+            };
+            dl.push_hit_rect(button, target);
             return;
         }
 
@@ -644,21 +638,21 @@ pub(super) fn draw_sampler_plot(
         if sx > plot.x {
             dl.fill(
                 Rect::new(plot.x, plot.y, sx - plot.x, plot.h),
-                theme.dimmed(theme.surface.canvas, 0.62),
+                theme.dimmed(theme.surface.canvas, theme.opacity.subdued),
             );
             dl.fill(
                 Rect::new(sx, plot.y, 1.2, plot.h),
-                theme.dimmed(theme.accent.warning_key, 0.85),
+                theme.dimmed(theme.accent.warning_key, theme.opacity.strong),
             );
         }
         if ex < plot.right() {
             dl.fill(
                 Rect::new(ex, plot.y, plot.right() - ex, plot.h),
-                theme.dimmed(theme.surface.canvas, 0.62),
+                theme.dimmed(theme.surface.canvas, theme.opacity.subdued),
             );
             dl.fill(
                 Rect::new(ex - 1.2, plot.y, 1.2, plot.h),
-                theme.dimmed(theme.accent.warning_key, 0.85),
+                theme.dimmed(theme.accent.warning_key, theme.opacity.strong),
             );
         }
         if loop_mode != SampleLoopMode::Off {
@@ -670,8 +664,8 @@ pub(super) fn draw_sampler_plot(
                     theme.translucent_tint(theme.accent.playhead, 0.48),
                     theme.subtle_border(theme.accent.playhead),
                     0.0,
-                    1.0,
-                    0.18,
+                    theme.stroke.hairline,
+                    theme.glow.active,
                 );
             }
         }
@@ -711,17 +705,17 @@ pub(super) fn draw_bipolar_transfer_plot(
         );
         dl.fill(
             Rect::new(plot.x, py_of(0.0), plot.w, 1.0),
-            theme.dimmed(theme.grid_line(true), 0.72),
+            theme.dimmed(theme.grid_line(true), theme.opacity.prominent),
         );
         dl.fill(
             Rect::new(px_of(0.0), plot.y, 1.0, plot.h),
-            theme.dimmed(theme.grid_line(true), 0.72),
+            theme.dimmed(theme.grid_line(true), theme.opacity.prominent),
         );
         dl.polyline(
             &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
             1.1,
             theme.grid_line(true),
-            0.0,
+            theme.glow.none,
             None,
         );
 
@@ -774,7 +768,7 @@ pub(super) fn draw_vca_transfer_plot(
             );
             dl.fill(
                 Rect::new(plot.x + plot.w * 0.5, plot.y, 1.0, plot.h),
-                theme.dimmed(theme.grid_line(true), 0.72),
+                theme.dimmed(theme.grid_line(true), theme.opacity.prominent),
             );
         }
         let zero_y = py_of(0.0);
@@ -827,8 +821,8 @@ pub(super) fn draw_out_soundstage_plot(
         theme.surface.recessed,
         theme.border.hairline,
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     dl.with_clip(plot, |dl| {
         const MAX_STAGE_DEG: f32 = 74.0;
@@ -853,13 +847,16 @@ pub(super) fn draw_out_soundstage_plot(
             );
             let wave_plot = floor_rect.inset(4.0, 2.0);
             if !wave_plot.is_empty() {
-                Oscilloscope::new(spec.live_waveform, theme.dimmed(theme.accent.focus, 0.80))
-                    .stroke_width(1.25)
-                    .fill_alpha(Some(0.08))
-                    .framed(false)
-                    .show_graticules(false)
-                    .trigger_lock(true)
-                    .draw(dl, wave_plot, theme);
+                Oscilloscope::new(
+                    spec.live_waveform,
+                    theme.dimmed(theme.accent.focus, theme.opacity.strong),
+                )
+                .stroke_width(1.25)
+                .fill_alpha(Some(0.08))
+                .framed(false)
+                .show_graticules(false)
+                .trigger_lock(true)
+                .draw(dl, wave_plot, theme);
             }
         }
 
@@ -894,7 +891,7 @@ pub(super) fn draw_out_soundstage_plot(
                 &pts,
                 if is_unity { 1.3 } else { 1.0 },
                 theme.grid_line(is_unity),
-                0.0,
+                theme.glow.none,
                 None,
             );
         }
@@ -908,11 +905,17 @@ pub(super) fn draw_out_soundstage_plot(
             (1.0, true),
         ] {
             let tip = polar_pt(spoke_frac * max_stage_rad, max_r);
-            dl.polyline(&[(ox, oy), tip], 1.0, theme.grid_line(major), 0.0, None);
+            dl.polyline(
+                &[(ox, oy), tip],
+                1.0,
+                theme.grid_line(major),
+                theme.glow.none,
+                None,
+            );
         }
 
         if !compact {
-            let lbl_font = theme.font.small - 2.0;
+            let lbl_font = theme.font.micro;
             let (lx, ly) = polar_pt(-max_stage_rad, max_r + 10.0);
             let (cx, cy) = polar_pt(0.0, max_r + 9.0);
             let (rx, ry) = polar_pt(max_stage_rad, max_r + 10.0);
@@ -982,26 +985,30 @@ pub(super) fn draw_out_soundstage_plot(
                     } else {
                         theme.translucent_tint(spread_col, 0.26 + 0.08 * ring_i as f32)
                     },
-                    if ring_i == 5 { 0.24 } else { 0.0 },
+                    if ring_i == 5 {
+                        theme.glow.focus_border
+                    } else {
+                        theme.glow.none
+                    },
                     None,
                 );
             }
             let edge_l = polar_pt(ang_lo, r_gain);
             let edge_r = polar_pt(ang_hi, r_gain);
-            let edge_col = theme.dimmed(spread_col, 0.82);
-            dl.polyline(&[(ox, oy), edge_l], 1.35, edge_col, 0.12, None);
-            dl.polyline(&[(ox, oy), edge_r], 1.35, edge_col, 0.12, None);
+            let edge_col = theme.dimmed(spread_col, theme.opacity.strong);
+            dl.polyline(&[(ox, oy), edge_l], 1.35, edge_col, theme.glow.subtle, None);
+            dl.polyline(&[(ox, oy), edge_r], 1.35, edge_col, theme.glow.subtle, None);
             dl.rounded_glow(
                 Rect::new(edge_l.0 - 2.5, edge_l.1 - 2.5, 5.0, 5.0),
                 spread_col,
                 2.5,
-                0.22,
+                theme.glow.active,
             );
             dl.rounded_glow(
                 Rect::new(edge_r.0 - 2.5, edge_r.1 - 2.5, 5.0, 5.0),
                 spread_col,
                 2.5,
-                0.22,
+                theme.glow.active,
             );
         }
 

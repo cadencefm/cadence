@@ -277,8 +277,11 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     let from_midi = app.project().midi_of(cadence_core::music::Pitch::degree(4));
     let to_midi = app.project().midi_of(cadence_core::music::Pitch::degree(5));
     app.apply_pointer_op(cadence_app::PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: from_midi,
+            voice: 0,
+        },
         to_step: 0,
         to_midi,
     })

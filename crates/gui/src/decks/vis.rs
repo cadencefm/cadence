@@ -55,7 +55,7 @@ pub(crate) fn draw_card_header(
         return;
     }
     dl.with_clip(hdr, |dl| {
-        let font = theme.font.small - 1.0;
+        let font = theme.font.caption;
         let cw = theme.char_width(font);
         let natural_title_w = (title.chars().count() as f32 * cw + 6.0).min(hdr.w);
         let right_w = right_summary
@@ -110,7 +110,7 @@ pub(crate) fn draw_badge_header(
         return;
     }
     dl.with_clip(hdr, |dl| {
-        let bfont = theme.font.small - 1.5;
+        let bfont = theme.font.micro;
         let bcw = theme.char_width(bfont);
         let bh = (hdr.h - 2.0).clamp(12.0, 16.0);
         let by = hdr.y + ((hdr.h - bh) * 0.5).max(0.0);
@@ -133,15 +133,22 @@ pub(crate) fn draw_badge_header(
             let (pill_bg, pill_border, pill_text) = theme.pill_colors(col, false);
             let (bg, border, fg, glow) = if bypassed {
                 (
-                    theme.dimmed(pill_bg, 0.55),
-                    theme.dimmed(pill_border, 0.55),
-                    theme.dimmed(pill_text, 0.72),
+                    theme.dimmed(pill_bg, theme.opacity.secondary),
+                    theme.dimmed(pill_border, theme.opacity.secondary),
+                    theme.dimmed(pill_text, theme.opacity.prominent),
                     0.0,
                 )
             } else {
                 (pill_bg, pill_border, pill_text, 0.12)
             };
-            dl.panel(br, bg, border, theme.radii.badge, 1.0, glow);
+            dl.panel(
+                br,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                glow,
+            );
             dl.text(br, text, bfont, true, fg, TextAlign::Center);
             x += bw + 6.0;
         }
@@ -208,7 +215,7 @@ pub(crate) fn draw_handle_callout_pill_avoiding(
     {
         return None;
     }
-    let tag_font = (theme.font.small - 2.0).max(8.5);
+    let tag_font = theme.font.micro;
     let cw = theme.char_width(tag_font);
     let tag_w = (label.chars().count() as f32 * cw + 10.0).min((plot.w - 8.0).max(36.0));
     let tag_h = (tag_font + 5.0).max(15.0);
@@ -274,8 +281,12 @@ pub(crate) fn draw_handle_callout_pill_avoiding(
         theme.translucent_overlay(0.94),
         theme.subtle_border(col),
         theme.radii.badge,
-        1.0,
-        if bypassed { 0.0 } else { 0.14 },
+        theme.stroke.hairline,
+        if bypassed {
+            theme.glow.none
+        } else {
+            theme.glow.active
+        },
     );
     let max_chars = ((tag_w - 6.0) / cw).max(1.0) as usize;
     dl.text(
@@ -313,7 +324,7 @@ pub(crate) fn draw_control_handle(
         (7.5, 4.2, 2.1, 1.15)
     };
     let ring_col = if bypassed {
-        theme.dimmed(accent, 0.55)
+        theme.dimmed(accent, theme.opacity.secondary)
     } else {
         theme.focus_ring(accent)
     };
@@ -321,7 +332,14 @@ pub(crate) fn draw_control_handle(
         dl.quad_full(
             Rect::new(cx - glow_r, cy - glow_r, glow_r * 2.0, glow_r * 2.0),
             QuadStyle::radial_glow(
-                theme.dimmed(accent, if primary { 0.36 } else { 0.26 }),
+                theme.dimmed(
+                    accent,
+                    if primary {
+                        theme.opacity.ghost
+                    } else {
+                        theme.opacity.faint
+                    },
+                ),
                 glow_r,
                 emissive * 0.48,
             ),
@@ -408,7 +426,7 @@ pub(crate) fn draw_log_freq_grid(
         let x = plot.x + plot.w * norm_x;
         let major = include_minor && is_major;
         let line_col = if major {
-            theme.dimmed(theme.grid_line(true), 0.72)
+            theme.dimmed(theme.grid_line(true), theme.opacity.prominent)
         } else {
             theme.grid_line(false)
         };
@@ -426,9 +444,9 @@ pub(crate) fn draw_freq_ticks_and_grid(
     theme: &Theme,
 ) {
     draw_log_freq_grid(dl, plot, axis, true, theme);
-    let font_sz = theme.font.small - 2.0;
+    let font_sz = theme.font.micro;
     let cw = theme.char_width(font_sz).max(1.0);
-    let min_gap = theme.scale_px(6.0).clamp(5.0, 10.0);
+    let min_gap = theme.scale_px(6.0);
 
     // Anchor left (`20Hz`) and right (`20k`) endpoint labels first, then place interior ticks
     // strictly when their scaled bounding spans clear both endpoints and each other (zero overlap

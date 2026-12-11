@@ -404,21 +404,21 @@ impl App {
         let profile_detail = match &custom_profile_path {
             Some(path) => format!("{} · {path}", profile.feedback.label()),
             None => format!(
-                "{} bindings · feedback: {} · Click to pick / load / save",
+                "{} bindings · feedback: {}",
                 profile.mappings.len(),
                 profile.feedback.label()
             ),
         };
         let out_detail = match &self.capture.devices.midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
-            None => "LED/OLED feedback · Click to pick port".into(),
+            None => "LED/OLED feedback".into(),
         };
         let device_rows = vec![
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Input,
                 label: "IN",
                 value: in_value,
-                detail: "Click to pick port · R rescan".into(),
+                detail: "Choose the MIDI port".into(),
                 active: self.capture.midi.port.is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
                 alert: false,
@@ -445,7 +445,7 @@ impl App {
                 kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
                 value: self.config.midi_pad_mode.label().into(),
-                detail: "Click to pick (Notes / Sections / Mutes)".into(),
+                detail: "Notes, sections or mutes".into(),
                 active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
@@ -458,7 +458,7 @@ impl App {
                 } else {
                     "Off (Immediate)".into()
                 },
-                detail: "Prevent parameter jumps on absolute knobs · Click to toggle".into(),
+                detail: "Prevent parameter jumps on absolute knobs".into(),
                 active: self.config.midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
@@ -639,27 +639,27 @@ impl App {
         let output_detail = match (&self.config.audio_output_device, &inv.active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
-                    format!("Active: {active} · {active_out_ch} ch · Click to pick")
+                    format!("Active: {active} · {active_out_ch} ch")
                 } else {
-                    format!("Active: {active} · Click to pick")
+                    format!("Active: {active}")
                 }
             }
             (Some(pref), Some(active)) if pref == active => {
                 if active_out_ch > 0 {
-                    format!("Active · {active_out_ch} ch · Click to pick")
+                    format!("Active · {active_out_ch} ch")
                 } else {
-                    "Active · Click to pick".into()
+                    "Active".into()
                 }
             }
             (Some(_), Some(active)) => {
-                format!("Fallback active: {active} · Click to pick · 0 default")
+                format!("Fallback active: {active}")
             }
             (_, None) => {
                 if inv.outputs.is_empty() {
-                    "Follows OS default · Click Rescan OS for hardware outputs".into()
+                    "Using the system default. Rescan to find hardware outputs.".into()
                 } else {
                     format!(
-                        "{} output{} available · Click to pick",
+                        "{} output{} available",
                         inv.outputs.len(),
                         if inv.outputs.len() == 1 { "" } else { "s" }
                     )
@@ -705,37 +705,36 @@ impl App {
         } else if let Some(active) = &inv.active_input {
             if in_sr > 0 && in_ch > 0 {
                 format!(
-                    "Active: {active} · {in_ch} ch · {} · T pie records",
+                    "Active: {active} · {in_ch} ch · {}",
                     format_sample_rate(in_sr)
                 )
             } else {
-                format!("Selected: {active} · Click to pick · T pie records")
+                format!("Selected: {active}")
             }
         } else {
             format!(
-                "{} input{} available · Click to pick · T pie records",
+                "{} input{} available",
                 inv.inputs.len(),
                 if inv.inputs.len() == 1 { "" } else { "s" }
             )
         };
 
         let input_mode_value = self.config.audio_input_mode.label().to_string();
-        let input_mode_detail =
-            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · Click to cycle".to_string();
+        let input_mode_detail = "Stereo 1+2, mono channel 1 or mono channel 2".to_string();
 
         let input_monitor_value = self.config.audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
-            "LIVE MONITORING · Click to cycle Off / Auto (Armed) / On".to_string()
+            "Live monitoring is active".to_string()
         } else {
-            "Default Off prevents mic feedback · Click to cycle Off / Auto / On".to_string()
+            "Auto monitors the input only while armed".to_string()
         };
 
         let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
-                format!("Est. round-trip {rt:.1} ms · Click for exact · 0 reset")
+                format!("Est. round-trip {rt:.1} ms")
             }
-            None => "Manual offset on top of hardware buffer latency · Click for exact".into(),
+            None => "Manual offset on top of hardware buffer latency".into(),
         };
 
         let rate_value = match self.config.audio_sample_rate {
@@ -743,12 +742,9 @@ impl App {
             None => "Auto (Device)".into(),
         };
         let rate_detail = if sample_rate > 0 {
-            format!(
-                "Active: {} · Click to pick",
-                format_sample_rate(sample_rate)
-            )
+            format!("Active: {}", format_sample_rate(sample_rate))
         } else {
-            "Uses hardware device default · Click to pick".into()
+            "Uses hardware device default".into()
         };
 
         let effective_frames = self
@@ -765,11 +761,8 @@ impl App {
         };
         let buffer_detail =
             match active_out_info.and_then(|d| d.min_buffer_frames.zip(d.max_buffer_frames)) {
-                Some((lo, hi)) => format!(
-                    "{} · device {lo}–{hi} fr · Click to pick",
-                    auto_buffer_label()
-                ),
-                None => format!("{} · Click to pick", auto_buffer_label()),
+                Some((lo, hi)) => format!("{} · device {lo}–{hi} fr", auto_buffer_label()),
+                None => auto_buffer_label().to_string(),
             };
 
         let editing_latency = self.is_editing_audio_latency_trim();

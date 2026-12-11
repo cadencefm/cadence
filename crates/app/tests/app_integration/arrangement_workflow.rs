@@ -849,24 +849,33 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
 
     app.press_keys(["2"]).unwrap();
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: 36,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: 36,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: 37,
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(37), "one semitone up");
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: 37,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: 37,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: 49,
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(49), "an octave up");
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: 49,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: 49,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: 48,
     })
@@ -2348,8 +2357,11 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     assert_eq!(app.scope(), EditScope::Placement(block));
     let midi_step0 = before[0].1;
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: midi_step0,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: midi_step0,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: midi_step0 + 2,
     })
@@ -4300,7 +4312,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     // 1. Workflow (`NEW PLACED LANE`): footer & mode hints advertise `Cmd/Ctrl+Enter commit`.
     app.press_keys(["Ctrl+n", "p"]).unwrap();
     let view = app.authoring_view().expect("workflow view");
-    assert!(view.hints.contains(&("Cmd/Ctrl+Enter", "commit")));
+    assert!(view.can_commit);
     assert!(app
         .hints()
         .iter()
@@ -4331,7 +4343,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     // 2. Authoring (`NEW NODE` via `Ctrl+N -> n`): clearing prefilled name stops on `Name`, valid name commits in one chord!
     app.press_keys(["Ctrl+n", "n"]).unwrap();
     let node_view = app.authoring_view().expect("node authoring view");
-    assert!(node_view.hints.contains(&("Cmd/Ctrl+Enter", "commit")));
+    assert!(node_view.can_commit);
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
     assert!(app.is_authoring());
     let node_err = app.authoring_view().expect("node draft stays open");

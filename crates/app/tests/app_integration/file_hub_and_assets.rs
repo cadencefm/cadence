@@ -977,24 +977,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         cadence_core::config::ThemeId::StudioLight
     );
 
-    // 2. Contextual Key Hints toggle hides/shows ChromeView.hints and persists via HostIo.
-    assert!(
-        !snap_view(&app).chrome.hints.is_empty(),
-        "Contextual Key Hints start visible by default"
-    );
-    app.press_keys([
-        cadence_app::KeyStep::text("`Toggle Contextual Key Hints"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
-    assert!(!app.config().show_key_hints);
-    assert!(
-        snap_view(&app).chrome.hints.is_empty(),
-        "Disabling Contextual Key Hints must hide ChromeView.hints"
-    );
-    assert!(!io.saved_config().unwrap().show_key_hints);
-
-    // 3. Open Settings (`Ctrl+,`), verify BPM clamp (20..300), root clamp (24..84),
+    // Open Settings (`Ctrl+,`), verify BPM clamp (20..300), root clamp (24..84),
     //    exact ValueInput on Enter, Default Scale row, and accurate `Ctrl+s` reset hint!
     app.press_keys(["Ctrl+,"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
@@ -1011,11 +994,15 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
             .unwrap_or_else(|| panic!("missing Settings row {label:?}"))
     };
 
-    // Contextual Key Hints toggle back on via Enter.
-    app.settings_ui_mut().cursor = find_settings_row(&app, "Contextual Key Hints");
+    // A live monitor toggle made outside Settings is reflected immediately.
+    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    let monitor = find_settings_row(&app, "Output Monitor");
+    app.settings_ui_mut().cursor = monitor;
     app.press_keys(["Enter"]).unwrap();
-    assert!(app.config().show_key_hints);
-    assert!(!snap_view(&app).chrome.hints.is_empty());
+    assert!(!app.monitor_visible());
+    assert!(!app.config().show_output_monitor);
+    app.press_keys(["Ctrl+s"]).unwrap();
+    assert!(!io.saved_config().unwrap().show_output_monitor);
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
     app.settings_ui_mut().cursor = find_settings_row(&app, "Default Tempo");

@@ -1,7 +1,7 @@
 //! Searchable `?` Help & Reference overlay with categorized tabs, live `/` filtering,
 //! and dynamically sized multi-line word-wrapped rows.
 use super::{
-    draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+    draw_search_bar, draw_vertical_scrollbar, OverlaySheet, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
@@ -38,15 +38,17 @@ struct HelpColumns {
 
 impl HelpColumns {
     fn compute(body: Rect, theme: &Theme) -> Self {
-        let text_size = theme.font.small - 0.5;
+        let text_size = theme.font.caption;
         let char_w = theme.char_width(text_size).max(1.0);
-        let line_h = (text_size * 1.42).ceil();
+        let line_h = theme.line_height(text_size);
 
         let cat_x = body.x + 4.0;
-        let cat_w = 104.0_f32.min((body.w * 0.16).max(80.0));
+        let cat_w = theme.scale_px(104.).min(body.w * 0.2);
         let key_x = cat_x + cat_w + 8.0;
-        let max_key_w = (body.w - cat_w - 160.0).max(120.0);
-        let key_w = (body.w * 0.33).clamp(220.0, 360.0).min(max_key_w);
+        let max_key_w = (body.w - cat_w) * 0.5;
+        let key_w = (body.w * 0.33)
+            .clamp(theme.scale_px(210.0), theme.scale_px(360.))
+            .min(max_key_w);
         let desc_x = key_x + key_w + 10.0;
         let desc_w = (body.right() - desc_x - 10.0).max(char_w);
 
@@ -141,60 +143,26 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
         view.entries.len(),
         view.total_entries
     );
-    let inner = draw_modal_sheet(dl, rect, &title, theme.accent.focus, theme);
+    let inner = OverlaySheet::open(dl, rect, &title, theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
-        // 1. Top tab pills (matching Rack deck tabs).
-        let (tab_row, rest) = inner.split_top(28.0);
-        let mut tx = tab_row.x;
-        let cw = theme.char_width(theme.font.small);
-        let filtering = !view.query.trim().is_empty();
-        for (tab_idx, (label, active)) in view.tabs.iter().enumerate() {
-            let tw = label.chars().count() as f32 * cw + 18.0;
-            if tx + tw > tab_row.right() {
-                break;
-            }
-            let tr = Rect::new(tx, tab_row.y + 1.0, tw, 22.0);
-            let is_active = *active && !filtering;
-            let (tbg, tborder, tfg) = if is_active {
-                theme.pill_colors(theme.accent.focus, true)
-            } else {
-                (
-                    theme.surface.recessed,
-                    theme.border.subtle,
-                    theme.text.secondary,
-                )
-            };
-            dl.panel(
-                tr,
-                tbg,
-                tborder,
-                theme.radii.badge,
-                1.0,
-                if is_active { 0.16 } else { 0.0 },
-            );
-            dl.text(
-                tr,
-                *label,
-                theme.font.small,
-                is_active,
-                tfg,
-                TextAlign::Center,
-            );
-            dl.push_hit_rect(tr, HitTarget::Overlay(OverlayHit::Tab(tab_idx)));
-            tx += tw + 5.0;
-        }
-
-        // 2. Shared live `/` search filter bar right below tabs (ASCII "..." avoids ellipsis assertions).
-        let (search_row, rest) = rest.split_top(30.0);
+        let (tab_row, rest) = inner.split_top(theme.space.row_h);
+        super::sheet::draw_tabs(
+            dl,
+            tab_row,
+            &view.tabs,
+            !view.query.trim().is_empty(),
+            theme,
+        );
+        let (search_row, rest) = rest.split_top(theme.space.row_h + theme.space.xs);
         draw_search_bar(
             dl,
-            Rect::new(search_row.x, search_row.y + 2.0, search_row.w, 24.0),
+            search_row.split_bottom(theme.space.xs).0,
             &SearchBarSpec {
                 query: &view.query,
                 searching: view.searching,
                 prefix: "/ ",
-                placeholder: "/  Press / to search keybindings, commands, or algebra ops...",
-                filter_suffix: Some("   (searching all tabs · Esc clears)"),
+                placeholder: "Search keybindings, commands and material...",
+                filter_suffix: Some("   (all tabs)"),
                 right_meta: None,
                 active_accent: theme.accent.focus,
                 filter_accent: theme.accent.warning_key,
@@ -205,7 +173,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
         );
 
         // 3. Multi-line word-wrapped filtered entry list.
-        let (body, footer) = rest.split_bottom(24.0);
+        let (body, footer) = rest.split_bottom(theme.space.pill_h);
         let cols = HelpColumns::compute(body, theme);
         let layouts = layout_entries(&view.entries, &cols);
         let (start, end) = compute_visible_window(&layouts, view.scroll, body.h);
@@ -220,7 +188,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
             if view.entries.is_empty() {
                 dl.text(
                     body.inset(8.0, 12.0),
-                    "No matching help entries · press Esc to clear filter",
+                    "No matching help entries",
                     theme.font.body,
                     false,
                     theme.text.muted,
@@ -242,7 +210,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
                     if abs_idx % 2 == 1 {
                         dl.rounded(
                             row_rect,
-                            theme.dimmed(theme.surface.recessed, 0.45),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
                             theme.radii.badge,
                         );
                     }
@@ -254,7 +222,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
                     dl.text(
                         badge,
                         entry.category,
-                        theme.font.small - 1.0,
+                        theme.font.caption,
                         true,
                         theme.accent.routing,
                         TextAlign::Center,
@@ -265,7 +233,14 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
                     let key_pill_h = (key_text_h + KEY_PILL_PAD_Y * 2.0).max(MIN_KEY_PILL_H);
                     let key_pill_y = y + (row_h - key_pill_h) * 0.5;
                     let krect = Rect::new(cols.key_x, key_pill_y, cols.key_w, key_pill_h);
-                    dl.panel(krect, key_bg, key_border, theme.radii.badge, 0.8, 0.0);
+                    dl.panel(
+                        krect,
+                        key_bg,
+                        key_border,
+                        theme.radii.badge,
+                        0.8,
+                        theme.glow.none,
+                    );
                     let key_top = krect.y + (krect.h - key_text_h) * 0.5;
                     let key_inner_w = (krect.w - KEY_PILL_PAD_X * 2.0).max(0.0);
                     for (li, line) in layout.key_lines.iter().enumerate() {
@@ -321,14 +296,6 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
             }
         });
 
-        dl.text(
-            footer,
-            "←/→ or Tab switch tab  ·  / search  ·  ↑/↓ scroll  ·  ? or Esc close",
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
         if !view.entries.is_empty() {
             let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
             dl.text(

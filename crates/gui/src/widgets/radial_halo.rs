@@ -14,8 +14,8 @@ use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::Dock;
 use crate::widgets::primitives::{
-    draw_circle_outline, draw_dashed_polyline, draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui,
-    measure_pill_width_ui, mono_text_width_ui, PillStyle,
+    draw_dashed_polyline, draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui, measure_pill_width_ui,
+    mono_text_width_ui, PillStyle,
 };
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 /// Radial hollow focal center radius (`< 18px` = stationary right-click park, root cancel, or
 /// sub-ring `[←]` Back target; `>= 18px` = immediate Marking-Menu sector aim).
 pub const MARKING_RAY_DEADZONE_PX: f32 = 18.0;
+
+pub fn marking_ray_deadzone(ui_scale: f32) -> f32 {
+    MARKING_RAY_DEADZONE_PX * crate::metrics::sanitize_ui_scale(ui_scale)
+}
 
 /// Minimum anchor displacement before drawing a dashed quadratic Bézier tether back to the origin.
 const TETHER_THRESHOLD_PX: f32 = 8.0;
@@ -90,6 +94,7 @@ pub fn radial_sector_for_ray(
     center: [f32; 2],
     cursor: [f32; 2],
     petal_count: usize,
+    ui_scale: f32,
 ) -> Option<usize> {
     if petal_count == 0 {
         return None;
@@ -97,7 +102,7 @@ pub fn radial_sector_for_ray(
     let dx = cursor[0] - center[0];
     let dy = cursor[1] - center[1];
     let dist = dx.hypot(dy);
-    if !dist.is_finite() || dist < MARKING_RAY_DEADZONE_PX {
+    if !dist.is_finite() || dist < marking_ray_deadzone(ui_scale) {
         return None;
     }
     let rel = (dy.atan2(dx) + FRAC_PI_2).rem_euclid(TAU);
@@ -305,7 +310,7 @@ pub fn compute_radial_layout_with_hits(
     bloom_t: f32,
     theme: &Theme,
 ) -> RadialLayout {
-    let s = ui.ui_scale.clamp(0.85, 1.50);
+    let s = ui.ui_scale;
     let bloom = if bloom_t.is_finite() {
         bloom_t.clamp(0.80, 1.0)
     } else {
@@ -558,7 +563,7 @@ fn measure_petal_size(
     ui: &UiMetrics,
     theme: &Theme,
 ) -> (f32, f32) {
-    let s = ui.ui_scale.clamp(0.85, 1.50);
+    let s = ui.ui_scale;
     let rail_reserve = 5.0 * s;
     let tag_reserve = rail_reserve
         + if petal.tag.is_some() {
@@ -676,7 +681,7 @@ pub fn draw_radial_halo(
     dl.push_hit_rect(viewport, HitTarget::Radial(RadialHit::Backdrop));
     dl.fill(viewport, theme.radial_scrim());
 
-    let s = ui.ui_scale.clamp(0.85, 1.50);
+    let s = ui.ui_scale;
 
     // 2. Viewport-clamping dashed quadratic Bézier tether when displaced `> 8px`.
     let shift_dx = layout.center[0] - layout.raw_anchor[0];
@@ -691,12 +696,28 @@ pub fn draw_radial_halo(
     //    - On root rings (`!can_go_back`), render a quiet focal reticle and a `< 18px` cancel target
     //      (`RadialHit::CenterCancel`) so returning to or clicking center cancels cleanly.
     let (guide_col, reticle_col) = theme.radial_orbit_ring(view.compact);
-    draw_circle_outline(dl, layout.center, layout.orbit_r, 1.0, guide_col, 48);
+    let hub_r = marking_ray_deadzone(s);
+    let ring = |dl: &mut DisplayList, radius: f32, ink| {
+        let points: [[f32; 2]; 65] = std::array::from_fn(|i| {
+            let (sin, cos) = (TAU * i as f32 / 64.).sin_cos();
+            [
+                layout.center[0] + radius * cos,
+                layout.center[1] + radius * sin,
+            ]
+        });
+        draw_dashed_polyline(
+            dl,
+            &points,
+            theme.stroke.hairline,
+            ink,
+            theme.space.xs,
+            theme.space.xs,
+            theme.glow.none,
+        );
+    };
+    ring(dl, layout.orbit_r, guide_col);
     if view.can_go_back {
-        let back_r = (16.0 * s)
-            .min((layout.inner_void_r - 4.0).max(12.0))
-            .max(12.0)
-            .round();
+        let back_r = hub_r;
         let back_rect = Rect::new(
             layout.center[0] - back_r,
             layout.center[1] - back_r,
@@ -709,7 +730,7 @@ pub fn draw_radial_halo(
             back_rect,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(back_r)
-                .with_border(border, 1.25)
+                .with_border(border, theme.stroke.focus)
                 .with_emissive(theme.glow.focus_border * 0.28),
         );
         draw_mono_text_ui(
@@ -724,14 +745,14 @@ pub fn draw_radial_halo(
         );
         dl.push_hit_circle(
             layout.center,
-            back_r.max(MARKING_RAY_DEADZONE_PX),
+            back_r,
             HitTarget::Radial(RadialHit::CenterBack),
         );
     } else {
-        draw_circle_outline(dl, layout.center, 5.5 * s, 1.25, reticle_col, 20);
+        ring(dl, hub_r, reticle_col);
         dl.push_hit_circle(
             layout.center,
-            MARKING_RAY_DEADZONE_PX,
+            hub_r,
             HitTarget::Radial(RadialHit::CenterCancel),
         );
     }
@@ -829,7 +850,14 @@ fn draw_crown_capsule(
         rect,
         QuadStyle::gradient(fill_top, fill_bot)
             .with_radius(radius)
-            .with_border(border, if active_input { 1.5 } else { 1.0 })
+            .with_border(
+                border,
+                if active_input {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
+            )
             .with_emissive(emissive),
     );
     dl.push_hit_rect(rect, HitTarget::Radial(RadialHit::Crown));
@@ -839,7 +867,7 @@ fn draw_crown_capsule(
     if view.can_go_back && !active_input {
         let back_style = PillStyle::badge(theme.accent.focus, theme);
         let bw = measure_pill_width_ui("←", back_style, ui).min(inner.w * 0.28);
-        let bh = (ui.font.small + 5.0 * s).min(inner.h - 2.0);
+        let bh = ui.font.line_height(ui.font.small).min(inner.h - 2.0);
         let back_rect = Rect::new(inner.x, inner.y + (inner.h - bh) * 0.5, bw, bh);
         draw_pill_ui(dl, back_rect, "←", back_style, ui);
         dl.push_hit_rect(back_rect, HitTarget::Radial(RadialHit::Crown));
@@ -1039,7 +1067,9 @@ fn draw_petal_capsule(
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
-                let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
+                let tag_h = (17.0 * s)
+                    .max(ui.font.line_height(ui.font.small))
+                    .min(rect.h - 4.0);
                 let tw = draw_safe_tag_ui(
                     dl,
                     dock.center().x,
@@ -1065,7 +1095,7 @@ fn draw_petal_capsule(
                     mono_text_width_ui(&petal.label, ui.font.body, ui).min(avail_w * 0.56);
                 let bw = measure_pill_width_ui(badge_txt, style, ui)
                     .min((avail_w - label_need - 6.0 * s).max(avail_w * 0.44));
-                let bh = (ui.font.small + 4.0 * s).min(rect.h - 6.0);
+                let bh = ui.font.line_height(ui.font.small).min(rect.h - 6.0);
                 let r = dock.right(bw);
                 let _ = dock.right(4.0 * s);
                 let pill_rect = Rect::new(r.x, rect.y + (rect.h - bh) * 0.5, bw, bh);
@@ -1088,7 +1118,9 @@ fn draw_petal_capsule(
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
-                let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
+                let tag_h = (17.0 * s)
+                    .max(ui.font.line_height(ui.font.small))
+                    .min(rect.h - 4.0);
                 let tw = draw_safe_tag_ui(
                     dl,
                     dock.center().x,
@@ -1135,7 +1167,7 @@ fn draw_petal_capsule(
                 &[[cx - dx, cy - dy], [cx + dx, cy], [cx - dx, cy + dy]],
                 1.6,
                 chev_col,
-                0.0,
+                theme.glow.none,
             );
             draw_mono_text_ui(
                 dl,
@@ -1170,7 +1202,9 @@ fn draw_petal_capsule(
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
-                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(inner.h);
+                let tag_h = (16.0 * s)
+                    .max(ui.font.line_height(ui.font.small))
+                    .min(inner.h);
                 let tw = draw_safe_tag_ui(
                     dl,
                     dock.center().x,
@@ -1233,7 +1267,7 @@ fn draw_petal_capsule(
                 (top_row, None)
             };
             if let Some((nr, drv, style, dw)) = drv_opt {
-                let dh = (ui.font.micro + 3.0 * s).min(top_row.h);
+                let dh = ui.font.line_height(ui.font.micro).min(top_row.h);
                 draw_pill_ui(
                     dl,
                     Rect::new(nr.x + 2.0, top_row.y + (top_row.h - dh) * 0.5, dw, dh),
@@ -1261,7 +1295,7 @@ fn draw_petal_capsule(
             } else if petal.is_selected {
                 theme.focus_ring(accent)
             } else {
-                theme.dimmed(accent, 0.88)
+                theme.dimmed(accent, theme.opacity.strong)
             };
             draw_mono_text_ui(
                 dl,
@@ -1288,7 +1322,26 @@ pub fn draw_marking_ray_overlay(
     let dx = tip[0] - origin[0];
     let dy = tip[1] - origin[1];
     let dist = dx.hypot(dy);
-    if !dist.is_finite() || dist < 4.0 {
+    if !dist.is_finite() {
+        return;
+    }
+    if let Some(center) = dl
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::CenterCancel))
+    {
+        if center.shape.contains(tip[0], tip[1]) {
+            let hub = center.bounds;
+            dl.text(
+                hub,
+                "×",
+                theme.font.title,
+                true,
+                theme.accent.alert,
+                TextAlign::Center,
+            );
+        }
+    }
+    if dist < theme.space.xs {
         return;
     }
     let ray_accent = if locked {
@@ -1329,6 +1382,7 @@ mod tests {
     fn sample_halo(count: usize, anchor: RadialAnchor, sculpt: bool) -> RadialHaloView {
         let petals = (0..count)
             .map(|i| RadialPetalView {
+                bindable: sculpt,
                 tag: Some((b'a' + i as u8) as char),
                 label: format!("Parameter {i}"),
                 kind: if sculpt && i % 2 == 0 {
@@ -1405,11 +1459,13 @@ mod tests {
     #[test]
     fn radial_sector_for_ray_maps_clockwise_from_12_oclock_with_18px_deadzone() {
         let c = [400.0, 300.0];
-        assert_eq!(radial_sector_for_ray(c, [405.0, 295.0], 8), None);
-        assert_eq!(radial_sector_for_ray(c, [400.0, 260.0], 8), Some(0)); // 12 o'clock
-        assert_eq!(radial_sector_for_ray(c, [440.0, 300.0], 8), Some(2)); // 3 o'clock
-        assert_eq!(radial_sector_for_ray(c, [400.0, 340.0], 8), Some(4)); // 6 o'clock
-        assert_eq!(radial_sector_for_ray(c, [360.0, 300.0], 8), Some(6)); // 9 o'clock
+        assert_eq!(radial_sector_for_ray(c, [420.0, 300.0], 8, 1.5), None);
+        assert_eq!(radial_sector_for_ray(c, [420.0, 300.0], 8, 0.85), Some(2));
+        assert_eq!(radial_sector_for_ray(c, [405.0, 295.0], 8, 1.0), None);
+        assert_eq!(radial_sector_for_ray(c, [400.0, 260.0], 8, 1.0), Some(0)); // 12 o'clock
+        assert_eq!(radial_sector_for_ray(c, [440.0, 300.0], 8, 1.0), Some(2)); // 3 o'clock
+        assert_eq!(radial_sector_for_ray(c, [400.0, 340.0], 8, 1.0), Some(4)); // 6 o'clock
+        assert_eq!(radial_sector_for_ray(c, [360.0, 300.0], 8, 1.0), Some(6)); // 9 o'clock
     }
 
     #[test]

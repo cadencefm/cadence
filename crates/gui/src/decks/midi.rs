@@ -9,7 +9,9 @@ use crate::chrome::{
     deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
 };
 use crate::decks::output::dsp_cpu_color;
-use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{
+    count_wrapped_mono_lines, trim_label, DisplayList, QuadStyle, Rect, TextAlign,
+};
 use crate::hit::{DevicesHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
@@ -43,7 +45,7 @@ pub fn draw_midi_with_scroll(
         DevicesTab::Audio => {
             let sub = match &view.audio.active_output {
                 Some(dev) => format!("{dev}  ·  {}", view.audio.status.label()),
-                None => format!("{}  ·  Ctrl+s save", view.audio.status.label()),
+                None => view.audio.status.label().to_owned(),
             };
             let accent = if view.audio.failed {
                 theme.accent.alert
@@ -81,7 +83,7 @@ pub fn draw_midi_with_scroll(
     if inner.w < 160.0 || inner.h < 90.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         // Top mode tab bar (`Audio | MIDI`) matching Rack's `Panel | Patchbay | Zones` 1:1.
         let (tab_bar, rest) = inner.split_top(deck_tab_bar_height(theme));
         draw_devices_mode_bar(dl, tab_bar, view, accent, theme);
@@ -147,6 +149,75 @@ fn draw_audio_tab(
     }
 }
 
+/// Shared responsive columns for device settings. Reserve the scrollbar gutter
+/// while measuring so adding a row cannot change the wrap width of every row.
+#[derive(Clone, Copy)]
+struct DeviceRowGeometry {
+    label_w: f32,
+    value_w: f32,
+    stacked: bool,
+    row_h: f32,
+}
+
+impl DeviceRowGeometry {
+    fn measure<'a>(
+        area: Rect,
+        label_width: f32,
+        details: impl Iterator<Item = &'a str>,
+        theme: &Theme,
+    ) -> Self {
+        let width = (area.w - 10.0).max(0.0);
+        let stacked = width < 460.0;
+        let label_w = label_width.min(width * 0.42);
+        let value_w = (width - label_w - 16.0).max(0.0);
+        let value_w = if stacked {
+            value_w
+        } else {
+            value_w.min(240.).min(width * 0.38)
+        };
+        let detail_w = if stacked {
+            width - 16.
+        } else {
+            width - label_w - value_w - 24.
+        };
+        let chars = theme.fit_chars(detail_w, theme.font.micro).max(1);
+        let lines = details
+            .map(|s| count_wrapped_mono_lines(s, chars, usize::MAX))
+            .max()
+            .unwrap_or_default();
+        let detail_h = lines as f32 * theme.line_height(theme.font.micro);
+        let row_h = if stacked {
+            theme.space.row_h + detail_h + theme.space.xs
+        } else {
+            theme.space.row_h.max(detail_h + theme.space.sm)
+        };
+        Self {
+            label_w,
+            value_w,
+            stacked,
+            row_h,
+        }
+    }
+
+    fn cells(self, row: Rect, theme: &Theme) -> (Rect, Rect, Rect) {
+        let content = row.inset(theme.space.sm, 0.);
+        let (top, below) = if self.stacked {
+            content.split_top(theme.space.row_h)
+        } else {
+            (content, Rect::ZERO)
+        };
+        let (label, rest) = top.split_left(self.label_w);
+        let (value, right) = rest.split_left(self.value_w);
+        let detail = if self.stacked {
+            below.split_bottom(theme.space.xs).0
+        } else {
+            right.split_left(theme.space.sm).1
+        };
+        let pill = value.inset(0., ((value.h - theme.space.pill_h) * 0.5).max(0.));
+        (label, pill, detail)
+    }
+}
+
 fn draw_audio_inspector_panel(
     dl: &mut DisplayList,
     area: Rect,
@@ -162,13 +233,19 @@ fn draw_audio_inspector_panel(
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
+    let geometry = DeviceRowGeometry::measure(
+        body,
+        114.,
+        audio.rows.iter().map(|row| row.detail.as_str()),
+        theme,
+    );
     let layout = layout_grouped_rows_custom_with_scroll(
         &audio.rows,
         0.0,
         body.h,
         18.0,
         3.0,
-        30.0,
+        geometry.row_h,
         3.0,
         8.0,
         scroll_offset,
@@ -178,7 +255,6 @@ fn draw_audio_inspector_panel(
     let max_scroll = (layout.content_h - body.h).max(0.0);
     let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
-    let cw = theme.char_width(theme.font.small);
 
     dl.with_clip(body, |dl| {
         for (iy, ih, item) in layout.items {
@@ -197,14 +273,14 @@ fn draw_audio_inspector_panel(
                     dl.text(
                         Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
                         group_kind.title(),
-                        theme.font.small - 1.0,
+                        theme.font.caption,
                         true,
                         accent,
                         TextAlign::Left,
                     );
                 }
                 GroupedListItem::Row(row_idx, row) => {
-                    draw_audio_row(dl, r, row, cw, theme);
+                    draw_audio_row(dl, r, row, geometry, theme);
                     dl.push_hit_rect(r, HitTarget::Devices(DevicesHit::Row(row_idx)));
                 }
             }
@@ -222,30 +298,23 @@ fn draw_audio_inspector_panel(
     });
 
     let pos_text = format!("{}/{}", audio.cursor + 1, audio.rows.len().max(1));
-    let (hint_left, pos_right) = footer.split_right(48.0);
-    let max_h = (hint_left.w / theme.char_width(theme.font.small - 1.0)).max(12.0) as usize;
     dl.text(
-        hint_left,
-        trim_label(
-            "Click row to pick / run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
-            max_h,
-        ),
-        theme.font.small - 1.0,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    dl.text(
-        pos_right,
+        footer,
         pos_text,
-        theme.font.small - 1.0,
+        theme.font.caption,
         false,
         theme.text.muted,
         TextAlign::Right,
     );
 }
 
-fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32, theme: &Theme) {
+fn draw_audio_row(
+    dl: &mut DisplayList,
+    r: Rect,
+    row: &AudioDeckRowView,
+    geometry: DeviceRowGeometry,
+    theme: &Theme,
+) {
     if row.active_edit {
         let (row_bg, _, _) = theme.row_colors(true, true);
         dl.panel(
@@ -253,30 +322,24 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
             row_bg,
             theme.focus_ring(theme.accent.edit),
             theme.radii.badge,
-            1.3,
+            theme.stroke.focus,
             theme.glow.edit_border * 0.45,
         );
     } else {
         dl.panel(
             r,
-            theme.dimmed(theme.surface.elevated, 0.65),
+            theme.dimmed(theme.surface.elevated, theme.opacity.subdued),
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
     }
 
-    let lbl_w = 114.0_f32.min(r.w * 0.28);
-    let val_w = (r.w * 0.35)
-        .clamp(146.0, 240.0)
-        .min((r.w - lbl_w - 20.0).max(80.0));
-    let det_x = r.x + lbl_w + val_w + 18.0;
-    let det_w = (r.right() - det_x - 6.0).max(0.0);
-
+    let (label, val_pill, detail) = geometry.cells(r, theme);
     dl.text(
-        Rect::new(r.x + 8.0, r.y, lbl_w, r.h),
-        trim_label(row.label, (lbl_w / cw).max(6.0) as usize),
+        label,
+        trim_label(row.label, theme.fit_chars(label.w, theme.font.small)),
         theme.font.small,
         true,
         if row.active_edit {
@@ -287,7 +350,6 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         TextAlign::Left,
     );
 
-    let val_pill = Rect::new(r.x + lbl_w + 8.0, r.y + 4.0, val_w, (r.h - 8.0).max(16.0));
     let (pill_bg, pill_border, pill_text, pill_glow) = if row.actionable {
         let action_accent = match row.action_tone {
             AudioActionTone::Alert => theme.accent.alert,
@@ -306,7 +368,7 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         } else {
             (
                 theme.tint_surface(action_accent, 0.32),
-                theme.subtle_border(action_accent),
+                theme.border.hairline,
                 theme.text.primary,
                 0.0,
             )
@@ -335,14 +397,14 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         pill_bg,
         pill_border,
         theme.radii.badge,
-        1.0,
+        theme.stroke.hairline,
         pill_glow,
     );
-    let val_cw = theme.char_width(theme.font.small - 0.5);
+    let val_cw = theme.char_width(theme.font.caption);
     dl.text(
         val_pill.inset(6.0, 0.0),
         trim_label(&row.value, ((val_pill.w - 12.0) / val_cw).max(6.0) as usize),
-        theme.font.small - 0.5,
+        theme.font.caption,
         row.active_edit || row.active || row.actionable,
         pill_text,
         if row.actionable {
@@ -352,17 +414,14 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         },
     );
 
-    if det_w >= 64.0 {
-        let det_cw = theme.char_width(theme.font.small - 1.5);
-        dl.text(
-            Rect::new(det_x, r.y, det_w, r.h),
-            trim_label(&row.detail, (det_w / det_cw).max(8.0) as usize),
-            theme.font.small - 1.5,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    }
+    dl.text(
+        detail,
+        row.detail.as_str(),
+        theme.font.micro,
+        false,
+        theme.text.secondary,
+        TextAlign::Left,
+    );
 }
 
 fn wrap_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
@@ -423,7 +482,7 @@ fn draw_engine_health_panel(
                 Color::TRANSPARENT,
                 bdr,
                 theme.radii.panel,
-                1.2,
+                theme.stroke.focus,
                 panel_glow,
             );
         }
@@ -435,14 +494,14 @@ fn draw_engine_health_panel(
         // 1. Header row: ENGINE HEALTH + semantic status badge pill.
         let (hdr, rest) = inner.split_top(22.0);
         let badge_label = audio.status.label();
-        let bfont = theme.font.small - 1.0;
+        let bfont = theme.font.caption;
         let bw = (badge_label.chars().count() as f32 * theme.char_width(bfont) + 16.0)
             .clamp(64.0, (hdr.w * 0.58).max(64.0));
         let badge_rect = Rect::new(hdr.right() - bw, hdr.y + 1.0, bw, hdr.h - 2.0);
         dl.text(
             Rect::new(hdr.x, hdr.y, (hdr.w - bw - 8.0).max(0.0), hdr.h),
             "ENGINE HEALTH",
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
             theme.accent.focus,
             TextAlign::Left,
@@ -453,14 +512,14 @@ fn draw_engine_health_panel(
             sbg,
             theme.focus_ring(status_accent),
             theme.radii.badge,
-            1.0,
+            theme.stroke.hairline,
             if matches!(
                 audio.status,
                 AudioStreamStatus::Overloaded | AudioStreamStatus::Failed
             ) {
-                0.20
+                theme.glow.active
             } else {
-                0.08
+                theme.glow.subtle
             },
         );
         dl.text(
@@ -486,7 +545,7 @@ fn draw_engine_health_panel(
                 cpu_rect,
                 QuadStyle::gradient(ctop, cbot)
                     .with_radius(theme.radii.badge)
-                    .with_border(cbdr, 1.0),
+                    .with_border(cbdr, theme.stroke.hairline),
             );
             draw_glass_top_sheen(dl, cpu_rect, theme.radii.badge + 2.0, theme.glass.highlight);
             let ci = cpu_rect.inset(8.0, 6.0);
@@ -497,7 +556,7 @@ fn draw_engine_health_panel(
             dl.text(
                 top_row,
                 "AUDIO CPU",
-                theme.font.small - 1.0,
+                theme.font.caption,
                 true,
                 theme.text.secondary,
                 TextAlign::Left,
@@ -505,7 +564,7 @@ fn draw_engine_health_panel(
             dl.text(
                 top_row,
                 format!("{cpu_pct:.1}%  ·  peak {peak_pct:.1}%"),
-                theme.font.small - 1.0,
+                theme.font.caption,
                 true,
                 cpu_color,
                 TextAlign::Right,
@@ -537,7 +596,7 @@ fn draw_engine_health_panel(
             }
 
             let scale_row = Rect::new(ci.x, ci.y + 34.0, ci.w, 12.0);
-            let sfont = theme.font.small - 2.0;
+            let sfont = theme.font.micro;
             dl.text(
                 scale_row,
                 "0%",
@@ -575,7 +634,7 @@ fn draw_engine_health_panel(
                 stream_rect,
                 QuadStyle::gradient(stop, sbot)
                     .with_radius(theme.radii.badge)
-                    .with_border(sbdr, 1.0),
+                    .with_border(sbdr, theme.stroke.hairline),
             );
             draw_glass_top_sheen(
                 dl,
@@ -588,7 +647,7 @@ fn draw_engine_health_panel(
             dl.text(
                 shdr,
                 "ACTIVE STREAM",
-                theme.font.small - 1.0,
+                theme.font.caption,
                 true,
                 theme.accent.routing,
                 TextAlign::Left,
@@ -599,11 +658,18 @@ fn draw_engine_health_panel(
                 theme.accent.playhead
             };
             let xrun_text = format!("XRUNS {}", audio.xrun_count);
-            let xfont = theme.font.small - 1.5;
+            let xfont = theme.font.micro;
             let xw = (xrun_text.chars().count() as f32 * theme.char_width(xfont) + 12.0).max(58.0);
             let xrect = Rect::new(shdr.right() - xw, shdr.y, xw, 16.0);
             let (xbg, xbdr, xfg) = theme.pill_colors(xrun_accent, false);
-            dl.panel(xrect, xbg, xbdr, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                xrect,
+                xbg,
+                xbdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(xrect, xrun_text, xfont, true, xfg, TextAlign::Center);
 
             let device_str = match &audio.active_output {
@@ -629,7 +695,7 @@ fn draw_engine_health_panel(
             let row_h = 20.0_f32;
             let lbl_w = 68.0_f32;
             let val_w = (sbody.w - lbl_w - 6.0).max(40.0);
-            let vcw = theme.char_width(theme.font.small - 0.5);
+            let vcw = theme.char_width(theme.font.caption);
             for (i, (lbl, val)) in fields.iter().enumerate() {
                 let ry = sbody.y + 3.0 + i as f32 * row_h;
                 if ry + row_h > sbody.bottom() + 1.0 {
@@ -638,7 +704,7 @@ fn draw_engine_health_panel(
                 dl.text(
                     Rect::new(sbody.x, ry, lbl_w, row_h),
                     *lbl,
-                    theme.font.small - 1.0,
+                    theme.font.caption,
                     false,
                     theme.text.muted,
                     TextAlign::Left,
@@ -646,7 +712,7 @@ fn draw_engine_health_panel(
                 dl.text(
                     Rect::new(sbody.x + lbl_w + 6.0, ry, val_w, row_h),
                     trim_label(val, (val_w / vcw).max(6.0) as usize),
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     i == 0,
                     theme.text.primary,
                     TextAlign::Right,
@@ -676,7 +742,7 @@ fn draw_engine_health_panel(
                 } else {
                     theme.accent.warning_key
                 };
-                let msg_font = theme.font.small - 1.0;
+                let msg_font = theme.font.caption;
                 let text_w = (inner.w - 16.0).max(80.0);
                 let max_c = (text_w / theme.char_width(msg_font)).floor().max(14.0) as usize;
                 let body_text = audio.last_error.as_deref().unwrap_or(if audio.overloaded {
@@ -692,8 +758,8 @@ fn draw_engine_health_panel(
                     theme.tint_surface(alert_col, 0.48),
                     theme.focus_ring(alert_col),
                     theme.radii.badge,
-                    1.1,
-                    0.15,
+                    theme.stroke.hairline,
+                    theme.glow.active,
                 );
                 let bi = box_rect.inset(8.0, 6.0);
                 let heading = if audio.failed {
@@ -706,7 +772,7 @@ fn draw_engine_health_panel(
                 dl.text(
                     Rect::new(bi.x, bi.y, bi.w, 16.0),
                     heading,
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     true,
                     alert_col,
                     TextAlign::Left,
@@ -730,7 +796,7 @@ fn draw_engine_health_panel(
                 if tip_y >= bi.y + 18.0 {
                     dl.text(
                         Rect::new(bi.x, tip_y, bi.w, 16.0),
-                        trim_label("Press Enter on Restart Audio or raise Buffer Size", max_c),
+                        trim_label("Restart audio or increase the buffer size.", max_c),
                         msg_font,
                         true,
                         alert_col,
@@ -739,7 +805,7 @@ fn draw_engine_health_panel(
                 }
             }
         } else if rem_h >= 36.0 {
-            let nfont = theme.font.small - 1.0;
+            let nfont = theme.font.caption;
             let text_w = (inner.w - 16.0).max(80.0);
             let max_c = (text_w / theme.char_width(nfont)).floor().max(14.0) as usize;
             let line = if audio.silent_mode {
@@ -754,11 +820,11 @@ fn draw_engine_health_panel(
             let note_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(32.0));
             dl.panel(
                 note_rect,
-                theme.dimmed(theme.surface.elevated, 0.55),
+                theme.dimmed(theme.surface.elevated, theme.opacity.secondary),
                 theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             let ni = note_rect.inset(8.0, 6.0);
             for (idx, wrapped_line) in wrapped.into_iter().enumerate() {
@@ -807,11 +873,11 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
         area,
         QuadStyle::gradient(itop, ibot)
             .with_radius(theme.radii.badge)
-            .with_border(card_border, 1.0)
+            .with_border(card_border, theme.stroke.hairline)
             .with_emissive(if input.capture_phase == CapturePhase::Recording {
-                0.10
+                theme.glow.subtle
             } else {
-                0.0
+                theme.glow.none
             }),
     );
     draw_glass_top_sheen(dl, area, theme.radii.badge + 2.0, theme.glass.highlight);
@@ -822,7 +888,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
     dl.with_clip(inner, |dl| {
         // Header: AUDIO INPUT + optional MON pill + status pill.
         let (hdr, body) = inner.split_top(18.0);
-        let bfont = theme.font.small - 1.5;
+        let bfont = theme.font.micro;
         let bcw = theme.char_width(bfont);
         let bw = (badge_label.chars().count() as f32 * bcw + 12.0).clamp(52.0, hdr.w * 0.50);
         let brect = Rect::new(hdr.right() - bw, hdr.y, bw, 16.0);
@@ -832,7 +898,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
             bbg,
             theme.focus_ring(badge_accent),
             theme.radii.badge,
-            1.0,
+            theme.stroke.hairline,
             glow,
         );
         dl.text(
@@ -849,14 +915,21 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
             let mw = 38.0_f32;
             let mrect = Rect::new(right_edge - mw, hdr.y, mw, 16.0);
             let (mbg, mbdr, mfg) = theme.pill_colors(theme.accent.playhead, false);
-            dl.panel(mrect, mbg, mbdr, theme.radii.badge, 1.0, 0.06);
+            dl.panel(
+                mrect,
+                mbg,
+                mbdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.subtle,
+            );
             dl.text(mrect, "MON", bfont, true, mfg, TextAlign::Center);
             right_edge = mrect.x - 4.0;
         }
         dl.text(
             Rect::new(hdr.x, hdr.y, (right_edge - hdr.x).max(40.0), 16.0),
             "AUDIO INPUT",
-            theme.font.small - 1.0,
+            theme.font.caption,
             true,
             theme.accent.playhead,
             TextAlign::Left,
@@ -885,7 +958,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
                 dl.text(
                     Rect::new(body.x, ry, ch_lbl_w, row_h),
                     ch_lbl,
-                    theme.font.small - 2.0,
+                    theme.font.micro,
                     true,
                     theme.text.muted,
                     TextAlign::Left,
@@ -898,7 +971,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
                 dl.text(
                     Rect::new(body.right() - readout_w, ry, readout_w, row_h),
                     db_str,
-                    theme.font.small - 2.0,
+                    theme.font.micro,
                     ch == 0 && input.clipped,
                     if ch == 0 && input.clipped {
                         theme.meter.clip
@@ -912,7 +985,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
         }
 
         // Active input summary / diagnostic guidance lines.
-        let mfont = theme.font.small - 1.5;
+        let mfont = theme.font.micro;
         let max_c = (body.w / theme.char_width(mfont)).floor().max(12.0) as usize;
         if let Some(err) = &input.last_error {
             for line in wrap_lines(err, max_c, 3) {
@@ -986,22 +1059,10 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
                         TextAlign::Left,
                     );
                 }
-            } else if cy + 14.0 <= inner.bottom() {
-                dl.text(
-                    Rect::new(body.x, cy, body.w, 14.0),
-                    trim_label(
-                        "T → R → R record/stop · T → R → E dialog · T → R → W monitor",
-                        max_c,
-                    ),
-                    mfont,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                );
             }
         } else {
             for line in wrap_lines(
-                "Select an Input device on the left to enable live level metering, monitoring (T → R → W), and 24-bit WAV recording (T → R → R / E).",
+                "Select an input device for live metering, monitoring and 24-bit WAV recording.",
                 max_c,
                 3,
             ) {
@@ -1082,7 +1143,6 @@ fn draw_midi_tab(
 }
 
 struct BannerBadge<'a> {
-    key: &'a str,
     label: &'a str,
     accent: Color,
 }
@@ -1095,11 +1155,7 @@ fn draw_banner_badge(
     theme: &Theme,
 ) {
     let cw = theme.char_width(theme.font.small);
-    let text = if badge.key.is_empty() {
-        badge.label.to_string()
-    } else {
-        format!("[{}] {}", badge.key, badge.label)
-    };
+    let text = badge.label;
     let w = (text.chars().count() as f32 * cw + 14.0).min((row.right() - *x).max(0.0));
     if w < 24.0 || *x + w > row.right() + 0.5 {
         return;
@@ -1111,12 +1167,12 @@ fn draw_banner_badge(
         bg,
         theme.focus_ring(badge.accent),
         theme.radii.pill,
-        1.0,
-        0.24,
+        theme.stroke.hairline,
+        theme.glow.focus_border,
     );
     dl.text(
         rect.inset(6.0, 0.0),
-        trim_label(&text, ((w - 12.0) / cw) as usize),
+        trim_label(text, ((w - 12.0) / cw) as usize),
         theme.font.small,
         true,
         fg,
@@ -1133,7 +1189,6 @@ fn draw_live_status_banner(dl: &mut DisplayList, area: Rect, view: &MidiDeckView
             &mut x,
             area,
             BannerBadge {
-                key: "R",
                 label: "● REC · NOTE+CC",
                 accent: theme.accent.alert,
             },
@@ -1146,7 +1201,6 @@ fn draw_live_status_banner(dl: &mut DisplayList, area: Rect, view: &MidiDeckView
                 &mut x,
                 area,
                 BannerBadge {
-                    key: "",
                     label: &cc_lbl,
                     accent: theme.accent.modulation,
                 },
@@ -1161,7 +1215,6 @@ fn draw_live_status_banner(dl: &mut DisplayList, area: Rect, view: &MidiDeckView
             &mut x,
             area,
             BannerBadge {
-                key: "M",
                 label: &learn_lbl,
                 accent: theme.accent.warning_key,
             },
@@ -1179,7 +1232,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
             "PERFORMANCE PADS  ·  {}",
             view.pad_mode_label.to_uppercase()
         ),
-        theme.font.small - 1.0,
+        theme.font.caption,
         true,
         theme.accent.modulation,
         TextAlign::Left,
@@ -1218,7 +1271,11 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
             bg,
             border,
             theme.radii.badge,
-            if pad.lit { 1.5 } else { 1.0 },
+            if pad.lit {
+                theme.stroke.focus
+            } else {
+                theme.stroke.hairline
+            },
             if pad.lit { 0.35 } else { 0.05 },
         );
         // Crisp top RGB LED bar mirroring hardware pad illumination.
@@ -1232,7 +1289,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
         dl.text(
             top_row,
             format!("P{}", pad.index + 1),
-            theme.font.small - 1.0,
+            theme.font.caption,
             true,
             theme.text.primary,
             TextAlign::Left,
@@ -1240,7 +1297,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
         dl.text(
             top_row,
             &pad.note_badge,
-            theme.font.small - 1.5,
+            theme.font.micro,
             false,
             theme.text.muted,
             TextAlign::Right,
@@ -1249,7 +1306,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
         dl.text(
             Rect::new(rect.x + 6.0, rect.bottom() - 18.0, rect.w - 12.0, 16.0),
             trim_label(&pad.label, max_c),
-            theme.font.small - 0.5,
+            theme.font.caption,
             pad.lit,
             if pad.lit {
                 theme.text.primary
@@ -1275,7 +1332,7 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
     dl.text(
         hdr,
         hdr_text,
-        theme.font.small - 1.0,
+        theme.font.caption,
         true,
         if view.project_macro_count > 0 {
             theme.accent.modulation
@@ -1308,21 +1365,16 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
             theme.accent.focus
         };
         let (mtop, mbot, _) = theme.card_surface(mac_accent, mac.is_project_macro, false);
-        let border = if mac.is_project_macro {
-            if mac.automated {
-                theme.focus_ring(mac_accent)
-            } else {
-                theme.subtle_border(mac_accent)
-            }
-        } else {
-            theme.border.subtle
-        };
         dl.quad_full(
             rect,
             QuadStyle::gradient(mtop, mbot)
                 .with_radius(theme.radii.badge)
-                .with_border(border, if mac.is_project_macro { 1.2 } else { 1.0 })
-                .with_emissive(if mac.automated { 0.18 } else { 0.0 }),
+                .with_border(theme.border.hairline, theme.stroke.hairline)
+                .with_emissive(if mac.automated {
+                    theme.glow.active
+                } else {
+                    theme.glow.none
+                }),
         );
         draw_glass_top_sheen(dl, rect, theme.radii.badge + 1.0, theme.glass.highlight);
         let top = Rect::new(rect.x + 6.0, rect.y + 4.0, rect.w - 12.0, 14.0);
@@ -1336,7 +1388,7 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
         dl.text(
             top,
             slot_tag,
-            theme.font.small - 1.0,
+            theme.font.caption,
             true,
             mac_accent,
             TextAlign::Left,
@@ -1345,14 +1397,14 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
             dl.text(
                 top,
                 cc,
-                theme.font.small - 1.5,
+                theme.font.micro,
                 false,
                 theme.accent.warning_key,
                 TextAlign::Right,
             );
         }
         let mid_y = rect.y + 18.0;
-        let val_font = theme.font.small - 1.5;
+        let val_font = theme.font.micro;
         let val_cw = theme.char_width(val_font);
         let max_val_w = ((rect.w - 12.0) * 0.48).max(36.0);
         let val_w =
@@ -1362,7 +1414,7 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
         dl.text(
             Rect::new(rect.x + 6.0, mid_y, lbl_w, 15.0),
             trim_label(&mac.label, max_c),
-            theme.font.small - 1.0,
+            theme.font.caption,
             mac.is_project_macro,
             theme.text.primary,
             TextAlign::Left,
@@ -1425,7 +1477,13 @@ fn draw_inspector_panel(
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
     let hdr_h = 18.0_f32;
-    let dev_h = 26.0_f32;
+    let geometry = DeviceRowGeometry::measure(
+        body,
+        66.,
+        view.device_rows.iter().map(|row| row.detail.as_str()),
+        theme,
+    );
+    let dev_h = geometry.row_h;
     let map_h = 24.0_f32;
 
     let mut items: Vec<(f32, f32, InspectorItem<'_>)> =
@@ -1528,14 +1586,14 @@ fn draw_inspector_panel(
                     dl.text(
                         Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h),
                         title,
-                        theme.font.small - 1.0,
+                        theme.font.caption,
                         true,
                         accent,
                         TextAlign::Left,
                     );
                 }
                 InspectorItem::Device(dev_idx, row) => {
-                    draw_device_row(dl, r, row, cw, theme);
+                    draw_device_row(dl, r, row, geometry, theme);
                     dl.push_hit_rect(r, HitTarget::Devices(DevicesHit::Row(dev_idx)));
                 }
                 InspectorItem::Mapping { idx, row } => {
@@ -1549,10 +1607,7 @@ fn draw_inspector_panel(
                     let max_c = ((r.w - 12.0) / cw).max(16.0) as usize;
                     dl.text(
                         Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h),
-                        trim_label(
-                            "No mappings · press C to add a MIDI mapping, M on any parameter to Learn, or click Profile",
-                            max_c,
-                        ),
+                        trim_label("No MIDI mappings in this profile.", max_c),
                         theme.font.small,
                         false,
                         theme.text.muted,
@@ -1573,63 +1628,50 @@ fn draw_inspector_panel(
         );
     });
 
-    // Footer action cue bar with row position counter.
+    // Position across both device and mapping groups.
     let total_rows = view.device_rows.len() + view.mappings.len();
     let pos_text = format!("{}/{}", view.cursor + 1, total_rows.max(1));
-    let (hint_left, pos_right) = footer.split_right(52.0);
-    let max_h = (hint_left.w / theme.char_width(theme.font.small - 1.0)).max(12.0) as usize;
     dl.text(
-        hint_left,
-        trim_label(
-            "Click row to pick / learn · C add · X/Shift+X del/clear · R rescan · Cmd/Ctrl+S save",
-            max_h,
-        ),
-        theme.font.small - 1.0,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    dl.text(
-        pos_right,
+        footer,
         pos_text,
-        theme.font.small - 1.0,
+        theme.font.caption,
         false,
         theme.text.muted,
         TextAlign::Right,
     );
 }
 
-fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f32, theme: &Theme) {
+fn draw_device_row(
+    dl: &mut DisplayList,
+    r: Rect,
+    row: &MidiDeviceRowView,
+    geometry: DeviceRowGeometry,
+    theme: &Theme,
+) {
     if row.alert {
         dl.panel(
             r,
             theme.tint_surface(theme.accent.alert, 0.22),
             theme.subtle_border(theme.accent.alert),
             theme.radii.badge,
-            1.1,
-            0.08,
+            theme.stroke.hairline,
+            theme.glow.subtle,
         );
     } else {
         dl.panel(
             r,
-            theme.dimmed(theme.surface.elevated, 0.65),
+            theme.dimmed(theme.surface.elevated, theme.opacity.subdued),
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
     }
 
-    let lbl_w = 66.0_f32;
-    let val_w = (r.w * 0.38)
-        .clamp(130.0, 240.0)
-        .min((r.w - lbl_w - 20.0).max(80.0));
-    let det_x = r.x + lbl_w + val_w + 18.0;
-    let det_w = (r.right() - det_x - 6.0).max(0.0);
-
+    let (label, val_pill, detail) = geometry.cells(r, theme);
     dl.text(
-        Rect::new(r.x + 8.0, r.y, lbl_w, r.h),
-        row.label,
+        label,
+        trim_label(row.label, theme.fit_chars(label.w, theme.font.small)),
         theme.font.small,
         true,
         if row.alert {
@@ -1640,7 +1682,6 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         TextAlign::Left,
     );
 
-    let val_pill = Rect::new(r.x + lbl_w + 8.0, r.y + 3.0, val_w, (r.h - 6.0).max(16.0));
     let (vbg, vbdr, vfg) = if row.alert {
         let (bg, _, fg) = theme.pill_colors(theme.accent.alert, false);
         (bg, theme.focus_ring(theme.accent.alert), fg)
@@ -1662,8 +1703,12 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         vbg,
         vbdr,
         theme.radii.badge,
-        1.0,
-        if row.alert { 0.14 } else { 0.0 },
+        theme.stroke.hairline,
+        if row.alert {
+            theme.glow.active
+        } else {
+            theme.glow.none
+        },
     );
     let val_display = if row.alert {
         format!("! {}", row.value)
@@ -1672,28 +1717,28 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
     };
     dl.text(
         val_pill.inset(6.0, 0.0),
-        trim_label(&val_display, ((val_pill.w - 12.0) / cw).max(6.0) as usize),
-        theme.font.small - 0.5,
+        trim_label(
+            &val_display,
+            theme.fit_chars(val_pill.w - 12., theme.font.caption),
+        ),
+        theme.font.caption,
         row.active || row.alert,
         vfg,
         TextAlign::Left,
     );
 
-    if det_w >= 64.0 {
-        let det_cw = theme.char_width(theme.font.small - 1.5);
-        dl.text(
-            Rect::new(det_x, r.y, det_w, r.h),
-            trim_label(&row.detail, (det_w / det_cw).max(8.0) as usize),
-            theme.font.small - 1.5,
-            row.alert,
-            if row.alert {
-                theme.accent.alert
-            } else {
-                theme.text.muted
-            },
-            TextAlign::Left,
-        );
-    }
+    dl.text(
+        detail,
+        row.detail.as_str(),
+        theme.font.micro,
+        row.alert,
+        if row.alert {
+            theme.accent.alert
+        } else {
+            theme.text.secondary
+        },
+        TextAlign::Left,
+    );
 }
 
 fn draw_mapping_row(
@@ -1711,13 +1756,13 @@ fn draw_mapping_row(
             lbg,
             theme.focus_ring(theme.accent.warning_key),
             theme.radii.badge,
-            1.2,
-            0.25,
+            theme.stroke.focus,
+            theme.glow.focus_border,
         );
     } else if idx % 2 == 1 {
         dl.rounded(
             r,
-            theme.dimmed(theme.surface.elevated, 0.50),
+            theme.dimmed(theme.surface.elevated, theme.opacity.muted),
             theme.radii.badge,
         );
     }
@@ -1747,7 +1792,7 @@ fn draw_mapping_row(
     dl.text(
         Rect::new(r.x + 8.0 + src_w, r.y, mode_w, r.h),
         row.mode,
-        theme.font.small - 0.5,
+        theme.font.caption,
         false,
         theme.accent.modulation,
         TextAlign::Center,
@@ -1779,7 +1824,7 @@ fn draw_mapping_row(
     dl.text(
         Rect::new(r.right() - flags_w - 6.0, r.y, flags_w, r.h),
         trim_label(&row.flags, (flags_w / cw) as usize),
-        theme.font.small - 1.0,
+        theme.font.caption,
         row.is_user,
         if row.is_user {
             theme.accent.warning_key
@@ -1801,11 +1846,11 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
     } else {
         "LIVE MIDI MONITOR".into()
     };
-    let max_hdr = ((hdr.w - 4.0) / theme.char_width(theme.font.small - 1.0)).max(10.0) as usize;
+    let max_hdr = ((hdr.w - 4.0) / theme.char_width(theme.font.caption)).max(10.0) as usize;
     dl.text(
         hdr,
         trim_label(&hdr_text, max_hdr),
-        theme.font.small - 1.0,
+        theme.font.caption,
         true,
         if view.recording {
             theme.accent.alert
@@ -1815,7 +1860,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         TextAlign::Left,
     );
     let body = if let Some(err) = &view.midi_out_error {
-        let efont = theme.font.small - 1.0;
+        let efont = theme.font.caption;
         let text_w = (body.w - 14.0).max(80.0);
         let max_c = (text_w / theme.char_width(efont)).floor().max(12.0) as usize;
         let wrapped = wrap_lines(err, max_c, 2);
@@ -1828,8 +1873,8 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
                 theme.tint_surface(theme.accent.alert, 0.48),
                 theme.focus_ring(theme.accent.alert),
                 theme.radii.badge,
-                1.0,
-                0.12,
+                theme.stroke.hairline,
+                theme.glow.subtle,
             );
             let ei = err_box.inset(7.0, 4.0);
             dl.text(
@@ -1858,7 +1903,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             if ly + 14.0 <= ei.bottom() + 2.0 {
                 dl.text(
                     Rect::new(ei.x, ly + 2.0, ei.w, 14.0),
-                    trim_label("Click OUT to reconnect or press R to rescan", max_c),
+                    trim_label("Reconnect the MIDI output or rescan devices.", max_c),
                     efont,
                     false,
                     theme.accent.alert,
@@ -1886,7 +1931,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
     }
     let row_h = 20.0;
     let max_rows = (body.h / row_h).floor().max(1.0) as usize;
-    let cw = theme.char_width(theme.font.small - 0.5);
+    let cw = theme.char_width(theme.font.caption);
     for (idx, entry) in view.log.iter().take(max_rows).enumerate() {
         let r = Rect::new(body.x, body.y + idx as f32 * row_h, body.w, row_h - 1.0);
         let src_w = 88.0_f32.min(r.w * 0.34);
@@ -1900,7 +1945,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         dl.text(
             Rect::new(r.x, r.y, src_w, r.h),
             trim_label(&entry.source, (src_w / cw) as usize),
-            theme.font.small - 0.5,
+            theme.font.caption,
             idx == 0,
             theme.dimmed(theme.accent.playhead, alpha),
             TextAlign::Left,
@@ -1908,7 +1953,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         dl.text(
             Rect::new(r.x + src_w + 4.0, r.y, val_w, r.h),
             trim_label(&entry.value, (val_w / cw) as usize),
-            theme.font.small - 0.5,
+            theme.font.caption,
             false,
             theme.dimmed(theme.accent.warning_key, alpha),
             TextAlign::Left,
@@ -1916,7 +1961,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         dl.text(
             Rect::new(r.x + src_w + val_w + 8.0, r.y, act_w, r.h),
             trim_label(&entry.action, (act_w / cw) as usize),
-            theme.font.small - 0.5,
+            theme.font.caption,
             false,
             theme.dimmed(theme.text.secondary, alpha),
             TextAlign::Left,

@@ -1,9 +1,7 @@
 //! Fuzzy Action Palette (`` ` `` and `Cmd/Ctrl+K` -> `Mode::Palette`) GPU modal overlay.
 //! Categorized live-filtered actions with shortcut pills.
-use super::{
-    draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
-};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use super::{draw_search_bar, sheet::SheetRows, OverlaySheet, SearchBarSpec};
+use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
 use cadence_app::{PaletteCategoryTone, PaletteView};
@@ -19,16 +17,9 @@ fn category_color(tone: PaletteCategoryTone, theme: &Theme) -> Color {
 }
 
 pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView, theme: &Theme) {
-    let inner = draw_modal_sheet(
-        dl,
-        rect,
-        "ACTION PALETTE  ·  ` / Cmd+K",
-        theme.accent.focus,
-        theme,
-    );
+    let inner = OverlaySheet::open(dl, rect, "ACTION PALETTE", theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
-        let (input_row, rest) = inner.split_top(38.0);
-        let (list_area, footer) = rest.split_bottom(24.0);
+        let (input_row, list_area) = inner.split_top(theme.space.row_h + theme.space.sm);
 
         // Shared search input box.
         let count_text = format!(
@@ -38,7 +29,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
         );
         draw_search_bar(
             dl,
-            Rect::new(input_row.x, input_row.y, input_row.w, 32.0),
+            input_row.split_bottom(theme.space.xs).0,
             &SearchBarSpec {
                 query: &view.query,
                 searching: true,
@@ -68,58 +59,75 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                     TextAlign::Left,
                 );
             } else {
-                let row_h = 28.0;
-                let visible = ((list_box.h / row_h).floor() as usize).max(1);
-                let total = view.items.len();
-                let overflows = total > visible;
-                let row_w = if overflows {
-                    (list_box.w - SCROLLBAR_RESERVE_PX).max(80.0)
-                } else {
-                    list_box.w
-                };
-                let first = view.scroll_offset.map_or_else(
-                    || centered_window_start(view.cursor, total, visible),
-                    |off| off.min(total.saturating_sub(visible)),
+                let rows = SheetRows::new(
+                    list_box,
+                    view.items.len(),
+                    view.cursor,
+                    view.scroll_offset,
+                    theme.space.row_h,
+                    theme,
                 );
-                for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
-                    let y = list_box.y + (idx - first) as f32 * row_h;
-                    let row = Rect::new(list_box.x, y, row_w, row_h - 2.0);
+                for (idx, item) in view
+                    .items
+                    .iter()
+                    .enumerate()
+                    .skip(rows.first)
+                    .take(rows.visible)
+                {
+                    let row = rows.row(idx);
                     dl.push_hit_rect(row, HitTarget::Overlay(OverlayHit::Row(idx)));
                     let cat_col = category_color(item.category_tone, theme);
                     let (row_bg, row_border, row_fg) = theme.row_colors(item.selected, false);
 
                     if item.selected {
-                        dl.panel(row, row_bg, row_border, theme.radii.badge, 1.2, 0.16);
+                        dl.panel(
+                            row,
+                            row_bg,
+                            row_border,
+                            theme.radii.badge,
+                            theme.stroke.focus,
+                            theme.glow.active,
+                        );
                     } else if idx % 2 == 1 {
                         dl.rounded(
                             row,
-                            theme.dimmed(theme.surface.recessed, 0.45),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
                             theme.radii.badge,
                         );
                     }
 
                     // Left category badge (generous width for 10-char "INSTRUMENT" / "TRANSPORT").
-                    let cat_w = 88.0;
+                    let cat_w = theme.scale_px(88.0).min(row.w * 0.2);
                     let cat_rect = Rect::new(row.x + 6.0, row.y + 4.0, cat_w, row.h - 8.0);
                     let (cbg, cborder, cfg) = theme.pill_colors(cat_col, false);
-                    dl.panel(cat_rect, cbg, cborder, theme.radii.badge, 0.8, 0.0);
+                    dl.panel(
+                        cat_rect,
+                        cbg,
+                        cborder,
+                        theme.radii.badge,
+                        0.8,
+                        theme.glow.none,
+                    );
                     dl.text(
                         cat_rect,
-                        item.category,
-                        theme.font.small - 0.5,
+                        trim_label(
+                            item.category,
+                            theme.fit_chars(cat_w - theme.space.xs, theme.font.caption),
+                        ),
+                        theme.font.caption,
                         true,
                         cfg,
                         TextAlign::Center,
                     );
 
                     // Right shortcut pill inside a fixed gutter so every label & detail column aligns vertically.
-                    let sc_font = theme.font.small - 0.5;
+                    let sc_font = theme.font.caption;
                     let cw_sc = theme.char_width(sc_font);
-                    let sc_gutter = 148.0_f32.min((row.w * 0.24).max(96.0));
+                    let sc_gutter = theme.scale_px(168.0).min(row.w * 0.24);
                     let sc_w = if item.shortcut.is_empty() {
                         0.0
                     } else {
-                        (item.shortcut.chars().count() as f32 * cw_sc + 14.0).clamp(38.0, sc_gutter)
+                        (item.shortcut.chars().count() as f32 * cw_sc + 14.0).min(sc_gutter)
                     };
                     if sc_w > 0.0 {
                         let sc_rect =
@@ -130,12 +138,12 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                             theme.surface.elevated,
                             theme.border.subtle,
                             theme.radii.badge,
-                            1.0,
-                            0.0,
+                            theme.stroke.hairline,
+                            theme.glow.none,
                         );
                         dl.text(
                             sc_rect,
-                            trim_label(item.shortcut, max_sc),
+                            trim_label(&item.shortcut, max_sc),
                             sc_font,
                             true,
                             theme.accent.warning_key,
@@ -147,7 +155,11 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                     let content_x = cat_rect.right() + 10.0;
                     let content_right = row.right() - sc_gutter - 14.0;
                     let content_w = (content_right - content_x).max(0.0);
-                    let label_w = (content_w * 0.48).clamp(165.0, 265.0);
+                    let label_w = if content_w < theme.scale_px(290.) {
+                        content_w
+                    } else {
+                        (content_w * 0.48).clamp(theme.scale_px(165.), theme.scale_px(265.))
+                    };
                     let max_lbl = ((label_w - 4.0) / cw_small).max(8.0) as usize;
                     dl.text(
                         Rect::new(content_x, row.y, label_w, row.h),
@@ -169,7 +181,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                         dl.text(
                             Rect::new(det_x, row.y, det_w, row.h),
                             trim_label(&item.detail, max_det),
-                            theme.font.small - 0.5,
+                            theme.font.caption,
                             false,
                             if item.selected {
                                 theme.text.secondary
@@ -180,36 +192,8 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                         );
                     }
                 }
-                if overflows {
-                    draw_vertical_scrollbar(
-                        dl,
-                        list_box,
-                        first as f32,
-                        visible as f32,
-                        total as f32,
-                        theme.accent.focus,
-                        theme,
-                    );
-                }
+                rows.draw_scrollbar(dl, theme);
             }
         });
-
-        // Footer hints.
-        dl.fill(
-            Rect::new(footer.x, footer.y, footer.w, 1.0),
-            theme.border.hairline,
-        );
-        let max_foot = (footer.w / cw_small).floor().max(12.0) as usize;
-        dl.text(
-            Rect::new(footer.x, footer.y + 4.0, footer.w, footer.h - 4.0),
-            trim_label(
-                "type fuzzy search  ·  ↑/↓ Ctrl+n/p Tab select  ·  Enter run  ·  Ctrl+u clear  ·  Esc close",
-                max_foot,
-            ),
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
     });
 }

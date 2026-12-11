@@ -77,7 +77,16 @@ fn demo_app(name: &str) -> App {
 }
 
 fn render_frame(app: &App) -> (FrameView, DisplayList) {
-    let frame = app.frame_view(&AudioSnapshot::default(), STATUS_LINE);
+    build_frame(app.frame_view(&AudioSnapshot::default(), STATUS_LINE))
+}
+
+fn render_frame_at_scale(app: &App, scale: f32) -> (FrameView, DisplayList) {
+    let mut frame = app.frame_view(&AudioSnapshot::default(), STATUS_LINE);
+    frame.chrome.ui_scale = scale;
+    build_frame(frame)
+}
+
+fn build_frame(frame: FrameView) -> (FrameView, DisplayList) {
     let theme = Theme::from_id(frame.chrome.theme);
     let dl = build_display_list(&frame, VIEWPORT_W, VIEWPORT_H, 1.0, &theme);
     (frame, dl)
@@ -901,7 +910,10 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         &mut app,
         (&frame, &dl),
         filter_handle_hit,
-        [66.0, -48.0],
+        [
+            dl.hits().find_target(filter_handle_hit).unwrap().clip.w * 0.18,
+            -48.0,
+        ],
         PointerMods::default(),
         6,
     );
@@ -1031,7 +1043,14 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
         &mut app,
         (&frame, &dl),
         HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
-        [66.0, -48.0],
+        {
+            let plot = dl
+                .hits()
+                .find_target(HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)))
+                .unwrap()
+                .clip;
+            [plot.w * 0.18, -plot.h * 0.18]
+        },
         PointerMods::default(),
         6,
     );
@@ -1074,7 +1093,14 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
         &mut app,
         (&frame, &dl),
         HitTarget::Effect(EffectHit::FilterCutoffHandle),
-        [66.0, -48.0],
+        {
+            let plot = dl
+                .hits()
+                .find_target(HitTarget::Effect(EffectHit::FilterCutoffHandle))
+                .unwrap()
+                .clip;
+            [plot.w * 0.18, -plot.h * 0.18]
+        },
         PointerMods::default(),
         6,
     );
@@ -1305,6 +1331,12 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
 
 #[test]
 fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
+    for scale in [0.85, 1.0, 1.50] {
+        exercise_sample_gestures(scale);
+    }
+}
+
+fn exercise_sample_gestures(scale: f32) {
     let tmp = TempDirGuard::new("sample-dispatch");
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let save_path = root.join("project.json");
@@ -1344,7 +1376,7 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
     let mut ctrl = PointerController::new();
 
     // 1. Waveform canvas click moves sample cursor.
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let wave = dl
         .hits()
         .find_target(HitTarget::Sample(SampleHit::WaveformCanvas))
@@ -1360,12 +1392,12 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         &frame,
         dl.hits(),
     );
-    let (after_click, _) = render_frame(&app);
+    let (after_click, _) = render_frame_at_scale(&app, scale);
     let smp_click = find_sample_view(&after_click);
     assert!(smp_click.cursor_frame > smp_click.total_frames / 3);
 
     // 2. Slice flag drag + single-Undo coalescing.
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let slice0_before = find_sample_view(&frame).slices[0].frame;
     let slice_res = drag_target(
         &mut ctrl,
@@ -1377,14 +1409,14 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         6,
     );
     assert!(slice_res.outcome.changed);
-    let (after_slice, _) = render_frame(&app);
+    let (after_slice, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_slice).slices[0].frame > slice0_before);
     app.apply(Action::Undo).unwrap();
-    let (after_undo, _) = render_frame(&app);
+    let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).slices[0].frame, slice0_before);
 
     // 3. Crop start drag + single-Undo coalescing.
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let crop_before = find_sample_view(&frame).sample_start;
     let crop_res = drag_target(
         &mut ctrl,
@@ -1396,14 +1428,14 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         5,
     );
     assert!(crop_res.outcome.changed);
-    let (after_crop, _) = render_frame(&app);
+    let (after_crop, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_crop).sample_start > crop_before);
     app.apply(Action::Undo).unwrap();
-    let (after_undo, _) = render_frame(&app);
+    let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).sample_start, crop_before);
 
     // 4. Loop start drag + single-Undo coalescing.
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let loop_before = find_sample_view(&frame).loop_start;
     let loop_res = drag_target(
         &mut ctrl,
@@ -1415,14 +1447,14 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         5,
     );
     assert!(loop_res.outcome.changed);
-    let (after_loop, _) = render_frame(&app);
+    let (after_loop, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_loop).loop_start > loop_before);
     app.apply(Action::Undo).unwrap();
-    let (after_undo, _) = render_frame(&app);
+    let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).loop_start, loop_before);
 
     // 5. Horizontal & vertical wheel zoom on Sample waveform.
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let h_before = find_sample_view(&frame).zoom;
     let v_before = frame.deck_zoom.sample_v;
     let wave_pt = visible_hit_point(&dl, HitTarget::Sample(SampleHit::WaveformCanvas));
@@ -1441,7 +1473,7 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         &frame,
         dl.hits(),
     );
-    let (after_h, dl_h) = render_frame(&app);
+    let (after_h, dl_h) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_h).zoom > h_before);
 
     ctrl.apply_synthetic_gesture(
@@ -1459,25 +1491,31 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
         &after_h,
         dl_h.hits(),
     );
-    let (after_v, _) = render_frame(&app);
+    let (after_v, _) = render_frame_at_scale(&app, scale);
     assert!(after_v.deck_zoom.sample_v > v_before);
 }
 
 #[test]
 fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
+    for scale in [0.85, 1.0, 1.50] {
+        exercise_bank_and_graph_gestures(scale);
+    }
+}
+
+fn exercise_bank_and_graph_gestures(scale: f32) {
     let mut app = demo_app("bank_macros_graph_dispatch");
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
 
     // 1. Bank launchpad slot click launches clip cleanly.
     app.open_deck(DeckKind::Bank).unwrap();
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let launch_entry = find_first_entry(&dl, |e| {
         matches!(e.target, HitTarget::Bank(BankHit::LaunchSlot { .. }))
     });
     let launch_res = click_target(&mut ctrl, &mut app, &frame, &dl, launch_entry.target);
     assert!(launch_res.redraw);
-    let (after_launch, _) = render_frame(&app);
+    let (after_launch, _) = render_frame_at_scale(&app, scale);
     assert!(
         !after_launch.chrome.status.is_empty(),
         "Bank launch click must update status"
@@ -1496,7 +1534,7 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
     })
     .unwrap();
     app.open_deck(DeckKind::Macros).unwrap();
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     let macro_before = app.read_param_normalized(macro_addr).unwrap_or(0.0);
     let macro_res = drag_target(
         &mut ctrl,
@@ -1515,7 +1553,7 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
     // 3. Signal Graph cable click + H/V wheel zoom.
     app.open_deck(DeckKind::Graph).unwrap();
     app.set_graph_mode(GraphMode::Signal);
-    let (frame, dl) = render_frame(&app);
+    let (frame, dl) = render_frame_at_scale(&app, scale);
     // Pick a cable whose source node is not at (0, 0) so we observe both focus movement and cable status.
     let cable_entry = dl
         .hits()
@@ -1537,7 +1575,7 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
         &frame,
         dl.hits(),
     );
-    let (after_cable, dl_cable) = render_frame(&app);
+    let (after_cable, dl_cable) = render_frame_at_scale(&app, scale);
     assert!(
         after_cable.chrome.status.contains("cable"),
         "expected signal cable selection status, got: {}",
@@ -1562,7 +1600,7 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
         &after_cable,
         dl_cable.hits(),
     );
-    let (after_gh, dl_gh) = render_frame(&app);
+    let (after_gh, dl_gh) = render_frame_at_scale(&app, scale);
     assert!(after_gh.deck_zoom.graph_h > gh_before);
 
     ctrl.apply_synthetic_gesture(
@@ -1580,7 +1618,7 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
         &after_gh,
         dl_gh.hits(),
     );
-    let (after_gv, _) = render_frame(&app);
+    let (after_gv, _) = render_frame_at_scale(&app, scale);
     assert!(after_gv.deck_zoom.graph_v > gv_before);
 }
 
@@ -2335,7 +2373,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     assert_eq!(app.selected_node(), sel_node0);
 
     // 3. 1-click direct row activation across Settings, Song Properties, File Hub Export, Devices, and Empty Sample,
-    //    plus clean Action Palette header (`ACTION PALETTE  ·  ` / Cmd+K` without `Ctrl+Shift+P`).
+    //    plus a shortcut-free Action Palette header.
     app.press_keys(["`"]).unwrap();
     let (_, dl_pal) = render_frame(&app);
     assert!(
@@ -2343,16 +2381,16 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
             .overlay
             .texts
             .iter()
-            .any(|t| t.text == "ACTION PALETTE  ·  ` / Cmd+K"),
-        "Action Palette header must display `ACTION PALETTE  ·  ` / Cmd+K`"
+            .any(|t| t.text == "ACTION PALETTE"),
+        "Palette heading identifies the active overlay"
     );
     assert!(
         dl_pal
             .overlay
             .texts
             .iter()
-            .all(|t| !t.text.contains("Ctrl+Shift+P")),
-        "Action Palette header must display only `` ` / Cmd+K `` without `Ctrl+Shift+P`"
+            .all(|t| !t.text.contains("Ctrl+Shift+P") && !t.text.contains("Cmd+K")),
+        "Palette shortcuts belong on the relevant commands"
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -3482,7 +3520,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .expect("empty app");
     let mut ctrl = PointerController::default();
 
-    // 1. Empty Bank · Material and empty Arrange both emit clickable `[+ Create]` pills wired to `NEW · choose an object`.
+    // Empty views create directly through the same actions as populated views.
     app.open_deck(DeckKind::Bank).unwrap();
     let (f_empty_bank, dl_empty_bank) = render_frame(&app);
     click_target(
@@ -3492,11 +3530,15 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         &dl_empty_bank,
         HitTarget::Bank(BankHit::EmptyCreate { material: true }),
     );
-    let create_view = app
-        .authoring_view()
-        .expect("clicking Bank [+ Create] opens NEW menu");
-    assert_eq!(create_view.title, "NEW · choose an object");
-    app.press_keys(["Esc"]).unwrap();
+    assert!(matches!(
+        app.radial().map(|r| r.target),
+        Some(cadence_app::RadialTarget::NewMaterial { tile: None })
+    ));
+    app.press_keys(["q"]).unwrap();
+    assert!(app.authoring_view().is_none());
+    assert_eq!(app.project().nodes.len(), 1);
+    app.apply(Action::Undo).unwrap();
+    assert!(app.project().nodes.is_empty());
 
     app.open_deck(DeckKind::Arrange).unwrap();
     let (f_empty_arr, dl_empty_arr) = render_frame(&app);
@@ -3505,11 +3547,17 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         &mut app,
         &f_empty_arr,
         &dl_empty_arr,
-        HitTarget::Arrange(ArrangeHit::EmptyCreate),
+        HitTarget::Arrange(ArrangeHit::AddLaneButton),
     );
-    let create_view = app
-        .authoring_view()
-        .expect("clicking Arrange [+ Create] opens NEW menu");
+    assert!(app.authoring_view().is_none());
+    assert_eq!(app.project().lanes.len(), 1);
+    assert_eq!(app.project().voice_rack_count(), 1);
+    app.apply(Action::Undo).unwrap();
+    assert!(app.project().lanes.is_empty());
+    assert_eq!(app.project().voice_rack_count(), 0);
+
+    app.press_keys(["Ctrl+n"]).unwrap();
+    let create_view = app.authoring_view().expect("explicit creation menu");
     let placed_lane_idx = create_view
         .candidates
         .iter()
@@ -3952,28 +4000,16 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Panel))
         .unwrap();
     let (_, dl_smp_quick) = render_frame(&app);
-    let has_single_prompt = dl_smp_quick.base.texts.iter().any(|t| {
-        t.text
-            .contains("Click header or press Cmd/Ctrl+B to browse")
+    let browse = find_first_entry(&dl_smp_quick, |entry| {
+        matches!(entry.target, HitTarget::Rack(RackHit::BrowseModule(_)))
     });
-    let has_wrapped_prompt = dl_smp_quick
-        .base
-        .texts
-        .iter()
-        .any(|t| t.text.contains("Click header or press"))
-        && dl_smp_quick
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Cmd/Ctrl+B to browse"));
+    let point = visible_hit_point(&dl_smp_quick, browse.target);
     assert!(
-        (has_single_prompt || has_wrapped_prompt)
-            && dl_smp_quick
-                .base
-                .texts
-                .iter()
-                .all(|t| !t.text.contains("Click Sample below")),
-        "unassigned Sampler Quick card must direct user to click header or press Cmd/Ctrl+B"
+        dl_smp_quick
+            .text_runs()
+            .any(|run| run.text.starts_with("Browse")
+                && cadence_gui::hit::HitShape::Rect(run.rect).contains(point[0], point[1])),
+        "the empty Sampler card must expose a visible, clickable Browse action"
     );
 
     let resonator_only_rack = RackPatch {

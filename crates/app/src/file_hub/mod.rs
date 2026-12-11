@@ -6,6 +6,7 @@
 mod actions;
 mod browse;
 
+use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome};
 use crate::*;
 use std::collections::HashMap;
 
@@ -192,7 +193,7 @@ pub(crate) struct FileHubState {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub query: String,
-    pub searching: bool,
+    pub input: FilterInput,
     pub editing_field: Option<String>,
     pub editing_export: bool,
     pub save_as_path: String,
@@ -290,7 +291,7 @@ impl App {
             cursor: 0,
             scroll_offset: None,
             query: String::new(),
-            searching: false,
+            input: FilterInput::default(),
             editing_field: None,
             editing_export: false,
             save_as_path,
@@ -311,18 +312,16 @@ impl App {
             self.warm_file_hub_preview(&mut state);
         }
         self.open_sheet_overlay(ActiveOverlay::FileHub(Box::new(state)));
-        self.status = format!(
-            "File Hub · {} · ←/→ or Tab switch · F native Finder · Esc close",
-            tab.label()
-        );
+        self.status = format!("File Hub · {}", tab.label());
     }
 
     /// Switch active File Hub tab cleanly, clearing any search filter and setting
     /// the initial cursor (`Browse` lands on the first child entry rather than `..`).
-    pub(super) fn switch_file_hub_tab(&self, hub: &mut FileHubState, tab: FileHubTab) {
+    pub(super) fn switch_file_hub_tab(&mut self, hub: &mut FileHubState, tab: FileHubTab) {
         hub.tab = tab;
+        self.status = format!("File Hub · {}", tab.label());
         hub.query.clear();
-        hub.searching = false;
+        hub.input.finish_search();
         hub.editing_export = false;
         self.refresh_file_hub_entries(hub);
         hub.cursor = if tab == FileHubTab::Browse {
@@ -485,19 +484,15 @@ impl App {
             }
         }
 
-        // 2. Live search filter on Quick / Browse / Import tabs.
-        if hub.searching {
-            if key.modifiers.contains(KeyModifiers::ALT)
-                || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u'))
+        if hub.tab.is_list_tab() {
+            match hub
+                .input
+                .command(key, &hub.query, hub.cursor, || hub.entries.len(), 8, 64)
             {
-                return Ok(Outcome::default());
-            }
-            match key.code {
-                KeyCode::Esc => {
-                    hub.searching = false;
-                    hub.query.clear();
+                FilterCommand::Query(query) => {
+                    hub.query = query;
                     self.refresh_file_hub_entries(hub);
-                    hub.cursor = if hub.tab == FileHubTab::Browse {
+                    hub.cursor = if hub.query.is_empty() && hub.tab == FileHubTab::Browse {
                         browse::first_dir_entry_cursor(&hub.entries)
                     } else {
                         0
@@ -505,57 +500,15 @@ impl App {
                     self.warm_file_hub_preview(hub);
                     return Ok(Outcome::default());
                 }
-                KeyCode::Enter | KeyCode::Tab => {
-                    hub.searching = false;
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Down => {
-                    if !hub.entries.is_empty() {
-                        hub.cursor = (hub.cursor + 1).min(hub.entries.len() - 1);
-                        self.warm_file_hub_preview(hub);
-                    }
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Up => {
-                    hub.cursor = hub.cursor.saturating_sub(1);
+                FilterCommand::Select(row) => {
+                    hub.cursor = row;
                     self.warm_file_hub_preview(hub);
                     return Ok(Outcome::default());
                 }
-                KeyCode::Backspace => {
-                    hub.query.pop();
-                    hub.cursor = 0;
-                    self.refresh_file_hub_entries(hub);
-                    if hub.query.is_empty() && hub.tab == FileHubTab::Browse {
-                        hub.cursor = browse::first_dir_entry_cursor(&hub.entries);
-                        self.warm_file_hub_preview(hub);
-                    }
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    hub.query.clear();
-                    hub.cursor = 0;
-                    self.refresh_file_hub_entries(hub);
-                    if hub.tab == FileHubTab::Browse {
-                        hub.cursor = browse::first_dir_entry_cursor(&hub.entries);
-                        self.warm_file_hub_preview(hub);
-                    }
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Char(c)
-                    if !c.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && hub.query.len() < 64 =>
-                {
-                    hub.query.push(c);
-                    hub.cursor = 0;
-                    self.refresh_file_hub_entries(hub);
-                    return Ok(Outcome::default());
-                }
-                _ => {
-                    return Ok(Outcome::default());
-                }
+                FilterCommand::Action(
+                    FilterListKeyOutcome::Ignored | FilterListKeyOutcome::SearchStarted,
+                ) => return Ok(Outcome::default()),
+                FilterCommand::Action(_) => {}
             }
         }
 
@@ -585,17 +538,6 @@ impl App {
         let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
-                if !hub.query.is_empty() {
-                    hub.query.clear();
-                    self.refresh_file_hub_entries(hub);
-                    hub.cursor = if hub.tab == FileHubTab::Browse {
-                        browse::first_dir_entry_cursor(&hub.entries)
-                    } else {
-                        0
-                    };
-                    self.warm_file_hub_preview(hub);
-                    return Ok(Outcome::default());
-                }
                 self.overlays.clear_pending_confirm();
                 self.close_modal();
                 return Ok(Outcome::default());
@@ -667,6 +609,21 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Project;
+
+    #[test]
+    fn numeric_tab_shortcuts_refresh_status_and_leave_active_filter_text_intact() {
+        let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
+        app.open_file_hub(FileHubTab::Quick);
+        for (i, tab) in FileHubTab::ALL.into_iter().enumerate() {
+            app.press_key(&(i + 1).to_string()).unwrap();
+            assert_eq!(app.overlays.file_hub().unwrap().tab, tab);
+            assert!(app.status().contains(tab.label()));
+        }
+        app.press_keys(["1", "/", "3"]).unwrap();
+        let hub = app.overlays.file_hub().unwrap();
+        assert_eq!(hub.tab, FileHubTab::Quick);
+        assert_eq!(hub.query, "3");
+    }
 
     #[test]
     fn file_hub_tabs_stems_export_and_native_dialog_handoff_work() {

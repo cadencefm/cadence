@@ -290,8 +290,7 @@ impl App {
             self.workspace.set_control_cursor(0);
             self.workspace.rack_ui_mut().patchbay_cable_id = None;
             let name = pills[pos].name.clone();
-            self.status =
-                format!("Panel · {name} · Drag knobs · E exact · 0 reset · Q/R-Click pie");
+            self.status = format!("Panel · {name}");
         }
     }
 
@@ -422,17 +421,9 @@ impl App {
             }
         }
         self.status = match self.workspace.rack_ui().tab {
-            RackTab::Panel => {
-                "Rack · Panel · Drag knobs · E exact · 0 reset · C add module · Q/R-Click pie"
-                    .into()
-            }
-            RackTab::Patchbay => {
-                "Rack · Patchbay · Drag port→port patch · C add module · X cut · Q/R-Click pie"
-                    .into()
-            }
-            RackTab::Zones => {
-                "Rack · Zones · Drag knobs · C add · D dup · X remove · Q/R-Click pie".into()
-            }
+            RackTab::Panel => "Rack · Panel".into(),
+            RackTab::Patchbay => "Rack · Patchbay · Drag between ports to connect".into(),
+            RackTab::Zones => "Rack · Zones".into(),
         };
     }
 
@@ -457,15 +448,6 @@ impl App {
             "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb}",
             c.to_port.slug()
         )
-    }
-
-    pub(crate) fn describe_patchbay_cable(&self, zone: &RackZone, cable_id: u16) -> String {
-        let summary = self.patchbay_cable_summary(zone, cable_id);
-        if zone.cable(cable_id).is_some() {
-            format!("{summary} · E/Dbl-Click amt · X cut · Q/R-Click pie")
-        } else {
-            summary
-        }
     }
 
     /// Open the Sample / Waveform deck for a Sampler module inside `rack_id` (`W`).
@@ -640,7 +622,7 @@ impl App {
 
     pub(crate) fn update_patchbay_status(&mut self, zone: &RackZone) {
         if let Some(cid) = self.workspace.rack_ui().patchbay_cable_id {
-            self.status = self.describe_patchbay_cable(zone, cid);
+            self.status = self.patchbay_cable_summary(zone, cid);
             return;
         }
         let col_title = PATCHBAY_COLUMNS[self.workspace.rack_ui().patchbay_col.min(3)];
@@ -664,7 +646,7 @@ impl App {
             let idx = self.active_zone_index(patch);
             if let Some(z) = patch.zones.get(idx) {
                 self.status = format!(
-                    "Zone {}/{}: {} ({}–{}, root {}) · Drag knobs · C add · D dup · X del · Q/R-Click pie",
+                    "Zone {}/{}: {} ({}–{}, root {})",
                     idx + 1,
                     patch.zones.len(),
                     z.name,
@@ -2712,7 +2694,7 @@ mod tests {
     }
 
     #[test]
-    fn patchbay_tab_and_cable_status_advertise_node_navigation_and_amount_shortcut() {
+    fn patchbay_status_identifies_tab_and_cable_endpoints() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("/tmp/patchbay-status.json"))
                 .expect("init app");
@@ -2722,23 +2704,11 @@ mod tests {
 
         app.step_rack_tab(1);
         assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
-        assert!(
-            app.status.contains("Drag port→port patch") && !app.status.contains("hjkl"),
-            "Patchbay tab status must advertise direct drag patching, got: {}",
-            app.status
-        );
-        assert!(
-            app.status.contains("C add module") && app.status.contains("X cut"),
-            "Patchbay tab status must advertise C add module and X cut, got: {}",
-            app.status
-        );
-
-        let zone = app.active_rack_zone(rack_id).unwrap().clone();
-        let cable_id = zone.cables[0].id;
-        let summary = app.describe_patchbay_cable(&zone, cable_id);
-        assert!(
-            summary.contains("E/Dbl-Click amt") && !summary.contains("hjkl"),
-            "Patchbay cable summary must include 'E/Dbl-Click amt' for direct value entry, got: {summary}"
-        );
+        assert!(app.status.contains("Drag between ports to connect"));
+        let zone = app.active_rack_zone(rack_id).unwrap();
+        let cable = &zone.cables[0];
+        let summary = app.patchbay_cable_summary(zone, cable.id);
+        assert!(summary.contains(&format!("Cable c{}", cable.id)));
+        assert!(summary.contains(cable.to_port.slug()));
     }
 }

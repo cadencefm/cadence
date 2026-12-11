@@ -72,42 +72,66 @@ pub fn draw_effect(
     });
 }
 
+/// The rack overview owns its surrounding panel, heading and click target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectPresentation {
+    Editor,
+    Overview,
+}
+
+impl EffectPresentation {
+    fn split_side_card(self, area: Rect, side_w: f32) -> (Rect, Option<Rect>) {
+        match self {
+            Self::Editor => crate::decks::vis::split_side_card(area, 460.0, side_w),
+            Self::Overview => (area, None),
+        }
+    }
+
+    fn header_and_body(self, dl: &mut DisplayList, area: Rect, theme: &Theme) -> (Rect, Rect) {
+        match self {
+            Self::Editor => draw_card_panel(dl, area, theme).split_top(18.0),
+            Self::Overview => (Rect::ZERO, area),
+        }
+    }
+}
+
 /// Render the live DSP curve/transfer/tap visualizer for any `EffectVisualView` into `area`.
 /// Shared by both standalone `EffectDeckView` and compact tall FX cards inside the Sound Rack Lens.
 pub(crate) fn draw_effect_visual_only(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
     if area.w < 64.0 || area.h < 40.0 {
         return;
     }
-    dl.with_clip(area, |dl| match visual {
+    dl.with_lens_geometry(area, theme, |dl, area, theme| match visual {
         EffectVisualView::Eq { .. } => {
-            eq::draw_eq_visual(dl, area, visual, bypassed, theme);
+            eq::draw_eq_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Filter { .. } => {
-            filter::draw_filter_visual(dl, area, visual, bypassed, theme);
+            filter::draw_filter_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Compressor { .. } => {
-            dynamics::draw_compressor_visual(dl, area, visual, bypassed, theme);
+            dynamics::draw_compressor_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Limiter { .. } => {
-            dynamics::draw_limiter_visual(dl, area, visual, bypassed, theme);
+            dynamics::draw_limiter_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Drive { .. } => {
-            drive::draw_drive_visual(dl, area, visual, bypassed, theme);
+            drive::draw_drive_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Delay { .. } => {
-            time::draw_delay_visual(dl, area, visual, bypassed, theme);
+            time::draw_delay_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Chorus { .. } => {
-            time::draw_chorus_visual(dl, area, visual, bypassed, theme);
+            time::draw_chorus_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Reverb { .. } => {
-            reverb::draw_reverb_visual(dl, area, visual, bypassed, theme);
+            reverb::draw_reverb_visual(dl, area, visual, presentation, bypassed, theme);
         }
         EffectVisualView::Missing => {}
     });
@@ -173,7 +197,14 @@ pub(crate) fn draw_effect_body(
         (body, None)
     };
 
-    draw_effect_visual_only(dl, vis_area, &view.visual, bypassed, theme);
+    draw_effect_visual_only(
+        dl,
+        vis_area,
+        &view.visual,
+        EffectPresentation::Editor,
+        bypassed,
+        theme,
+    );
 
     if let Some(p_rect) = pods_area {
         draw_semantic_pods_row(
@@ -187,11 +218,6 @@ pub(crate) fn draw_effect_body(
     }
 }
 
-/// Split an effect visualizer row into a primary left card and optional right telemetry card.
-pub(super) fn split_side_card(area: Rect, side_w: f32) -> (Rect, Option<Rect>) {
-    crate::decks::vis::split_side_card(area, 460.0, side_w)
-}
-
 pub(super) fn draw_card_header(
     dl: &mut DisplayList,
     hdr: Rect,
@@ -200,6 +226,9 @@ pub(super) fn draw_card_header(
     title_col: Color,
     theme: &Theme,
 ) {
+    if hdr.is_empty() {
+        return;
+    }
     crate::decks::vis::draw_card_header(
         dl,
         hdr,
@@ -228,6 +257,9 @@ pub(super) fn draw_mode_badge_header(
     spec: &ModeBadgeHeader<'_>,
     theme: &Theme,
 ) {
+    if hdr.is_empty() {
+        return;
+    }
     crate::decks::vis::draw_badge_header(
         dl,
         hdr,
@@ -283,7 +315,7 @@ pub(super) fn draw_lp_response_card(
                 let yn = ((db - bounds[0]) / (bounds[1] - bounds[0])).clamp(0.0, 1.0);
                 plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
             };
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             for (db, label) in [(0.0_f32, "0"), (-12.0, "-12"), (-24.0, "-24")] {
                 let y = y_of_db(db);
                 dl.fill(
@@ -394,7 +426,7 @@ pub(super) fn draw_gr_meter_panel(
             .show_readout(false)
             .draw(dl, track, theme);
 
-        let font_sz = theme.font.small - 2.0;
+        let font_sz = theme.font.micro;
         let dense_ticks = track.h >= 68.0;
         for (db, label) in [
             (0.0_f32, "0"),
@@ -418,7 +450,7 @@ pub(super) fn draw_gr_meter_panel(
             if db > 0.0 && db < 24.0 {
                 dl.fill(
                     Rect::new(track.x + 1.0, y, track.w - 2.0, 1.0),
-                    theme.dimmed(theme.grid_line(false), 0.72),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.prominent),
                 );
             }
         }
@@ -448,7 +480,7 @@ impl TransferPlot {
             ],
             1.1,
             theme.grid_line(true),
-            0.0,
+            theme.glow.none,
             None,
         );
     }

@@ -1115,8 +1115,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         assert!(
             ptr_hzoom["status"]
                 .as_str()
-                .is_some_and(|s| s.contains("Arrange zoom")),
-            "expected Arrange zoom status, got: {ptr_hzoom}"
+                .is_some_and(|s| s.contains("Score zoom")),
+            "expected Score zoom status, got: {ptr_hzoom}"
         );
         assert_eq!(ptr_hzoom["pointer"]["redraw"], true);
 
@@ -1125,8 +1125,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         assert!(
             ptr_vzoom["status"]
                 .as_str()
-                .is_some_and(|s| s.contains("Arrange vertical zoom")),
-            "expected Arrange vertical zoom status, got: {ptr_vzoom}"
+                .is_some_and(|s| s.contains("Score vertical zoom")),
+            "expected Score vertical zoom status, got: {ptr_vzoom}"
         );
         assert_eq!(ptr_vzoom["pointer"]["redraw"], true);
 

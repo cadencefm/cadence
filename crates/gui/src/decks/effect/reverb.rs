@@ -1,7 +1,5 @@
 //! Reverb `-60 dB` RT60 stereo decay lobe and HF damping curve visualizer.
-use super::{
-    draw_card_header, draw_card_panel, draw_lp_response_card, split_side_card, LpResponseSpec,
-};
+use super::{draw_card_header, draw_lp_response_card, EffectPresentation, LpResponseSpec};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
@@ -10,6 +8,7 @@ pub(super) fn draw_reverb_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -32,11 +31,10 @@ pub(super) fn draw_reverb_visual(
     let (predelay_norm, damping_norm, window_sec, width) =
         (*predelay_norm, *damping_norm, *window_sec, *width);
     let damp_w = (area.w * 0.38).clamp(170.0, 340.0);
-    let (left_card, right_card) = split_side_card(area, damp_w);
+    let (left_card, right_card) = presentation.split_side_card(area, damp_w);
 
     // Left: Predelay Gap + Exponential Stereo Decay Tail Envelope.
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let tail_col = if bypassed {
         theme.text.muted
     } else {
@@ -61,7 +59,7 @@ pub(super) fn draw_reverb_visual(
             let lower_alpha = 1.0 - 0.15 * w;
 
             // Time axis labels.
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             dl.text(
                 Rect::new(plot.x, x_axis.y, 38.0, x_axis.h),
                 "0.0s",
@@ -102,7 +100,14 @@ pub(super) fn draw_reverb_visual(
                     );
                     dl.fill(
                         Rect::new(pre_x, plot.y, 1.2, plot.h),
-                        theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.72 }),
+                        theme.dimmed(
+                            theme.accent.warning_key,
+                            if bypassed {
+                                theme.opacity.faint
+                            } else {
+                                theme.opacity.prominent
+                            },
+                        ),
                     );
                 }
 
@@ -195,7 +200,7 @@ pub(super) fn draw_reverb_visual(
                 curve_db: damping_curve_db,
                 cutoff_norm: damping_norm,
                 curve_col: hf_col,
-                marker_line_col: theme.dimmed(hf_col, 0.65),
+                marker_line_col: theme.dimmed(hf_col, theme.opacity.subdued),
                 marker_dot_col: hf_col,
                 bypassed,
             },

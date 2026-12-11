@@ -247,8 +247,8 @@ pub struct ArrangePlacementBlock {
     /// True for the same section block in the section's other instances, which change
     /// with the selected one.
     pub linked: bool,
-    /// True when this placement's upstream Material DAG reaches the active/hovered Material node.
-    pub highlighted_by_material: bool,
+    /// Absolute times where the active material actually contributes to this placement.
+    pub material_ranges: Vec<std::ops::Range<u32>>,
     /// Compact normalized `0..=255` micro-density preview bins across the placement's period.
     pub density_bins: PlacementDensityBins,
 }
@@ -454,6 +454,9 @@ impl App {
             .map_or(song_steps as u64, |(start, len)| start + len);
 
         let sheets = project.sheets();
+        let mut uses = self
+            .active_material_highlight_node()
+            .map(|node| crate::workspace::MaterialUses::new(self, node));
         // The section block under the cursor: its other instances are drawn as linked.
         let item_under_cursor = self.selected_lane.and_then(|lane| {
             sheets
@@ -505,7 +508,6 @@ impl App {
                     } else {
                         voice_slots_hint(&primary_lane.voice)
                     };
-                    let material_hi_node = self.active_material_highlight_node();
                     let mut placements: Vec<ArrangePlacementBlock> = Vec::new();
                     let mut override_info: Option<ArrangeOverrideRow> = None;
                     let mut pending: Vec<ArrangeMark> = Vec::new();
@@ -559,8 +561,9 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
-                                    highlighted_by_material: material_hi_node
-                                        .is_some_and(|mid| self.played_uses_material(played, mid)),
+                                    material_ranges: uses
+                                        .as_mut()
+                                        .map_or_else(Vec::new, |index| index.ranges(played)),
                                     density_bins: self.cached_placement_density_bins(
                                         p.node,
                                         played.until - played.from,
@@ -581,7 +584,7 @@ impl App {
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
-                                    highlighted_by_material: false,
+                                    material_ranges: Vec::new(),
                                     density_bins: PlacementDensityBins::empty(),
                                 },
                             };
@@ -972,15 +975,21 @@ impl App {
         let matched = lanes
             .iter()
             .flat_map(|lane| lane.placements.iter().map(move |pl| (lane.id, pl)))
-            .filter(|(_, pl)| pl.highlighted_by_material && !pl.is_silence)
+            .filter(|(_, pl)| {
+                pl.material_ranges
+                    .iter()
+                    .any(|span| span.start < visible.end && visible.start < span.end)
+            })
             .filter(|(_, pl)| {
                 pl.start_step < visible.end
                     && pl.start_step.saturating_add(pl.length_steps) > visible.start
             })
             .max_by_key(|(lane, pl)| {
                 let cursor_here = Some(*lane) == self.selected_lane
-                    && (pl.start_step..pl.start_step.saturating_add(pl.length_steps))
-                        .contains(&self.arrange_ui.step);
+                    && pl
+                        .material_ranges
+                        .iter()
+                        .any(|span| span.contains(&self.arrange_ui.step));
                 (cursor_here, pl.selected, std::cmp::Reverse(pl.start_step))
             });
 
@@ -993,6 +1002,13 @@ impl App {
         let from = pl.start_step.max(visible.start);
         let until = (pl.start_step + pl.length_steps).min(visible.end);
         for song_step in from..until {
+            if !pl
+                .material_ranges
+                .iter()
+                .any(|range| range.contains(&song_step))
+            {
+                continue;
+            }
             let Ok(trace) = project.trace_step_with_sheets(
                 sheets,
                 lane_id,

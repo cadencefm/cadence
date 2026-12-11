@@ -536,15 +536,10 @@ impl App {
             ActiveOverlay::Radial(_) => {
                 // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
             }
-            ActiveOverlay::Help => {
-                let count = self.help_entry_count();
-                self.help_ui.overlay_scroll =
-                    step_clamped(self.help_ui.overlay_scroll, delta, count);
-            }
-            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
-                let count = self.inspect_overlay_lines().len();
-                self.help_ui.overlay_scroll =
-                    step_clamped(self.help_ui.overlay_scroll, delta, count);
+            ActiveOverlay::Card { kind, scroll } => {
+                let count = self.card_line_count(*kind);
+                self.overlays
+                    .scroll_card_to(step_clamped(*scroll, delta, count));
             }
             ActiveOverlay::Settings => {
                 let count = self.settings_row_targets().len();
@@ -581,50 +576,33 @@ impl App {
             }
             ActiveOverlay::PresetBrowser(_) => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
-                    let count = pb.visible_indices().len();
+                    let count = pb.visible_count();
                     pb.list.step_scroll(delta, count);
                 }
             }
             ActiveOverlay::GrooveBrowser(_) => {
                 if let Some(gb) = self.overlays.groove_browser_mut() {
-                    let count = gb.visible_indices().len();
+                    let count = gb.visible_count();
                     gb.list.step_scroll(delta, count);
                 }
             }
             ActiveOverlay::Picker(_) => {
-                if let Some((cursor, count)) = self
-                    .overlays
-                    .picker()
-                    .map(|p| (p.cursor(), p.visible_len()))
-                {
-                    let cur = self
-                        .help_ui
-                        .picker_scroll_offset
-                        .unwrap_or_else(|| cursor.saturating_sub(4));
-                    self.help_ui.picker_scroll_offset = Some(step_clamped(cur, delta, count));
+                if let Some(picker) = self.overlays.picker_mut() {
+                    picker.scroll(delta);
                 }
             }
             ActiveOverlay::Palette(_) => {
-                let count = self.palette_match_count();
-                if let Some(pal) = self.overlays.palette_mut() {
-                    let cur = pal
-                        .scroll_offset
-                        .unwrap_or_else(|| pal.cursor.saturating_sub(4));
-                    pal.scroll_offset = Some(step_clamped(cur, delta, count));
+                if let Some(state) = self.overlays.palette_mut() {
+                    state.list.step_scroll(delta, state.len());
                 }
             }
-            ActiveOverlay::Create { .. }
-            | ActiveOverlay::Authoring { .. }
-            | ActiveOverlay::Workflow { .. } => {
-                if let Some((sel, count)) = self
-                    .authoring_view()
-                    .map(|v| (v.selected.unwrap_or(0), v.candidates.len()))
-                {
-                    let cur = self
-                        .help_ui
-                        .draft_scroll_offset
-                        .unwrap_or_else(|| sel.saturating_sub(3));
-                    self.help_ui.draft_scroll_offset = Some(step_clamped(cur, delta, count));
+            ActiveOverlay::Properties(_) => {
+                if let Some(sheet) = self.overlays.properties_mut() {
+                    let view = sheet.view(self.doc.project());
+                    let cur = sheet
+                        .scroll_offset
+                        .unwrap_or_else(|| view.selected.unwrap_or(0).saturating_sub(3));
+                    sheet.scroll_offset = Some(step_clamped(cur, delta, view.candidates.len()));
                 }
             }
             ActiveOverlay::ArrangementInspect => {

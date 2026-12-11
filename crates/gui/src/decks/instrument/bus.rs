@@ -12,7 +12,7 @@
 //! - Balanced scissor clips via `DisplayList::with_clip`
 use super::cards::{draw_semantic_pods_row, semantic_pods_height};
 use super::visuals::{draw_module_visual, draw_quick_card_plot};
-use crate::decks::effect::{draw_effect_body, draw_effect_visual_only};
+use crate::decks::effect::{draw_effect_body, draw_effect_visual_only, EffectPresentation};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
@@ -67,7 +67,7 @@ pub(super) fn draw_bus_rack_deck(
     }
 
     let mut stack = VStack::new(area, 0.0);
-    let bar_h = theme.scale_px(26.0).clamp(22.0, 34.0);
+    let bar_h = theme.scale_px(26.0);
     let gap = theme.scale_px(6.0).max(4.0);
 
     // 1. Unified Chip Strip (`[CHAIN]` | `[LFO/ENV]` `[+ Mod]` | `[FX1..]` `[+ FX]` | `[OUT]`).
@@ -124,8 +124,12 @@ fn draw_strip_chip(
             bg,
             border,
             theme.radii.badge,
-            1.15,
-            if bypassed { 0.0 } else { 0.14 },
+            theme.stroke.focus,
+            if bypassed {
+                theme.glow.none
+            } else {
+                theme.glow.active
+            },
         );
     } else {
         dl.panel(
@@ -133,12 +137,19 @@ fn draw_strip_chip(
             theme.surface.elevated,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.rounded(
             Rect::new(rect.x + 1.5, rect.y + 3.0, 2.0, (rect.h - 6.0).max(4.0)),
-            theme.dimmed(accent, if bypassed { 0.35 } else { 0.78 }),
+            theme.dimmed(
+                accent,
+                if bypassed {
+                    theme.opacity.ghost
+                } else {
+                    theme.opacity.prominent
+                },
+            ),
             1.0,
         );
     }
@@ -166,12 +177,24 @@ fn draw_strip_chip(
             if active {
                 theme.focus_ring(accent)
             } else {
-                theme.dimmed(accent, if bypassed { 0.55 } else { 0.85 })
+                theme.dimmed(
+                    accent,
+                    if bypassed {
+                        theme.opacity.secondary
+                    } else {
+                        theme.opacity.strong
+                    },
+                )
             },
             TextAlign::Center,
         );
         let lbl_x = tag_rect.right() + theme.scale_px(4.0);
-        let lbl_w = (rect.right() - lbl_x - theme.scale_px(4.0)).max(0.0);
+        let reserve = if matches!(hit, HitTarget::Rack(RackHit::ModulatorPill(_))) {
+            crate::widgets::primitives::modulation_jack(dl, rect, theme)
+        } else {
+            0.0
+        };
+        let lbl_w = (rect.right() - lbl_x - theme.scale_px(4.0) - reserve).max(0.0);
         if lbl_w >= cw * 2.0 {
             let max_c = (lbl_w / cw).floor().max(1.0) as usize;
             dl.text(
@@ -368,7 +391,14 @@ fn draw_bus_chip_strip(
             let mw = action_chip_width("MUTE", theme);
             let mr = Rect::new(bar.right() - right_used - mw, pill_y, mw, pill_h);
             let (mbg, mbdr, mfg) = theme.pill_colors(theme.accent.alert, false);
-            dl.panel(mr, mbg, mbdr, theme.radii.badge, 1.0, 0.12);
+            dl.panel(
+                mr,
+                mbg,
+                mbdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.subtle,
+            );
             dl.text(mr, "MUTE", theme.font.caption, true, mfg, TextAlign::Center);
             right_used += mw + gap;
         }
@@ -376,7 +406,14 @@ fn draw_bus_chip_strip(
             let sw = action_chip_width("SOLO", theme);
             let sr = Rect::new(bar.right() - right_used - sw, pill_y, sw, pill_h);
             let (sbg, sbdr, sfg) = theme.pill_colors(theme.accent.warning_key, false);
-            dl.panel(sr, sbg, sbdr, theme.radii.badge, 1.0, 0.12);
+            dl.panel(
+                sr,
+                sbg,
+                sbdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.subtle,
+            );
             dl.text(sr, "SOLO", theme.font.caption, true, sfg, TextAlign::Center);
             right_used += sw + gap;
         }
@@ -492,7 +529,7 @@ fn draw_empty_bus_stage(dl: &mut DisplayList, body: Rect, role: RackRole, theme:
             r,
             QuadStyle::solid(theme.surface.recessed)
                 .with_radius(theme.radii.panel)
-                .with_border(theme.border.hairline, 1.0),
+                .with_border(theme.border.hairline, theme.stroke.hairline),
         );
         let pad = r.inset(theme.scale_px(12.0), theme.scale_px(10.0));
         let (msg_r, btn_r) = pad.split_top((pad.h * 0.50).max(18.0));
@@ -526,7 +563,14 @@ fn draw_empty_bus_stage(dl: &mut DisplayList, body: Rect, role: RackRole, theme:
 
             let fx_btn = Rect::new(sx, by, bw.min(btn_r.w), bh);
             let (bg1, bdr1, fg1) = theme.pill_colors(theme.accent.focus, false);
-            dl.panel(fx_btn, bg1, bdr1, theme.radii.badge, 1.0, 0.08);
+            dl.panel(
+                fx_btn,
+                bg1,
+                bdr1,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.subtle,
+            );
             dl.text(
                 fx_btn,
                 "+ Add Stereo Effect",
@@ -545,7 +589,14 @@ fn draw_empty_bus_stage(dl: &mut DisplayList, body: Rect, role: RackRole, theme:
                     bh,
                 );
                 let (bg2, bdr2, fg2) = theme.pill_colors(theme.accent.modulation, false);
-                dl.panel(mod_btn, bg2, bdr2, theme.radii.badge, 1.0, 0.08);
+                dl.panel(
+                    mod_btn,
+                    bg2,
+                    bdr2,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
+                );
                 dl.text(
                     mod_btn,
                     "+ Add Modulator",
@@ -626,12 +677,19 @@ fn draw_tall_modulator_card(
         rect,
         QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
             .with_radius(theme.radii.panel)
-            .with_border(theme.border.hairline, 1.0),
+            .with_border(theme.border.hairline, theme.stroke.hairline),
     );
     draw_glass_top_sheen(dl, rect, theme.radii.panel, theme.glass.highlight);
     dl.rounded(
         Rect::new(rect.x + 1.5, rect.y + 6.0, 2.5, (rect.h - 12.0).max(8.0)),
-        theme.dimmed(accent, if m.bypassed { 0.40 } else { 0.85 }),
+        theme.dimmed(
+            accent,
+            if m.bypassed {
+                theme.opacity.muted
+            } else {
+                theme.opacity.strong
+            },
+        ),
         1.25,
     );
 
@@ -641,7 +699,7 @@ fn draw_tall_modulator_card(
     }
 
     dl.with_clip(inner, |dl| {
-        let hdr_h = theme.scale_px(22.0).clamp(18.0, 28.0);
+        let hdr_h = theme.scale_px(22.0);
         let (hdr, rest) = inner.split_top(hdr_h);
         draw_tall_card_header(
             dl,
@@ -676,7 +734,7 @@ fn draw_tall_modulator_card(
         };
 
         // Target links summary bar below the curve (`→ Out Pan +50% · + Bind`).
-        let link_bar_h = theme.scale_px(20.0).clamp(16.0, 24.0);
+        let link_bar_h = theme.scale_px(20.0);
         let (plot_rect, link_rect) = if upper.h >= link_bar_h + theme.scale_px(42.0) {
             let (p, l) = upper.split_bottom(link_bar_h);
             (Rect::new(p.x, p.y, p.w, (p.h - gap).max(24.0)), Some(l))
@@ -689,9 +747,9 @@ fn draw_tall_modulator_card(
             plot_rect,
             QuadStyle::solid(theme.surface.canvas)
                 .with_radius(theme.radii.badge)
-                .with_border(theme.border.hairline, 1.0),
+                .with_border(theme.border.hairline, theme.stroke.hairline),
         );
-        draw_quick_card_plot(dl, plot_rect.inset(3.0, 3.0), &m.visual, theme);
+        draw_quick_card_plot(dl, plot_rect.inset(3.0, 3.0), None, &m.visual, theme);
         dl.push_hit_rect(plot_rect, HitTarget::Rack(RackHit::ModulatorPill(m.mod_id)));
 
         // Target links ribbon.
@@ -773,12 +831,19 @@ fn draw_tall_effect_card(
         rect,
         QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
             .with_radius(theme.radii.panel)
-            .with_border(theme.border.hairline, 1.0),
+            .with_border(theme.border.hairline, theme.stroke.hairline),
     );
     draw_glass_top_sheen(dl, rect, theme.radii.panel, theme.glass.highlight);
     dl.rounded(
         Rect::new(rect.x + 1.5, rect.y + 6.0, 2.5, (rect.h - 12.0).max(8.0)),
-        theme.dimmed(accent, if fx.bypassed { 0.40 } else { 0.85 }),
+        theme.dimmed(
+            accent,
+            if fx.bypassed {
+                theme.opacity.muted
+            } else {
+                theme.opacity.strong
+            },
+        ),
         1.25,
     );
 
@@ -788,7 +853,7 @@ fn draw_tall_effect_card(
     }
 
     dl.with_clip(inner, |dl| {
-        let hdr_h = theme.scale_px(22.0).clamp(18.0, 28.0);
+        let hdr_h = theme.scale_px(22.0);
         let (hdr, rest) = inner.split_top(hdr_h);
         let slot_tag = format!("FX{}", slot_idx + 1);
         let gr_badge = (!fx.bypassed && fx.gr_db > 0.1).then(|| format!("-{:.1}dB", fx.gr_db));
@@ -825,7 +890,14 @@ fn draw_tall_effect_card(
         };
 
         // Live DSP plot (EQ curve, Comp transfer, Limiter ceiling, Filter response, Delay taps, etc.).
-        draw_effect_visual_only(dl, vis_rect, &fx.visual, fx.bypassed, theme);
+        draw_effect_visual_only(
+            dl,
+            vis_rect,
+            &fx.visual,
+            EffectPresentation::Overview,
+            fx.bypassed,
+            theme,
+        );
         // Clicking anywhere on the overview plot drills smoothly into full-width in-place editing.
         dl.push_hit_rect(
             vis_rect,
@@ -882,7 +954,14 @@ fn draw_tall_card_header(
             theme.text.muted,
         )
     };
-    dl.panel(byp_r, bbg, bbdr, theme.radii.badge, 1.0, 0.0);
+    dl.panel(
+        byp_r,
+        bbg,
+        bbdr,
+        theme.radii.badge,
+        theme.stroke.hairline,
+        theme.glow.none,
+    );
     dl.text(byp_r, byp_lbl, font, bypassed, bfg, TextAlign::Center);
     dl.push_hit_rect(byp_r, bypass_hit);
 
@@ -892,7 +971,14 @@ fn draw_tall_card_header(
         if right_edge - ew > hdr.x + theme.scale_px(64.0) {
             let er = Rect::new(right_edge - ew, hdr.y + 1.0, ew, (hdr.h - 2.0).max(14.0));
             let (ebg, ebdr, efg) = theme.pill_colors(theme.accent.warning_key, false);
-            dl.panel(er, ebg, ebdr, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                er,
+                ebg,
+                ebdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(er, ex, font, true, efg, TextAlign::Center);
             right_edge = er.x - gap;
         }
@@ -946,7 +1032,7 @@ fn draw_compact_out_strip_card(
         return;
     }
     dl.with_clip(content, |dl| {
-        let hdr_h = theme.scale_px(20.0).clamp(16.0, 26.0);
+        let hdr_h = theme.scale_px(20.0);
         let (hdr, rest) = content.split_top(hdr_h);
         let is_master = view.role.is_master();
         let clipped = bus.meter.is_some_and(|m| m.clipped);
@@ -1191,7 +1277,7 @@ fn draw_incoming_sources_card(
         return;
     }
     dl.with_clip(inner, |dl| {
-        let hdr_h = theme.scale_px(20.0).clamp(16.0, 26.0);
+        let hdr_h = theme.scale_px(20.0);
         let (hdr, rest) = inner.split_top(hdr_h);
         dl.text(
             hdr,
@@ -1207,7 +1293,7 @@ fn draw_incoming_sources_card(
             rest.w,
             (rest.h - theme.scale_px(6.0)).max(0.0),
         );
-        let pill_h = theme.scale_px(22.0).clamp(18.0, 26.0);
+        let pill_h = theme.scale_px(22.0);
         let gap = theme.scale_px(5.0);
         let mut pills_bottom = body.y;
         if bus.incoming_sources.is_empty() {
@@ -1245,12 +1331,12 @@ fn draw_incoming_sources_card(
                     theme.surface.elevated,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.5, pr.y + 3.0, 2.0, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(scol, 0.85),
+                    theme.dimmed(scol, theme.opacity.strong),
                     1.0,
                 );
                 let max_c = ((pr.w - theme.scale_px(10.0)) / cw).floor().max(3.0) as usize;
@@ -1276,7 +1362,7 @@ fn draw_incoming_sources_card(
                 scope_r,
                 QuadStyle::solid(theme.surface.canvas)
                     .with_radius(theme.radii.badge)
-                    .with_border(theme.border.hairline, 1.0),
+                    .with_border(theme.border.hairline, theme.stroke.hairline),
             );
             Oscilloscope::new(&bus.live_waveform, role_accent(view.role, theme)).draw(
                 dl,
@@ -1303,7 +1389,7 @@ pub(super) fn draw_inline_effect_stage(
     }
     let gap = theme.scale_px(4.0);
     let body = if area.h >= theme.scale_px(124.0) {
-        let hdr_h = theme.scale_px(22.0).clamp(18.0, 26.0);
+        let hdr_h = theme.scale_px(22.0);
         let (bar, rest) = area.split_top(hdr_h);
         draw_inline_drill_bar(
             dl,
@@ -1338,7 +1424,7 @@ pub(super) fn draw_inline_modulator_stage(
     let accent = modulator_accent(m.is_lfo, m.bypassed, theme);
     let gap = theme.scale_px(6.0).max(4.0);
     let body = if area.h >= theme.scale_px(124.0) {
-        let hdr_h = theme.scale_px(22.0).clamp(18.0, 26.0);
+        let hdr_h = theme.scale_px(22.0);
         let (bar, rest) = area.split_top(hdr_h);
         draw_inline_drill_bar(
             dl,
@@ -1445,7 +1531,14 @@ fn draw_inline_drill_bar(
         );
         let (bbg, bbdr, bfg) =
             theme.pill_colors(if bypassed { theme.accent.alert } else { accent }, false);
-        dl.panel(byp_r, bbg, bbdr, theme.radii.badge, 1.0, 0.08);
+        dl.panel(
+            byp_r,
+            bbg,
+            bbdr,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.subtle,
+        );
         dl.text(byp_r, byp_lbl, font, true, bfg, TextAlign::Center);
         dl.push_hit_rect(byp_r, bypass_hit);
 
@@ -1484,7 +1577,7 @@ fn draw_mod_targets_sidebar(
         let cw = theme.char_width(font).max(1.0);
 
         let mut stack = VStack::new(inner, gap);
-        let hdr_h = theme.scale_px(18.0).clamp(15.0, 24.0);
+        let hdr_h = theme.scale_px(18.0);
         let hdr = stack.take(hdr_h);
         dl.text(
             hdr,
@@ -1496,7 +1589,7 @@ fn draw_mod_targets_sidebar(
         );
 
         // Trigger Lane selector row (`TRIGGER: Any Incoming` / lane name — click cycles).
-        let trig_h = theme.scale_px(24.0).clamp(20.0, 30.0);
+        let trig_h = theme.scale_px(24.0);
         if stack.fits(trig_h + theme.scale_px(32.0)) {
             let tr = stack.take(trig_h);
             dl.panel(
@@ -1504,8 +1597,8 @@ fn draw_mod_targets_sidebar(
                 theme.surface.recessed,
                 theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             let trig_lbl = format!("Trigger: {} ▸", m.trigger_lane_label);
             let max_c = ((tr.w - theme.scale_px(10.0)) / cw).floor().max(4.0) as usize;
@@ -1521,7 +1614,7 @@ fn draw_mod_targets_sidebar(
         }
 
         // Reserve bottom `[+ Bind Target]` button.
-        let btn_h = theme.scale_px(24.0).clamp(20.0, 30.0);
+        let btn_h = theme.scale_px(24.0);
         let rem = stack.take_remaining();
         let (list_area, bind_area) = if rem.h >= btn_h + theme.scale_px(24.0) {
             let (l, b) = rem.split_bottom(btn_h);
@@ -1554,8 +1647,8 @@ fn draw_mod_targets_sidebar(
                     theme.surface.elevated,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 let ri = row.inset(theme.scale_px(5.0), theme.scale_px(3.0));
                 let del_w = theme.scale_px(20.0);
@@ -1595,8 +1688,8 @@ fn draw_mod_targets_sidebar(
                     theme.surface.recessed,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.text(del_r, "×", font, true, theme.text.muted, TextAlign::Center);
                 dl.push_hit_rect(del_r, HitTarget::Rack(RackHit::RemoveModLink(link.link_id)));
@@ -1607,7 +1700,14 @@ fn draw_mod_targets_sidebar(
 
         if let Some(ba) = bind_area {
             let (bg, bdr, fg) = theme.pill_colors(accent, false);
-            dl.panel(ba, bg, bdr, theme.radii.badge, 1.0, 0.08);
+            dl.panel(
+                ba,
+                bg,
+                bdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.subtle,
+            );
             dl.text(ba, "+ Bind Target", font, true, fg, TextAlign::Center);
             dl.push_hit_rect(ba, HitTarget::Rack(RackHit::AddModLink(m.mod_id)));
         }

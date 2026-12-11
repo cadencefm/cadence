@@ -950,20 +950,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
         assert!(motion_ctx.contains("straight"));
         assert!(motion_ctx.contains("1 value"));
 
-        // Show Bank alongside Arrange so section placement counts render and verify cleanly.
-        if let Some(rack_tile) = app
-            .layout()
-            .tiles()
-            .into_iter()
-            .find(|t| t.deck.kind == cadence_app::layout::DeckKind::Rack)
-            .map(|t| t.id)
-        {
-            app.apply_pointer_op(cadence_app::PointerOp::SetTileKind {
-                tile: rack_tile,
-                kind: cadence_app::layout::DeckKind::Bank,
-            })
-            .unwrap();
-        }
+        app.open_deck(DeckKind::Bank).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let bank = frame
             .decks
@@ -1782,6 +1769,13 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         assert_ne!(px_85, px_dark);
         assert_ne!(px_150, px_dark);
 
+        app.apply_pointer_op(cadence_app::PointerOp::SplitTile {
+            tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
+            axis: cadence_app::layout::SplitAxis::Horizontal,
+            kind: Some(DeckKind::Rack),
+        })
+        .unwrap();
+        let f_compose = app.frame_view(&snap, STATUS);
         // Render live SNAP RIGHT preview overlay while dragging Rack header over Arrange right edge.
         let mut ctrl = PointerController::new();
         let dl_base =
@@ -1790,7 +1784,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
             .decks
             .iter()
             .find(|d| d.kind == DeckKind::Rack)
-            .expect("Compose Rack tile")
+            .expect("Split Rack tile")
             .id;
         let rack_hdr = dl_base
             .hits()

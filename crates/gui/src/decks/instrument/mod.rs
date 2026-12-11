@@ -107,7 +107,7 @@ pub fn draw_rack_with_zoom_and_scroll(
         Some(format!("→ {}{zoom_tag}", view.output_label))
     };
     let title = match view.role {
-        RackRole::Voice => format!("RACK  ·  {}", view.name),
+        RackRole::Voice => format!("SOUND RACK  ·  {}", view.name),
         RackRole::Bus => format!("BUS RACK  ·  {}", view.name),
         RackRole::Return => format!("RETURN RACK  ·  {}", view.name),
         RackRole::Master => "MASTER RACK".to_string(),
@@ -127,7 +127,7 @@ pub fn draw_rack_with_zoom_and_scroll(
     if inner.w < 160.0 || inner.h < 60.0 {
         return;
     }
-    dl.with_clip(inner, |dl| match &view.visual {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| match &view.visual {
         RackLensVisualView::Voice(voice) => {
             draw_voice_rack_deck(
                 dl,
@@ -179,7 +179,7 @@ fn draw_voice_rack_deck(
 ) {
     // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone).
     let (tab_bar, body) = area.split_top(deck_tab_bar_height(theme));
-    draw_rack_mode_bar(dl, tab_bar, rack, focused, mode, theme);
+    draw_rack_mode_bar(dl, tab_bar, rack, theme);
 
     if body.h < 44.0 {
         return;
@@ -219,19 +219,11 @@ fn draw_voice_rack_deck(
     }
 }
 
-fn draw_rack_mode_bar(
-    dl: &mut DisplayList,
-    bar: Rect,
-    rack: &VoiceRackView,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
+fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &VoiceRackView, theme: &Theme) {
     let zone_badge = (rack.active_tab == RackTab::Patchbay
         && rack.zone_count > 1
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
-    let _ = (focused, mode);
     let tab_labels: Vec<(&'static str, bool)> = rack
         .tabs
         .iter()

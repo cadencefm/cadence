@@ -3,7 +3,7 @@
 //! File Hub, and Inspect/Assets).
 use crate::authoring::DraftView;
 use crate::radial::{RadialOrigin, RadialPetalKind};
-use crate::state::ActiveOverlay;
+use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
     App, BrowserView, EventInspectionView, GrooveBrowserView, PaletteView, PickerView,
     PresetBrowserView, SongPropertiesView, ValueInputView,
@@ -103,6 +103,7 @@ pub enum RadialPetalKindView {
 /// One projected capsule petal on [`RadialHaloView`] (`<= 8` petals per ring).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadialPetalView {
+    pub bindable: bool,
     pub tag: Option<char>,
     pub label: String,
     pub kind: RadialPetalKindView,
@@ -217,7 +218,6 @@ pub struct SettingsRowView {
     pub value_is_path: bool,
     pub detail: String,
     pub selected: bool,
-    pub adjustable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -319,8 +319,9 @@ impl App {
             query: self.help_ui.query.clone(),
             searching: self.help_ui.searching,
             scroll: self
-                .help_ui
-                .overlay_scroll
+                .overlays
+                .card_scroll()
+                .unwrap_or_default()
                 .min(entries.len().saturating_sub(1)),
             total_entries: HELP_ENTRIES.len(),
             entries,
@@ -328,13 +329,9 @@ impl App {
     }
 
     pub(crate) fn build_settings_view(&self) -> SettingsView {
-        let preset_name = match self.config.default_preset {
-            1 => "1 · Compose (Arrange + Pattern)",
-            2 => "2 · Perform (Arrange + Launchpad)",
-            3 => "3 · Sound (Instrument + Pattern)",
-            4 => "4 · Mix (Arrange + Mixer)",
-            _ => "1 · Compose",
-        };
+        let preset_name = crate::layout::WorkspacePreset::from_index(self.config.default_preset)
+            .unwrap_or(crate::layout::WorkspacePreset::Compose)
+            .label();
         let default_scale_label = cadence_core::music::named_scale(&self.config.default_scale)
             .map(|s| cadence_core::music::scale_label(&s))
             .unwrap_or("Natural Minor")
@@ -346,12 +343,12 @@ impl App {
                     crate::SettingsCoreRow::Theme => (
                         "GPU Theme",
                         self.config.theme.label().to_string(),
-                        "Switches all GPU decks, cables, meters & HUDs immediately",
+                        "Choose the editor color scheme",
                     ),
                     crate::SettingsCoreRow::FontFamily => (
                         "GPU Font",
                         self.config.font_family.label().to_string(),
-                        "Switches embedded monospace vector typeface (Intel One / JetBrains)",
+                        "Choose the typeface for the editor",
                     ),
                     crate::SettingsCoreRow::UiScale => (
                         "UI Scale",
@@ -361,25 +358,16 @@ impl App {
                     crate::SettingsCoreRow::Preset => (
                         "Startup Layout",
                         preset_name.to_string(),
-                        "Default deck layout preset applied on launch (Click to cycle)",
+                        "Workspace layout on launch",
                     ),
                     crate::SettingsCoreRow::Monitor => (
                         "Output Monitor",
-                        if self.config.show_output_monitor {
+                        if self.monitor_visible() {
                             "Visible".into()
                         } else {
                             "Hidden".into()
                         },
-                        "Show the compact bottom Output oscilloscope & peak meter strip (G → Output)",
-                    ),
-                    crate::SettingsCoreRow::TopBarCpu => (
-                        "Top-Bar DSP CPU",
-                        if self.config.show_top_bar_cpu {
-                            "Visible".into()
-                        } else {
-                            "Hidden".into()
-                        },
-                        "Show the fixed-width DSP CPU load pill in the top bar",
+                        "Show the Output oscilloscope and peak meters",
                     ),
                     crate::SettingsCoreRow::TopBarMeter => (
                         "Top-Bar Stereo Meter",
@@ -387,27 +375,18 @@ impl App {
                         "Compact L/R bar in the top bar (Auto hides when Output is shown)",
                     ),
                     crate::SettingsCoreRow::ArrangeLaneMeters => (
-                        "Arrange Lane Meters",
+                        "Score Lane Meters",
                         if self.config.show_arrange_lane_meters {
                             "Visible".into()
                         } else {
                             "Hidden".into()
                         },
-                        "Show compact vertical L/R peak meter pills in Arrange lane gutters",
-                    ),
-                    crate::SettingsCoreRow::KeyHints => (
-                        "Contextual Key Hints",
-                        if self.config.show_key_hints {
-                            "Visible".into()
-                        } else {
-                            "Hidden".into()
-                        },
-                        "Show live mode & deck shortcut hints in the footer bar",
+                        "Show left and right peak levels beside each Score lane",
                     ),
                     crate::SettingsCoreRow::Follow => (
                         "Viewport Follow",
                         self.config.default_follow.label().to_string(),
-                        "Auto-scroll Arrange & Pattern pages while playing (T pie)",
+                        "Follow the playhead in Score and Material Rack",
                     ),
                     crate::SettingsCoreRow::AutoRecord => (
                         "Auto-Record Takes",
@@ -416,12 +395,12 @@ impl App {
                         } else {
                             "Off".into()
                         },
-                        "Auto-arm take recording on Space · T pie toggles live",
+                        "Arm take recording when playback starts",
                     ),
                     crate::SettingsCoreRow::DefaultBpm => (
                         "Default Tempo",
                         format!("{:.0} BPM", self.config.default_bpm),
-                        "Starting BPM (20–300) for new blank projects · Click for exact",
+                        "Starting BPM (20–300) for new blank projects",
                     ),
                     crate::SettingsCoreRow::DefaultRoot => (
                         "Default Key",
@@ -430,17 +409,17 @@ impl App {
                             note_name(self.config.default_root_midi),
                             self.config.default_root_midi
                         ),
-                        "Starting root note (C1–C6 / MIDI 24–84) for new projects · Click for exact",
+                        "Starting root note (C1–C6 / MIDI 24–84) for new projects",
                     ),
                     crate::SettingsCoreRow::DefaultScale => (
                         "Default Scale",
                         default_scale_label.clone(),
-                        "Starting scale (13 named scales) for new blank projects · Click to cycle",
+                        "Starting scale (13 named scales) for new blank projects",
                     ),
                     crate::SettingsCoreRow::LaunchQuantize => (
                         "Launch Quantize",
                         self.project().timing.launch.label(self.project()),
-                        "now/beat/bar/bars/cycle · Click to cycle · c picks Cycle node",
+                        "Apply changes now or at the next beat, bar or cycle",
                     ),
                     crate::SettingsCoreRow::EditTiming => (
                         "Live Edit Timing",
@@ -450,7 +429,7 @@ impl App {
                                 "Follow Launch Quantize".into()
                             }
                         },
-                        "When live edits land while playing (Click to toggle · T pie)",
+                        "When live edits take effect during playback",
                     ),
                     crate::SettingsCoreRow::LateTolerance => (
                         "Late Tolerance",
@@ -463,7 +442,7 @@ impl App {
                                 "s"
                             }
                         ),
-                        "Steps after a boundary still caught as on-time (0–4 · Click for exact)",
+                        "Steps after a boundary still caught as on-time (0–4)",
                     ),
                 };
                 SettingsRowView {
@@ -473,24 +452,21 @@ impl App {
                     value_is_path: false,
                     detail: detail.into(),
                     selected: false,
-                    adjustable: true,
                 }
             })
             .collect();
 
         rows.push(SettingsRowView {
             group: "ASSET DIRECTORIES",
-            label: "Sample Directories (sample_dirs)".into(),
+            label: "Sample Directories".into(),
             value: if self.config.sample_dirs.is_empty() {
-                "Defaults only · [a] Add".into()
+                "Defaults only · Add folder".into()
             } else {
-                format!("{} custom · [a] Add", self.config.sample_dirs.len())
+                format!("{} custom · Add folder", self.config.sample_dirs.len())
             },
             value_is_path: false,
-            detail: "Click or press a to add folder path · F Finder folder · auto-rescans Sample Browser"
-                .into(),
+            detail: "Choose a folder to scan for audio samples".into(),
             selected: false,
-            adjustable: false,
         });
         for dir in &self.config.sample_dirs {
             rows.push(SettingsRowView {
@@ -498,24 +474,21 @@ impl App {
                 label: "↪ Sample Dir".into(),
                 value: dir.clone(),
                 value_is_path: true,
-                detail: "x remove · a add another · Ctrl+s saves config.json".into(),
+                detail: "Remove this folder to stop scanning it".into(),
                 selected: false,
-                adjustable: false,
             });
         }
         rows.push(SettingsRowView {
             group: "ASSET DIRECTORIES",
-            label: "Preset Directories (preset_dirs)".into(),
+            label: "Preset Directories".into(),
             value: if self.config.preset_dirs.is_empty() {
-                "Defaults only · [a] Add".into()
+                "Defaults only · Add folder".into()
             } else {
-                format!("{} custom · [a] Add", self.config.preset_dirs.len())
+                format!("{} custom · Add folder", self.config.preset_dirs.len())
             },
             value_is_path: false,
-            detail: "Click or press a to add folder path · F Finder folder · auto-reloads Preset Catalog"
-                .into(),
+            detail: "Choose a folder to scan for rack presets".into(),
             selected: false,
-            adjustable: false,
         });
         for dir in &self.config.preset_dirs {
             rows.push(SettingsRowView {
@@ -523,9 +496,8 @@ impl App {
                 label: "↪ Preset Dir".into(),
                 value: dir.clone(),
                 value_is_path: true,
-                detail: "x remove · a add another · Ctrl+s saves config.json".into(),
+                detail: "Remove this folder to stop scanning it".into(),
                 selected: false,
-                adjustable: false,
             });
         }
 
@@ -614,21 +586,21 @@ impl App {
                                 .map(|spec| spec.label)
                                 .collect();
                             if formats.is_empty() {
-                                "Select an Instrument preset, Groove bank, or MIDI profile · press F for native Finder"
+                                "Select an Instrument preset, Groove bank, or MIDI profile"
                                     .into()
                             } else {
                                 format!(
-                                    "Select a {} song, Instrument preset, Groove bank, or MIDI profile · press F for native Finder",
+                                    "Select a {} song, Instrument preset, Groove bank, or MIDI profile",
                                     formats.join("/")
                                 )
                             }
                         }
                         crate::FileHubTab::Browse => {
-                            "Browse folders & projects · Backspace parent · ~ home · . project · F Finder"
+                            "Browse folders and projects"
                                 .into()
                         }
                         _ => {
-                            "Start a new project or open a recent song, demo, or take · 2 Browse · F Finder"
+                            "Start a project or open a recent song, demo or take"
                                 .into()
                         }
                     });
@@ -666,7 +638,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Save Project As".into(),
                         value: hub.save_as_path.clone(),
-                        detail: "Click or press Enter to write JSON · F Finder Save As".into(),
+                        detail: "Save a copy of the project as JSON".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -711,7 +683,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Audition,
                         label: "Save Active Live Take".into(),
                         value: hub.take_path.clone(),
-                        detail: "Export active or most recent take (.take.jsonl) · Click or Enter · F Finder"
+                        detail: "Export active or most recent take (.take.jsonl)"
                             .into(),
                         selected: hub.cursor == 5,
                         is_action: false,
@@ -724,7 +696,7 @@ impl App {
                     4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
                     5 => match self.current_take() {
                         Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
-                        None => "No live take recorded yet · press T for Transport Pie to arm take recording, or load a .take.jsonl in Open/Import.".into(),
+                        None => "Record a live take or load a .take.jsonl file before exporting.".into(),
                     },
                     _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
                 };
@@ -765,11 +737,9 @@ impl App {
                     .filter(|r| r.is_voice())
                     .count();
                 let dest_detail = match hub.export_mode {
-                    crate::ExportMode::MasterWav => {
-                        "16-bit PCM stereo WAV · Click to edit path · F Finder Save".into()
-                    }
+                    crate::ExportMode::MasterWav => "16-bit PCM stereo WAV".into(),
                     crate::ExportMode::MasterAndStems => format!(
-                        "Writes 00-Master.wav + {voice_rack_count} isolated Voice Rack stems · F pick folder"
+                        "Writes 00-Master.wav + {voice_rack_count} isolated Voice Rack stems"
                     ),
                 };
                 let rows = vec![
@@ -779,7 +749,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Export Mode".into(),
                         value: hub.export_mode.label().into(),
-                        detail: "Click or ←/→ toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
+                        detail: "Master stereo WAV with optional per-channel stems".into(),
                         selected: hub.cursor == 0,
                         is_action: false,
                         is_dir: false,
@@ -790,7 +760,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Time Range".into(),
                         value: scope_text,
-                        detail: "Click or ←/→ cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
+                        detail: "Full song, loop, custom bar range or active take".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -801,7 +771,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
-                        detail: "Click or ←/→ cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
+                        detail: "44.1, 48 or 96 kHz".into(),
                         selected: hub.cursor == 2,
                         is_action: false,
                         is_dir: false,
@@ -835,8 +805,10 @@ impl App {
                                 format!("▶ Render Master + {voice_rack_count} Stems Now")
                             }
                         },
-                        value: "Enter".into(),
-                        detail: "Offline deterministic render through the production mixer & FX graph".into(),
+                        value: String::new(),
+                        detail:
+                            "Offline deterministic render through the production mixer & FX graph"
+                                .into(),
                         selected: hub.cursor == 4,
                         is_action: true,
                         is_dir: false,
@@ -860,7 +832,7 @@ impl App {
             active_tab: hub.tab,
             current_dir: hub.dir.display().to_string(),
             query: hub.query.clone(),
-            searching: hub.searching,
+            searching: hub.input.searching(),
             editing_field: hub.editing_field.clone(),
             rows,
             cursor: hub.cursor,
@@ -868,6 +840,13 @@ impl App {
             preview,
             export_summary: self.last_export_summary.clone(),
         })
+    }
+
+    pub(crate) fn card_line_count(&self, kind: OverlayCard) -> usize {
+        match kind {
+            OverlayCard::Help => self.help_entry_count(),
+            OverlayCard::Inspect | OverlayCard::Assets => self.inspect_overlay_lines().len(),
+        }
     }
 
     pub(crate) fn inspect_overlay_lines(&self) -> Vec<String> {
@@ -1031,6 +1010,7 @@ impl App {
                     }
                 };
                 RadialPetalView {
+                    bindable: self.radial_petal_is_bindable_sculpt(idx),
                     tag: petal.tag,
                     label,
                     kind,
@@ -1331,16 +1311,20 @@ impl App {
             }
             ActiveOverlay::Palette(_) => self.palette_view().map(OverlayView::Palette),
             ActiveOverlay::Browser(_) => self.browser_view().map(OverlayView::Browser),
-            ActiveOverlay::Create { .. }
-            | ActiveOverlay::Workflow { .. }
-            | ActiveOverlay::Authoring { .. } => self.authoring_view().map(OverlayView::Authoring),
+            ActiveOverlay::Properties(_) => self.authoring_view().map(OverlayView::Authoring),
             ActiveOverlay::Picker(_) => self.picker_view().map(OverlayView::Picker),
             ActiveOverlay::ArrangementInspect => self
                 .arrangement_inspection()
                 .map(OverlayView::EventInspection),
             ActiveOverlay::Settings => Some(OverlayView::Settings(self.build_settings_view())),
-            ActiveOverlay::Help => Some(OverlayView::Help(self.build_help_view())),
-            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
+            ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            } => Some(OverlayView::Help(self.build_help_view())),
+            ActiveOverlay::Card {
+                kind: OverlayCard::Inspect | OverlayCard::Assets,
+                ..
+            } => {
                 let lines = self.inspect_overlay_lines();
                 let max_scroll = lines.len().saturating_sub(1);
                 let allow_sample_reload = self.show_assets();
@@ -1351,7 +1335,11 @@ impl App {
                         "INSPECT · definitions / references / scope"
                     },
                     lines,
-                    scroll: self.help_ui.overlay_scroll.min(max_scroll),
+                    scroll: self
+                        .overlays
+                        .card_scroll()
+                        .unwrap_or_default()
+                        .min(max_scroll),
                     allow_sample_reload,
                 })
             }

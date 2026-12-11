@@ -348,14 +348,10 @@ pub struct UserConfigDto {
     #[serde(default)]
     pub auto_record_takes: bool,
     pub show_output_monitor: bool,
-    #[serde(default = "default_true")]
-    pub show_top_bar_cpu: bool,
     #[serde(default)]
     pub top_bar_meter: ChoiceDto<TopBarMeterMode>,
     #[serde(default)]
     pub show_arrange_lane_meters: bool,
-    #[serde(default = "default_true")]
-    pub show_key_hints: bool,
     pub default_bpm: f64,
     pub default_root_midi: u8,
     #[serde(default = "default_scale")]
@@ -420,10 +416,8 @@ impl From<&UserConfig> for UserConfigDto {
             default_follow: c.default_follow.into(),
             auto_record_takes: c.auto_record_takes,
             show_output_monitor: c.show_output_monitor,
-            show_top_bar_cpu: c.show_top_bar_cpu,
             top_bar_meter: c.top_bar_meter.into(),
             show_arrange_lane_meters: c.show_arrange_lane_meters,
-            show_key_hints: c.show_key_hints,
             default_bpm: c.default_bpm,
             default_root_midi: c.default_root_midi,
             default_scale: c.default_scale.clone(),
@@ -462,10 +456,8 @@ impl From<UserConfigDto> for UserConfig {
             default_follow: dto.default_follow.into_inner(),
             auto_record_takes: dto.auto_record_takes,
             show_output_monitor: dto.show_output_monitor,
-            show_top_bar_cpu: dto.show_top_bar_cpu,
             top_bar_meter: dto.top_bar_meter.into_inner(),
             show_arrange_lane_meters: dto.show_arrange_lane_meters,
-            show_key_hints: dto.show_key_hints,
             default_bpm: dto.default_bpm,
             default_root_midi: dto.default_root_midi,
             default_scale: dto.default_scale,

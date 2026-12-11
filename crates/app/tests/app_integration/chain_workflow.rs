@@ -527,10 +527,7 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     let form = app.authoring_view().unwrap();
     assert_eq!(form.field, DraftField::Name);
     assert_eq!(form.fields[0].value, "automatic");
-    assert!(form
-        .hints
-        .iter()
-        .any(|(_, label)| *label == "name automatically"));
+    assert!(form.can_commit && form.text.is_empty());
     // Empty name, Transpose, the selected node as its notes, +12.
     app.press_keys(["Enter", "t", "Enter", "1", "2", "Enter"])
         .unwrap();

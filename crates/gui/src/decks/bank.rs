@@ -22,20 +22,23 @@ fn draw_bank_empty_create_row(
     if row.is_empty() {
         return;
     }
-    let pill_w = 78.0_f32.min(row.w);
+    let label = if material { "+ New Material" } else { "+ Lane" };
+    let pill_w = (label.chars().count() as f32 * theme.char_width(theme.font.small)
+        + theme.space.lg)
+        .min(row.w);
     let pill_h = 20.0_f32.min(row.h);
     let pill_y = row.y + (row.h - pill_h) * 0.5;
     let pill = Rect::new(row.x, pill_y, pill_w, pill_h);
     let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
-    dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.0, 0.14);
-    dl.text(
+    dl.panel(
         pill,
-        "+ Create",
-        theme.font.small,
-        true,
-        pfg,
-        TextAlign::Center,
+        pbg,
+        pbdr,
+        theme.radii.pill,
+        theme.stroke.hairline,
+        theme.glow.active,
     );
+    dl.text(pill, label, theme.font.small, true, pfg, TextAlign::Center);
     dl.push_hit_rect(pill, HitTarget::Bank(BankHit::EmptyCreate { material }));
 
     let tx = pill.right() + 8.0;
@@ -65,7 +68,7 @@ pub fn draw_bank(
         None => "BANK".into(),
     };
     let badge = if let Some(n) = view.staging_count {
-        format!("◇ STAGED ({n}) · S fire")
+        format!("◇ STAGED ({n})")
     } else if area.w >= 480.0 {
         format!("{} lanes · {} defs", view.lanes.len(), view.total_patterns)
     } else {
@@ -86,7 +89,7 @@ pub fn draw_bank(
     if inner.w < 80.0 || inner.h < 60.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         let mut y = inner.y;
 
         // 1. Sections quick-jump strip, row-paginated so the active/queued/staged section
@@ -127,12 +130,12 @@ pub fn draw_bank(
                 let bank_num = (view.section_bank + 1).min(bank_count);
                 format!("B{bank_num}/{bank_count}")
             });
-            let range_font = theme.font.small - 1.0;
+            let range_font = theme.font.caption;
             let range_w = section_window.range_label.as_ref().map_or(0.0, |txt| {
                 (txt.chars().count() as f32 * theme.char_width(range_font) + 8.0)
                     .min(inner.w * 0.55)
             });
-            let badge_font = theme.font.small - 1.5;
+            let badge_font = theme.font.micro;
             let badge_w = bank_badge.as_ref().map_or(0.0, |txt| {
                 txt.chars().count() as f32 * theme.char_width(badge_font) + 10.0
             });
@@ -142,7 +145,7 @@ pub fn draw_bank(
                 (false, _) => 0.0,
             };
             let sec_hdr = if view.jam_active {
-                "SECTIONS  (1..0 JAM)"
+                "SECTIONS · JAM"
             } else {
                 "SECTIONS"
             };
@@ -169,7 +172,14 @@ pub fn draw_bank(
                     theme.accent.focus
                 };
                 let (bg, border, fg) = theme.pill_colors(b_accent, true);
-                dl.panel(br, bg, border, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    br,
+                    bg,
+                    border,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(
                     br,
                     badge_txt.as_str(),
@@ -255,7 +265,7 @@ pub fn draw_bank(
                             r,
                             QuadStyle::gradient(fill_top, fill_bot)
                                 .with_radius(theme.radii.badge)
-                                .with_border(border, 1.0)
+                                .with_border(border, theme.stroke.hairline)
                                 .with_emissive(glow),
                         );
                     }
@@ -300,11 +310,7 @@ pub fn draw_bank(
         dl.push_hit_rect(mat_pane_rect, HitTarget::Bank(BankHit::MaterialPane));
         dl.fill(Rect::new(inner.x, y, inner.w, 1.0), theme.border.subtle);
         y += 5.0;
-        let mat_hdr = if inner.w < 340.0 {
-            "MATERIAL  (Click open · / filter)"
-        } else {
-            "MATERIAL  (Click open · C create · / filter)"
-        };
+        let mat_hdr = "MATERIAL";
         let max_mat_hdr = (inner.w / theme.char_width(theme.font.small)) as usize;
         dl.text(
             Rect::new(inner.x, y, inner.w, 16.0),
@@ -325,14 +331,14 @@ pub fn draw_bank(
                 draw_bank_empty_create_row(
                     dl,
                     Rect::new(inner.x, y + 6.0, inner.w, 24.0),
-                    "No material yet · Click + or press C",
+                    "No material yet",
                     true,
                     theme,
                 );
             } else {
                 dl.text(
                     Rect::new(inner.x, y + 6.0, inner.w, 24.0),
-                    "No matching material · Esc clears",
+                    "No matching material",
                     theme.font.small,
                     false,
                     theme.text.muted,
@@ -364,7 +370,7 @@ pub fn draw_bank(
         } else {
             view.material_scroll.min(total_pats.saturating_sub(visible))
         };
-        let pill_font = (theme.font.small - 1.5).max(8.5);
+        let pill_font = theme.font.micro;
         let pill_cw = theme.char_width(pill_font);
         for (vis_idx, pat) in view.patterns.iter().skip(first).take(visible).enumerate() {
             if y + item_h > inner.bottom() + 2.0 {
@@ -385,16 +391,23 @@ pub fn draw_bank(
                     row_bg,
                     theme.subtle_border(col),
                     theme.radii.badge,
-                    1.0,
-                    0.12,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
                 );
                 draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
             } else if pat.selected {
-                dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    r,
+                    row_bg,
+                    row_border,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
             } else {
                 dl.rounded(
                     r,
-                    theme.dimmed(theme.surface.recessed, 0.55),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.secondary),
                     theme.radii.badge,
                 );
             }
@@ -411,6 +424,9 @@ pub fn draw_bank(
                 right_pills.push(("BYP", theme.badges.bypass));
             }
             let mut pill_right = r.right() - 5.0;
+            if pat.normalized_values {
+                pill_right -= crate::widgets::primitives::modulation_jack(dl, r, theme);
+            }
             let pill_h = 14.0;
             let pill_y = r.y + 2.0;
             for (lbl, pcol) in right_pills.iter().rev() {
@@ -420,7 +436,14 @@ pub fn draw_bank(
                 }
                 let pr = Rect::new(pill_right - pw, pill_y, pw, pill_h);
                 let (pbg, pborder, pfg) = theme.pill_colors(*pcol, false);
-                dl.panel(pr, pbg, pborder, theme.radii.badge, 0.9, 0.0);
+                dl.panel(
+                    pr,
+                    pbg,
+                    pborder,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(pr, *lbl, pill_font, true, pfg, TextAlign::Center);
                 pill_right -= pw + 4.0;
             }
@@ -454,11 +477,11 @@ pub fn draw_bank(
             } else {
                 format!("{kind_clean} · {} steps", pat.period)
             };
-            let sub_max = ((r.w - 14.0) / theme.char_width(theme.font.small - 1.0)) as usize;
+            let sub_max = ((r.w - 14.0) / theme.char_width(theme.font.caption)) as usize;
             dl.text(
                 Rect::new(r.x + 10.0, r.y + 16.0, r.w - 14.0, 14.0),
                 trim_label(&sub_text, sub_max),
-                theme.font.small - 1.0,
+                theme.font.caption,
                 false,
                 if pat.unused {
                     theme.accent.warning_key
@@ -562,13 +585,11 @@ fn draw_bank_parts_rows(
     });
     let scroll_w = if sel_lane_scroll.is_some() { 96.0 } else { 0.0 };
     let hdr_txt = if view.jam_active {
-        "LAUNCH  (q..p + 1..9)"
+        "LIVE LAUNCH"
     } else if zoomed {
-        "LAUNCHPAD  (Click launch · C add · W/S mute/solo · R phase · X release)"
-    } else if area.w < 380.0 {
-        "LAUNCH"
+        "LAUNCHPAD"
     } else {
-        "LAUNCH  (Click launch · C add · R phase · X release)"
+        "LAUNCH"
     };
     let max_hdr = ((area.w - scroll_w).max(0.0) / theme.char_width(theme.font.small)) as usize;
     dl.text(
@@ -589,7 +610,7 @@ fn draw_bank_parts_rows(
         dl.text(
             Rect::new(area.right() - scroll_w, y, scroll_w, 16.0),
             scroll_txt,
-            theme.font.small - 1.0,
+            theme.font.caption,
             focused || zoomed,
             if focused || zoomed {
                 theme.accent.focus
@@ -605,7 +626,7 @@ fn draw_bank_parts_rows(
         draw_bank_empty_create_row(
             dl,
             Rect::new(area.x, y + 6.0, area.w, 24.0),
-            "No lanes yet · Click + or press C",
+            "No lanes yet",
             false,
             theme,
         );
@@ -745,7 +766,7 @@ fn draw_lane_row_header(
             hdr,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(theme.radii.badge)
-                .with_emissive(0.16),
+                .with_emissive(theme.glow.active),
         );
         draw_dashed_rect_outline(dl, hdr, 1.2, border, 5.0, 3.0);
     } else {
@@ -753,8 +774,19 @@ fn draw_lane_row_header(
             hdr,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(theme.radii.badge)
-                .with_border(border, if lane_sel { 1.2 } else { 1.0 })
-                .with_emissive(if lane_sel { 0.14 } else { 0.0 }),
+                .with_border(
+                    border,
+                    if lane_sel {
+                        theme.stroke.focus
+                    } else {
+                        theme.stroke.hairline
+                    },
+                )
+                .with_emissive(if lane_sel {
+                    theme.glow.active
+                } else {
+                    theme.glow.none
+                }),
         );
     }
     if hdr_staged || lane_sel {
@@ -802,7 +834,7 @@ fn draw_lane_row_header(
         dl.text(
             key_r,
             format!("{}", lane_index + 1),
-            theme.font.small - 1.0,
+            theme.font.caption,
             lane_sel,
             kfg,
             TextAlign::Center,
@@ -918,12 +950,12 @@ fn draw_lane_row_header(
         } else {
             count_str
         };
-        let sub_max = (sub_w / theme.char_width(theme.font.small - 1.0)) as usize;
+        let sub_max = (sub_w / theme.char_width(theme.font.caption)) as usize;
         let sub_y = if zoomed { hdr.y + 24.0 } else { hdr.y + 17.0 };
         dl.text(
             Rect::new(text_x, sub_y, sub_w, (hdr.bottom() - sub_y - 2.0).max(11.0)),
             trim_label(&sub, sub_max),
-            theme.font.small - 1.0,
+            theme.font.caption,
             false,
             if lane_sel {
                 theme.text.secondary
@@ -1025,15 +1057,22 @@ fn draw_lane_flag_badge(
         dl.rounded(rect, fill, theme.radii.badge);
         draw_dashed_rect_outline(dl, rect, 1.0, theme.accent.modulation, 3.0, 2.0);
     } else {
-        dl.panel(rect, fill, border, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            rect,
+            fill,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
     }
     dl.text(
         rect,
         badge.label,
         if zoomed {
-            theme.font.small - 1.0
+            theme.font.caption
         } else {
-            theme.font.small - 1.5
+            theme.font.micro
         },
         true,
         text_col,
@@ -1061,7 +1100,7 @@ fn draw_lane_part_cards(
         let empty_r = Rect::new(strip.x, strip.y, strip.w.min(max_card_w * 1.4), strip.h);
         dl.rounded(
             empty_r,
-            theme.dimmed(theme.surface.recessed, 0.50),
+            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
             theme.radii.badge,
         );
         draw_dashed_rect_outline(
@@ -1077,7 +1116,7 @@ fn draw_lane_part_cards(
             3.0,
         );
         let msg = if lane_sel {
-            "empty · Click + or press C to add"
+            "No parts assigned"
         } else {
             "(empty)"
         };
@@ -1120,7 +1159,7 @@ fn draw_lane_part_cards(
         dl.text(
             Rect::new(strip.x, strip.y, arrow_w, strip.h),
             "◀",
-            theme.font.small - 1.0,
+            theme.font.caption,
             lane_sel,
             if lane_sel {
                 theme.accent.focus
@@ -1134,7 +1173,7 @@ fn draw_lane_part_cards(
         dl.text(
             Rect::new(strip.right() - arrow_w, strip.y, arrow_w, strip.h),
             "▶",
-            theme.font.small - 1.0,
+            theme.font.caption,
             lane_sel,
             if lane_sel {
                 theme.accent.focus
@@ -1272,7 +1311,14 @@ fn draw_part_card(
             cr,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(radius)
-                .with_border(active_border, if is_cur { 1.6 } else { 1.0 })
+                .with_border(
+                    active_border,
+                    if is_cur {
+                        theme.stroke.focus
+                    } else {
+                        theme.stroke.hairline
+                    },
+                )
                 .with_emissive(glow),
         );
     }
@@ -1316,17 +1362,16 @@ fn draw_part_card(
         let show_right_phase = zoomed && phase_tag.is_some() && !status_lbl.is_empty();
         let phase_w = if show_right_phase {
             let pt = phase_tag.as_deref().unwrap_or("");
-            (pt.chars().count() as f32 * theme.char_width(theme.font.small - 1.0) + 4.0)
+            (pt.chars().count() as f32 * theme.char_width(theme.font.caption) + 4.0)
                 .min(inner_w * 0.45)
         } else {
             0.0
         };
-        let st_max =
-            ((inner_w - phase_w).max(0.0) / theme.char_width(theme.font.small - 1.0)) as usize;
+        let st_max = ((inner_w - phase_w).max(0.0) / theme.char_width(theme.font.caption)) as usize;
         dl.text(
             Rect::new(cr.x + pad, bot_y, (inner_w - phase_w).max(0.0), bot_h),
             trim_label(status_txt, st_max),
-            theme.font.small - 1.0,
+            theme.font.caption,
             is_staged || part.status != BankLaunchStatus::Idle,
             if !is_staged && part.status == BankLaunchStatus::Idle {
                 theme.text.muted
@@ -1339,7 +1384,7 @@ fn draw_part_card(
             dl.text(
                 Rect::new(cr.right() - pad - phase_w, bot_y, phase_w, bot_h),
                 pt,
-                theme.font.small - 1.0,
+                theme.font.caption,
                 false,
                 theme.text.secondary,
                 TextAlign::Right,
@@ -1352,7 +1397,7 @@ fn draw_part_card(
             phase_tag.as_deref().map(|t| (t, theme.text.muted))
         };
         let badge_w = badge.map_or(0.0, |(txt, _)| {
-            (txt.chars().count() as f32 * theme.char_width(theme.font.small - 1.0) + 4.0)
+            (txt.chars().count() as f32 * theme.char_width(theme.font.caption) + 4.0)
                 .min(inner_w * 0.45)
         });
         let name_w = (inner_w - badge_w).max(0.0);
@@ -1373,7 +1418,7 @@ fn draw_part_card(
             dl.text(
                 Rect::new(cr.right() - pad - badge_w, cr.y, badge_w, cr.h),
                 txt,
-                theme.font.small - 1.0,
+                theme.font.caption,
                 true,
                 col,
                 TextAlign::Right,
@@ -1631,6 +1676,7 @@ mod tests {
             sections: Vec::new(),
             lanes,
             patterns: vec![BankPatternItem {
+                normalized_values: false,
                 id: 1,
                 name: "Lead Hook".into(),
                 named: true,
@@ -1814,7 +1860,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("empty · Click + or press C to add")));
+            .any(|t| t.text.contains("No parts assigned")));
         assert!(dl.base.texts.iter().any(|t| t.text == "(empty)"));
 
         // Zero lanes in zoomed view renders clean empty-lanes prompt and balances clips.
@@ -1911,6 +1957,7 @@ mod tests {
     fn sample_sections(count: usize, active_idx: Option<usize>) -> Vec<BankSectionItem> {
         (0..count)
             .map(|i| BankSectionItem {
+                instance: None,
                 key_char: cadence_app::SECTION_KEYS.get(i).copied(),
                 name: format!("Sec {:02}", i + 1),
                 start_bar: Some(i * 4 + 1),
@@ -2215,7 +2262,9 @@ mod tests {
     fn bank_emits_vertical_scrollbars_when_lanes_or_material_overflow() {
         let theme = Theme::cadence_dark();
         let expected_track = theme.meter.track_bg.to_linear();
-        let expected_thumb = theme.dimmed(theme.accent.focus, 0.78).to_linear();
+        let expected_thumb = theme
+            .dimmed(theme.accent.focus, theme.opacity.prominent)
+            .to_linear();
 
         let many_lanes: Vec<BankLaneGroup> = (0..12)
             .map(|i| {
@@ -2253,6 +2302,7 @@ mod tests {
         let mut mat_view = sample_bank_view(false, Vec::new());
         mat_view.patterns = (0..14)
             .map(|i| BankPatternItem {
+                normalized_values: false,
                 id: i as u64 + 1,
                 name: format!("Pattern {:02}", i + 1),
                 named: true,

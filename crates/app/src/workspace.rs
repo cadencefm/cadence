@@ -459,48 +459,29 @@ impl App {
         false
     }
 
-    /// Visible placement occurrences. A rest carved into one visit may split
-    /// its visible span, but it remains one destination in the Uses picker.
+    /// Count distinct uses, preserving the first audible position when a rest
+    /// splits a placement inside the same visit.
     pub(crate) fn material_uses(&self, node: Id) -> Vec<crate::layout::MaterialOccurrence> {
         let project = self.project();
         let sheets = project.sheets();
+        let mut index = MaterialUses::new(self, node);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for lane in &project.lanes {
             for played in sheets.lane(lane.id) {
-                let Some(place) = played.as_play() else {
-                    continue;
-                };
-                let visit = played.instance.map(|i| i.id);
-                if self.played_uses_material(played, node)
-                    && seen.insert((lane.id, visit, place.id))
-                {
-                    out.push(crate::layout::MaterialOccurrence {
-                        lane: lane.id,
-                        visit,
-                        placement: place.id,
-                        song_step: played.from,
-                    });
-                }
+                index.for_each(played, |visit, span| {
+                    if seen.insert((lane.id, visit, played.id())) {
+                        out.push(crate::layout::MaterialOccurrence {
+                            lane: lane.id,
+                            visit,
+                            placement: played.id(),
+                            song_step: span.start,
+                        });
+                    }
+                });
             }
         }
         out
-    }
-
-    pub(crate) fn played_uses_material(
-        &self,
-        played: &cadence_core::material::Played<'_>,
-        node: Id,
-    ) -> bool {
-        let Some(place) = played.as_play() else {
-            return false;
-        };
-        let project = self.project();
-        let anchor =
-            project.conductor_owner(u64::from(played.from), place.context, played.instance);
-        let scope = project.override_scope_for(anchor);
-        project.resolve_node_override(scope, node).0 == node
-            && self.node_depends_on_in_scope(place.node, node, scope)
     }
 
     /// Active Material node whose consuming placements should cross-highlight on the Score Lens.
@@ -535,6 +516,97 @@ impl App {
     }
 }
 
+/// Partition visible material at conductor boundaries without splitting
+/// authored blocks or their drag handles. Cache each graph walk for the query.
+pub(crate) struct MaterialUses<'a> {
+    app: &'a App,
+    node: Id,
+    cuts: Vec<u32>,
+    cache: std::collections::HashMap<(Id, Option<cadence_core::material::NodeOverrideScope>), bool>,
+}
+
+impl<'a> MaterialUses<'a> {
+    pub(crate) fn new(app: &'a App, node: Id) -> Self {
+        let mut cuts: Vec<_> = app
+            .project()
+            .placed_sections()
+            .flat_map(|(inst, section)| {
+                [
+                    inst.start_step,
+                    inst.start_step.saturating_add(section.length_steps),
+                ]
+            })
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        Self {
+            app,
+            node,
+            cuts,
+            cache: Default::default(),
+        }
+    }
+
+    fn for_each(
+        &mut self,
+        played: &cadence_core::material::Played<'_>,
+        mut record: impl FnMut(Option<Id>, std::ops::Range<u32>),
+    ) {
+        use cadence_core::material::{ConductorAnchor, ContextMode};
+        let Some(place) = played.as_play() else {
+            return;
+        };
+        let project = self.app.project();
+        let mut start = played.from;
+        let i = self.cuts.partition_point(|&step| step <= start);
+        let j = if place.context == ContextMode::Follow {
+            self.cuts.partition_point(|&step| step < played.until)
+        } else {
+            i
+        };
+        for end in self.cuts[i..j]
+            .iter()
+            .copied()
+            .chain(std::iter::once(played.until))
+        {
+            let anchor = project.conductor_owner(u64::from(start), place.context, played.instance);
+            let scope = project.override_scope_for(anchor);
+            let used = self.cache.entry((place.node, scope)).or_insert_with(|| {
+                project.resolve_node_override(scope, self.node).0 == self.node
+                    && self
+                        .app
+                        .node_depends_on_in_scope(place.node, self.node, scope)
+            });
+            if *used {
+                let visit = played
+                    .instance
+                    .or(match anchor {
+                        ConductorAnchor::Instance(v) => Some(v),
+                        ConductorAnchor::Song => None,
+                    })
+                    .map(|at| at.id);
+                record(visit, start..end);
+            }
+            start = end;
+        }
+    }
+
+    pub(crate) fn ranges(
+        &mut self,
+        played: &cadence_core::material::Played<'_>,
+    ) -> Vec<std::ops::Range<u32>> {
+        let mut spans: Vec<std::ops::Range<u32>> = Vec::new();
+        self.for_each(played, |_, span| {
+            if let Some(prev) = spans.last_mut().filter(|prev| prev.end == span.start) {
+                prev.end = span.end;
+            } else {
+                spans.push(span);
+            }
+        });
+        spans
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,8 +621,10 @@ mod tests {
     fn same_rack_pinned_siblings_keep_independent_panel_and_patchbay_tabs() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let rack_id = app.project().racks[0].id;
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Compose))
-            .unwrap();
+        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+            WorkspacePreset::SoundDesign,
+        ))
+        .unwrap();
         let first_tile = app
             .layout()
             .find_kind(DeckKind::Rack)
@@ -635,5 +709,48 @@ mod tests {
         assert_eq!(app.hover_context().entity, Some(EntityRef::Node(base_id)));
         assert_eq!(app.active_material_highlight_node(), Some(base_id));
         assert_eq!(app.focus_context().tile, Some(app.layout().focus()));
+    }
+    #[test]
+    fn song_level_material_uses_follow_the_visits_where_the_source_is_heard() {
+        use cadence_core::material::{Node, Placement, Section, SectionInstance};
+        let mut project = Project::demo();
+        let source = project.nodes[0].id;
+        let alternate = project
+            .nodes
+            .iter()
+            .find(|n| n.id != source && matches!(n.body, NodeBody::Notes { .. }))
+            .unwrap()
+            .id;
+        let lane = project.lanes[0].id;
+        for lane in &mut project.lanes {
+            lane.placements.clear();
+        }
+        project.lanes[0]
+            .placements
+            .push(Placement::new(9000, source, 0, 64));
+        project.sections = vec![Section::new(9001, "A", 32)];
+        let mut second = SectionInstance::new(9003, 9001, 32);
+        let replacement = 9004;
+        project.nodes.push(Node::named(
+            replacement,
+            "Second",
+            project.node(alternate).unwrap().body.clone(),
+        ));
+        second.node_overrides.push((source, replacement));
+        project.instances = vec![SectionInstance::new(9002, 9001, 0), second];
+        let app = App::new_in_memory(project, "uses.json".into()).unwrap();
+        let uses = app.material_uses(replacement);
+        assert_eq!(uses.len(), 1);
+        assert_eq!(
+            (uses[0].visit, uses[0].lane, uses[0].song_step),
+            (Some(9003), lane, 32)
+        );
+        let sheets = app.project().sheets();
+        let span = &sheets.lane(lane)[0];
+        assert_eq!(MaterialUses::new(&app, source).ranges(span), vec![0..32]);
+        assert_eq!(
+            MaterialUses::new(&app, replacement).ranges(span),
+            vec![32..64]
+        );
     }
 }

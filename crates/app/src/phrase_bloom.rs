@@ -372,7 +372,7 @@ impl App {
     pub(crate) fn collect_editable_phrase_events(&self) -> Result<(usize, Vec<NoteEvent>)> {
         ensure!(
             self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter) or local occurrence (from Placement)"
+            "Open a note source, variation or local placement"
         );
         let node_id = self.selected_node.context("Select a note pattern")?;
         let period = self.current_length().max(1);
@@ -498,7 +498,7 @@ impl App {
         self.view_state.pattern_compose.tuplet_split_prompt =
             !self.view_state.pattern_compose.tuplet_split_prompt;
         self.status = if self.view_state.pattern_compose.tuplet_split_prompt {
-            "Split Span into Tuplet: press 2, 3, 4, or 5 (Esc cancel)".into()
+            "Choose a tuplet subdivision".into()
         } else {
             "Cancelled tuplet split".into()
         };
@@ -519,9 +519,7 @@ impl App {
         self.view_state.pattern_compose.active = next;
         self.view_state.pattern_compose.tuplet_split_prompt = false;
         if next {
-            self.status =
-                "COMPOSE · WERT ↑ · SDFG ↓ · A repeat · X rest · 1–4 dur · . dot · Z chord · C/Esc close"
-                    .into();
+            self.status = "Phrase Bloom · Choose a continuation".into();
         } else {
             self.status = "Phrase Bloom halo closed".into();
         }
@@ -646,7 +644,7 @@ impl App {
         true
     }
 
-    /// Execute one of the 9 `uiopymnbr` polar continuation petals inside `Phrase Bloom` Compose Mode.
+    /// Execute one of the polar continuation petals inside `Phrase Bloom` Compose Mode.
     pub fn apply_compose_petal_by_index(&mut self, idx: usize) -> Result<Outcome> {
         let Some(spec) = COMPOSE_PETAL_SPECS.get(idx).copied() else {
             return Ok(Outcome::default());
@@ -654,7 +652,7 @@ impl App {
         self.apply_compose_petal_char(spec.key)
     }
 
-    /// Execute one of the 9 `uiopymnbr` polar continuation petals by character tag.
+    /// Execute one of the polar continuation petals by character tag.
     pub fn apply_compose_petal_char(&mut self, ch: char) -> Result<Outcome> {
         let Some(spec) = COMPOSE_PETAL_SPECS.into_iter().find(|s| s.key == ch) else {
             return Ok(Outcome::default());
@@ -1098,7 +1096,7 @@ impl App {
         Ok(out)
     }
 
-    /// Project the 9-petal `ComposeContinuationView` for Pattern `Notes` when Compose Halo is active.
+    /// Project the 10-petal `ComposeContinuationView` for Pattern `Notes` when Compose Halo is active.
     pub(crate) fn build_pattern_compose_halo(
         &self,
         node_id: Id,

@@ -612,14 +612,19 @@ impl App {
         name: String,
     ) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack_opt)?;
+        let zone = self.active_rack_zone(id).context("Rack has no zones")?.id;
+        self.rename_zone(id, zone, &name)
+    }
+
+    pub(crate) fn rename_zone(&mut self, id: Id, zone: u16, name: &str) -> Result<Outcome> {
         let mut voice = self.clone_rack_patch(id)?;
-        ensure!(!voice.zones.is_empty(), "Rack has no zones");
-        let cur = voice.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
-        voice.zones[cur].set_name(&name)?;
-        let next_name = voice.zones[cur].name.clone();
+        voice
+            .zone_mut(zone)
+            .context("Rack zone missing")?
+            .set_name(name)?;
         self.commit(
             vec![Edit::UpdateRackVoice { id, voice }],
-            format!("Renamed zone {} → {next_name}", cur + 1),
+            format!("Renamed zone {zone} → {}", name.trim()),
         )
     }
 

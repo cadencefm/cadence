@@ -237,20 +237,115 @@ impl Document {
         &self.asset_base
     }
     pub fn dirty(&self) -> bool {
-        self.project != self.saved
+        self.dirty_for(&self.project)
+    }
+    pub(super) fn dirty_for(&self, project: &Project) -> bool {
+        *project != self.saved
             || self.flags != self.saved_flags
             || self.asset_base != self.saved_asset_base
     }
     pub(super) fn identity(&self) -> u64 {
         self.identity
     }
-    pub(super) fn fresh_ids(&self, count: usize) -> Result<Vec<Id>> {
-        (1..=count)
-            .map(|n| {
-                self.high_water
-                    .checked_add(n as u64)
-                    .context("Object identity space exhausted")
+    /// Scope-local copies keep the controls that shaped their input. Rebind
+    /// the authored links in the same transaction so undo and replay see no
+    /// intermediate, undriven version of the node.
+    pub(super) fn inherit_material_drivers(&self, edits: &mut Vec<Edit>) -> Result<()> {
+        let mut copies = HashMap::new();
+        let mut high = self.high_water;
+        for edit in edits.iter() {
+            match edit {
+                Edit::ForkNode { source, id, .. } => {
+                    copies.insert(*source, *id);
+                    high = high.max(*id);
+                }
+                Edit::PutNode { node } => high = high.max(node.id),
+                _ => {}
+            }
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let copy_target = |address: ParamRef| -> Option<ParamRef> {
+            let ParamRef::Node { node, param } = address else {
+                return None;
+            };
+            Some(ParamRef::Node {
+                node: *copies.get(&node)?,
+                param,
             })
+        };
+        for control in &self.project.macros {
+            let bindings = control.bindings.iter().filter_map(|binding| {
+                Some(cadence_core::macros::MacroBinding {
+                    target: copy_target(binding.target)?,
+                    ..*binding
+                })
+            });
+            let mut bindings = bindings.peekable();
+            if bindings.peek().is_some() {
+                let mut macro_control = control.clone();
+                macro_control.bindings.extend(bindings);
+                edits.push(Edit::PutMacro { macro_control });
+            }
+        }
+        for section in &self.project.sections {
+            for &(address, value) in &section.values {
+                if let Some(address) = copy_target(address) {
+                    edits.push(Edit::SetSectionValue {
+                        section: section.id,
+                        address,
+                        value: Some(value),
+                    });
+                }
+            }
+        }
+        for visit in &self.project.instances {
+            for &(address, value) in &visit.values {
+                if let Some(address) = copy_target(address) {
+                    edits.push(Edit::SetInstanceValue {
+                        instance: visit.id,
+                        address,
+                        value: Some(value),
+                    });
+                }
+            }
+        }
+        let mut names: Vec<_> = self
+            .project
+            .modulations
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        for driver in &self.project.modulations {
+            if let Some(target) = copy_target(driver.target) {
+                high = Self::fresh_id_after(high, 0)?;
+                let name =
+                    crate::unique_name(&driver.name, names.iter().map(String::as_str), Some(120));
+                names.push(name.clone());
+                edits.push(Edit::PutModulation {
+                    modulation: cadence_core::material::Modulation {
+                        id: high,
+                        name,
+                        node: driver.node,
+                        target,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn fresh_id_after(high_water: Id, index: usize) -> Result<Id> {
+        high_water
+            .checked_add(index as u64)
+            .and_then(|n| n.checked_add(1))
+            .context("Object identity space exhausted")
+    }
+
+    pub(super) fn fresh_ids(&self, count: usize) -> Result<Vec<Id>> {
+        (0..count)
+            .map(|i| Self::fresh_id_after(self.high_water, i))
             .collect()
     }
     /// Validate a transaction against a copy of the project, taking the sound-only
@@ -662,10 +757,14 @@ struct NodeEditTarget<'a> {
 }
 
 impl NodeEditTarget<'_> {
-    fn redirect(self, id: Id, name: Option<&str>) {
+    fn redirect(self, id: Id, source_name: Option<&str>, target_name: Option<&str>) {
         *self.id = id;
+        // Preserve an intentional rename. An unchanged label belongs to the
+        // source, so copying it would create two nodes with the same name.
         if let Some(current) = self.name {
-            *current = name.map(str::to_owned);
+            if current.as_deref() == source_name {
+                *current = target_name.map(str::to_owned);
+            }
         }
     }
 }
@@ -684,6 +783,10 @@ fn node_edit_target(edit: &mut Edit) -> Option<NodeEditTarget<'_>> {
         } => Some(NodeEditTarget {
             id: node,
             name: None,
+        }),
+        Edit::RenameNode { id, name } => Some(NodeEditTarget {
+            id,
+            name: Some(name),
         }),
         Edit::PutNode { node } => Some(NodeEditTarget {
             id: &mut node.id,
@@ -718,19 +821,22 @@ impl App {
         parent: &Path,
     ) -> Option<String> {
         let candidate = Path::new(locator);
-        let resolved = self
-            .assets
-            .samples
-            .get(&sample_key)
-            .map(|s| s.resolved_path.clone())
-            .or_else(|| self.resolve_library_sample_path(locator))
-            .or_else(|| {
-                if locator.starts_with("./") || locator.starts_with("../") {
-                    Some(self.doc.asset_base().join(candidate))
-                } else {
-                    None
-                }
-            })?;
+        let resolved = match self.overlays.preview_document(&self.doc) {
+            Some(base) => base.samples.get(&sample_key).cloned(),
+            None => self
+                .assets
+                .samples
+                .get(&sample_key)
+                .map(|s| s.resolved_path.clone()),
+        }
+        .or_else(|| self.resolve_library_sample_path(locator))
+        .or_else(|| {
+            if locator.starts_with("./") || locator.starts_with("../") {
+                Some(self.doc.asset_base().join(candidate))
+            } else {
+                None
+            }
+        })?;
         let resolved = self.io.canonicalize(&resolved).unwrap_or(resolved);
         let explicit_relative = locator.starts_with("./") || locator.starts_with("../");
         if let Ok(relative) = resolved.strip_prefix(parent) {
@@ -750,7 +856,11 @@ impl App {
     }
 
     pub(crate) fn build_saved_project(&self, parent: &Path) -> Project {
-        let mut saved = self.doc.project().clone();
+        let mut saved = self
+            .overlays
+            .preview_document(&self.doc)
+            .map_or_else(|| self.doc.project(), |base| &base.project)
+            .clone();
         for rack in saved.voice_racks_mut() {
             let rack_id = rack.id;
             let Some(patch) = rack.voice_patch_mut() else {
@@ -790,16 +900,40 @@ impl App {
         label: String,
         mut gesture: Option<(CoalesceKey, bool)>,
     ) -> Result<Outcome> {
+        let scope = self.workspace.material_state().edit_scope;
+        let in_material_rack = self.focused_deck_kind() == Some(DeckKind::Pattern);
+        // Coalesced gestures also carry sound controls. Only stage edits are
+        // restricted here. Step edits are already typed as SetException.
+        if in_material_rack
+            && scope.local_placement().is_some()
+            && edits.iter_mut().any(|edit| {
+                node_edit_target(edit).is_some()
+                    || matches!(
+                        edit,
+                        Edit::RemoveNode { .. }
+                            | Edit::ForkNode { .. }
+                            | Edit::FreezeNode { .. }
+                            | Edit::SetSectionNodeOverride { .. }
+                            | Edit::SetInstanceNodeOverride { .. }
+                    )
+            })
+        {
+            scope.ensure_stage_editable()?;
+        }
         if self.from_here {
             return self.commit(edits, label);
         }
-        let scope = self.workspace.material_state().edit_scope;
-        let Some(owner) = scope
-            .override_scope()
-            .filter(|_| self.focused_deck_kind() == Some(DeckKind::Pattern))
-        else {
+        let Some(owner) = scope.override_scope().filter(|_| in_material_rack) else {
             return self.commit_inner(edits, label, gesture, None);
         };
+        // An authoring sheet may already have allocated IDs for new side inputs.
+        let high_water = edits
+            .iter()
+            .fold(self.doc.high_water, |high, edit| match edit {
+                Edit::PutNode { node } => high.max(node.id),
+                Edit::ForkNode { id, .. } => high.max(*id),
+                _ => high,
+            });
         let mut targets = HashMap::new();
         let mut prefix = Vec::new();
         for edit in &mut edits {
@@ -818,11 +952,7 @@ impl App {
             } else if installed == Some(owner) {
                 effective
             } else {
-                let id = self
-                    .doc
-                    .high_water
-                    .checked_add(targets.len() as u64 + 1)
-                    .context("Material identifier space exhausted")?;
+                let id = Document::fresh_id_after(high_water, targets.len())?;
                 prefix.push(Edit::ForkNode {
                     source: effective,
                     id,
@@ -833,14 +963,22 @@ impl App {
             };
             targets.insert(authored, target);
             if source != target {
-                destination.redirect(target, self.node(target).and_then(Node::name_str));
+                destination.redirect(
+                    target,
+                    self.node(source).and_then(Node::name_str),
+                    self.node(target).and_then(Node::name_str),
+                );
             }
             if let Some((key, _)) = &mut gesture {
                 key.redirect_material(target);
             }
         }
-        let next = self.selected_node.and_then(|id| targets.get(&id)).copied();
+        let next = self
+            .selected_node
+            .and_then(|id| targets.get(&scope.authored_stage_id(self.project(), id)))
+            .copied();
         prefix.append(&mut edits);
+        self.doc.inherit_material_drivers(&mut prefix)?;
         let out = self.commit_inner(prefix, label, gesture, None)?;
         if let Some(id) = next {
             self.selected_node = Some(id);
@@ -901,7 +1039,11 @@ impl App {
         };
         let from_i = from_step as i32;
         let bar_num = bar_map.bar_at_step(u64::from(from_step)).bar as u32 + 1;
-        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut high = self.doc.high_water;
+        let mut allocate = || -> Result<Id> {
+            high = Document::fresh_id_after(high, 0)?;
+            Ok(high)
+        };
         let mut node_map: HashMap<Id, Id> = HashMap::new();
         let mut new_edits: Vec<Edit> = Vec::new();
         let mut existing_node_names: Vec<String> = project
@@ -911,8 +1053,7 @@ impl App {
             .collect();
 
         // 1. Fork the target node itself, then apply the incoming edit to the fork.
-        let forked_root = next_id;
-        next_id += 1;
+        let forked_root = allocate()?;
         let mut root_copy = orig_node.clone();
         root_copy.id = forked_root;
         root_copy.name = orig_node.name_str().map(|orig_name| {
@@ -925,7 +1066,7 @@ impl App {
         });
         node_map.insert(target_node, forked_root);
 
-        destination.redirect(forked_root, root_copy.name.as_deref());
+        destination.redirect(forked_root, orig_node.name_str(), root_copy.name.as_deref());
         new_edits.push(Edit::PutNode { node: root_copy });
         new_edits.push(redirected);
 
@@ -938,8 +1079,7 @@ impl App {
                     continue;
                 }
                 if node.body.sources().iter().any(|s| node_map.contains_key(s)) {
-                    let fid = next_id;
-                    next_id += 1;
+                    let fid = allocate()?;
                     let mut forked = node.clone();
                     forked.id = fid;
                     forked.name = node.name_str().map(|orig_name| {
@@ -982,8 +1122,7 @@ impl App {
                     // Straddles `from_step`: head keeps original, tail plays forked node.
                     let head_len = (from_i - start) as u32;
                     let mut tail = pl.trimmed(head_len, (end - from_i) as u32);
-                    tail.id = next_id;
-                    next_id += 1;
+                    tail.id = allocate()?;
                     tail.node = forked_node;
                     let head = pl.trimmed(0, head_len);
                     updated_placements.push(head);
@@ -1042,8 +1181,7 @@ impl App {
                     let tail_len = (abs_end - from_i) as u32;
                     let head = placement.trimmed(0, head_len);
                     let mut tail = placement.trimmed(head_len, tail_len);
-                    tail.id = next_id;
-                    next_id += 1;
+                    tail.id = allocate()?;
                     tail.node = forked_node;
                     updated_overrides.push(Item::Play {
                         lane: *lane,
@@ -1149,8 +1287,7 @@ impl App {
                 let skip = (i64::from(seg_from) - i64::from(place.start_step)) as u32;
                 let len = seg_until - seg_from;
                 let mut override_place = place.trimmed(skip, len);
-                override_place.id = next_id;
-                next_id += 1;
+                override_place.id = allocate()?;
                 override_place.node = forked_node;
                 let mut item = Item::from_placed(lane.id, &override_place, inst_at.start_step);
                 if played.item_phase == Some(PhaseMode::Song) {
@@ -1393,6 +1530,9 @@ impl App {
         coalesce_key: Option<(CoalesceKey, bool)>,
         live_boundary: Option<cadence_core::material::Boundary>,
     ) -> Result<Outcome> {
+        // A concurrent editor command must branch from the last authored
+        // document, never carry a transient patch into history or persistence.
+        let preview = self.cancel_active_preview_browser()?;
         let previous = self.doc.project().clone();
         let (next, compiled) = self.doc.prepare(&edits)?;
         if follow::material_changed(self.doc.project(), &next) || follow::points_edited(&edits) {
@@ -1400,7 +1540,7 @@ impl App {
         }
         if &next == self.doc.project() {
             self.status = label;
-            return Ok(Outcome::default());
+            return Ok(preview);
         }
         let samples_changed = sample_bindings_changed(&previous, &next);
         let pre_sel = self.selection_snapshot();
@@ -1429,6 +1569,7 @@ impl App {
             samples_changed,
             ..Outcome::default()
         };
+        out.merge(preview);
         self.validate_active_audition(&mut out)?;
         Ok(out)
     }
@@ -1550,6 +1691,7 @@ impl App {
 
     /// Undo or redo one transaction.
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
+        let mut preview = self.cancel_active_preview_browser()?;
         self.session.takes.growing_keeps.clear();
         self.session.takes.growing_keep_revision = None;
         let Some(peeked) = self.doc.peek_step(step) else {
@@ -1558,7 +1700,7 @@ impl App {
                 HistoryStep::Redo => "Nothing to redo",
             }
             .into();
-            return Ok(Outcome::default());
+            return Ok(preview);
         };
         let boundary = peeked.identity() != self.doc.identity();
         let cancel_rec = if boundary && self.capture.recording.is_active() {
@@ -1579,13 +1721,15 @@ impl App {
             if cancel_rec.recording_command.is_some() {
                 replaced.recording_command = cancel_rec.recording_command;
             }
-            return Ok(replaced);
+            preview.merge(replaced);
+            return Ok(preview);
         }
         let mut out = self.release_held();
         out.changed = true;
         out.samples_changed = samples_changed;
         self.validate_active_audition(&mut out)?;
-        Ok(out)
+        preview.merge(out);
+        Ok(preview)
     }
     fn selection_snapshot(&self) -> SelectionSnapshot {
         SelectionSnapshot {

@@ -14,6 +14,26 @@ const SAFE_TAG_FONT_RATIO: f32 = 0.62;
 const SAFE_TAG_MIN_FONT_PX: f32 = 9.5;
 const SAFE_TAG_BEVEL_MIN_H_PX: f32 = 14.0;
 
+/// Draw a modulation output jack in a chip's trailing gutter and return
+/// the width reserved for it. The full chip remains the drag target.
+pub(crate) fn modulation_jack(dl: &mut DisplayList, rect: Rect, theme: &Theme) -> f32 {
+    let size = theme.scale_px(8.0).min(rect.h);
+    let pad = theme.scale_px(3.0);
+    let outer = Rect::new(
+        rect.right() - size - pad,
+        rect.center()[1] - size * 0.5,
+        size,
+        size,
+    );
+    dl.rounded(outer, theme.accent.modulation, size * 0.5);
+    dl.rounded(
+        outer.inset(size * 0.22, size * 0.22),
+        theme.surface.canvas,
+        size * 0.28,
+    );
+    size + pad
+}
+
 /// Exact horizontal width in logical pixels using [`UiMetrics`].
 #[inline]
 pub fn mono_text_width_ui(text: &str, font_size: f32, ui: &UiMetrics) -> f32 {

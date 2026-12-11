@@ -1,4 +1,4 @@
-//! Integration tests for the unified tabbed Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI`),
+//! Integration tests for the unified tabbed Devices lens ( `Audio | MIDI`),
 //! audio interface rows, fuzzy pickers, persistence, recovery actions, global key invariants,
 //! rising-edge `AudioHealth` alerts, and `midi_out_error` view projection.
 use cadence_app::view::{DeckView, FrameView, OverlayView};
@@ -585,7 +585,7 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
     };
     app.observe_snapshot(&failed);
     assert!(app.status().contains("Audio stream error"));
-    assert!(app.status().contains("Ctrl+d (Audio)"));
+    assert!(app.status().contains("Devices · Audio"));
 
     // 4. `set_midi_out_error` projects onto `MidiDeckView` and marks the `OUT` row with `alert`.
     app.open_devices_tab(DevicesTab::Midi);

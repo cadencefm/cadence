@@ -2,13 +2,15 @@
 //! `Assets`, `Confirm`) driven by declarative tables in [`crate::keymap`].
 use super::*;
 use crate::commands::{
-    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, SettingsVerb,
+    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, PropertyVerb, SettingsVerb,
 };
 
 impl App {
     pub(crate) fn open_settings_overlay(&mut self) {
         self.settings_ui.cursor = 0;
-        self.settings_ui.editing_values = false;
+        self.settings_ui.clear_editing();
+        self.settings_ui.scroll_offset = None;
+        self.status = "Settings".into();
         self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
     }
 
@@ -62,28 +64,25 @@ impl App {
 
     pub(super) fn handle_help_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
         let max_scroll = self.help_entry_count().saturating_sub(1);
+        let scroll = self.overlays.card_scroll().unwrap_or_default();
         if self.help_ui.searching {
             match key.code {
                 KeyCode::Esc => {
                     self.help_ui.searching = false;
                     self.help_ui.query.clear();
-                    self.help_ui.overlay_scroll = 0;
+                    self.overlays.scroll_card_to(0);
                 }
                 KeyCode::Enter | KeyCode::Tab => self.help_ui.searching = false,
                 KeyCode::Backspace => {
                     self.help_ui.query.pop();
-                    self.help_ui.overlay_scroll = 0;
+                    self.overlays.scroll_card_to(0);
                 }
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.help_ui.query.clear();
-                    self.help_ui.overlay_scroll = 0;
+                    self.overlays.scroll_card_to(0);
                 }
-                KeyCode::Down => {
-                    self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 1).min(max_scroll)
-                }
-                KeyCode::Up => {
-                    self.help_ui.overlay_scroll = self.help_ui.overlay_scroll.saturating_sub(1)
-                }
+                KeyCode::Down => self.overlays.scroll_card_to((scroll + 1).min(max_scroll)),
+                KeyCode::Up => self.overlays.scroll_card_to(scroll.saturating_sub(1)),
                 KeyCode::Char(c)
                     if !c.is_control()
                         && !key
@@ -92,7 +91,7 @@ impl App {
                         && self.help_ui.query.len() < 64 =>
                 {
                     self.help_ui.query.push(c);
-                    self.help_ui.overlay_scroll = 0;
+                    self.overlays.scroll_card_to(0);
                 }
                 _ => {}
             }
@@ -113,32 +112,32 @@ impl App {
             }
             HelpVerb::StartSearch => {
                 self.help_ui.searching = true;
-                self.help_ui.overlay_scroll = 0;
+                self.overlays.scroll_card_to(0);
             }
             HelpVerb::PrevTab => {
                 self.help_ui.tab = (self.help_ui.tab + tabs - 1) % tabs;
-                self.help_ui.overlay_scroll = 0;
+                self.overlays.scroll_card_to(0);
             }
             HelpVerb::NextTab => {
                 self.help_ui.tab = (self.help_ui.tab + 1) % tabs;
-                self.help_ui.overlay_scroll = 0;
+                self.overlays.scroll_card_to(0);
             }
             HelpVerb::TogglePlay => {
                 return self.apply_play(!self.session.perf.playing);
             }
             HelpVerb::ScrollDown => {
-                self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 1).min(max_scroll);
+                self.overlays.scroll_card_to((scroll + 1).min(max_scroll));
             }
             HelpVerb::ScrollUp => {
-                self.help_ui.overlay_scroll = self.help_ui.overlay_scroll.saturating_sub(1);
+                self.overlays.scroll_card_to(scroll.saturating_sub(1));
             }
-            HelpVerb::ScrollTop => self.help_ui.overlay_scroll = 0,
-            HelpVerb::ScrollBottom => self.help_ui.overlay_scroll = max_scroll,
+            HelpVerb::ScrollTop => self.overlays.scroll_card_to(0),
+            HelpVerb::ScrollBottom => self.overlays.scroll_card_to(max_scroll),
             HelpVerb::PageUp => {
-                self.help_ui.overlay_scroll = self.help_ui.overlay_scroll.saturating_sub(8);
+                self.overlays.scroll_card_to(scroll.saturating_sub(8));
             }
             HelpVerb::PageDown => {
-                self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 8).min(max_scroll);
+                self.overlays.scroll_card_to((scroll + 8).min(max_scroll));
             }
         }
         Ok(Outcome::default())
@@ -187,110 +186,93 @@ impl App {
         let max_idx = targets.len().saturating_sub(1);
         self.settings_ui.cursor = self.settings_ui.cursor.min(max_idx);
         let active = targets[self.settings_ui.cursor];
-        let groups: Vec<&str> = targets.iter().map(|t| t.group()).collect();
         let sub_mode = if self.settings_ui.editing_values {
             OverlaySubMode::Edit
         } else {
             OverlaySubMode::Browse
         };
-        let Some(binding) = keymap::resolve_settings_binding(sub_mode, key.code) else {
+        if let Some(binding) = keymap::resolve_settings_binding(sub_mode, key.code) {
+            if key.kind == KeyEventKind::Repeat && !binding.repeatable {
+                return Ok(Outcome::default());
+            }
+            match binding.verb {
+                SettingsVerb::AddDir => {
+                    let kind = match active {
+                        SettingsRowTarget::AddDir(k) | SettingsRowTarget::DirEntry(k, _) => k,
+                        SettingsRowTarget::Core(_) => SettingsDirKind::SampleDirs,
+                    };
+                    self.settings_ui.editing = Some((kind, String::new()));
+                    self.status = match kind {
+                        SettingsDirKind::SampleDirs => {
+                            "Type a sample directory path · Enter adds · Esc cancels".into()
+                        }
+                        SettingsDirKind::PresetDirs => {
+                            "Type a preset directory path · Enter adds · Esc cancels".into()
+                        }
+                    };
+                }
+                SettingsVerb::RemoveDir => {
+                    if let SettingsRowTarget::DirEntry(kind, idx) = active {
+                        let removed = self.remove_config_dir(kind, idx);
+                        return Ok(Outcome {
+                            samples_changed: removed && kind == SettingsDirKind::SampleDirs,
+                            ..Outcome::default()
+                        });
+                    }
+                }
+                SettingsVerb::PickFolderDialog => {
+                    let req = match active {
+                        SettingsRowTarget::AddDir(SettingsDirKind::SampleDirs)
+                        | SettingsRowTarget::DirEntry(SettingsDirKind::SampleDirs, _) => {
+                            Some(FileDialogRequest::PickSampleDir)
+                        }
+                        SettingsRowTarget::AddDir(SettingsDirKind::PresetDirs)
+                        | SettingsRowTarget::DirEntry(SettingsDirKind::PresetDirs, _) => {
+                            Some(FileDialogRequest::PickPresetDir)
+                        }
+                        SettingsRowTarget::Core(_) => None,
+                    };
+                    if let Some(req) = req {
+                        self.status = "Opening native folder picker…".into();
+                        return Ok(Outcome {
+                            file_dialog: Some(req),
+                            ..Outcome::default()
+                        });
+                    }
+                }
+                SettingsVerb::ResetConfig => self.reset_config(),
+                SettingsVerb::SaveConfig => {
+                    self.save_config()?;
+                }
+            }
+            return Ok(Outcome::default());
+        }
+        let Some(binding) = keymap::resolve_property_binding(sub_mode, key.code) else {
             return Ok(Outcome::default());
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-
         match binding.verb {
-            SettingsVerb::NextRow => {
-                self.settings_ui.cursor = (self.settings_ui.cursor + 1).min(max_idx);
+            PropertyVerb::Navigate(movement) => {
+                let groups: Vec<_> = targets.iter().map(|t| t.group()).collect();
+                PropertySheet::move_cursor(&mut self.settings_ui.cursor, &groups, movement);
             }
-            SettingsVerb::PrevRow => {
-                self.settings_ui.cursor = self.settings_ui.cursor.saturating_sub(1);
-            }
-            SettingsVerb::FirstRow => {
-                self.settings_ui.cursor = 0;
-            }
-            SettingsVerb::LastRow => {
-                self.settings_ui.cursor = max_idx;
-            }
-            SettingsVerb::PageUp => {
-                self.settings_ui.cursor = self.settings_ui.cursor.saturating_sub(6);
-            }
-            SettingsVerb::PageDown => {
-                self.settings_ui.cursor = (self.settings_ui.cursor + 6).min(max_idx);
-            }
-            SettingsVerb::NextGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, self.settings_ui.cursor, true)
-                {
-                    self.settings_ui.cursor = next;
-                }
-            }
-            SettingsVerb::PrevGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, self.settings_ui.cursor, false)
-                {
-                    self.settings_ui.cursor = next;
-                }
-            }
-            SettingsVerb::PickCycleBoundary => {
+            PropertyVerb::PickCycleBoundary => {
                 if active == SettingsRowTarget::Core(SettingsCoreRow::LaunchQuantize) {
                     return self.open_cycle_boundary_picker();
                 }
             }
-            SettingsVerb::AddDir => {
-                let kind = match active {
-                    SettingsRowTarget::AddDir(k) | SettingsRowTarget::DirEntry(k, _) => k,
-                    SettingsRowTarget::Core(_) => SettingsDirKind::SampleDirs,
-                };
-                self.settings_ui.editing = Some((kind, String::new()));
-                self.status = match kind {
-                    SettingsDirKind::SampleDirs => {
-                        "Type a sample directory path · Enter adds · Esc cancels".into()
-                    }
-                    SettingsDirKind::PresetDirs => {
-                        "Type a preset directory path · Enter adds · Esc cancels".into()
-                    }
-                };
-            }
-            SettingsVerb::RemoveDir => {
-                if let SettingsRowTarget::DirEntry(kind, idx) = active {
-                    let removed = self.remove_config_dir(kind, idx);
-                    return Ok(Outcome {
-                        samples_changed: removed && kind == SettingsDirKind::SampleDirs,
-                        ..Outcome::default()
-                    });
-                }
-            }
-            SettingsVerb::PickFolderDialog => {
-                let req = match active {
-                    SettingsRowTarget::AddDir(SettingsDirKind::SampleDirs)
-                    | SettingsRowTarget::DirEntry(SettingsDirKind::SampleDirs, _) => {
-                        Some(FileDialogRequest::PickSampleDir)
-                    }
-                    SettingsRowTarget::AddDir(SettingsDirKind::PresetDirs)
-                    | SettingsRowTarget::DirEntry(SettingsDirKind::PresetDirs, _) => {
-                        Some(FileDialogRequest::PickPresetDir)
-                    }
-                    SettingsRowTarget::Core(_) => None,
-                };
-                if let Some(req) = req {
-                    self.status = "Opening native folder picker…".into();
-                    return Ok(Outcome {
-                        file_dialog: Some(req),
-                        ..Outcome::default()
-                    });
-                }
-            }
-            SettingsVerb::ResetConfig => self.reset_config(),
-            SettingsVerb::SaveConfig => {
-                self.save_config()?;
-            }
-            SettingsVerb::ActivateRow => return self.activate_settings_row(active),
-            SettingsVerb::Adjust { direction, coarse } => {
+            PropertyVerb::ActivateRow => return self.activate_settings_row(active),
+            PropertyVerb::Adjust(direction) => {
                 if matches!(active, SettingsRowTarget::Core(_)) {
-                    return self.adjust_setting(isize::from(direction), coarse);
+                    return self.adjust_setting(
+                        isize::from(direction),
+                        key.modifiers.contains(KeyModifiers::SHIFT),
+                    );
                 }
             }
-            SettingsVerb::ResetRow => {
+            PropertyVerb::ResetRow => {
                 if matches!(active, SettingsRowTarget::Core(_)) {
                     return self.reset_focused_setting();
                 }
@@ -332,6 +314,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let max_scroll = self.inspect_overlay_lines().len().saturating_sub(1);
+        let scroll = self.overlays.card_scroll().unwrap_or_default();
         match binding.verb {
             InspectVerb::ReloadSamples => {
                 if self.show_assets() {
@@ -339,18 +322,18 @@ impl App {
                 }
             }
             InspectVerb::ScrollDown => {
-                self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 1).min(max_scroll);
+                self.overlays.scroll_card_to((scroll + 1).min(max_scroll));
             }
             InspectVerb::ScrollUp => {
-                self.help_ui.overlay_scroll = self.help_ui.overlay_scroll.saturating_sub(1);
+                self.overlays.scroll_card_to(scroll.saturating_sub(1));
             }
-            InspectVerb::ScrollTop => self.help_ui.overlay_scroll = 0,
-            InspectVerb::ScrollBottom => self.help_ui.overlay_scroll = max_scroll,
+            InspectVerb::ScrollTop => self.overlays.scroll_card_to(0),
+            InspectVerb::ScrollBottom => self.overlays.scroll_card_to(max_scroll),
             InspectVerb::PageUp => {
-                self.help_ui.overlay_scroll = self.help_ui.overlay_scroll.saturating_sub(12);
+                self.overlays.scroll_card_to(scroll.saturating_sub(12));
             }
             InspectVerb::PageDown => {
-                self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 12).min(max_scroll);
+                self.overlays.scroll_card_to((scroll + 12).min(max_scroll));
             }
         }
         Ok(Outcome::default())
@@ -435,5 +418,37 @@ impl App {
                 Ok(self.apply_builtin_midi_profile(&target_id, true))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels_directory_entry_before_dismissing_the_settings_sheet() {
+        let mut app = App::new_in_memory(Project::demo(), "settings.json".into()).unwrap();
+        app.set_status("Previous inspection");
+        app.open_settings_view();
+        assert_eq!(app.status(), "Settings");
+        app.press_keys(["a", "x", "Esc"]).unwrap();
+        assert!(app.show_settings());
+        assert!(app.settings_ui.editing.is_none());
+        assert_eq!(app.status(), "Directory entry cancelled");
+        app.press_keys(["Esc"]).unwrap();
+        assert!(!app.show_settings());
+        assert!(app.status().is_empty());
+    }
+
+    #[test]
+    fn cards_start_at_their_own_position_and_dismiss_without_stale_prompts() {
+        let mut app = App::new_in_memory(Project::demo(), "cards.json".into()).unwrap();
+        app.open_help_view(None, 3);
+        assert_eq!(app.overlays.card_scroll(), Some(3));
+        app.open_card_overlay(OverlayCard::Inspect, 0);
+        assert_eq!(app.overlays.card_scroll(), Some(0));
+        app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
+        assert!(app.status().is_empty());
+        assert!(app.overlays.card_scroll().is_none());
     }
 }

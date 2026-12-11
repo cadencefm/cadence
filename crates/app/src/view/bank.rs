@@ -29,6 +29,7 @@ pub struct BankDeckView {
 
 #[derive(Clone, Debug)]
 pub struct BankSectionItem {
+    pub instance: Option<Id>,
     pub key_char: Option<char>,
     pub name: String,
     /// The bar of the section's first instance, or `None` when it is not placed.
@@ -84,6 +85,7 @@ pub enum BankLaunchStatus {
 
 #[derive(Clone, Debug)]
 pub struct BankPatternItem {
+    pub normalized_values: bool,
     pub id: Id,
     pub name: String,
     /// True when the node carries an explicit author-assigned name.
@@ -134,6 +136,9 @@ impl App {
                     .unwrap_or(project.time_signature)
                     .steps_per_bar();
                 Some(BankSectionItem {
+                    instance: self
+                        .resolve_placed_section_for_id(id)
+                        .map(|placed| placed.instance),
                     key_char: SECTION_KEYS.get(i).copied(),
                     name: s.name.clone(),
                     start_bar: instances.first().map(|instance| {
@@ -274,6 +279,10 @@ impl App {
                     kind_label.push_str(" (bypassed)");
                 }
                 BankPatternItem {
+                    normalized_values: matches!(
+                        project.node_type(n.id),
+                        Ok(crate::NodeType::Values(crate::ValueUnit::Normalized))
+                    ),
                     id: n.id,
                     name: n.display_name(),
                     named: n.is_named(),

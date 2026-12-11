@@ -1,4 +1,4 @@
-//! The note layout shared by Insert and Jam: one octave plus the next C on
+//! The Jam keyboard layout covers one octave plus the next C on
 //! the bottom two rows, white keys on `z` to `,` and black keys on
 //! `s d g h j`. Shift accents a note; Caps Lock therefore only accents.
 

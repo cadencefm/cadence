@@ -446,6 +446,10 @@ pub fn default_zero_snap_radius(sample_rate: u32) -> usize {
     ((sample_rate.max(8_000) as usize) / 250).clamp(32, 256)
 }
 
+/// Refractory interval limits for transient detection, shared with the slicing controls.
+pub const MIN_TRANSIENT_GAP_MS: f32 = 15.0;
+pub const MAX_TRANSIENT_GAP_MS: f32 = 500.0;
+
 /// Detect musical onset/transient slice markers inside `[start_frame, end_frame)`.
 ///
 /// Uses a dual-band (high-pass + broadband) log-energy flux novelty curve with an adaptive
@@ -475,7 +479,8 @@ pub fn detect_transient_slices(
     let span = end - start;
     let sr = sample_rate.clamp(8_000, 384_000) as f32;
     let sens = sanitize_clamp_f32(sensitivity, 0.0, 1.0, 0.5);
-    let min_gap_ms = sanitize_clamp_f32(min_gap_ms, 15.0, 500.0, 50.0);
+    let min_gap_ms =
+        sanitize_clamp_f32(min_gap_ms, MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS, 50.0);
     let min_gap_frames = ((min_gap_ms * 0.001) * sr).round() as usize;
     let cap = max_slices.min(MAX_SAMPLE_SLICES);
 

@@ -104,89 +104,6 @@ impl Draft {
                 "No matching sources. Esc clears the filter; choose only a visible result.".into()
             };
         }
-        let esc_label = if self.input.searching || !self.input.query.is_empty() {
-            "clear filter"
-        } else {
-            "cancel"
-        };
-        let hints = if self.field.is_reference() && self.input.searching {
-            vec![
-                ("type", "filter"),
-                ("↑/↓", "select"),
-                ("Enter/Tab", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Shift+Tab", "back"),
-                ("Esc", "clear filter"),
-            ]
-        } else if self.field == DraftField::ExtraNodes {
-            vec![
-                ("↑/↓", "select"),
-                ("/", "filter"),
-                ("Enter", "add / done"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("x", "pop extra"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field.is_reference() {
-            vec![
-                ("↑/↓", "select"),
-                ("/", "filter"),
-                ("Enter", "choose"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field.is_choice() {
-            vec![
-                (
-                    match self.field {
-                        DraftField::Kind => "n/r/d/v/s/g/e",
-                        DraftField::Operation => "shortcut",
-                        DraftField::ArpMode => "u/d/p/r",
-                        DraftField::ValueUnit => "n/d",
-                        _ => "h/r",
-                    },
-                    "choose",
-                ),
-                ("↑/↓", "select"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel"),
-            ]
-        } else {
-            vec![
-                (
-                    "type",
-                    if self.input.replace_on_type {
-                        "replace selected text"
-                    } else {
-                        "edit text"
-                    },
-                ),
-                (
-                    "Enter",
-                    if self.field == DraftField::Name
-                        && self.name.trim().is_empty()
-                        && self.names_itself()
-                    {
-                        "name automatically"
-                    } else if self.field == DraftField::Name
-                        && self.name.trim().is_empty()
-                        && self.allows_unnamed(project)
-                    {
-                        "keep inline"
-                    } else {
-                        "accept"
-                    },
-                ),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Ctrl+u", "clear"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel"),
-            ]
-        };
         DraftView {
             title: if let Some((_, input, reader)) = &self.wrap {
                 format!(
@@ -222,7 +139,6 @@ impl Draft {
             preview,
             error: self.input.error.clone(),
             can_commit: true,
-            hints,
         }
     }
 

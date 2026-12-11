@@ -1766,6 +1766,12 @@ mod tests {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("gui-live-scale.json")).unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::SplitTile {
+            tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
+            axis: cadence_app::layout::SplitAxis::Horizontal,
+            kind: Some(DeckKind::Rack),
+        })
+        .unwrap();
         let mut frame = app.frame_view(&AudioSnapshot::default(), "Test · 48 kHz");
         frame.chrome.ui_scale = 1.50;
         frame.chrome.font_family = FontFamily::JetBrainsMono;
@@ -1793,7 +1799,7 @@ mod tests {
             .decks
             .iter()
             .find(|d| d.kind == DeckKind::Rack)
-            .expect("Rack tile in Compose layout")
+            .expect("Split Rack tile")
             .id;
         let rack_hdr = dl
             .hits()

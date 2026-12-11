@@ -540,3 +540,475 @@ fn inspecting_silence_keeps_underlying_stages_and_suppresses_placement_out() {
     assert!(notes[16..20].iter().all(Option::is_none));
     assert!(notes[20].is_some());
 }
+
+#[test]
+fn adding_a_material_stage_updates_the_heard_chain_for_exactly_the_chosen_scope() {
+    use cadence_app::Action;
+    use cadence_core::material::NodeOverrideScope;
+    for scope in [
+        MaterialEditScope::SharedSource,
+        MaterialEditScope::SharedSection(30),
+        MaterialEditScope::ThisVisit(41),
+    ] {
+        let mut app = two_visit_app();
+        let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+            lane_id: 21,
+            placement_id: 101,
+            start_step: 32,
+        })
+        .unwrap();
+        app.apply_pointer_op(PointerOp::SetMaterialEditScope { tile, scope })
+            .unwrap();
+        let before = app.project().clone();
+        app.apply_pointer_op(PointerOp::OpenMaterialAddStagePicker {
+            tile,
+            anchor_node: 6,
+        })
+        .unwrap();
+        app.press_keys(["Enter"]).unwrap();
+        let project = app.project();
+        let raw = project.any_placement(101).unwrap().1.node;
+        let at = |visit| {
+            project
+                .resolve_node_override(Some(NodeOverrideScope::Instance(visit)), raw)
+                .0
+        };
+        let inserted = at(41);
+        assert_ne!(inserted, 6, "{scope:?}: {}", app.status());
+        assert_eq!(
+            at(40),
+            if scope == MaterialEditScope::ThisVisit(41) {
+                6
+            } else {
+                inserted
+            }
+        );
+        let input = project.node(inserted).unwrap().body.main_source().unwrap();
+        assert_eq!(
+            project.node(input).unwrap().body,
+            before.node(6).unwrap().body
+        );
+        assert_eq!(project.any_placement(100).unwrap().1.node, 3);
+        assert!(material_rack(&app).stages.iter().any(|s| s.id == inserted));
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &before);
+        app.apply(Action::Redo).unwrap();
+        assert!(app.project().node(inserted).is_some());
+    }
+}
+
+#[test]
+fn held_chords_and_substep_controls_trace_the_onsets_that_supply_them() {
+    use cadence_core::material::NodeValue;
+    let mut p = shared_chord_two_visit_project();
+    p.node_mut(1).unwrap().body = NodeBody::Notes {
+        length_steps: 16,
+        events: vec![NoteEvent::midi(0, 60).with_gate(NoteGate::new(4.0).unwrap())],
+    };
+    p.node_mut(4).unwrap().body = NodeBody::Apply {
+        op: TransformOp::Arp {
+            mode: ArpMode::Up,
+            rate: 2,
+        },
+        bypassed: false,
+        main: 1,
+        side: vec![],
+    };
+    p.nodes.push(Node::named(
+        800,
+        "Level",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 4,
+                    value: 1.0,
+                },
+            ],
+        },
+    ));
+    p.node_mut(6).unwrap().body = NodeBody::Apply {
+        op: TransformOp::Control {
+            target: "cutoff".into(),
+        },
+        bypassed: false,
+        main: 4,
+        side: vec![800],
+    };
+    p.validate().unwrap();
+    let trace = p.trace_step(21, 2, &[]).unwrap();
+    assert_eq!(trace.stages.first().unwrap().stage_time, 0);
+    let sides = &trace.stages.last().unwrap().side_inputs;
+    assert_eq!(sides.len(), 2);
+    for (side, event) in sides.iter().zip(&trace.output_events) {
+        assert_eq!(side.input_index, 0);
+        assert_eq!(side.offset, event.offset);
+        assert_eq!(
+            side.value,
+            NodeValue::Value(event.controls.last().unwrap().1)
+        );
+    }
+    assert_eq!(sides[1].value, NodeValue::Value(0.625));
+}
+
+#[test]
+fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored_target() {
+    use cadence_app::{Action, KeyStep};
+    let mut project = shared_chord_two_visit_project();
+    let section_stage = 103;
+    project.nodes.push(Node::named(
+        section_stage,
+        "Build chord",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 2)],
+        },
+    ));
+    project.sections[0].node_overrides.push((1, section_stage));
+    let mut app = App::new_in_memory(project.clone(), "visit.json".into()).unwrap();
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Compose))
+        .unwrap();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: Some(0),
+    })
+    .unwrap();
+    let set_scope = |app: &mut App, scope| {
+        app.apply_pointer_op(PointerOp::SetMaterialEditScope { tile, scope })
+            .unwrap()
+    };
+    set_scope(&mut app, MaterialEditScope::SharedSection(30));
+    assert_eq!(material_rack(&app).focused_stage_id, section_stage);
+    set_scope(&mut app, MaterialEditScope::ThisVisit(41));
+    assert_eq!(material_rack(&app).focused_stage_id, section_stage);
+    app.press_keys(["r"]).unwrap();
+    let sheet = app.authoring_view().expect("properties of inherited stage");
+    assert_eq!(sheet.text, "Build chord");
+    app.press_keys([
+        KeyStep::stroke("Ctrl+u"),
+        KeyStep::text("Second build chord"),
+        KeyStep::stroke("Enter"),
+        KeyStep::stroke("Ctrl+u"),
+        KeyStep::text("8"),
+        KeyStep::stroke("Ctrl+Enter"),
+    ])
+    .unwrap();
+    assert!(!app.is_authoring(), "{}", app.status());
+    let [(target, replacement)] = app.project().instances[1].node_overrides.as_slice() else {
+        panic!("expected a single visit override");
+    };
+    assert_eq!(*target, 1);
+    let replacement = *replacement;
+    let rack = material_rack(&app);
+    assert_eq!(rack.edit_scope, MaterialEditScope::ThisVisit(41));
+    assert_eq!(rack.focused_stage_id, replacement);
+    assert_eq!(rack.focused_authored_id, 1);
+    let copy = app.node(replacement).unwrap();
+    assert_eq!(copy.name_str(), Some("Second build chord"));
+    assert!(
+        matches!(&copy.body, NodeBody::Notes { length_steps: 8, events } if events[0].pitch == Pitch::degree(2))
+    );
+    assert_eq!(app.node(1), project.node(1));
+    assert_eq!(app.node(section_stage), project.node(section_stage));
+    assert!(app.project().instances[0].node_overrides.is_empty());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &project);
+    assert_eq!(material_rack(&app).focused_stage_id, section_stage);
+    app.apply(Action::Redo).unwrap();
+    assert_eq!(material_rack(&app).focused_stage_id, replacement);
+    set_scope(&mut app, MaterialEditScope::SharedSection(30));
+    assert_eq!(material_rack(&app).focused_stage_id, section_stage);
+    set_scope(&mut app, MaterialEditScope::SharedSource);
+    assert_eq!(material_rack(&app).focused_stage_id, 1);
+}
+
+#[test]
+fn local_scope_rejects_stage_changes_but_permits_piano_roll_exceptions() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::PlacementLocal(101),
+    })
+    .unwrap();
+    let original = app.project().clone();
+    let revision = app.revision();
+    for command in [
+        PointerOp::ToggleTransformBypass { node_id: 6 },
+        PointerOp::OpenMaterialSideInputPicker {
+            tile,
+            target_node: 6,
+            side_index: 0,
+        },
+    ] {
+        let error = app.apply_pointer_op(command).unwrap_err();
+        assert!(error.to_string().contains("Local edits affect steps only"));
+        assert_eq!(app.status(), error.to_string());
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.project(), &original);
+    }
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 0,
+        velocity: 0.3,
+    })
+    .unwrap();
+    assert_eq!(app.project().nodes, original.nodes);
+    let (_, placement) = app.project().any_placement(101).unwrap();
+    assert_eq!(placement.exceptions.len(), 1);
+    assert_eq!(placement.exceptions[0].step, 0);
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+}
+
+#[test]
+fn reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_stage() {
+    let mut original = shared_chord_two_visit_project();
+    let inherited = original.node(6).unwrap().body.clone();
+    original
+        .nodes
+        .push(Node::named(103, "Build mask", inherited));
+    original.nodes.push(Node::named(
+        104,
+        "Open gate",
+        NodeBody::Rhythm {
+            steps: vec![true; 4],
+        },
+    ));
+    original.sections[0].node_overrides.push((6, 103));
+    let mut app = App::new_in_memory(original.clone(), "mask.json".into()).unwrap();
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Compose))
+        .unwrap();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    assert_eq!(material_rack(&app).focused_stage_id, 103);
+    app.apply_pointer_op(PointerOp::OpenMaterialSideInputPicker {
+        tile,
+        target_node: 103,
+        side_index: 0,
+    })
+    .unwrap();
+    let row = app
+        .picker_view()
+        .unwrap()
+        .items
+        .iter()
+        .position(|(label, ..)| label == "Open gate")
+        .unwrap();
+    app.apply_pointer_op(PointerOp::SelectOverlayRow {
+        row,
+        activate: true,
+    })
+    .unwrap();
+    let [(target, replacement)] = app.project().instances[1].node_overrides.as_slice() else {
+        panic!("expected a visit override for the mask")
+    };
+    assert_eq!(*target, 6);
+    let rack = material_rack(&app);
+    assert_eq!(rack.focused_stage_id, *replacement);
+    assert_eq!(rack.focused_authored_id, 6);
+    assert_eq!(app.project().node(103), original.node(103));
+    assert_eq!(
+        [3, 35].map(|step| app
+            .project()
+            .trace_step(21, step, &[])
+            .unwrap()
+            .sounding_notes
+            .len()),
+        [0, 1]
+    );
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+}
+
+#[test]
+fn visit_insertion_retains_the_parameter_drivers_that_shape_the_inherited_stage() {
+    use cadence_core::macros::{MacroBinding, MacroControl};
+    use cadence_core::material::{Modulation, NodeOverrideScope};
+    use cadence_core::params::{NodeParam, ParamRef};
+    let mut p = shared_chord_two_visit_project();
+    p.node_mut(6).unwrap().body = NodeBody::Apply {
+        op: TransformOp::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        },
+        bypassed: false,
+        main: 3,
+        side: vec![],
+    };
+    let addr = |node| ParamRef::Node {
+        node,
+        param: NodeParam::ArpRate,
+    };
+    let mut knob = MacroControl::new(0, "Rate");
+    knob.bindings.push(MacroBinding::new(addr(6), 0.0, 1.0));
+    p.macros.push(knob);
+    p.nodes.push(Node::named(
+        800,
+        "Motion",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.5,
+            }],
+        },
+    ));
+    p.modulations.push(Modulation {
+        id: 801,
+        name: "Speed".into(),
+        target: addr(6),
+        node: 800,
+    });
+    p.sections[0].values.push((addr(6), 2.0));
+    p.instances[1].values.push((addr(6), 3.0));
+    let before = p.trace_step(21, 32, &[]).unwrap().output_events;
+    let mut app = App::new_in_memory(p.clone(), "scope.json".into()).unwrap();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::OpenMaterialAddStagePicker {
+        tile,
+        anchor_node: 6,
+    })
+    .unwrap();
+    app.press_keys(["Enter"]).unwrap();
+    let project = app.project();
+    let output = project
+        .resolve_node_override(Some(NodeOverrideScope::Instance(41)), 6)
+        .0;
+    let input = project.node(output).unwrap().body.main_source().unwrap();
+    assert_eq!(project.section_value_at(addr(input), 32), Some(3.0));
+    assert_eq!(project.driver(addr(input)).unwrap().node, 800);
+    assert!(project.macros[0]
+        .bindings
+        .iter()
+        .any(|b| b.target == addr(input)));
+    assert_eq!(
+        project.trace_step(21, 32, &[]).unwrap().output_events,
+        before
+    );
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &p);
+}
+
+#[test]
+fn inline_material_rename_is_scoped_while_an_explicit_action_names_the_requested_node() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    let source = material_rack(&app).focused_stage_id;
+    let original = app.node(source).unwrap().clone();
+    app.open_palette_view("Rename Node");
+    app.press_keys(["Enter"]).unwrap();
+    assert!(app.value_input_view().unwrap().select_all);
+    app.press_keys([
+        cadence_app::KeyStep::text("Second pass"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let edited = material_rack(&app).focused_stage_id;
+    assert_ne!(edited, source);
+    assert_eq!(app.node(edited).unwrap().name_str(), Some("Second pass"));
+    assert_eq!(app.node(source), Some(&original));
+    app.apply(cadence_app::Action::RenameNode {
+        node: source,
+        name: Some("Shared chords".into()),
+    })
+    .unwrap();
+    assert_eq!(app.node(source).unwrap().name_str(), Some("Shared chords"));
+    assert_eq!(app.node(edited).unwrap().name_str(), Some("Second pass"));
+}
+
+#[test]
+fn create_from_a_pinned_visit_stays_in_that_tile_and_starts_an_independent_source() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::ToggleTilePin(tile))
+        .unwrap();
+    let count = app.layout().tile_count();
+    app.apply_pointer_op(PointerOp::BranchPatternNode {
+        tile: Some(tile),
+        node_id: 6,
+        preset: cadence_app::BranchPatternPreset::Variation,
+    })
+    .unwrap();
+    assert_eq!(app.layout().tile_count(), count);
+    let deck = app.layout().deck(tile).unwrap();
+    assert!(deck.state.material.occurrence.is_none());
+    assert_eq!(
+        deck.state.material.edit_scope,
+        MaterialEditScope::SharedSource
+    );
+    let id = deck.state.material.output_node.unwrap();
+    assert_eq!(app.project().node(id).unwrap().body.main_source(), Some(6));
+    assert!(app
+        .project()
+        .instance(41)
+        .unwrap()
+        .node_overrides
+        .is_empty());
+}

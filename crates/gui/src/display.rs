@@ -4,7 +4,7 @@ use crate::font::{
     BAND_LOC_COUNT_SHIFT, BAND_LOC_OFFSET_MASK,
 };
 use crate::hit::{HitEntry, HitLayer, HitMap, HitShape, HitTarget};
-use crate::theme::Color;
+use crate::theme::{Color, FontTokens, Theme};
 use bytemuck::{Pod, Zeroable};
 use cadence_app::view::FontFamily;
 
@@ -414,6 +414,69 @@ impl ActiveLayer {
     }
 }
 
+/// Transform from a lens's logical layout space to the viewport. The device
+/// pixel ratio only applies after this transform, never to pointer coordinates.
+#[derive(Clone, Copy, Debug)]
+struct LensGeometry {
+    scale: f32,
+}
+
+impl LensGeometry {
+    const VIEWPORT: Self = Self { scale: 1.0 };
+
+    fn hit(self, shape: HitShape) -> HitShape {
+        let s = self.scale;
+        if s == 1.0 {
+            return shape;
+        }
+        let point = |[x, y]: [f32; 2]| [x * s, y * s];
+        match shape {
+            HitShape::Rect(rect) => HitShape::Rect(rect.scale(s)),
+            HitShape::Circle { center, radius } => HitShape::Circle {
+                center: point(center),
+                radius: radius * s,
+            },
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => HitShape::AnnulusArc {
+                center: point(center),
+                inner_r: inner_r * s,
+                outer_r: outer_r * s,
+                start_rad,
+                sweep_rad,
+            },
+            HitShape::QuadBezier {
+                p0,
+                p1,
+                p2,
+                half_tol,
+            } => HitShape::QuadBezier {
+                p0: point(p0),
+                p1: point(p1),
+                p2: point(p2),
+                half_tol: half_tol * s,
+            },
+            HitShape::CubicBezier {
+                p0,
+                p1,
+                p2,
+                p3,
+                half_tol,
+            } => HitShape::CubicBezier {
+                p0: point(p0),
+                p1: point(p1),
+                p2: point(p2),
+                p3: point(p3),
+                half_tol: half_tol * s,
+            },
+        }
+    }
+}
+
 /// Ordered GPU display list built cleanly each frame in logical coordinates and
 /// scaled seamlessly to physical pixels at recording time. Split into three strict
 /// painter-ordered layers with unified single-pass `Quads | Curves | Glyphs` interleaving:
@@ -427,6 +490,7 @@ pub struct DisplayList {
     /// clickable `[MAXIMIZED]` restore indicator pill in tile headers.
     pub tile_zoomed: bool,
     font_family: FontFamily,
+    geometry: LensGeometry,
     clip_stack: Vec<Rect>,
     active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
@@ -448,6 +512,7 @@ impl DisplayList {
             viewport,
             tile_zoomed: false,
             font_family: FontFamily::default(),
+            geometry: LensGeometry::VIEWPORT,
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
@@ -522,7 +587,12 @@ impl DisplayList {
             return;
         }
         let layer = self.current_hit_layer();
-        self.hits.push(layer, shape, clip, target);
+        self.hits.push(
+            layer,
+            self.geometry.hit(shape),
+            clip.scale(self.geometry.scale),
+            target,
+        );
     }
 
     /// Record a rectangular interactive hit entry using the active layer and scissor clip.
@@ -690,6 +760,32 @@ impl DisplayList {
         out
     }
 
+    /// Lay out lens contents at their design size. Shrinking the layout bounds
+    /// before measuring lets responsive controls reflow at the requested scale.
+    /// The child theme is normalized so nested widgets scale exactly once.
+    pub(crate) fn with_lens_geometry<R>(
+        &mut self,
+        bounds: Rect,
+        theme: &Theme,
+        paint: impl FnOnce(&mut Self, Rect, &Theme) -> R,
+    ) -> R {
+        let scale = theme.ui_scale();
+        if scale == 1.0 {
+            return self.with_clip(bounds, |dl| paint(dl, bounds, theme));
+        }
+        let previous = self.geometry;
+        let metrics = global_slug_atlas().metrics_for(self.font_family, false);
+        let design =
+            theme.with_font_tokens(FontTokens::from_family(self.font_family, metrics, 1.0));
+        let local_clip = self.current_clip().intersect(bounds).scale(scale.recip());
+        self.geometry.scale *= scale;
+        self.clip_stack.push(local_clip);
+        let result = paint(self, bounds.scale(scale.recip()), &design);
+        self.pop_clip();
+        self.geometry = previous;
+        result
+    }
+
     /// Draw a solid or gradient rounded rectangle with optional border, hatch pattern, radial glow, and emissive weight.
     pub fn quad_full(&mut self, rect: Rect, style: QuadStyle) {
         if rect.is_empty() {
@@ -699,8 +795,13 @@ impl DisplayList {
         if clip.is_empty() {
             return;
         }
-        let s = self.scale;
+        let s = self.scale * self.geometry.scale;
         let phys_clip = clip.scale(s);
+        let border_scale = if style.border_width <= 1.0 {
+            self.scale
+        } else {
+            s
+        };
         let layer = self.layer_mut();
         let idx = layer.quads.len() as u32;
         if style.emissive > 0.0 {
@@ -718,7 +819,7 @@ impl DisplayList {
             border_color: style.border_color.to_linear(),
             params: [
                 style.radius * s,
-                style.border_width * s,
+                style.border_width * border_scale,
                 style.emissive,
                 hatch_param,
             ],
@@ -849,7 +950,7 @@ impl DisplayList {
         if clip.is_empty() {
             return;
         }
-        let s = self.scale;
+        let s = self.scale * self.geometry.scale;
         let phys_clip = clip.scale(s);
 
         // Filter non-finite and consecutive near-duplicate points into reusable physical-pixel scratch buffer.
@@ -936,7 +1037,8 @@ impl DisplayList {
         }
 
         // Antialiased thick stroke quads with 1px AA feather and bowtie-safe miter/bevel joins.
-        let half_w = (width * s * 0.5).max(POLYLINE_MIN_HALF_WIDTH_PX);
+        let stroke_scale = if width <= 1.0 { self.scale } else { s };
+        let half_w = (width * stroke_scale * 0.5).max(POLYLINE_MIN_HALF_WIDTH_PX);
         let pad_w = half_w + POLYLINE_AA_FEATHER_PX;
         let edge_scale = pad_w / half_w;
         let seg_count = pts.len() - 1;
@@ -1099,7 +1201,7 @@ impl DisplayList {
         if clip.is_empty() {
             return;
         }
-        let s = self.scale;
+        let s = self.scale * self.geometry.scale;
         let phys_clip = clip.scale(s);
         let layer = self.layer_mut();
         let start = layer.curve_vertices.len() as u32;
@@ -1244,7 +1346,7 @@ impl DisplayList {
             (0, 1, 1)
         };
 
-        let s = self.scale;
+        let s = self.scale * self.geometry.scale;
         let px_per_em = size * s;
         let phys_clip = clip.scale(s);
         let linear = color.to_linear();
@@ -1313,14 +1415,15 @@ impl DisplayList {
             layer.push_glyph_cmd(phys_clip, start, count);
         }
         let missing_src = missing_hit.map(|ch| (ch, text.clone()));
+        let layout_scale = self.geometry.scale;
         layer.texts.push(TextRun {
-            rect,
+            rect: rect.scale(layout_scale),
             text,
-            size,
+            size: size * layout_scale,
             bold,
             color,
             align,
-            clip,
+            clip: clip.scale(layout_scale),
         });
         if let Some((ch, src)) = missing_src {
             self.record_missing_glyph(Some(ch), &src);
@@ -1369,7 +1472,7 @@ impl DisplayList {
             0.0
         };
 
-        let s = self.scale;
+        let s = self.scale * self.geometry.scale;
         let px_per_em = size * s;
         let cos_a = safe_angle.cos();
         let sin_a = safe_angle.sin();
@@ -1442,14 +1545,15 @@ impl DisplayList {
             layer.push_glyph_cmd(phys_clip, start, count);
         }
         let missing_src = missing_hit.map(|ch| (ch, text.clone()));
+        let layout_scale = self.geometry.scale;
         layer.texts.push(TextRun {
-            rect: approx_rect,
+            rect: approx_rect.scale(layout_scale),
             text,
-            size,
+            size: size * layout_scale,
             bold,
             color,
             align,
-            clip,
+            clip: clip.scale(layout_scale),
         });
         if let Some((ch, src)) = missing_src {
             self.record_missing_glyph(Some(ch), &src);
@@ -1759,6 +1863,64 @@ pub(crate) fn build_curve_pts(values: &[f32], bounds: [f32; 2], plot: Rect) -> V
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn lens_geometry_preserves_text_hits_and_nested_scissors_at_hidpi() {
+        let target = HitTarget::Sample(crate::hit::SampleHit::WaveformCanvas);
+        for scale in [0.85, 1.0, 1.5] {
+            let theme = Theme::cadence_dark().with_font_tokens(FontTokens::from_metrics(
+                global_slug_atlas().metrics(false),
+                scale,
+            ));
+            let mut dl = DisplayList::new(640.0, 480.0, 2.0);
+            let area = Rect::new(30.0, 60.0, 300.0, 240.0);
+            let control = Rect::new(60.0, 90.0, 90.0, 40.0);
+            dl.with_clip(area.inset(4.0, 3.0), |dl| {
+                let parent_clip = dl.current_clip();
+                dl.with_lens_geometry(area, &theme, |dl, local, design| {
+                    assert_eq!(design.ui_scale(), 1.0);
+                    assert!((local.w * scale - area.w).abs() < 0.001);
+                    dl.with_clip(control, |dl| {
+                        dl.fill(control, design.surface.elevated);
+                        dl.text(
+                            control,
+                            "LEVEL",
+                            design.font.small,
+                            true,
+                            design.text.primary,
+                            TextAlign::Left,
+                        );
+                        dl.push_hit_rect(local, target);
+                        dl.push_hit_circle([75.0, 110.0], 8.0, target);
+                    });
+                });
+                assert_eq!(dl.current_clip(), parent_clip);
+            });
+            let run = &dl.base.texts[0];
+            assert_eq!(run.rect, control.scale(scale));
+            assert_eq!(run.size, theme.font.small);
+            assert_eq!(
+                dl.base.quads[0].rect,
+                [120.0 * scale, 180.0 * scale, 180.0 * scale, 80.0 * scale]
+            );
+            let circle = dl.hit_test(75.0 * scale, 110.0 * scale).unwrap();
+            assert_eq!(
+                circle.shape,
+                HitShape::Circle {
+                    center: [75.0 * scale, 110.0 * scale],
+                    radius: 8.0 * scale
+                }
+            );
+            assert!(dl.hit_test(59.0 * scale, 110.0 * scale).is_none());
+            assert_eq!(
+                dl.hit_test(100.0 * scale, 110.0 * scale).unwrap().target,
+                target
+            );
+            assert_eq!(dl.clip_depth(), 1);
+            dl.fill(control, theme.surface.recessed);
+            assert_eq!(dl.base.quads[1].rect, [120.0, 180.0, 180.0, 80.0]);
+        }
+    }
 
     #[test]
     fn glyph_instance_is_64_bytes_and_packs_band_loc_roundtrip() {

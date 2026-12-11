@@ -5,10 +5,12 @@
 //! into pure [`PointerOp`] values and route every mutation through [`App::apply_pointer_op`],
 //! reusing the exact same validation, follow, staging, live-riding, and Undo invariants as
 //! keyboard and MIDI actions.
+mod binding;
 use crate::document::CoalesceKey;
 use crate::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId, WorkspacePreset};
 use crate::sample_deck::{sample_deck_window, SAMPLE_MIN_VISIBLE_FRAMES};
 use crate::*;
+pub use binding::{BindingSource, BindingTarget};
 use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::rack::cable_default_amount;
 
@@ -156,11 +158,34 @@ pub struct HoveredContext {
     pub radial_target: Option<crate::radial::RadialTarget>,
 }
 
+/// A rendered note hit uses the pitch-sorted voice index. A continuing drag tracks
+/// the selection because the index can change after moving into another chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternNoteSource {
+    Hit { step: usize, voice: usize, midi: u8 },
+    Dragged { step: usize, midi: u8 },
+}
+
 /// Typed, frontend-neutral pointer operation covering workspace chrome, every deck, and overlays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PointerOp {
     // ── Chrome, Focus & BSP Tiling ──
     TogglePlay,
+    OpenGoMenu,
+    SongProperties,
+    FileHub,
+    Palette,
+    Help,
+    StepDiscrete {
+        address: ParamRef,
+        delta: i8,
+    },
+    ClickControl {
+        row: usize,
+        delta: i8,
+        wrap: Option<ParamRef>,
+    },
+    BeginMacroAssignment(u8),
     ClearClips,
     CycleFollow,
     FocusTile(TileId),
@@ -191,6 +216,9 @@ pub enum PointerOp {
     ToggleTileZoom(TileId),
     ActivateTrailCrumb(usize),
     DismissOverlay,
+    BrowserAction(crate::BrowserAction),
+    JamKey(char),
+    LaunchPart(usize),
 
     // ── Arrange ──
     SeekArrangeStep {
@@ -352,17 +380,16 @@ pub enum PointerOp {
     },
     DeletePatternNote {
         step: usize,
+        voice: usize,
         midi: u8,
     },
     MovePatternNote {
-        from_step: usize,
-        from_midi: u8,
+        from: PatternNoteSource,
         to_step: usize,
         to_midi: u8,
     },
     DuplicatePatternNote {
-        from_step: usize,
-        from_midi: u8,
+        from: PatternNoteSource,
         to_step: usize,
         to_midi: u8,
     },
@@ -631,8 +658,8 @@ pub enum PointerOp {
         index: u8,
         binding: usize,
     },
-    BindMacroToParam {
-        index: u8,
+    BindControl {
+        source: BindingSource,
         address: ParamRef,
     },
     ActivateMacroFocused,
@@ -672,9 +699,6 @@ pub enum PointerOp {
     },
     SelectOverlayFieldRow {
         field_index: usize,
-    },
-    OpenCreateMenu {
-        bank_material: bool,
     },
     ResetOverlayRow {
         row: usize,

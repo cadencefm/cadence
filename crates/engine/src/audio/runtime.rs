@@ -1,5 +1,6 @@
 //! Live CPAL audio device runtime, RT-safe callback watchdog/circuit breaker,
 //! explicit device/rate/buffer selection, hot-plug detection, and silent fallback clock.
+#[cfg(feature = "audio")]
 use super::engine::resolve_reconfigure_start_step;
 use super::engine::Engine;
 #[cfg(feature = "audio")]
@@ -585,7 +586,7 @@ impl AudioTapHandle {
 /// state if a snapshot read hits transient RT contention across all retries.
 struct SnapshotCache {
     track_count: usize,
-    track_ids: [u64; MAX_VOICE_RACKS],
+    track_ids: [u64; cadence_core::mixer::MAX_RACKS],
     track_waveforms: Vec<Vec<f32>>,
     rack_meters: Vec<RackMeter>,
     effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
@@ -597,7 +598,7 @@ impl Default for SnapshotCache {
     fn default() -> Self {
         Self {
             track_count: 0,
-            track_ids: [0; MAX_VOICE_RACKS],
+            track_ids: [0; cadence_core::mixer::MAX_RACKS],
             track_waveforms: Vec::new(),
             rack_meters: Vec::new(),
             effect_meters: [EffectMeter::default(); MAX_EFFECT_DEVICES],
@@ -1276,9 +1277,9 @@ impl AudioRuntime {
         const SEQLOCK_RETRIES: usize = 8;
         let mut scope_ok = false;
         let mut track_count = 0usize;
-        let mut track_ids = [0u64; MAX_VOICE_RACKS];
+        let mut track_ids = [0u64; cadence_core::mixer::MAX_RACKS];
         let mut track_waveforms: Vec<Vec<f32>> = Vec::new();
-        let mut scratch_ids = [0u64; MAX_VOICE_RACKS];
+        let mut scratch_ids = [0u64; cadence_core::mixer::MAX_RACKS];
         let mut scratch_waves: Vec<Vec<f32>> = Vec::new();
         for _ in 0..SEQLOCK_RETRIES {
             let gen1 = self.shared.output.scope_generation.load(Ordering::Acquire);
@@ -1291,7 +1292,7 @@ impl AudioRuntime {
                 .output
                 .track_count
                 .load(Ordering::Acquire)
-                .min(MAX_VOICE_RACKS);
+                .min(cadence_core::mixer::MAX_RACKS);
             let end = self.shared.output.track_wave_write.load(Ordering::Acquire);
             for (i, slot) in scratch_ids.iter_mut().enumerate() {
                 *slot = self.shared.track_ids[i].load(Ordering::Relaxed);

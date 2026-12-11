@@ -1,6 +1,6 @@
 //! Session/controller for the retained material workspace.
 //! Musical edits pass through one validated transaction; key input is an adapter.
-use crate::drafts::{Draft, DraftOutcome, DraftView, WorkflowDraft, WorkflowKind};
+use crate::drafts::{Draft, DraftOutcome, DraftView, PropertySheet, WorkflowDraft, WorkflowKind};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
@@ -94,7 +94,8 @@ mod zones;
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
-pub use browser::{BrowserEntryView, BrowserView};
+pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
+pub use commands::TransportCommand;
 pub use controls::{Control, ControlTarget};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
@@ -157,7 +158,7 @@ pub use document::Document;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
 use live_session::LiveSession;
-use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
+use state::{ActiveOverlay, OverlayCard, OverlayStack, WorkspaceMode};
 use workspace::Workspace as WorkspaceController;
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
@@ -464,9 +465,7 @@ pub(crate) enum SettingsCoreRow {
     FontFamily,
     UiScale,
     Preset,
-    KeyHints,
     Monitor,
-    TopBarCpu,
     TopBarMeter,
     ArrangeLaneMeters,
     Follow,
@@ -480,14 +479,12 @@ pub(crate) enum SettingsCoreRow {
 }
 
 impl SettingsCoreRow {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Theme,
         Self::FontFamily,
         Self::UiScale,
         Self::Preset,
-        Self::KeyHints,
         Self::Monitor,
-        Self::TopBarCpu,
         Self::TopBarMeter,
         Self::ArrangeLaneMeters,
         Self::Follow,
@@ -511,10 +508,8 @@ impl SettingsCoreRow {
     pub(crate) fn group(self) -> &'static str {
         match self {
             Self::Theme | Self::FontFamily | Self::UiScale => "APPEARANCE",
-            Self::Preset | Self::KeyHints => "WORKSPACE",
-            Self::Monitor | Self::TopBarCpu | Self::TopBarMeter | Self::ArrangeLaneMeters => {
-                "MONITORING"
-            }
+            Self::Preset => "WORKSPACE",
+            Self::Monitor | Self::TopBarMeter | Self::ArrangeLaneMeters => "MONITORING",
             Self::Follow | Self::AutoRecord => "TRANSPORT",
             Self::DefaultBpm | Self::DefaultRoot | Self::DefaultScale => "NEW PROJECT",
             Self::LaunchQuantize | Self::EditTiming | Self::LateTolerance => {
@@ -662,16 +657,13 @@ impl App {
             doc,
             io,
             input: Input::default(),
-            workspace: WorkspaceController::new(Self::default_layout_for(
-                selected_node,
-                first_voice_rack.map(RackRef::Rack),
-            )),
+            workspace: WorkspaceController::new(Self::default_layout_for(selected_node)),
             overlays: OverlayStack::default(),
             preview_patch: RackPatch::default_synth(),
             config: cadence_core::config::UserConfig::default(),
             session: LiveSession::new(live, audio_score, default_config.auto_record_takes),
             capture: CaptureSession::default(),
-            status: "1–4 decks · Drag adjust · Q/R-Click pie · G go · ` palette · ? help".into(),
+            status: String::new(),
             from_here: false,
             last_export_summary: None,
             assets: AssetCatalogs::new(library, presets, filter_grooves),
@@ -1170,43 +1162,31 @@ impl App {
         self.assets.samples.get(&sample_key)
     }
     pub fn dirty(&self) -> bool {
-        if let Some(original_dirty) = self.overlays.preview_original_dirty() {
-            return original_dirty;
+        match self.overlays.preview_document(&self.doc) {
+            Some(base) => self.doc.dirty_for(&base.project),
+            None => self.doc.dirty(),
         }
-        self.doc.dirty()
     }
     pub(crate) fn has_preview_browser(&self) -> bool {
         self.overlays.is_preview_browser()
     }
     pub(crate) fn cancel_active_preview_browser(&mut self) -> Result<Outcome> {
-        match self.overlays.top() {
-            Some(ActiveOverlay::PresetBrowser(_)) => self.cancel_preset_browser(),
-            Some(ActiveOverlay::GrooveBrowser(_)) => self.cancel_groove_browser(),
+        match self.overlays.take_preview() {
+            Some(ActiveOverlay::PresetBrowser(pb)) => self.restore_preset_preview(*pb),
+            Some(ActiveOverlay::GrooveBrowser(gb)) => self.restore_groove_preview(*gb),
             _ => Ok(Outcome::default()),
         }
     }
     pub fn command_line(&self) -> Option<&str> {
-        self.overlays.palette().map(|p| p.query.as_str())
+        self.overlays.palette().map(|p| p.list.query.as_str())
     }
     pub fn authoring_view(&self) -> Option<DraftView> {
-        let mut view = match self.overlays.top() {
-            Some(ActiveOverlay::Create { .. }) => self.create_view(),
-            Some(ActiveOverlay::Workflow { draft, .. }) => draft.view(self.doc.project()),
-            Some(ActiveOverlay::Authoring { draft, .. }) => draft.view(self.doc.project()),
-            _ => return None,
-        };
-        view.scroll_offset = self.help_ui.draft_scroll_offset;
-        Some(view)
+        self.overlays
+            .properties()
+            .map(|sheet| sheet.view(self.doc.project()))
     }
     pub fn is_authoring(&self) -> bool {
-        matches!(
-            self.overlays.top(),
-            Some(
-                ActiveOverlay::Create { .. }
-                    | ActiveOverlay::Workflow { .. }
-                    | ActiveOverlay::Authoring { .. }
-            )
-        )
+        self.overlays.properties().is_some()
     }
     pub fn is_value_input(&self) -> bool {
         self.overlays.value_input().is_some()
@@ -1218,7 +1198,13 @@ impl App {
         self.overlays.search_query()
     }
     pub fn show_help(&self) -> bool {
-        matches!(self.overlays.top(), Some(ActiveOverlay::Help))
+        matches!(
+            self.overlays.top(),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            })
+        )
     }
     pub fn show_settings(&self) -> bool {
         matches!(self.overlays.top(), Some(ActiveOverlay::Settings))
@@ -1269,11 +1255,20 @@ impl App {
     pub fn show_inspection(&self) -> bool {
         matches!(
             self.overlays.top(),
-            Some(ActiveOverlay::Inspect | ActiveOverlay::Assets)
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect | OverlayCard::Assets,
+                ..
+            })
         )
     }
     pub fn show_assets(&self) -> bool {
-        matches!(self.overlays.top(), Some(ActiveOverlay::Assets))
+        matches!(
+            self.overlays.top(),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Assets,
+                ..
+            })
+        )
     }
     pub fn in_confirm_mode(&self) -> bool {
         self.overlays.confirm().is_some()
@@ -1697,8 +1692,8 @@ impl App {
     pub fn chain(&self) -> String {
         let current_ws = self.workspace();
         let workspace = match current_ws {
-            Workspace::Arrange => "ARRANGE",
-            Workspace::Pattern => "PATTERN",
+            Workspace::Arrange => layout::DeckKind::Arrange.label(),
+            Workspace::Pattern => layout::DeckKind::Pattern.label(),
             Workspace::Mixer => "MIXER",
         };
         let selection = match if self.deck_focused() {
@@ -1917,7 +1912,6 @@ impl App {
             self.set_output_visible(false);
         }
         self.status = prev_status;
-        self.view_state.tips = cfg.show_key_hints;
     }
 
     /// Control whether routine Settings/window updates auto-save `config.json`.
@@ -1925,25 +1919,6 @@ impl App {
     /// background state persistence never overwrites a user's recoverable file until explicit save.
     pub fn set_config_persist_on_change(&mut self, persist: bool) {
         self.settings_ui.persist_on_change = persist;
-    }
-
-    /// Update contextual footer key hints visibility (shared by Settings and Action Palette).
-    pub(crate) fn set_key_hints_visible(&mut self, visible: bool) {
-        self.view_state.tips = visible;
-        self.config.show_key_hints = visible;
-        self.settings_ui.config_dirty = true;
-        self.maybe_persist_config();
-        self.status = format!(
-            "Contextual key hints → {}",
-            if visible { "On" } else { "Off" }
-        );
-    }
-
-    pub(crate) fn set_top_bar_cpu_visible(&mut self, visible: bool) {
-        self.config.show_top_bar_cpu = visible;
-        self.settings_ui.config_dirty = true;
-        self.maybe_persist_config();
-        self.status = format!("Top-bar DSP CPU → {}", if visible { "On" } else { "Off" });
     }
 
     pub(crate) fn cycle_top_bar_meter(&mut self, delta: i32) {
@@ -1960,10 +1935,7 @@ impl App {
         self.config.show_arrange_lane_meters = visible;
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
-        self.status = format!(
-            "Arrange lane meters → {}",
-            if visible { "On" } else { "Off" }
-        );
+        self.status = format!("Score lane meters → {}", if visible { "On" } else { "Off" });
     }
 
     pub(crate) fn maybe_persist_config(&mut self) {
@@ -2003,6 +1975,7 @@ impl App {
     pub(crate) fn dismiss_transient_modals(&mut self) {
         self.stop_pending_browser_audition();
         self.clear_entry_state();
+        self.overlays.clear();
         self.settings_ui.clear_editing();
         self.help_ui.clear_search();
     }
@@ -2034,17 +2007,26 @@ impl App {
     /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix.
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
         self.input.count = None;
-        self.help_ui.draft_scroll_offset = None;
+        match &overlay {
+            ActiveOverlay::Properties(sheet) => self.status = sheet.mode_name().into(),
+            ActiveOverlay::Search { .. } => self.status = "Filter material".into(),
+            _ => {}
+        }
         self.overlays.open_sheet(overlay);
     }
 
-    /// Open the Help (`?`) modal sheet.
+    pub(crate) fn open_card_overlay(&mut self, kind: OverlayCard, scroll: usize) {
+        self.status = match kind {
+            OverlayCard::Help => "Help",
+            OverlayCard::Inspect => "Material dependencies",
+            OverlayCard::Assets => "Sample readiness",
+        }
+        .into();
+        self.open_sheet_overlay(ActiveOverlay::Card { kind, scroll });
+    }
+
     pub(crate) fn open_help_overlay(&mut self) {
-        self.input.count = None;
-        self.help_ui.searching = false;
-        self.help_ui.query.clear();
-        self.help_ui.overlay_scroll = 0;
-        self.overlays.open_sheet(ActiveOverlay::Help);
+        self.open_help_view(None, 0);
     }
 
     /// Pop the top overlay frame from [`OverlayStack`].
@@ -2094,22 +2076,11 @@ impl App {
                 self.apply_layout_preset(next);
             }
             SettingsCoreRow::Monitor => {
-                self.config.show_output_monitor = !self.config.show_output_monitor;
+                self.config.show_output_monitor = !self.monitor_visible();
                 out.merge(self.set_monitor_visible(self.config.show_output_monitor));
                 self.status = format!(
                     "Output monitor: {}",
                     if self.monitor_visible() {
-                        "on"
-                    } else {
-                        "hidden"
-                    }
-                );
-            }
-            SettingsCoreRow::TopBarCpu => {
-                self.config.show_top_bar_cpu = !self.config.show_top_bar_cpu;
-                self.status = format!(
-                    "Top-bar DSP CPU: {}",
-                    if self.config.show_top_bar_cpu {
                         "on"
                     } else {
                         "hidden"
@@ -2128,18 +2099,6 @@ impl App {
                 self.status = format!(
                     "Arrange lane meters: {}",
                     if self.config.show_arrange_lane_meters {
-                        "on"
-                    } else {
-                        "hidden"
-                    }
-                );
-            }
-            SettingsCoreRow::KeyHints => {
-                self.config.show_key_hints = !self.config.show_key_hints;
-                self.view_state.tips = self.config.show_key_hints;
-                self.status = format!(
-                    "Contextual key hints: {}",
-                    if self.config.show_key_hints {
                         "on"
                     } else {
                         "hidden"
@@ -2252,22 +2211,13 @@ impl App {
                 out.merge(self.set_monitor_visible(self.config.show_output_monitor));
                 self.status = "Reset Output monitor → default".into();
             }
-            SettingsCoreRow::TopBarCpu => {
-                self.config.show_top_bar_cpu = def.show_top_bar_cpu;
-                self.status = "Reset Top-bar DSP CPU → Visible".into();
-            }
             SettingsCoreRow::TopBarMeter => {
                 self.config.top_bar_meter = def.top_bar_meter;
                 self.status = format!("Reset Top-bar stereo meter → {}", def.top_bar_meter.label());
             }
             SettingsCoreRow::ArrangeLaneMeters => {
                 self.config.show_arrange_lane_meters = def.show_arrange_lane_meters;
-                self.status = "Reset Arrange lane meters → Hidden".into();
-            }
-            SettingsCoreRow::KeyHints => {
-                self.config.show_key_hints = def.show_key_hints;
-                self.view_state.tips = def.show_key_hints;
-                self.status = "Reset Contextual key hints → On".into();
+                self.status = "Reset Score lane meters → Hidden".into();
             }
             SettingsCoreRow::Follow => {
                 self.config.default_follow = def.default_follow;

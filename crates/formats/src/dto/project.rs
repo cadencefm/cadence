@@ -1148,6 +1148,9 @@ impl DocumentFileDto {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditDto {
+    InsertStage {
+        node: NodeDto,
+    },
     PutNode {
         node: NodeDto,
     },
@@ -1471,6 +1474,7 @@ pub enum EditDto {
 impl From<&Edit> for EditDto {
     fn from(edit: &Edit) -> Self {
         match edit {
+            Edit::InsertStage { node } => Self::InsertStage { node: node.into() },
             Edit::PutNode { node } => Self::PutNode { node: node.into() },
             Edit::RemoveNode { id } => Self::RemoveNode { id: *id },
             Edit::RenameNode { id, name } => Self::RenameNode {
@@ -1801,6 +1805,9 @@ impl TryFrom<EditDto> for Edit {
 
     fn try_from(dto: EditDto) -> Result<Self> {
         Ok(match dto {
+            EditDto::InsertStage { node } => Self::InsertStage {
+                node: Node::try_from(node)?,
+            },
             EditDto::PutNode { node } => Self::PutNode {
                 node: Node::try_from(node)?,
             },

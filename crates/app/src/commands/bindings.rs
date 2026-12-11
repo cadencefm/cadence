@@ -4,7 +4,8 @@
 use super::{
     resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ChordVerb, ConfirmVerb,
     FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalVerb,
-    OverlayModeSet, OverlaySubMode, ScopeSet, ScopedBinding, SettingsVerb, SongPropsVerb, Unscoped,
+    OverlayModeSet, OverlaySubMode, PropertyMove, PropertyVerb, ScopeSet, ScopedBinding,
+    SettingsVerb, Unscoped,
 };
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -134,6 +135,8 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
         NormalVerb::RenameOrProperties,
         false,
     ),
+    sbind(ScopeSet::Global, ch('m'), NormalVerb::MidiLearn, false),
+    sbind(ScopeSet::Global, ch('M'), NormalVerb::MidiLearn, false),
     sbind(ScopeSet::Global, ch('a'), NormalVerb::AuditionTarget, false),
     sbind(ScopeSet::Global, ch('A'), NormalVerb::AuditionTarget, false),
     sbind(
@@ -481,84 +484,6 @@ pub(crate) fn resolve_help_binding(
 }
 
 pub(crate) const SETTINGS_BINDINGS: &[ScopedBinding<OverlayModeSet, SettingsVerb>] = &[
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Down,
-        SettingsVerb::NextRow,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Up,
-        SettingsVerb::PrevRow,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Tab,
-        SettingsVerb::NextGroup,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::BackTab,
-        SettingsVerb::PrevGroup,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Left,
-        SettingsVerb::Adjust {
-            direction: -1,
-            coarse: false,
-        },
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Right,
-        SettingsVerb::Adjust {
-            direction: 1,
-            coarse: false,
-        },
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        ch('c'),
-        SettingsVerb::PickCycleBoundary,
-        false,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Enter,
-        SettingsVerb::ActivateRow,
-        false,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Home,
-        SettingsVerb::FirstRow,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::End,
-        SettingsVerb::LastRow,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::PageUp,
-        SettingsVerb::PageUp,
-        true,
-    ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::PageDown,
-        SettingsVerb::PageDown,
-        true,
-    ),
     sbind(OverlayModeSet::Both, ch('a'), SettingsVerb::AddDir, false),
     sbind(
         OverlayModeSet::Both,
@@ -566,13 +491,6 @@ pub(crate) const SETTINGS_BINDINGS: &[ScopedBinding<OverlayModeSet, SettingsVerb
         SettingsVerb::RemoveDir,
         false,
     ),
-    sbind(
-        OverlayModeSet::Both,
-        KeyCode::Backspace,
-        SettingsVerb::ResetRow,
-        false,
-    ),
-    sbind(OverlayModeSet::Both, ch('0'), SettingsVerb::ResetRow, false),
     sbind(
         OverlayModeSet::Both,
         ch('f'),
@@ -606,104 +524,93 @@ pub(crate) fn resolve_settings_binding(
     resolve_scoped_binding(SETTINGS_BINDINGS, mode, code)
 }
 
-pub(crate) const SONG_PROPS_BINDINGS: &[ScopedBinding<OverlayModeSet, SongPropsVerb>] = &[
+pub(crate) const PROPERTY_BINDINGS: &[ScopedBinding<OverlayModeSet, PropertyVerb>] = &[
     sbind(
         OverlayModeSet::Both,
         KeyCode::Down,
-        SongPropsVerb::NextRow,
+        PropertyVerb::Navigate(PropertyMove::NextRow),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Up,
-        SongPropsVerb::PrevRow,
+        PropertyVerb::Navigate(PropertyMove::PrevRow),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Tab,
-        SongPropsVerb::NextGroup,
+        PropertyVerb::Navigate(PropertyMove::NextGroup),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::BackTab,
-        SongPropsVerb::PrevGroup,
+        PropertyVerb::Navigate(PropertyMove::PrevGroup),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Left,
-        SongPropsVerb::Adjust {
-            direction: -1,
-            coarse: false,
-        },
+        PropertyVerb::Adjust(-1),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Right,
-        SongPropsVerb::Adjust {
-            direction: 1,
-            coarse: false,
-        },
+        PropertyVerb::Adjust(1),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         ch('c'),
-        SongPropsVerb::PickCycleBoundary,
+        PropertyVerb::PickCycleBoundary,
         false,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Enter,
-        SongPropsVerb::ActivateRow,
+        PropertyVerb::ActivateRow,
         false,
     ),
-    sbind(
-        OverlayModeSet::Both,
-        ch('0'),
-        SongPropsVerb::ResetRow,
-        false,
-    ),
+    sbind(OverlayModeSet::Both, ch('0'), PropertyVerb::ResetRow, false),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Backspace,
-        SongPropsVerb::ResetRow,
+        PropertyVerb::ResetRow,
         false,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::Home,
-        SongPropsVerb::FirstRow,
+        PropertyVerb::Navigate(PropertyMove::FirstRow),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::End,
-        SongPropsVerb::LastRow,
+        PropertyVerb::Navigate(PropertyMove::LastRow),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::PageUp,
-        SongPropsVerb::PageUp,
+        PropertyVerb::Navigate(PropertyMove::PageUp),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
         KeyCode::PageDown,
-        SongPropsVerb::PageDown,
+        PropertyVerb::Navigate(PropertyMove::PageDown),
         true,
     ),
 ];
 
-pub(crate) fn resolve_song_props_binding(
+pub(crate) fn resolve_property_binding(
     mode: OverlaySubMode,
     code: KeyCode,
-) -> Option<&'static ScopedBinding<OverlayModeSet, SongPropsVerb>> {
-    resolve_scoped_binding(SONG_PROPS_BINDINGS, mode, code)
+) -> Option<&'static ScopedBinding<OverlayModeSet, PropertyVerb>> {
+    resolve_scoped_binding(PROPERTY_BINDINGS, mode, code)
 }
 
 pub(crate) const CONFIRM_BINDINGS: &[ScopedBinding<Unscoped, ConfirmVerb>] = &[

@@ -85,7 +85,7 @@ fn tab_keeps_the_filtered_preset_ready_to_audition_before_accepting() {
     let mut d = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d, &p, "Lead\ns/pulse");
     assert!(d.view(&p).searching);
-    assert!(d.view(&p).hints.iter().any(|(key, _)| *key == "Tab"));
+    assert_eq!(d.view(&p).query, "pulse");
     let candidates = d.view(&p).candidates;
     key(&mut d, &p, KeyCode::Tab);
     assert!(!d.view(&p).searching);

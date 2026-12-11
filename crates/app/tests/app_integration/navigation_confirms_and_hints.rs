@@ -243,16 +243,21 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["?"]).unwrap();
     assert_eq!(app.mode_name(), "HELP");
     app.press_keys(["End"]).unwrap();
-    let help_end = app.help_ui().overlay_scroll;
+    let card_scroll = |app: &App| match app.frame_view(&AudioSnapshot::default(), "").overlay {
+        Some(OverlayView::Help(help)) => help.scroll,
+        Some(OverlayView::Inspect { scroll, .. }) => scroll,
+        other => panic!("expected Help or Inspect card, got {other:?}"),
+    };
+    let help_end = card_scroll(&app);
     assert!(help_end > 0);
     app.press_keys(["0"]).unwrap();
-    assert_eq!(app.help_ui().overlay_scroll, 0);
+    assert_eq!(card_scroll(&app), 0);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.help_ui().overlay_scroll > 0);
+    assert!(card_scroll(&app) > 0);
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.help_ui().overlay_scroll, 0);
+    assert_eq!(card_scroll(&app), 0);
     app.press_keys(["Esc"]).unwrap();
 
     // Inspect overlay clamps scroll against inspect_overlay_lines()!
@@ -265,14 +270,14 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         other => panic!("expected Inspect overlay, got {other:?}"),
     };
     app.press_keys(["End"]).unwrap();
-    assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
+    assert_eq!(card_scroll(&app), total_lines.saturating_sub(1));
     // Pressing `Down` and `PageDown` at bottom MUST stay clamped and never overflow!
     app.press_keys(["Down", "Down", "Down"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
+    assert_eq!(card_scroll(&app), total_lines.saturating_sub(1));
     app.press_keys(["0"]).unwrap();
-    assert_eq!(app.help_ui().overlay_scroll, 0);
+    assert_eq!(card_scroll(&app), 0);
     app.press_keys(["Esc"]).unwrap();
 
     // FileHub Save tab navigation (6 rows: 0..=5).

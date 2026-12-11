@@ -370,8 +370,8 @@ pub fn draw_cable_legend(
     if area.is_empty() {
         return;
     }
-    dl.with_clip(area, |dl| {
-        let font = theme.font.small - 1.0;
+    dl.with_lens_geometry(area, theme, |dl, area, theme| {
+        let font = theme.font.caption;
         let cw = theme.char_width(font);
         let mut lx = area.x;
         for &(lbl, col) in items {
@@ -379,7 +379,12 @@ pub fn draw_cable_legend(
             if lx + pill_w > area.right() {
                 break;
             }
-            dl.rounded_glow(Rect::new(lx, area.y + 6.0, 8.0, 8.0), col, 4.0, 0.30);
+            dl.rounded_glow(
+                Rect::new(lx, area.y + 6.0, 8.0, 8.0),
+                col,
+                4.0,
+                theme.glow.focus_border,
+            );
             dl.text(
                 Rect::new(lx + 11.0, area.y, pill_w - 11.0, area.h),
                 lbl,
@@ -399,10 +404,10 @@ pub fn draw_cable_legend(
                 dl.panel(
                     pr,
                     theme.surface.elevated,
-                    theme.subtle_border(theme.accent.routing),
+                    theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 let max_p = ((pr.w - 10.0) / cw).max(4.0) as usize;
                 dl.text(
@@ -423,7 +428,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
     if canvas.w < 80.0 || canvas.h < 48.0 || graph.columns.is_empty() {
         return;
     }
-    dl.with_clip(canvas, |dl| {
+    dl.with_lens_geometry(canvas, theme, |dl, canvas, theme| {
         if let Some(hit) = graph.canvas_hit {
             dl.push_hit_rect(canvas, hit);
         }
@@ -520,13 +525,13 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             let col_bg = Rect::new(crect.x - 3.0, crect.y, crect.w + 6.0, crect.h);
             let (bg_top, bg_bot) = if active_col {
                 (
-                    theme.dimmed(theme.surface.elevated, 0.42),
-                    theme.dimmed(theme.surface.recessed, 0.28),
+                    theme.dimmed(theme.surface.elevated, theme.opacity.muted),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.faint),
                 )
             } else {
                 (
-                    theme.dimmed(theme.surface.recessed, 0.28),
-                    theme.dimmed(theme.surface.canvas, 0.16),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.faint),
+                    theme.dimmed(theme.surface.canvas, theme.opacity.trace),
                 )
             };
             dl.gradient_v(col_bg, bg_top, bg_bot, theme.radii.panel, 0.0);
@@ -1271,7 +1276,7 @@ fn draw_node_cards(
     theme: &Theme,
 ) {
     let name_cw = theme.char_width(theme.font.small);
-    let sub_cw = theme.char_width(theme.font.small - 1.5);
+    let sub_cw = theme.char_width(theme.font.micro);
     for (c, col) in columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             let NodeSlot::Visible(rect) = node_slots[c][r] else {
@@ -1290,19 +1295,14 @@ fn draw_node_cards(
             } else if node.in_path {
                 let (t, b, _) = theme.card_surface(accent, !node.bypassed, false);
                 let bdr = if node.bypassed {
-                    theme.dimmed(theme.badges.bypass, 0.90)
+                    theme.dimmed(theme.badges.bypass, theme.opacity.solid)
                 } else {
                     theme.subtle_border(accent)
                 };
                 (t, b, bdr)
             } else {
                 let (g_top, g_bot, _) = theme.glass_surface(0.88);
-                let bdr = if node.bypassed {
-                    theme.dimmed(theme.badges.bypass, 0.65)
-                } else {
-                    theme.border.subtle
-                };
-                (g_top, g_bot, bdr)
+                (g_top, g_bot, theme.border.hairline)
             };
             let bw = if node.selected {
                 1.8
@@ -1332,7 +1332,7 @@ fn draw_node_cards(
                 let sheen = if node.selected || node.in_path {
                     theme.glass.highlight
                 } else {
-                    theme.dimmed(theme.glass.highlight, 0.45)
+                    theme.dimmed(theme.glass.highlight, theme.opacity.muted)
                 };
                 draw_glass_top_sheen(dl, rect, 6.0, sheen);
             }
@@ -1343,7 +1343,7 @@ fn draw_node_cards(
                 if node.in_path || node.selected {
                     accent
                 } else {
-                    theme.dimmed(accent, 0.45)
+                    theme.dimmed(accent, theme.opacity.muted)
                 },
                 1.5,
             );
@@ -1406,7 +1406,7 @@ fn draw_node_cards(
                 dl.text(
                     mid_r,
                     trim_label(&sub, max_sub),
-                    theme.font.small - 1.5,
+                    theme.font.micro,
                     false,
                     if node.selected {
                         theme.accent.warning_key
@@ -1458,7 +1458,7 @@ fn draw_node_cards(
                 dl.text(
                     bot_r,
                     trim_label(&sub, max_sub),
-                    theme.font.small - 1.5,
+                    theme.font.micro,
                     false,
                     if node.selected {
                         theme.accent.warning_key
@@ -1479,7 +1479,7 @@ fn draw_node_cards(
                 dl.text(
                     content,
                     trim_label(&lbl, max_c),
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     node.selected,
                     if node.selected || node.in_path {
                         theme.text.primary
@@ -1557,7 +1557,7 @@ fn draw_card_port_socket(
     let rim = if active_card {
         color
     } else {
-        theme.dimmed(color, 0.78)
+        theme.dimmed(color, theme.opacity.prominent)
     };
     dl.rounded_glow(
         Rect::new(
@@ -1568,7 +1568,11 @@ fn draw_card_port_socket(
         ),
         rim,
         outer_r,
-        if active_card { 0.30 } else { 0.12 },
+        if active_card {
+            theme.glow.focus_border
+        } else {
+            theme.glow.subtle
+        },
     );
     dl.rounded(
         Rect::new(
@@ -1591,7 +1595,7 @@ fn draw_inline_chain_pills(
     if pills.is_empty() || row.w < 24.0 || row.h < 11.0 {
         return;
     }
-    let font = (theme.font.small - 2.0).max(8.5);
+    let font = theme.font.micro;
     let cw = theme.char_width(font);
     let pill_h = (row.h - 2.0).clamp(11.0, 15.0);
     let pill_y = row.y + (row.h - pill_h) * 0.5;
@@ -1609,7 +1613,7 @@ fn draw_inline_chain_pills(
             if mw >= 18.0 {
                 let mr = Rect::new(x, pill_y, mw, pill_h);
                 let (mbg, mbdr, mfg) = theme.pill_colors(theme.badges.inline_chain, false);
-                dl.panel(mr, mbg, mbdr, theme.radii.badge, 0.8, 0.0);
+                dl.panel(mr, mbg, mbdr, theme.radii.badge, 0.8, theme.glow.none);
                 dl.text(mr, more, font, true, mfg, TextAlign::Center);
             }
             break;
@@ -1626,7 +1630,7 @@ fn draw_inline_chain_pills(
         let pw = (lbl.chars().count() as f32 * cw + 8.0).min(avail);
         let pr = Rect::new(x, pill_y, pw, pill_h);
         let (pbg, pbdr, pfg) = theme.pill_colors(col, false);
-        dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+        dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, theme.glow.none);
         dl.text(pr.inset(4.0, 0.0), lbl, font, false, pfg, TextAlign::Left);
         x += pw + gap;
     }
@@ -1638,7 +1642,7 @@ fn draw_scroll_indicators(
     tracker: &OffscreenTracker,
     theme: &Theme,
 ) {
-    let ind_font = theme.font.small - 1.5;
+    let ind_font = theme.font.micro;
     let ind_cw = theme.char_width(ind_font);
     for (c, lay) in col_layouts.iter().enumerate() {
         for (count, strip, hl_col, has_dim, prefix) in [
@@ -1665,7 +1669,7 @@ fn draw_scroll_indicators(
                 (pbg, pbdr, pfg, 1.2, 0.30, true)
             } else if has_dim {
                 (
-                    theme.dimmed(theme.surface.elevated, 0.94),
+                    theme.dimmed(theme.surface.elevated, theme.opacity.solid),
                     theme.border.hairline,
                     theme.text.secondary,
                     1.0,
@@ -1674,7 +1678,7 @@ fn draw_scroll_indicators(
                 )
             } else {
                 (
-                    theme.dimmed(theme.surface.recessed, 0.90),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.solid),
                     theme.border.subtle,
                     theme.text.muted,
                     1.0,
@@ -1706,7 +1710,7 @@ fn draw_port_jacks(dl: &mut DisplayList, tracker: &OffscreenTracker, theme: &The
         let (px, py) = stub.pos;
         dl.rounded(
             Rect::new(px - 2.0, py - 2.0, 4.0, 4.0),
-            theme.dimmed(stub.color, 0.38),
+            theme.dimmed(stub.color, theme.opacity.ghost),
             2.0,
         );
     }
@@ -1788,7 +1792,7 @@ fn draw_cable_labels(
         }
     }
 
-    let pill_font = (theme.font.small - 2.0).max(8.0);
+    let pill_font = theme.font.micro;
     let pill_cw = theme.char_width(pill_font);
     let pill_h = 15.0_f32;
     let bounds = canvas.inset(2.0, 2.0);
@@ -1880,7 +1884,7 @@ fn draw_cable_labels(
                 EdgeTier::Dim => (
                     theme.surface.recessed,
                     theme.surface.recessed,
-                    theme.dimmed(pending.color, 0.38),
+                    theme.border.hairline,
                     theme.text.muted,
                     1.0,
                     0.0,

@@ -656,6 +656,9 @@ impl Default for DuckState {
 /// Heap-boxed sub-block scratch buffers owned by [`MixerEngine`] so debug stacks
 /// stay compact and block mixing performs strictly zero heap allocations.
 struct MixerBlockScratch {
+    // Read only slots in scope_mask. Sleeping racks never expose stale buffers.
+    post_scopes: Box<[[f32; AUDIO_SUB_BLOCK_FRAMES]]>,
+    scope_mask: u32,
     buses: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
     returns: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
     master: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
@@ -672,6 +675,8 @@ struct MixerBlockScratch {
 impl MixerBlockScratch {
     fn new_boxed() -> Box<Self> {
         Box::new(Self {
+            post_scopes: vec![[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
+            scope_mask: 0,
             buses: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
             returns: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
             master: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
@@ -2502,12 +2507,19 @@ impl MixerEngine {
                 post_has_audio = true;
             }
             scratch.post_fader[i] = safe_pf;
+            if plan.role == RackSlotRole::Bus {
+                scratch.post_scopes[slot][i] =
+                    cadence_core::dsp::stereo_mid_f32(sanitize_frame(out));
+            }
             meter.observe(inp, out, false, decay, hold_frames, hold_decay);
         }
         if chain_non_finite {
             meter.clipped = true;
         }
 
+        if plan.role == RackSlotRole::Bus && post_has_audio {
+            scratch.scope_mask |= 1 << slot;
+        }
         // Reuse the Rack's single PDC delay line (holding sanitized post-fader, pre-pan audio)
         // to tap both Return-aligned sends and main output before writing once per frame.
         let needs_pdc_write = plan.max_pdc_delay > 0;
@@ -2640,6 +2652,10 @@ impl MixerEngine {
         self.advance_rack_modulators(frames);
     }
 
+    pub(crate) fn post_fader_scopes(&self) -> (u32, &[[f32; AUDIO_SUB_BLOCK_FRAMES]]) {
+        (self.scratch.scope_mask, &self.scratch.post_scopes)
+    }
+
     fn process_block_inner(
         &mut self,
         sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
@@ -2649,6 +2665,7 @@ impl MixerEngine {
         out: &mut [[f32; 2]],
         frames: usize,
     ) {
+        self.scratch.scope_mask = 0;
         let mut duck_dirty = [false; MAX_RACK_SLOTS];
         let env_sm = self.envelope_smoothing;
         let settle_margin = self.sample_rate * DUCK_TAIL_SETTLE_SEC;
@@ -2901,6 +2918,10 @@ impl MixerEngine {
                     post_has_audio = true;
                 }
                 scratch.post_fader[i] = safe;
+                scratch.post_scopes[slot][i] = cadence_core::dsp::stereo_mid_f32(safe);
+            }
+            if post_has_audio {
+                scratch.scope_mask |= 1 << slot;
             }
             if chain_non_finite {
                 meter.clipped = true;

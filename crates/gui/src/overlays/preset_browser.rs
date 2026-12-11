@@ -29,7 +29,7 @@ pub(super) fn draw_preset_browser(
             )
         } else {
             format!(
-                "No {} presets in '{}' category · ←/→ switches category",
+                "No {} presets in '{}' category",
                 view.engine_label, view.active_category
             )
         }
@@ -61,12 +61,12 @@ pub(super) fn draw_preset_browser(
         searching: view.searching,
         query: &view.query,
         live_preview_name: view.live_preview_name.as_deref(),
-        original_status_text: "● ORIGINAL PATCH  (↑/↓ previews live · zero undo until Enter)",
+        original_status_text: "● ORIGINAL PATCH",
         count_text: &count_text,
         count_min_w: 84.0,
         count_max_w: 196.0,
         categories: &view.categories,
-        search_placeholder: "/ filter presets by name, category, or sound…",
+        search_placeholder: "Filter presets by name, category, or sound…",
         empty_message: &empty_message,
         cursor: view.cursor,
         scroll_offset: view.scroll_offset,
@@ -75,12 +75,7 @@ pub(super) fn draw_preset_browser(
         inspector_min_w: 240.0,
         inspector_max_w: 360.0,
         preview_error: view.preview_error.as_deref(),
-        footer_searching:
-            "type filter  ·  ↑/↓ preview  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc cancel search",
-        footer_filtered:
-            "↑/↓ preview  ·  ←/→ category  ·  s save  ·  R reload  ·  A audition  ·  Enter load  ·  Esc clear filter",
-        footer_normal:
-            "↑/↓ preview  ·  ←/→ category  ·  s save  ·  R reload  ·  A audition  ·  Space play  ·  / filter  ·  Enter load  ·  Esc restore",
+        actions: &view.actions,
     };
 
     let cw = theme.char_width(theme.font.small);

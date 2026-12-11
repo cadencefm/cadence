@@ -4,7 +4,6 @@ use crate::state::WorkspaceMode;
 
 mod alt;
 mod decks;
-mod forms;
 mod jam;
 mod keyboard;
 mod manipulate;
@@ -28,7 +27,7 @@ pub(super) struct Input {
     pub(super) held: Vec<(char, Id, u8)>,
     /// MIDI notes sounding: the note and its instrument.
     pub(super) midi_held: Vec<(u8, Id)>,
-    /// The octave of the bottom-row notes in Insert and Jam.
+    /// The octave of the Jam keyboard.
     pub(super) octave: i8,
     /// The lane whose layer is open after a lane key: the next key chooses
     /// a part or toggles the lane.

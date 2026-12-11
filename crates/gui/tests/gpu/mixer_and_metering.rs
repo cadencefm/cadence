@@ -264,7 +264,6 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             ..snap_hot.clone()
         };
         let fv_compact = app.frame_view(&snap_compact, STATUS);
-        assert!(fv_compact.chrome.show_dsp_cpu);
         assert!(fv_compact.chrome.show_compact_meter);
         let px_compact_dark = render_checked(
             gpu,

@@ -26,6 +26,13 @@ impl App {
     }
 
     pub(crate) fn enter_jam(&mut self) -> Outcome {
+        let out = match self.cancel_active_preview_browser() {
+            Ok(out) => out,
+            Err(error) => {
+                self.status = error.to_string();
+                return Outcome::default();
+            }
+        };
         self.dismiss_transient_modals();
         self.input.workspace_mode = crate::state::WorkspaceMode::Jam;
         self.view_state.pattern_compose.active = false;
@@ -50,7 +57,7 @@ impl App {
             Some(rack) => format!("Jam · notes play {}", rack.name),
             None => "Jam".into(),
         };
-        Outcome::default()
+        out
     }
 
     pub(crate) fn leave_jam(&mut self) -> Outcome {
@@ -145,9 +152,7 @@ impl App {
         self.input.lane_layer = Some(lane);
         self.input.focused_lane = Some(lane);
         let name = self.lane(lane).map_or("?".into(), |l| l.name.clone());
-        self.status = format!(
-            "{name} · 1–9 live override · {key} toggle override · Alt+x release · Alt+c keep"
-        );
+        self.status = format!("Live launch · {name}");
         Ok(Outcome::default())
     }
 

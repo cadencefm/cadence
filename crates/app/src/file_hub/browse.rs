@@ -587,7 +587,7 @@ impl App {
     fn navigate_file_hub_dir(&self, hub: &mut FileHubState, target: PathBuf) {
         hub.dir = target;
         hub.query.clear();
-        hub.searching = false;
+        hub.input.finish_search();
         self.refresh_file_hub_entries(hub);
         hub.cursor = first_dir_entry_cursor(&hub.entries);
         self.warm_file_hub_preview(hub);
@@ -605,7 +605,7 @@ impl App {
             .unwrap_or_else(|_| exited_dir.clone());
         hub.dir = parent;
         hub.query.clear();
-        hub.searching = false;
+        hub.input.finish_search();
         self.refresh_file_hub_entries(hub);
         let restored = hub.entries.iter().position(|e| {
             matches!(e.kind, FileEntryKind::Dir | FileEntryKind::Bundle)
@@ -663,9 +663,6 @@ impl App {
                 hub.preview_cache.clear();
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('/') => {
-                hub.searching = true;
-            }
             KeyCode::Char('~') if hub.tab.has_dir_browser() => {
                 if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {
                     self.status = format!("Browsing home · {}", home.display());
@@ -678,16 +675,6 @@ impl App {
                 let root = self.doc.asset_base().clone();
                 self.status = format!("Browsing project folder · {}", root.display());
                 self.navigate_file_hub_dir(hub, root);
-            }
-            KeyCode::Down => {
-                if !hub.entries.is_empty() {
-                    hub.cursor = (hub.cursor + 1).min(hub.entries.len() - 1);
-                    self.warm_file_hub_preview(hub);
-                }
-            }
-            KeyCode::Up => {
-                hub.cursor = hub.cursor.saturating_sub(1);
-                self.warm_file_hub_preview(hub);
             }
             KeyCode::Backspace if hub.tab.has_dir_browser() => {
                 self.navigate_file_hub_parent(hub);

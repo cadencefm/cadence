@@ -163,35 +163,35 @@ impl App {
             RadialPetal::action(
                 't',
                 take_label,
-                RadialCommand::TransportToggleTakeArmed,
+                RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'r',
                 "Record Audio",
-                RadialCommand::TransportToggleAudioRecord,
+                RadialCommand::Transport(crate::TransportCommand::ToggleAudioRecord),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'e',
                 "Record Dialog…",
-                RadialCommand::TransportOpenRecordDialog,
+                RadialCommand::Transport(crate::TransportCommand::OpenRecordDialog),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'w',
                 "Input Monitor",
-                RadialCommand::TransportCycleInputMonitor,
+                RadialCommand::Transport(crate::TransportCommand::CycleInputMonitor),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'd',
                 "Bounce…",
-                RadialCommand::TransportOpenBounceDialog,
+                RadialCommand::Transport(crate::TransportCommand::OpenBounceDialog),
                 Some("WAV".into()),
                 false,
             ),
@@ -201,56 +201,56 @@ impl App {
             RadialPetal::action(
                 'c',
                 "Cue Cursor",
-                RadialCommand::TransportCueCursor { play: false },
+                RadialCommand::Transport(crate::TransportCommand::CueCursor { play: false }),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'w',
                 "Play from Cursor",
-                RadialCommand::TransportCueCursor { play: true },
+                RadialCommand::Transport(crate::TransportCommand::CueCursor { play: true }),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'r',
                 "Restart Loop",
-                RadialCommand::TransportRestartLoop,
+                RadialCommand::Transport(crate::TransportCommand::RestartLoop),
                 None,
                 false,
             ),
             RadialPetal::action(
                 's',
                 "Stop Transport",
-                RadialCommand::TransportStop,
+                RadialCommand::Transport(crate::TransportCommand::Stop),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'x',
                 "Cancel Pending",
-                RadialCommand::TransportCancelAllPending,
+                RadialCommand::Transport(crate::TransportCommand::CancelAllPending),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'e',
                 "Edit Timing",
-                RadialCommand::TransportToggleEditTiming,
+                RadialCommand::Transport(crate::TransportCommand::ToggleEditTiming),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'q',
                 "Cycle Boundary…",
-                RadialCommand::TransportOpenCyclePicker,
+                RadialCommand::Transport(crate::TransportCommand::OpenCyclePicker),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'f',
                 "Clear Clips",
-                RadialCommand::TransportClearMeters,
+                RadialCommand::Transport(crate::TransportCommand::ClearMeters),
                 None,
                 false,
             ),
@@ -260,36 +260,42 @@ impl App {
             RadialPetal::action(
                 'w',
                 "Follow Playhead",
-                RadialCommand::TransportToggleFollow,
+                RadialCommand::Transport(crate::TransportCommand::ToggleFollow),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'e',
                 "Loop Section",
-                RadialCommand::TransportLoopSection,
+                RadialCommand::Transport(crate::TransportCommand::LoopSection),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'x',
                 "Clear Loop",
-                RadialCommand::TransportClearLoop,
+                RadialCommand::Transport(crate::TransportCommand::ClearLoop),
                 None,
                 false,
             ),
-            RadialPetal::action('g', "Cue Bar…", RadialCommand::TransportCueBar, None, false),
+            RadialPetal::action(
+                'g',
+                "Cue Bar…",
+                RadialCommand::Transport(crate::TransportCommand::CueBar),
+                None,
+                false,
+            ),
             RadialPetal::action(
                 'q',
                 "Quantize Cycle",
-                RadialCommand::TransportCycleLaunchBoundary,
+                RadialCommand::Transport(crate::TransportCommand::CycleLaunchBoundary),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'd',
                 "End Rule",
-                RadialCommand::TransportCycleEndRule,
+                RadialCommand::Transport(crate::TransportCommand::CycleEndRule),
                 Some(self.end_rule().label().into()),
                 false,
             ),
@@ -324,36 +330,19 @@ impl App {
             ),
         ];
 
-        let layout_petals = vec![
-            RadialPetal::action(
-                '1',
-                "1 · Compose (Arrange + Pattern + Rack)",
-                RadialCommand::WindowLayoutPreset(1),
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                '2',
-                "2 · Sound Design (Arrange + Pattern + Wide Rack)",
-                RadialCommand::WindowLayoutPreset(2),
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                '3',
-                "3 · Mix (Arrange + Mixer)",
-                RadialCommand::WindowLayoutPreset(3),
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                '4',
-                "4 · Song Map (Graph + Pattern + Rack)",
-                RadialCommand::WindowLayoutPreset(4),
-                None,
-                false,
-            ),
-        ];
+        let layout_petals = crate::layout::WorkspacePreset::ALL
+            .into_iter()
+            .map(|preset| {
+                let index = preset.index();
+                RadialPetal::action(
+                    char::from(b'0' + index),
+                    preset.label(),
+                    RadialCommand::WindowLayoutPreset(index),
+                    None,
+                    false,
+                )
+            })
+            .collect();
 
         let petals = vec![
             RadialPetal::action(

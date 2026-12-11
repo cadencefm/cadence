@@ -72,7 +72,6 @@ pub struct SongPropRowView {
     pub value: String,
     pub detail: &'static str,
     pub selected: bool,
-    pub adjustable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -94,11 +93,9 @@ impl App {
         };
         if edit_title && initial_row == SongPropRow::Title {
             state.title_buf = Some(self.doc.project().title.to_string());
-            self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
+            self.status = "Rename Song".into();
         } else {
-            self.status =
-                "Song Properties · Click to cycle / edit · ←/→ adjust · Alt-Click or 0 reset · Esc close"
-                    .into();
+            self.status = "Song Properties".into();
         }
         self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
@@ -171,18 +168,16 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, row)| {
-                let (label, value, detail, adjustable) = match row {
+                let (label, value, detail) = match row {
                     SongPropRow::Title => (
                         "Title",
                         p.title.to_string(),
                         "Song title shown in chrome and saved project metadata (Click to edit)",
-                        false,
                     ),
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
                         format!("{:.1} BPM", p.bpm.as_f64()),
                         "Song tempo (20–300 BPM · Click for exact · ←/→ ±1)",
-                        true,
                     ),
                     SongPropRow::TimeSignature => (
                         "Time Signature",
@@ -192,7 +187,6 @@ impl App {
                             p.time_signature.steps_per_bar()
                         ),
                         "Default song meter (Click for N/D · ←/→ presets · section overrides)",
-                        true,
                     ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
@@ -202,13 +196,11 @@ impl App {
                             p.root_midi
                         ),
                         "Tonic pitch class & octave (Click for exact · ←/→ ±1 st)",
-                        true,
                     ),
                     SongPropRow::Scale => (
                         "Scale",
                         scale_label(&p.scale).to_string(),
                         "Musical scale across 13 named scales (Click to cycle)",
-                        true,
                     ),
                     SongPropRow::Harmony => (
                         "Harmony",
@@ -216,7 +208,6 @@ impl App {
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
                         "Default degree curve for all lanes unless overridden (Click to cycle)",
-                        true,
                     ),
                     SongPropRow::Feel => (
                         "Feel",
@@ -225,13 +216,11 @@ impl App {
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
                         "Default swing for all lanes (0–45% · Click or ←/→ ±1%)",
-                        true,
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
                         format!("{} bars ({} steps)", p.bars.get(), p.arrangement_steps()),
                         "Arrangement length (Click for exact · ←/→ ±1 bar)",
-                        true,
                     ),
                     SongPropRow::EndRule => (
                         "End Rule",
@@ -241,13 +230,11 @@ impl App {
                             EndRule::Continue => "Continue".into(),
                         },
                         "Behavior at the end of the song arrangement (Click to cycle)",
-                        true,
                     ),
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
                         "Boundary for live launches & cues (Click to cycle · c pick Cycle)",
-                        true,
                     ),
                     SongPropRow::EditTiming => (
                         "Edit Timing",
@@ -256,7 +243,6 @@ impl App {
                             EditTiming::Launch => "Follow Launch Quantize".into(),
                         },
                         "When live song edits land during playback (Click to toggle)",
-                        true,
                     ),
                     SongPropRow::LateTolerance => (
                         "Late Tolerance",
@@ -270,7 +256,6 @@ impl App {
                             }
                         ),
                         "Grace window (0–4 steps) after a boundary · Click for exact",
-                        true,
                     ),
                 };
                 SongPropRowView {
@@ -279,7 +264,6 @@ impl App {
                     value,
                     detail,
                     selected: i == state.cursor,
-                    adjustable,
                 }
             })
             .collect();
@@ -624,9 +608,6 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        let max_idx = SongPropRow::ALL.len() - 1;
-        let groups = SongPropRow::ALL.map(SongPropRow::group);
-
         let Some((cursor, editing_values)) = self
             .overlays
             .song_props()
@@ -640,70 +621,35 @@ impl App {
         } else {
             crate::commands::OverlaySubMode::Browse
         };
-        let Some(binding) = crate::commands::resolve_song_props_binding(sub_mode, key.code) else {
+        let Some(binding) = crate::commands::resolve_property_binding(sub_mode, key.code) else {
             return Ok(Outcome::default());
         };
         if repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
 
-        use crate::commands::SongPropsVerb;
+        use crate::commands::PropertyVerb;
         match binding.verb {
-            SongPropsVerb::NextRow => {
+            PropertyVerb::Navigate(movement) => {
                 if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = (sp.cursor + 1).min(max_idx);
+                    PropertySheet::move_cursor(
+                        &mut sp.cursor,
+                        &SongPropRow::ALL.map(SongPropRow::group),
+                        movement,
+                    );
                 }
             }
-            SongPropsVerb::PrevRow => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = sp.cursor.saturating_sub(1);
-                }
-            }
-            SongPropsVerb::FirstRow => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = 0;
-                }
-            }
-            SongPropsVerb::LastRow => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = max_idx;
-                }
-            }
-            SongPropsVerb::PageUp => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = sp.cursor.saturating_sub(6);
-                }
-            }
-            SongPropsVerb::PageDown => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.cursor = (sp.cursor + 6).min(max_idx);
-                }
-            }
-            SongPropsVerb::NextGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, cursor, true) {
-                    if let Some(sp) = self.overlays.song_props_mut() {
-                        sp.cursor = next;
-                    }
-                }
-            }
-            SongPropsVerb::PrevGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, cursor, false) {
-                    if let Some(sp) = self.overlays.song_props_mut() {
-                        sp.cursor = next;
-                    }
-                }
-            }
-            SongPropsVerb::PickCycleBoundary => {
+            PropertyVerb::PickCycleBoundary => {
                 if active_row == SongPropRow::LaunchQuantize {
                     return self.open_cycle_boundary_picker();
                 }
             }
-            SongPropsVerb::ActivateRow => return self.activate_song_property(active_row),
-            SongPropsVerb::Adjust { direction, coarse } => {
-                let is_coarse = coarse || key.modifiers.contains(KeyModifiers::SHIFT);
+            PropertyVerb::ActivateRow => return self.activate_song_property(active_row),
+            PropertyVerb::Adjust(direction) => {
+                let is_coarse = key.modifiers.contains(KeyModifiers::SHIFT);
                 return self.adjust_song_property(direction, is_coarse, repeat);
             }
-            SongPropsVerb::ResetRow => return self.reset_song_property(),
+            PropertyVerb::ResetRow => return self.reset_song_property(),
         }
         Ok(Outcome::default())
     }
@@ -715,7 +661,7 @@ impl App {
                 if let Some(sp) = self.overlays.song_props_mut() {
                     sp.title_buf = Some(title);
                 }
-                self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
+                self.status = "Rename Song".into();
                 Ok(Outcome::default())
             }
             SongPropRow::Tempo => self.begin_song_bpm_value_input(String::new()),

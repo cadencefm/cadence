@@ -1,7 +1,7 @@
-//! Hierarchical scoped `ResponderStack` replacing modal `Mode` × `ActiveModal` dispatch.
+//! Keyboard dispatch for overlay, performance and workspace responders.
 //!
 //! Ordered top-down responder chain:
-//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> StepInsert -> ActiveDeck`.
+//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> ActiveDeck`.
 
 use super::*;
 use crate::state::{ActiveOverlay, WorkspaceMode};
@@ -58,19 +58,18 @@ impl App {
     /// printable characters and `Ctrl+u` without leaking to deck/pie bindings.
     pub(crate) fn top_overlay_captures_text(&self) -> bool {
         match self.overlays.top() {
-            Some(
-                ActiveOverlay::Palette(_)
-                | ActiveOverlay::Search { .. }
-                | ActiveOverlay::Authoring { .. }
-                | ActiveOverlay::Workflow { .. },
-            ) => true,
-            Some(ActiveOverlay::Browser(b)) => b.searching,
-            Some(ActiveOverlay::PresetBrowser(pb)) => pb.list.searching,
-            Some(ActiveOverlay::GrooveBrowser(gb)) => gb.list.searching,
-            Some(ActiveOverlay::Picker(p)) => p.searching,
-            Some(ActiveOverlay::FileHub(h)) => h.searching || h.editing_field.is_some(),
+            Some(ActiveOverlay::Palette(_) | ActiveOverlay::Search { .. }) => true,
+            Some(ActiveOverlay::Properties(sheet)) => !sheet.is_chooser(),
+            Some(ActiveOverlay::Browser(b)) => b.input.searching(),
+            Some(ActiveOverlay::PresetBrowser(pb)) => pb.list.searching(),
+            Some(ActiveOverlay::GrooveBrowser(gb)) => gb.list.searching(),
+            Some(ActiveOverlay::Picker(p)) => p.searching(),
+            Some(ActiveOverlay::FileHub(h)) => h.input.searching() || h.editing_field.is_some(),
             Some(ActiveOverlay::SongProperties(sp)) => sp.title_buf.is_some(),
-            Some(ActiveOverlay::Help) => self.help_ui.searching,
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => self.help_ui.searching,
             Some(ActiveOverlay::Settings) => self.settings_ui.editing.is_some(),
             _ => false,
         }
@@ -103,6 +102,16 @@ impl App {
         key: KeyEvent,
         sustain_notes: bool,
     ) -> Result<Outcome> {
+        // A card or sheet can leave a contextual prompt behind when popped.
+        // Radials restore the saved status themselves.
+        if key.code == KeyCode::Esc
+            && self
+                .overlays
+                .top()
+                .is_some_and(|top| !matches!(top, ActiveOverlay::Radial(_)))
+        {
+            self.status.clear();
+        }
         for responder in RESPONDER_STACK {
             if let ResponderDecision::Consumed(res) =
                 self.try_responder(responder, key, sustain_notes)
@@ -280,9 +289,7 @@ impl App {
 
     fn dispatch_top_modal_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
         match self.overlays.top() {
-            Some(ActiveOverlay::Create { .. }) => self.handle_create(key),
-            Some(ActiveOverlay::Workflow { .. }) => self.handle_workflow(key),
-            Some(ActiveOverlay::Authoring { .. }) => self.handle_authoring(key),
+            Some(ActiveOverlay::Properties(_)) => self.handle_property_sheet(key),
             Some(ActiveOverlay::Browser(_)) => self.handle_browser(key),
             Some(ActiveOverlay::PresetBrowser(_)) => self.handle_preset_browser(key),
             Some(ActiveOverlay::GrooveBrowser(_)) => self.handle_groove_browser(key),
@@ -302,7 +309,10 @@ impl App {
                 }
                 self.handle_search_overlay(key)
             }
-            Some(ActiveOverlay::Help) => {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !(self.help_ui.searching
                         && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
@@ -321,12 +331,15 @@ impl App {
                 {
                     return Ok(Outcome::default());
                 }
-                if self.settings_ui.editing.is_none() && key.code == KeyCode::Esc {
+                if key.code == KeyCode::Esc {
                     return self.handle_escape();
                 }
                 self.handle_settings_overlay(key)
             }
-            Some(ActiveOverlay::Inspect | ActiveOverlay::Assets) => {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect | OverlayCard::Assets,
+                ..
+            }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     return Ok(Outcome::default());
                 }

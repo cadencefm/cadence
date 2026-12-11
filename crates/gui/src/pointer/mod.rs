@@ -15,10 +15,10 @@ use crate::hit::{
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cubic_bezier};
 use crate::widgets::radial_halo::{
-    draw_marking_ray_overlay, radial_sector_for_ray, MARKING_RAY_DEADZONE_PX,
+    draw_marking_ray_overlay, marking_ray_deadzone, radial_sector_for_ray,
 };
 use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
-use cadence_app::pointer::PointerOp;
+use cadence_app::pointer::{BindingSource, PatternNoteSource, PointerOp};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -35,9 +35,13 @@ use winit::keyboard::ModifiersState;
 use winit::window::CursorIcon;
 
 /// Maximum elapsed time between two left-clicks to register a double-click (`320 ms`).
+mod binding;
 mod click;
 mod drag;
 mod geometry;
+mod marquee;
+mod motion;
+mod promote;
 mod scroll;
 #[cfg(test)]
 mod tests;
@@ -70,7 +74,31 @@ pub const FADER_VERTICAL_SENSITIVITY_PX: f32 = 180.0;
 /// Logical pixel travel per discrete stepped-switch / toolbar increment (`16.0 px`, `160.0 px` with `Shift`).
 pub const STEPPED_CONTROL_PX_PER_STEP: f32 = 16.0;
 
-const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
+const MIN_PLOT_SPAN: f32 = 60.0;
+const MOTION_EPSILON: f32 = 1e-4;
+const VALUE_EPSILON: f32 = 1e-5;
+
+fn plot_span(length: f32, fallback: f32) -> f32 {
+    if length.is_finite() && length > 1.0 {
+        length.max(MIN_PLOT_SPAN)
+    } else {
+        fallback
+    }
+}
+
+/// Convert a normalized logarithmic frequency range to its displayed width.
+fn frequency_drag_span(param: EffectParam, plot_width: f32, freq_high_hz: f32) -> f32 {
+    let (lo, hi) = param.range();
+    let range = (hi / lo).ln() / (freq_high_hz / 20.0).ln();
+    (plot_width * range.clamp(0.15, 1.0)).max(MIN_PLOT_SPAN)
+}
+fn control_drag_span(length: f32, scale: f32) -> f32 {
+    length.clamp(100.0 * scale, 240.0 * scale)
+}
+fn pan_drag_span(length: f32, scale: f32) -> f32 {
+    length.clamp(80.0 * scale, 180.0 * scale)
+}
+use cadence_app::view::WHEEL_ZOOM_BASE_FACTOR;
 const PINCH_MIN_FACTOR: f32 = 0.5;
 const PINCH_MAX_FACTOR: f32 = 2.0;
 const HANDLE_2D_X_SENSITIVITY_PX: f32 = 220.0;
@@ -432,9 +460,9 @@ enum SteppedControlKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarqueeKind {
-    PatternNotes,
+    PatternNotes(Option<TileId>),
     PatternRhythm,
-    PatternValues,
+    PatternValues(Option<TileId>),
     Arrange,
     Take,
 }
@@ -499,6 +527,8 @@ enum ActiveDrag {
     },
     /// Pattern piano-roll note 2D move or `Alt+Drag` duplicate.
     PatternNote {
+        tile: Option<TileId>,
+        source: PatternNoteSource,
         cur_step: usize,
         cur_midi: u8,
         origin_step: usize,
@@ -586,6 +616,7 @@ enum ActiveDrag {
     },
     /// Multi-selected Pattern `Notes` group 2D move or `Alt + Left-Drag` duplicate.
     PatternMultiNote {
+        tile: Option<TileId>,
         selected_notes: Vec<(usize, u8)>,
         origin_step: isize,
         origin_midi: u8,
@@ -611,9 +642,9 @@ enum ActiveDrag {
         current_pos: [f32; 2],
         drop_target: Option<(TileId, Rect, DropZone)>,
     },
-    /// Cross-tile Macro `⊕` drag-to-bind glowing wire (`BindMacroToParam` on release).
-    MacroAssign {
-        macro_index: u8,
+    /// An uncommitted wire from a Macro, Values source or Sound Rack modulator.
+    BindControl {
+        source: BindingSource,
         origin: [f32; 2],
         current: [f32; 2],
         drop_target: Option<(ParamRef, Rect, String)>,
@@ -942,11 +973,11 @@ impl PointerController {
             self.radial_sig = next_sig;
             self.radial_open_cursor = self.radial_sig.as_ref().and(self.cursor_pos);
         }
-        let suppressed = app.is_hover_suppressed_until_move();
+        let suppressed = frame.interaction.hover_suppressed;
         let changed = self.sync_hover(hits);
         match self.cursor_pos {
             Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
-                let ctx = build_hovered_context(pos, self.hovered, app, frame, hits);
+                let ctx = build_hovered_context(pos, self.hovered, frame, hits);
                 if suppressed && ctx.tile != Some(frame.focused) {
                     let cleared = self.hovered.take().is_some();
                     return changed || cleared;
@@ -980,7 +1011,9 @@ impl PointerController {
         let ray_state = match self.right_ray {
             Some(RadialRayGesture::Aiming {
                 center, current, ..
-            }) if (current[0] - center[0]).hypot(current[1] - center[1]) >= 6.0 => {
+            }) if (current[0] - center[0]).hypot(current[1] - center[1])
+                >= theme.scale_px(DOUBLE_CLICK_MAX_DIST_PX) =>
+            {
                 Some((center, current, false))
             }
             _ => None,
@@ -992,13 +1025,13 @@ impl PointerController {
             }) => Some((*tile_rect, *zone)),
             _ => None,
         };
-        let macro_assign_state = match &self.active_drag {
-            Some(ActiveDrag::MacroAssign {
-                macro_index,
+        let binding_state = match &self.active_drag {
+            Some(ActiveDrag::BindControl {
+                source,
                 origin,
                 current,
                 drop_target,
-            }) => Some((*macro_index, *origin, *current, drop_target.clone())),
+            }) => Some((*source, *origin, *current, drop_target.clone())),
             _ => None,
         };
         let ghost_state = self.active_duplicate_ghost_rects(dl);
@@ -1010,7 +1043,7 @@ impl PointerController {
             || ray_state.is_some()
             || marquee_state.is_some()
             || tile_snap_state.is_some()
-            || macro_assign_state.is_some()
+            || binding_state.is_some()
         {
             None
         } else if is_promoted_drag {
@@ -1055,7 +1088,7 @@ impl PointerController {
             && ray_state.is_none()
             && marquee_state.is_none()
             && tile_snap_state.is_none()
-            && macro_assign_state.is_none()
+            && binding_state.is_none()
             && ghost_state.is_none()
             && hover_state.is_none()
         {
@@ -1132,11 +1165,11 @@ impl PointerController {
             crate::chrome::draw_tile_snap_overlay(dl, preview, zone, theme);
         }
 
-        if let Some((macro_index, origin, current, drop_target)) = macro_assign_state {
-            draw_macro_assign_overlay(
+        if let Some((source, origin, current, drop_target)) = binding_state {
+            draw_binding_overlay(
                 dl,
                 dl.viewport,
-                macro_index,
+                source,
                 origin,
                 current,
                 drop_target
@@ -1175,6 +1208,11 @@ impl PointerController {
     fn active_duplicate_ghost_rects(&self, dl: &DisplayList) -> Option<(Rect, Vec<Rect>)> {
         match &self.active_drag {
             Some(ActiveDrag::PatternNote {
+                source:
+                    PatternNoteSource::Hit {
+                        voice: origin_voice,
+                        ..
+                    },
                 cur_step,
                 cur_midi,
                 origin_step,
@@ -1183,14 +1221,20 @@ impl PointerController {
                 row_h,
                 duplicate_on_drop: true,
                 body_bounds,
+                ..
             }) if (*cur_step, *cur_midi) != (*origin_step, *origin_midi) => {
                 let dx = (*cur_step as isize - *origin_step as isize) as f32 * *step_w;
                 let dy = (i16::from(*origin_midi) - i16::from(*cur_midi)) as f32 * *row_h;
                 let mut rects = Vec::new();
                 for entry in dl.hits().entries() {
-                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
+                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice }) =
+                        entry.target
                     {
-                        if step == *origin_step && midi == *origin_midi {
+                        if step == *origin_step
+                            && midi == *origin_midi
+                            && voice == *origin_voice
+                            && !entry.bounds.intersect(*body_bounds).is_empty()
+                        {
                             rects.push(Rect::new(
                                 entry.bounds.x + dx,
                                 entry.bounds.y + dy,
@@ -1218,7 +1262,9 @@ impl PointerController {
                 for entry in dl.hits().entries() {
                     if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
                     {
-                        if selected_notes.binary_search(&(step, midi)).is_ok() {
+                        if selected_notes.binary_search(&(step, midi)).is_ok()
+                            && !entry.bounds.intersect(*body_bounds).is_empty()
+                        {
                             rects.push(Rect::new(
                                 entry.bounds.x + dx,
                                 entry.bounds.y + dy,
@@ -1339,11 +1385,14 @@ impl PointerController {
                     app.clear_hover_suppression();
                 }
                 if let Some(origin) = self.radial_open_cursor {
-                    if (x - origin[0]).hypot(y - origin[1]) >= 6.0 {
+                    if (x - origin[0]).hypot(y - origin[1])
+                        >= DOUBLE_CLICK_MAX_DIST_PX * frame.chrome.ui_scale
+                    {
                         self.radial_open_cursor = None;
                     }
                 }
-                if app.is_hover_suppressed_until_move()
+                if !physically_moved
+                    && frame.interaction.hover_suppressed
                     && self.right_ray.is_none()
                     && self.middle_gesture.is_none()
                     && self.active_drag.is_none()
@@ -1355,7 +1404,6 @@ impl PointerController {
                 app.set_hovered_context(Some(build_hovered_context(
                     [x, y],
                     self.hovered,
-                    app,
                     frame,
                     hits,
                 )));
@@ -1419,7 +1467,6 @@ impl PointerController {
                 app.set_hovered_context(Some(build_hovered_context(
                     [x, y],
                     self.hovered,
-                    app,
                     frame,
                     hits,
                 )));
@@ -1446,7 +1493,6 @@ impl PointerController {
                 app.set_hovered_context(Some(build_hovered_context(
                     [x, y],
                     self.hovered,
-                    app,
                     frame,
                     hits,
                 )));
@@ -1540,7 +1586,7 @@ impl PointerController {
 
         if let Some(MiddleGesture::Pending { origin, deck, .. }) = self.middle_gesture {
             let dist = (x - origin[0]).hypot(y - origin[1]);
-            if dist < MIDDLE_PAN_SLOP_PX {
+            if dist < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale {
                 return self.idle_result(frame, redraw);
             }
             if frame.overlay.is_some() {
@@ -1564,8 +1610,8 @@ impl PointerController {
             let dy_px = y - last_pos[1];
             *last_pos = [x, y];
             // Grab-pan moves the canvas directly with the hand (opposite scroll axis).
-            accum[0] -= dx_px / MIDDLE_PAN_PX_PER_STEP;
-            accum[1] -= dy_px / MIDDLE_PAN_PX_PER_STEP;
+            accum[0] -= dx_px / (MIDDLE_PAN_PX_PER_STEP * frame.chrome.ui_scale);
+            accum[1] -= dy_px / (MIDDLE_PAN_PX_PER_STEP * frame.chrome.ui_scale);
             let sx = accum[0].trunc();
             let sy = accum[1].trunc();
             accum[0] -= sx;
@@ -1609,7 +1655,7 @@ impl PointerController {
             origin, tile, deck, ..
         }) = self.middle_gesture.take()
         {
-            if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX {
+            if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale {
                 let on_editable_pattern_notes = deck == DeckKind::Pattern
                     && find_pattern_view(frame).is_some_and(pattern_view_can_edit_notes)
                     && frame.overlay.is_none();
@@ -1699,7 +1745,7 @@ impl PointerController {
                 }
                 ActiveDrag::PatchCable { .. }
                 | ActiveDrag::TileHeaderDock { .. }
-                | ActiveDrag::MacroAssign { .. } => PointerCursorKind::Grabbing,
+                | ActiveDrag::BindControl { .. } => PointerCursorKind::Grabbing,
                 ActiveDrag::SplitGutter {
                     axis: SplitAxis::Horizontal,
                     ..
@@ -1753,16 +1799,10 @@ pub fn dispatch_pointer_gesture_on_frame(
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────
 
 fn apply_op(app: &mut App, op: PointerOp, outcome: &mut Outcome, redraw: &mut bool) {
-    match app.apply_pointer_op(op) {
-        Ok(out) => {
-            outcome.merge(out);
-            *redraw = true;
-        }
-        Err(err) => {
-            app.set_status(format!("{err:#}"));
-            *redraw = true;
-        }
+    if let Ok(out) = app.apply_pointer_op(op) {
+        outcome.merge(out);
     }
+    *redraw = true;
 }
 
 // ── GPU Hover Halo & Magnetic Drag-to-Patch Overlay Rendering ─────────────────
@@ -1782,7 +1822,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
         _ => theme.accent.focus,
     };
     let ring = theme.focus_ring(accent);
-    let border = theme.glow_tint(theme.subtle_border(accent), 0.72);
+    let border = theme.glow_tint(theme.subtle_border(accent), theme.opacity.prominent);
     let wash = theme.translucent_tint(accent, 0.24);
 
     dl.with_clip(hover.clip, |dl| match hover.shape {
@@ -1806,14 +1846,14 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
                     glow_r * 2.0,
                     glow_r * 2.0,
                 ),
-                QuadStyle::radial_glow(theme.glow_tint(ring, 0.32), glow_r, 0.18),
+                QuadStyle::radial_glow(theme.glow_tint(ring, theme.opacity.ghost), glow_r, 0.18),
             );
             draw_circle_outline(
                 dl,
                 center,
                 radius + 1.5,
                 1.5,
-                theme.glow_tint(ring, 0.86),
+                theme.glow_tint(ring, theme.opacity.strong),
                 24,
             );
         }
@@ -1846,7 +1886,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             dl.stroke_pts(
                 &pts,
                 4.2,
-                theme.glow_tint(ring, 0.34),
+                theme.glow_tint(ring, theme.opacity.ghost),
                 theme.glow.focus_border * 0.5,
             );
         }
@@ -1859,7 +1899,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             dl.stroke_pts(
                 &pts,
                 4.2,
-                theme.glow_tint(ring, 0.34),
+                theme.glow_tint(ring, theme.opacity.ghost),
                 theme.glow.focus_border * 0.5,
             );
         }
@@ -1894,10 +1934,10 @@ fn draw_patch_cord_overlay(
 
         // Magnetic capture halo and crisp snap target ring when locked onto an input jack.
         if let Some(snap_pt) = snap_point {
-            let r = MAGNETIC_PORT_SNAP_RADIUS_PX;
+            let r = theme.scale_px(MAGNETIC_PORT_SNAP_RADIUS_PX);
             dl.quad(
                 Rect::new(snap_pt[0] - r, snap_pt[1] - r, r * 2.0, r * 2.0),
-                QuadStyle::radial_glow(theme.glow_tint(col, 0.42), r, 0.28),
+                QuadStyle::radial_glow(theme.glow_tint(col, theme.opacity.muted), r, 0.28),
             );
             draw_circle_outline(dl, snap_pt, 9.0, 1.8, theme.focus_ring(col), 24);
         }
@@ -1924,11 +1964,11 @@ fn draw_patch_cord_overlay(
             pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
         }
 
-        dl.stroke_pts(&pts, 5.4, theme.glow_tint(col, 0.24), 0.0);
+        dl.stroke_pts(&pts, 5.4, theme.glow_tint(col, theme.opacity.faint), 0.0);
         dl.stroke_pts(
             &pts,
             2.2,
-            theme.glow_tint(col, 0.96),
+            theme.glow_tint(col, theme.opacity.solid),
             theme.glow.playhead * 0.65,
         );
 
@@ -1947,10 +1987,10 @@ fn draw_patch_cord_overlay(
     });
 }
 
-fn draw_macro_assign_overlay(
+fn draw_binding_overlay(
     dl: &mut DisplayList,
     viewport: Rect,
-    macro_index: u8,
+    source: BindingSource,
     origin: [f32; 2],
     cursor_pos: [f32; 2],
     drop_target: Option<(Rect, &str)>,
@@ -2002,13 +2042,27 @@ fn draw_macro_assign_overlay(
         dl.stroke_pts(
             &pts,
             if locked { 6.0 } else { 4.8 },
-            theme.glow_tint(col, if locked { 0.30 } else { 0.20 }),
+            theme.glow_tint(
+                col,
+                if locked {
+                    theme.opacity.ghost
+                } else {
+                    theme.opacity.faint
+                },
+            ),
             0.0,
         );
         dl.stroke_pts(
             &pts,
             if locked { 2.4 } else { 1.9 },
-            theme.glow_tint(col, if locked { 0.98 } else { 0.86 }),
+            theme.glow_tint(
+                col,
+                if locked {
+                    theme.opacity.solid
+                } else {
+                    theme.opacity.strong
+                },
+            ),
             if locked { 0.42 } else { 0.24 },
         );
 
@@ -2025,9 +2079,15 @@ fn draw_macro_assign_overlay(
             dst_r,
         );
 
+        let caption = match source {
+            BindingSource::Macro(index) => format!("M{}", usize::from(index) + 1),
+            BindingSource::Values(_) => "Values".into(),
+            BindingSource::VoiceMod { .. } => "Voice CV".into(),
+            BindingSource::RackMod { .. } => "Rack modulation".into(),
+        };
         let label = match drop_target {
-            Some((_, param_name)) => format!("M{} → {param_name}", usize::from(macro_index) + 1),
-            None => format!("M{} → Drop on dial or fader", usize::from(macro_index) + 1),
+            Some((_, name)) => format!("{caption} → {name}"),
+            None => format!("{caption} → Drop on a compatible control"),
         };
         let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);

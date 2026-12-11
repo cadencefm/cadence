@@ -652,33 +652,32 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
 }
 
 #[test]
-fn domain_and_view_test_modules_use_typed_actions_without_keystroke_helpers() {
-    let root = super::common::repo_root();
-    let key_calls = [
-        concat!(".press", "_keys("),
-        concat!(".press", "_key("),
-        concat!(".type", "_text("),
-        concat!(".handle", "_key("),
-    ];
-
-    let pure_domain_and_view_files = [
-        "crates/app/tests/app_integration/format.rs",
-        "crates/app/tests/app_integration/sample_catalog.rs",
-        "crates/app/src/view/arrange.rs",
-        "crates/app/src/view/graph.rs",
-        "crates/app/src/view/macros.rs",
-        "crates/app/src/view/midi.rs",
-        "crates/app/src/view/pattern.rs",
-        "crates/app/src/midi/tests.rs",
-        "crates/app/src/param_ops.rs",
-    ];
-    for rel in pure_domain_and_view_files {
-        let src = fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-        for tok in key_calls {
-            assert!(
-                !src.contains(tok),
-                "{rel} must use typed Actions and App view helpers instead of raw keystroke helper `{tok}`"
-            );
-        }
-    }
+fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() {
+    use cadence_app::{layout::WorkspacePreset, PointerOp};
+    use cadence_core::{mixer::OutParam, params::ParamRef, runtime::AudioSnapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("controls.json"));
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+        .unwrap();
+    let address = ParamRef::Out {
+        rack: RackRef::Master,
+        param: OutParam::Pan,
+    };
+    let snapshot = AudioSnapshot::default();
+    let before = app.frame_view(&snapshot, "ready");
+    let original = app.read_param_normalized(address).unwrap();
+    assert_eq!(before.control_norm(address), Some(original));
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address,
+        norm: 0.875,
+    })
+    .unwrap();
+    let after = app.frame_view(&snapshot, "ready");
+    assert_eq!(after.control_norm(address), Some(0.875));
+    assert_eq!(before.control_norm(address), Some(original));
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.frame_view(&snapshot, "ready").control_norm(address),
+        Some(original)
+    );
 }

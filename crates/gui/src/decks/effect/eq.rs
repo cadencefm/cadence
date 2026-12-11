@@ -1,7 +1,8 @@
 //! Parametric Studio EQ response visualizer for the GPU Effect deck.
 use super::{
-    build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
+    build_curve_pts, draw_card_header, draw_control_handle, draw_curve_corridor,
     draw_freq_ticks_and_grid, draw_handle_callout_pill_avoiding, sample_curve_y,
+    EffectPresentation,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, EqBandKind, HitTarget};
@@ -12,6 +13,7 @@ pub(super) fn draw_eq_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -59,8 +61,7 @@ pub(super) fn draw_eq_visual(
         *high_db,
         *band_norms,
     );
-    let inner = draw_card_panel(dl, area, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, area, theme);
     let curve_col = if bypassed {
         theme.text.muted
     } else {
@@ -85,7 +86,7 @@ pub(super) fn draw_eq_visual(
     };
 
     // Calibrated dB gridlines + left labels.
-    let font_sz = theme.font.small - 2.0;
+    let font_sz = theme.font.micro;
     for (db, label, show_label) in [
         (18.0_f32, "+18", true),
         (12.0, "+12", true),
@@ -131,7 +132,14 @@ pub(super) fn draw_eq_visual(
             );
             dl.fill(
                 Rect::new(hx, plot.y, 1.0, plot.h),
-                theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.65 }),
+                theme.dimmed(
+                    theme.accent.warning_key,
+                    if bypassed {
+                        theme.opacity.faint
+                    } else {
+                        theme.opacity.subdued
+                    },
+                ),
             );
         }
 
@@ -157,13 +165,27 @@ pub(super) fn draw_eq_visual(
                 Rect::new(qx0, plot.y, qx1 - qx0, plot.h),
                 theme.translucent_tint(mid_col, emphasis),
             );
-            let edge_col = theme.dimmed(mid_col, if bypassed { 0.16 } else { 0.30 });
+            let edge_col = theme.dimmed(
+                mid_col,
+                if bypassed {
+                    theme.opacity.trace
+                } else {
+                    theme.opacity.faint
+                },
+            );
             dl.fill(Rect::new(qx0, plot.y, 1.0, plot.h), edge_col);
             dl.fill(Rect::new(qx1, plot.y, 1.0, plot.h), edge_col);
         }
         dl.fill(
             Rect::new(mid_x - 0.5, plot.y, 1.0, plot.h),
-            theme.dimmed(mid_col, if bypassed { 0.22 } else { 0.50 }),
+            theme.dimmed(
+                mid_col,
+                if bypassed {
+                    theme.opacity.faint
+                } else {
+                    theme.opacity.muted
+                },
+            ),
         );
 
         // Shaded live modulation sweep corridor between static and automated EQ curves.
@@ -232,11 +254,13 @@ pub(super) fn draw_eq_visual(
             };
             draw_control_handle(dl, hx, hy, col, false, bypassed, 0.42, theme);
         }
-        dl.push_hit_circle(
-            [hx, hy],
-            10.0,
-            HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Hpf)),
-        );
+        if presentation == EffectPresentation::Editor {
+            dl.push_hit_circle(
+                [hx, hy],
+                10.0,
+                HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Hpf)),
+            );
+        }
         for (idx, hit_band, col_base) in [
             (0usize, EqBandKind::Low, theme.accent.routing),
             (2usize, EqBandKind::High, theme.accent.playhead),
@@ -246,11 +270,13 @@ pub(super) fn draw_eq_visual(
             let by = sample_curve_y(curve_db, bn, bounds, plot);
             let col = if bypassed { theme.text.muted } else { col_base };
             draw_control_handle(dl, bx, by, col, false, bypassed, 0.38, theme);
-            dl.push_hit_circle(
-                [bx, by],
-                10.0,
-                HitTarget::Effect(EffectHit::EqBandHandle(hit_band)),
-            );
+            if presentation == EffectPresentation::Editor {
+                dl.push_hit_circle(
+                    [bx, by],
+                    10.0,
+                    HitTarget::Effect(EffectHit::EqBandHandle(hit_band)),
+                );
+            }
         }
 
         // Dedicated Mid-band 2D handle ring + Q bandwidth bracket + crisp badge.
@@ -258,18 +284,34 @@ pub(super) fn draw_eq_visual(
             let bw_y = mid_y.clamp(plot.y + 8.0, plot.bottom() - 8.0);
             dl.fill(
                 Rect::new(qx0, bw_y - 0.75, qx1 - qx0, 1.5),
-                theme.dimmed(mid_col, if bypassed { 0.30 } else { 0.65 }),
+                theme.dimmed(
+                    mid_col,
+                    if bypassed {
+                        theme.opacity.faint
+                    } else {
+                        theme.opacity.subdued
+                    },
+                ),
             );
-            let cap_col = theme.dimmed(mid_col, if bypassed { 0.35 } else { 0.80 });
+            let cap_col = theme.dimmed(
+                mid_col,
+                if bypassed {
+                    theme.opacity.ghost
+                } else {
+                    theme.opacity.strong
+                },
+            );
             dl.fill(Rect::new(qx0, bw_y - 4.0, 1.5, 8.0), cap_col);
             dl.fill(Rect::new(qx1 - 1.5, bw_y - 4.0, 1.5, 8.0), cap_col);
         }
         draw_control_handle(dl, mid_x, mid_y, mid_col, true, bypassed, 0.55, theme);
-        dl.push_hit_circle(
-            [mid_x, mid_y],
-            10.0,
-            HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
-        );
+        if presentation == EffectPresentation::Editor {
+            dl.push_hit_circle(
+                [mid_x, mid_y],
+                10.0,
+                HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
+            );
+        }
 
         let mut placed_callouts = Vec::with_capacity(4);
         draw_handle_callout_pill_avoiding(

@@ -26,11 +26,18 @@ pub(super) fn draw_empty_arrange_prompt(dl: &mut DisplayList, body: Rect, theme:
     if inner.is_empty() {
         return;
     }
-    let pill_h = theme.scale_px(22.0).clamp(20.0, inner.h);
+    let pill_h = theme.scale_px(22.0).min(inner.h);
     let lane_w = theme.scale_px(76.0).min(inner.w);
     let lane_pill = Rect::new(inner.x, inner.y, lane_w, pill_h);
     let (lbg, lbdr, lfg) = theme.pill_colors(theme.accent.focus, true);
-    dl.panel(lane_pill, lbg, lbdr, theme.radii.pill, 1.1, 0.16);
+    dl.panel(
+        lane_pill,
+        lbg,
+        lbdr,
+        theme.radii.pill,
+        theme.stroke.hairline,
+        theme.glow.active,
+    );
     dl.text(
         lane_pill,
         "+ Lane",
@@ -41,34 +48,11 @@ pub(super) fn draw_empty_arrange_prompt(dl: &mut DisplayList, body: Rect, theme:
     );
     dl.push_hit_rect(lane_pill, HitTarget::Arrange(ArrangeHit::AddLaneButton));
 
-    let mut next_x = lane_pill.right() + 8.0;
-    let create_w = theme.scale_px(82.0).min((inner.right() - next_x).max(0.0));
-    if create_w >= 56.0 {
-        let create_pill = Rect::new(next_x, inner.y, create_w, pill_h);
-        dl.panel(
-            create_pill,
-            theme.surface.elevated,
-            theme.border.hairline,
-            theme.radii.pill,
-            1.0,
-            0.0,
-        );
-        dl.text(
-            create_pill,
-            "+ Create",
-            theme.font.small,
-            true,
-            theme.text.secondary,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(create_pill, HitTarget::Arrange(ArrangeHit::EmptyCreate));
-        next_x = create_pill.right() + 10.0;
-    }
-
+    let next_x = lane_pill.right() + theme.space.sm;
     if next_x < inner.right() {
         dl.text(
             Rect::new(next_x, inner.y, inner.right() - next_x, pill_h),
-            "No lanes yet  ·  Click + Lane to start immediately, or + Create for a menu",
+            "No lanes yet",
             theme.font.body,
             false,
             theme.text.muted,
@@ -132,7 +116,10 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
         if lane.selected && !is_arr {
             dl.fill(row_rect, theme.surface.active_row);
         } else if vis_idx % 2 == 1 {
-            dl.fill(row_rect, theme.dimmed(theme.surface.recessed, 0.35));
+            dl.fill(
+                row_rect,
+                theme.dimmed(theme.surface.recessed, theme.opacity.ghost),
+            );
         }
         if has_staged {
             dl.fill(
@@ -146,7 +133,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
         }
         dl.fill(
             Rect::new(body.x, row_rect.bottom() - 1.0, body.w, 1.0),
-            theme.dimmed(theme.border.subtle, 0.60),
+            theme.dimmed(theme.border.subtle, theme.opacity.secondary),
         );
 
         // A bracket down the gutter's left edge joins adjacent lanes that play one instrument.
@@ -182,7 +169,14 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                 let badge_w = 18.0;
                 let kr = Rect::new(gx, y + (row_h - 18.0) * 0.5, badge_w, 18.0);
                 let (kbg, kborder, kfg) = theme.pill_colors(lane_col, true);
-                dl.panel(kr, kbg, kborder, theme.radii.badge, 1.0, 0.28);
+                dl.panel(
+                    kr,
+                    kbg,
+                    kborder,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.focus_border,
+                );
                 dl.text(
                     kr,
                     k.to_string(),
@@ -328,8 +322,8 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                                 theme.translucent_tint(theme.accent.focus, 0.14),
                                 theme.subtle_border(theme.accent.focus),
                                 2.0,
-                                1.0,
-                                0.04,
+                                theme.stroke.hairline,
+                                theme.glow.subtle,
                             );
                         }
                     }
@@ -353,8 +347,8 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                     theme.translucent_tint(theme.accent.focus, 0.32),
                     theme.subtle_border(theme.accent.focus),
                     theme.radii.badge,
-                    1.0,
-                    0.08,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
                 );
             }
 
@@ -386,9 +380,9 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                 let text_col = if pl.is_silence {
                     let (fill_top, fill_bot, border, fg) = if is_arr {
                         (
-                            theme.dimmed(theme.surface.recessed, 0.42),
-                            theme.dimmed(theme.surface.recessed, 0.28),
-                            theme.dimmed(theme.border.subtle, 0.60),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.faint),
+                            theme.dimmed(theme.border.subtle, theme.opacity.secondary),
                             theme.text.muted,
                         )
                     } else if pl_sel {
@@ -407,16 +401,16 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                         )
                     } else if lane.muted {
                         (
-                            theme.dimmed(theme.surface.recessed, 0.52),
-                            theme.dimmed(theme.surface.recessed, 0.38),
-                            theme.dimmed(theme.border.subtle, 0.65),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.secondary),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.ghost),
+                            theme.dimmed(theme.border.subtle, theme.opacity.subdued),
                             theme.text.muted,
                         )
                     } else {
                         (
-                            theme.dimmed(theme.surface.elevated, 0.85),
-                            theme.dimmed(theme.surface.recessed, 0.88),
-                            theme.dimmed(theme.text.muted, 0.85),
+                            theme.dimmed(theme.surface.elevated, theme.opacity.strong),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.strong),
+                            theme.dimmed(theme.text.muted, theme.opacity.strong),
                             theme.text.secondary,
                         )
                     };
@@ -424,7 +418,11 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                         r,
                         QuadStyle::gradient(fill_top, fill_bot)
                             .with_radius(theme.radii.pill)
-                            .with_emissive(if pl_sel && !is_arr { 0.12 } else { 0.0 }),
+                            .with_emissive(if pl_sel && !is_arr {
+                                theme.glow.subtle
+                            } else {
+                                theme.glow.none
+                            }),
                     );
                     draw_dashed_rect_outline(
                         dl,
@@ -439,18 +437,19 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                     }
                     fg
                 } else {
+                    let fully_linked = matches!(pl.material_ranges.as_slice(),[span] if span.start==pl.start_step && span.end==pl.start_step.saturating_add(pl.length_steps));
                     let (fill_top, fill_bot, border, fg) = if is_arr {
                         (
-                            theme.dimmed(theme.tint_surface(pcol, 0.34), 0.72),
-                            theme.dimmed(theme.surface.recessed, 0.68),
+                            theme.dimmed(theme.tint_surface(pcol, 0.34), theme.opacity.prominent),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.subdued),
                             theme.border.subtle,
                             theme.text.muted,
                         )
                     } else if lane.muted {
                         (
-                            theme.dimmed(theme.tint_surface(pcol, 0.40), 0.78),
-                            theme.dimmed(theme.surface.recessed, 0.78),
-                            theme.dimmed(theme.subtle_border(pcol), 0.55),
+                            theme.dimmed(theme.tint_surface(pcol, 0.40), theme.opacity.prominent),
+                            theme.dimmed(theme.surface.recessed, theme.opacity.prominent),
+                            theme.dimmed(theme.border.hairline, theme.opacity.secondary),
                             theme.text.muted,
                         )
                     } else {
@@ -463,13 +462,13 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                         };
                         let border = if pl_sel {
                             theme.focus_ring(theme.accent.focus)
-                        } else if pl.highlighted_by_material {
+                        } else if fully_linked {
                             theme.focus_ring(theme.accent.warning_key)
                         } else if pl.linked {
                             // The same block in the section's other instances.
                             theme.subtle_border(theme.accent.focus)
                         } else {
-                            theme.subtle_border(pcol)
+                            theme.border.hairline
                         };
                         (
                             theme.tint_surface(pcol, top_emph),
@@ -478,7 +477,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                             theme.text.primary,
                         )
                     };
-                    let hi_mat = pl.highlighted_by_material && !is_arr && !lane.muted;
+                    let hi_mat = fully_linked && !is_arr && !lane.muted;
                     dl.quad_full(
                         r,
                         QuadStyle::gradient(fill_top, fill_bot)
@@ -501,13 +500,26 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                                 0.0
                             }),
                     );
+                    if !fully_linked && !is_arr && !lane.muted {
+                        for range in &pl.material_ranges {
+                            let left = geom.step_to_x(f64::from(range.start)).max(r.x);
+                            let right = geom.step_to_x(f64::from(range.end)).min(r.right());
+                            let h = theme.scale_px(2.5);
+                            if right > left {
+                                dl.fill(
+                                    Rect::new(left, r.bottom() - h, right - left, h),
+                                    theme.accent.warning_key,
+                                );
+                            }
+                        }
+                    }
                     if hi_mat && !pl_sel && r.w >= 14.0 && r.h >= 10.0 {
-                        let dot_s = theme.scale_px(4.5).clamp(4.0, 6.0);
+                        let dot_s = theme.scale_px(4.5);
                         dl.rounded_glow(
                             Rect::new(r.right() - dot_s - 3.5, r.y + 4.0, dot_s, dot_s),
                             theme.accent.warning_key,
                             dot_s * 0.5,
-                            0.24,
+                            theme.glow.focus_border,
                         );
                     }
                     // Crisp bright top edge rail on active placements.
@@ -560,7 +572,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                                     (step_w * 0.55).max(1.5),
                                     bh,
                                 ),
-                                theme.dimmed(theme.text.muted, 0.72),
+                                theme.dimmed(theme.text.muted, theme.opacity.prominent),
                             );
                         }
                     }
@@ -577,7 +589,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                                 ),
                                 theme.accent.audition,
                                 1.0,
-                                0.18,
+                                theme.glow.active,
                             );
                         }
                     }
@@ -712,11 +724,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                             if lbl_w >= 28.0 {
                                 let max_c =
                                     ((lbl_w - 6.0) / theme.char_width(theme.font.small)) as usize;
-                                let lbl = if max_c >= ov.node_name.chars().count() + 28 {
-                                    format!("▶ LIVE: {}  (Alt+x rel · Alt+c keep)", ov.node_name)
-                                } else {
-                                    format!("▶ LIVE: {}", ov.node_name)
-                                };
+                                let lbl = format!("▶ LIVE: {}", ov.node_name);
                                 dl.text(
                                     Rect::new(r.x + 6.0, r.y, lbl_w - 6.0, r.h),
                                     trim_label(&lbl, max_c),
@@ -763,24 +771,31 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                             );
                         }
                         let badge_w = (mark.label.chars().count() as f32
-                            * theme.char_width(theme.font.small - 1.0)
+                            * theme.char_width(theme.font.caption)
                             + 12.0)
                             .clamp(48.0, 108.0)
                             .min((lane_tl.right() - mx).max(20.0));
                         let pill = Rect::new(mx + 2.0, y + 5.0, badge_w, (row_h - 11.0).max(14.0));
                         let (pill_bg, pill_border, pill_fg) = theme.pill_colors(col, true);
                         if is_staged {
-                            dl.rounded_glow(pill, pill_bg, theme.radii.badge, 0.22);
+                            dl.rounded_glow(pill, pill_bg, theme.radii.badge, theme.glow.active);
                             draw_dashed_rect_outline(dl, pill, 1.0, pill_border, 4.0, 2.5);
                         } else {
-                            dl.panel(pill, pill_bg, pill_border, theme.radii.badge, 1.0, 0.48);
+                            dl.panel(
+                                pill,
+                                pill_bg,
+                                pill_border,
+                                theme.radii.badge,
+                                theme.stroke.hairline,
+                                0.48,
+                            );
                         }
                         let max_c =
-                            ((pill.w - 6.0) / theme.char_width(theme.font.small - 1.0)) as usize;
+                            ((pill.w - 6.0) / theme.char_width(theme.font.caption)) as usize;
                         dl.text(
                             pill.inset(3.0, 0.0),
                             trim_label(&mark.label, max_c),
-                            theme.font.small - 1.0,
+                            theme.font.caption,
                             true,
                             pill_fg,
                             TextAlign::Left,
@@ -793,7 +808,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
 
     // Inline `+ Lane` button docked cleanly in the lane gutter below the last visible row.
     let shown_rows = rows.len().saturating_sub(first).min(visible);
-    let add_btn_h = theme.scale_px(22.0).clamp(18.0, 30.0);
+    let add_btn_h = theme.scale_px(22.0);
     let after_rows_y = body.y + shown_rows as f32 * row_h;
     if body.bottom() - after_rows_y >= add_btn_h + 6.0 && geom.gutter_w >= 64.0 {
         let btn_w = (geom.gutter_w - 14.0).max(52.0);
@@ -803,8 +818,8 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             btn_r,
@@ -935,7 +950,7 @@ fn draw_ms_pill(
     dl.text(
         rect,
         label,
-        theme.font.small - 1.0,
+        theme.font.caption,
         active || staged.is_some(),
         text_col,
         TextAlign::Center,
@@ -1015,7 +1030,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
-                        highlighted_by_material: false,
+                        material_ranges: Vec::new(),
                         density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                     ArrangePlacementBlock {
@@ -1031,7 +1046,7 @@ mod tests {
                         is_silence: false,
                         selected: false,
                         linked: false,
-                        highlighted_by_material: false,
+                        material_ranges: Vec::new(),
                         density_bins: cadence_app::view::PlacementDensityBins::empty(),
                     },
                 ],
@@ -1161,7 +1176,7 @@ mod tests {
                 is_silence: false,
                 selected: false,
                 linked: false,
-                highlighted_by_material: false,
+                material_ranges: Vec::new(),
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
@@ -1177,7 +1192,7 @@ mod tests {
                 is_silence: false,
                 selected: true,
                 linked: false,
-                highlighted_by_material: false,
+                material_ranges: Vec::new(),
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
@@ -1210,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn live_override_bar_uses_plus_modifier_labels() {
+    fn live_override_bar_identifies_the_playing_part_without_shortcut_instructions() {
         let theme = Theme::cadence_dark();
         let body = Rect::new(0.0, 0.0, 1200.0, 84.0);
         let geom = TimelineGeom {
@@ -1228,16 +1243,8 @@ mod tests {
         }));
         let mut dl = DisplayList::new(1200.0, 200.0, 1.0);
         draw_placements(&mut dl, body, &view, geom, &theme);
-        assert!(dl
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Alt+x rel · Alt+c keep")));
-        assert!(!dl
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Alt-x") || t.text.contains("Alt-c")));
+        assert!(dl.base.texts.iter().any(|t| t.text == "▶ LIVE: Arp Lift"));
+        assert!(!dl.base.texts.iter().any(|t| t.text.contains("Alt+")));
     }
 
     #[test]
@@ -1268,7 +1275,7 @@ mod tests {
                 is_silence: true,
                 selected: true,
                 linked: false,
-                highlighted_by_material: false,
+                material_ranges: Vec::new(),
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
             ArrangePlacementBlock {
@@ -1284,7 +1291,7 @@ mod tests {
                 is_silence: true,
                 selected: false,
                 linked: false,
-                highlighted_by_material: false,
+                material_ranges: Vec::new(),
                 density_bins: cadence_app::view::PlacementDensityBins::empty(),
             },
         ];
@@ -1540,7 +1547,7 @@ mod tests {
             is_silence: false,
             selected: true,
             linked: false,
-            highlighted_by_material: false,
+            material_ranges: Vec::new(),
             density_bins: bins,
         }];
 

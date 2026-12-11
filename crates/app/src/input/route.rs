@@ -5,7 +5,7 @@ use crate::state::{ActiveOverlay, WorkspaceMode};
 impl App {
     pub(crate) fn clear_entry_state(&mut self) {
         self.clear_browser();
-        self.overlays.clear();
+        self.overlays.clear_sheets();
         self.input.workspace_mode = WorkspaceMode::Normal;
         self.view_state.pattern_compose.active = false;
         self.view_state.pattern_compose.tuplet_split_prompt = false;
@@ -74,7 +74,10 @@ impl App {
     pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
         use crate::commands::ChordContext;
         match self.overlays.top() {
-            Some(ActiveOverlay::Help) => ChordContext::Help,
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => ChordContext::Help,
             Some(ActiveOverlay::Settings) => ChordContext::Settings,
             Some(ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_)) => {
                 ChordContext::PreviewBrowser
@@ -129,7 +132,13 @@ impl App {
                 Ok(Outcome::default())
             }
             ChordVerb::ToggleHelp => {
-                if matches!(self.overlays.top(), Some(ActiveOverlay::Help)) {
+                if matches!(
+                    self.overlays.top(),
+                    Some(ActiveOverlay::Card {
+                        kind: OverlayCard::Help,
+                        ..
+                    })
+                ) {
                     self.help_ui.searching = false;
                     self.help_ui.query.clear();
                     self.overlays.pop();
@@ -225,11 +234,14 @@ impl App {
                 }
                 return Ok(Outcome::default());
             }
-            Some(ActiveOverlay::Help) => {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
                 if self.help_ui.searching || !self.help_ui.query.is_empty() {
                     self.help_ui.searching = false;
                     self.help_ui.query.clear();
-                    self.help_ui.overlay_scroll = 0;
+                    self.overlays.scroll_card_to(0);
                 } else {
                     self.overlays.pop();
                 }

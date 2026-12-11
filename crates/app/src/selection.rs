@@ -213,17 +213,14 @@ impl App {
         let m0 = min_midi.min(max_midi).min(127);
         let m1 = min_midi.max(max_midi).min(127);
 
-        let (root_midi, scale_vec) = {
-            let (r, s) = self.editing_key();
-            (r, s.to_vec())
-        };
         let mut notes = BTreeSet::new();
         for step in s0..=s1 {
             if let Ok(NodeValue::Notes(events)) =
                 self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
             {
-                for v in step_voices_sorted_in_key(root_midi, &scale_vec, &events) {
-                    if v.midi >= m0 && v.midi <= m1 {
+                let (root_midi, scale) = self.editing_key_at(step);
+                for v in step_voices_sorted_in_key(root_midi, scale, &events) {
+                    if (m0..=m1).contains(&v.midi) {
                         notes.insert((step, v.midi));
                     }
                 }
@@ -953,6 +950,7 @@ impl App {
                 (r, s.to_vec())
             };
             let new_pitch = self.pitch_for_midi(dst_midi);
+            self.workspace.pattern_state_mut().cursor = saved_cursor;
 
             let dst_events = match step_buffers.entry(dst_step) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
@@ -960,6 +958,16 @@ impl App {
                     e.insert(self.notes_at_step_for_edit(dst_step)?)
                 }
             };
+            // Only departures have been removed from the buffers. If one new cell
+            // is occupied, keep the whole selection at its last valid position.
+            if !duplicate
+                && !new_selected.contains(&(dst_step, dst_midi))
+                && dst_events.iter().any(|event| {
+                    editing::event_contains_midi(event, step_root, &step_scale, dst_midi)
+                })
+            {
+                return Ok(Outcome::default());
+            }
             let resolved_midi = insert_voice_into_step_events(
                 step_root,
                 &step_scale,
@@ -970,8 +978,6 @@ impl App {
             );
             new_selected.insert((dst_step, resolved_midi));
         }
-        self.workspace.pattern_state_mut().cursor = saved_cursor;
-
         let mut edits = Vec::with_capacity(step_buffers.len());
         for (step, events) in step_buffers {
             edits.push(self.edits_for_notes_at_step(step, events)?);

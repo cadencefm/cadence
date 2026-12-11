@@ -1445,7 +1445,7 @@ impl WorkflowDraft {
         }
     }
 
-    fn enter(&mut self, project: &Project, field: DraftField) {
+    pub(super) fn enter(&mut self, project: &Project, field: DraftField) {
         self.field = field;
         self.input.reset_on_enter();
         self.ensure_reference(project, field);
@@ -2011,28 +2011,6 @@ impl WorkflowDraft {
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn focus_search(&mut self) -> bool {
-        if is_picker(self.field) {
-            self.input.searching = true;
-            self.input.error = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn select_field_index(&mut self, project: &Project, index: usize) -> bool {
-        let fields = self.fields();
-        let Some(&field) = fields.get(index) else {
-            return false;
-        };
-        if field != self.field {
-            self.enter(project, field);
-        }
-        self.input.error = None;
-        true
     }
 
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {

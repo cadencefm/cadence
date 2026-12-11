@@ -12,7 +12,8 @@ use crate::theme::{Color, Theme};
 use cadence_app::layout::{MaterialEditScope, MaterialRackTab, TileId};
 use cadence_app::view::{
     MaterialMonitorStripView, MaterialPatchbayView, MaterialRackView, MaterialSideInputPillView,
-    MaterialStageChipView, MaterialStreamKind, MaterialTraceStageView, SourcePreviewKind,
+    MaterialStageChipView, MaterialStreamKind, MaterialTraceStageView, PatternDeckView,
+    SourcePreviewKind, TransformStageView, TransformUpstreamPreview,
 };
 
 /// Map a typed musical stream onto its semantic `&Theme` accent color.
@@ -41,7 +42,7 @@ pub(crate) fn draw_material_rack_mode_bar(
         let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);
         let pad_x = theme.scale_px(10.0);
-        let pill_h = (bar.h - theme.scale_px(6.0)).clamp(16.0, bar.h);
+        let pill_h = (bar.h - theme.scale_px(6.0)).max(16.0).min(bar.h);
         let py = bar.y + (bar.h - pill_h) * 0.5;
         let gap = theme.scale_px(4.0);
 
@@ -65,7 +66,14 @@ pub(crate) fn draw_material_rack_mode_bar(
             let r = Rect::new(x, py, w, pill_h);
             if active {
                 let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
-                dl.panel(r, bg, border, theme.radii.badge, 1.1, 0.14);
+                dl.panel(
+                    r,
+                    bg,
+                    border,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.active,
+                );
                 dl.text(r, label, font, true, fg, TextAlign::Center);
             } else {
                 dl.panel(
@@ -73,8 +81,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                     theme.surface.recessed,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.text(
                     r,
@@ -106,8 +114,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                 theme.surface.elevated,
                 theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             dl.text(
                 r,
@@ -138,8 +146,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                     bg,
                     theme.subtle_border(theme.badges.bypass),
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.text(r, rst_lbl, font, true, fg, TextAlign::Center);
                 dl.push_hit_rect(
@@ -168,8 +176,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                 theme.surface.recessed,
                 theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             dl.text(
                 r,
@@ -198,7 +206,14 @@ pub(crate) fn draw_material_rack_mode_bar(
             let r = Rect::new(rx, py, trace_w, pill_h);
             if mr.trace_open {
                 let (bg, bdr, fg) = theme.pill_colors(theme.accent.audition, true);
-                dl.panel(r, bg, bdr, theme.radii.badge, 1.0, 0.10);
+                dl.panel(
+                    r,
+                    bg,
+                    bdr,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
+                );
                 dl.text(r, trace_lbl, font, true, fg, TextAlign::Center);
             } else {
                 dl.panel(
@@ -206,8 +221,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                     theme.surface.recessed,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.text(
                     r,
@@ -239,7 +254,14 @@ pub(crate) fn draw_material_rack_mode_bar(
                     theme.accent.focus
                 };
                 let (bg, _, fg) = theme.pill_colors(col, false);
-                dl.panel(r, bg, theme.subtle_border(col), theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    r,
+                    bg,
+                    theme.subtle_border(col),
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(r, uses_lbl, font, true, fg, TextAlign::Center);
                 dl.push_hit_rect(
                     r,
@@ -291,7 +313,14 @@ pub(crate) fn draw_material_rack_mode_bar(
                 let active = mr.edit_scope == scope;
                 if active {
                     let (bg, bdr, fg) = theme.pill_colors(col, true);
-                    dl.panel(r, bg, bdr, theme.radii.badge, 1.0, 0.10);
+                    dl.panel(
+                        r,
+                        bg,
+                        bdr,
+                        theme.radii.badge,
+                        theme.stroke.hairline,
+                        theme.glow.subtle,
+                    );
                     dl.text(r, lbl, font, true, fg, TextAlign::Center);
                 } else {
                     dl.panel(
@@ -299,8 +328,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                         theme.surface.recessed,
                         theme.border.hairline,
                         theme.radii.badge,
-                        1.0,
-                        0.0,
+                        theme.stroke.hairline,
+                        theme.glow.none,
                     );
                     dl.text(r, lbl, font, false, theme.text.muted, TextAlign::Center);
                 }
@@ -332,29 +361,59 @@ pub(crate) fn draw_material_stage_strip(
     dl.with_clip(row, |dl| {
         let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);
-        let chip_h = (row.h - theme.scale_px(2.0)).clamp(20.0, row.h);
+        let chip_h = (row.h - theme.scale_px(2.0)).max(20.0).min(row.h);
         let cy = row.y + (row.h - chip_h) * 0.5;
         let arrow_w = theme.scale_px(12.0);
 
         // Reserve rightmost `[+ Stage]` button so it is always reachable.
         let add_lbl = "+ Stage";
-        let add_w = (add_lbl.chars().count() as f32 * cw + theme.scale_px(14.0))
-            .clamp(theme.scale_px(56.0), theme.scale_px(92.0))
-            .min(row.w * 0.25);
+        let add_w = if mr.edit_scope.local_placement().is_some() {
+            0.0
+        } else {
+            (add_lbl.chars().count() as f32 * cw + theme.scale_px(14.0))
+                .clamp(theme.scale_px(56.0), theme.scale_px(92.0))
+                .min(row.w * 0.25)
+        };
         let chips_right = (row.right() - add_w - theme.scale_px(5.0)).max(row.x);
 
-        let mut x = row.x;
-        let stage_count = mr.stages.len().max(1);
-        let arrow_budget = arrow_w * (stage_count.saturating_sub(1)) as f32;
-        let avail_for_chips = (chips_right - row.x - arrow_budget).max(theme.scale_px(60.0));
-        let max_chip_w = (avail_for_chips / stage_count as f32)
-            .clamp(theme.scale_px(76.0), theme.scale_px(210.0));
-
-        for (idx, stage) in mr.stages.iter().enumerate() {
+        let count = mr.stages.len();
+        let active = mr
+            .stages
+            .iter()
+            .position(|s| s.active)
+            .unwrap_or(count.saturating_sub(1));
+        let width = chips_right - row.x;
+        let stride = theme.scale_px(86.0) + arrow_w;
+        let overflow = width + arrow_w < stride * count as f32;
+        let gutter = if overflow { theme.scale_px(18.0) } else { 0.0 };
+        let visible = (((width - 2.0 * gutter + arrow_w) / stride).floor() as usize)
+            .max(1)
+            .min(count);
+        let start = crate::display::centered_window_start(active, count, visible);
+        let end = start + visible;
+        let nav = |dl: &mut DisplayList, left: f32, idx: usize, icon: &str| {
+            let r = Rect::new(left, cy, gutter, chip_h);
+            dl.text(r, icon, font, true, theme.text.secondary, TextAlign::Center);
+            dl.push_hit_rect(
+                r,
+                HitTarget::Pattern(PatternHit::StageChip {
+                    tile: tile_id,
+                    node_id: mr.stages[idx].id,
+                }),
+            );
+        };
+        if start > 0 {
+            nav(dl, row.x, start - 1, "◀");
+        }
+        if end < count {
+            nav(dl, chips_right - gutter, end, "▶");
+        }
+        let mut x = row.x + gutter;
+        let arrow_budget = arrow_w * visible.saturating_sub(1) as f32;
+        let max_chip_w = ((width - 2.0 * gutter - arrow_budget).max(0.0) / visible.max(1) as f32)
+            .min(theme.scale_px(210.0));
+        for (idx, stage) in mr.stages[start..end].iter().enumerate() {
             if idx > 0 {
-                if x + arrow_w > chips_right {
-                    break;
-                }
                 let sym = if stage.is_side_source { "·" } else { "→" };
                 dl.text(
                     Rect::new(x, cy, arrow_w, chip_h),
@@ -369,7 +428,8 @@ pub(crate) fn draw_material_stage_strip(
 
             let desired_w = ((stage.kind_tag.len() + stage.name.chars().count() + 4) as f32 * cw
                 + theme.scale_px(38.0))
-            .clamp(theme.scale_px(86.0), max_chip_w);
+            .max(theme.scale_px(86.0))
+            .min(max_chip_w);
             let w = desired_w.min((chips_right - x).max(0.0));
             if w < theme.scale_px(54.0) {
                 break;
@@ -393,8 +453,8 @@ pub(crate) fn draw_material_stage_strip(
                 bg,
                 theme.subtle_border(theme.accent.focus),
                 theme.radii.badge,
-                1.0,
-                0.06,
+                theme.stroke.hairline,
+                theme.glow.subtle,
             );
             dl.text(add_r, add_lbl, font, true, fg, TextAlign::Center);
             dl.push_hit_rect(
@@ -433,16 +493,20 @@ fn draw_stage_chip(
         bg,
         border,
         theme.radii.badge,
-        if active { 1.15 } else { 1.0 },
+        if active {
+            theme.stroke.focus
+        } else {
+            theme.stroke.hairline
+        },
         glow,
     );
 
     // Left vertical semantic identity strip (matches Sound Rack chips & Material nodes).
-    let strip_w = theme.scale_px(3.0).clamp(2.5, 4.0);
+    let strip_w = theme.scale_px(3.0);
     dl.rounded(
         Rect::new(r.x + 1.0, r.y + 2.0, strip_w, (r.h - 4.0).max(2.0)),
         if stage.bypassed {
-            theme.dimmed(col, 0.55)
+            theme.dimmed(col, theme.opacity.secondary)
         } else {
             col
         },
@@ -461,6 +525,9 @@ fn draw_stage_chip(
     let font = theme.font.caption;
     let cw = theme.char_width(font).max(1.0);
     let mut right_x = r.right() - theme.scale_px(4.0);
+    if stage.stream_kind == MaterialStreamKind::Normalized {
+        right_x -= crate::widgets::primitives::modulation_jack(dl, r, theme);
+    }
 
     // Pin monitor toggle dot (or `OUT` badge for output stage) when chip is wide enough.
     if r.w >= theme.scale_px(108.0) {
@@ -477,7 +544,7 @@ fn draw_stage_chip(
         };
         let pin_w =
             (pin_lbl.chars().count() as f32 * cw + theme.scale_px(6.0)).max(theme.scale_px(16.0));
-        let pin_h = (r.h - theme.scale_px(6.0)).clamp(12.0, r.h);
+        let pin_h = (r.h - theme.scale_px(6.0)).max(12.0).min(r.h);
         let pin_r = Rect::new(right_x - pin_w, r.y + (r.h - pin_h) * 0.5, pin_w, pin_h);
         let pin_col = if stage.pinned_monitor {
             theme.accent.playhead
@@ -506,10 +573,17 @@ fn draw_stage_chip(
     if stage.bypassed && r.w >= theme.scale_px(84.0) {
         let byp_lbl = "BYP";
         let byp_w = (byp_lbl.len() as f32 * cw + theme.scale_px(6.0)).max(theme.scale_px(24.0));
-        let byp_h = (r.h - theme.scale_px(6.0)).clamp(12.0, r.h);
+        let byp_h = (r.h - theme.scale_px(6.0)).max(12.0).min(r.h);
         let byp_r = Rect::new(right_x - byp_w, r.y + (r.h - byp_h) * 0.5, byp_w, byp_h);
         let (bbg, bbdr, bfg) = theme.pill_colors(theme.badges.bypass, true);
-        dl.panel(byp_r, bbg, bbdr, theme.radii.badge, 0.9, 0.0);
+        dl.panel(
+            byp_r,
+            bbg,
+            bbdr,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(byp_r, byp_lbl, font, true, bfg, TextAlign::Center);
         dl.push_hit_rect(
             byp_r,
@@ -533,7 +607,7 @@ fn draw_stage_chip(
         let bw = (spark_r.w / n as f32).max(1.5);
         for (i, &mag) in stage.mini_activity.iter().enumerate() {
             if mag > 0.04 {
-                let bh = (spark_r.h * mag).clamp(2.0, spark_r.h);
+                let bh = (spark_r.h * mag).max(2.0).min(spark_r.h);
                 dl.fill(
                     Rect::new(
                         spark_r.x + i as f32 * bw,
@@ -541,7 +615,14 @@ fn draw_stage_chip(
                         (bw - 1.0).max(1.0),
                         bh,
                     ),
-                    theme.dimmed(col, if active { 0.85 } else { 0.55 }),
+                    theme.dimmed(
+                        col,
+                        if active {
+                            theme.opacity.strong
+                        } else {
+                            theme.opacity.secondary
+                        },
+                    ),
                 );
             }
         }
@@ -557,7 +638,11 @@ fn draw_stage_chip(
             stage.kind_tag,
             font,
             true,
-            if active { col } else { theme.dimmed(col, 0.78) },
+            if active {
+                col
+            } else {
+                theme.dimmed(col, theme.opacity.prominent)
+            },
             TextAlign::Left,
         );
         lx += tag_w + theme.scale_px(3.0);
@@ -600,7 +685,7 @@ pub(crate) fn draw_material_side_inputs_bar(
     dl.with_clip(row, |dl| {
         let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);
-        let pill_h = (row.h - theme.scale_px(2.0)).clamp(15.0, row.h);
+        let pill_h = (row.h - theme.scale_px(2.0)).max(15.0).min(row.h);
         let py = row.y + (row.h - pill_h) * 0.5;
         let mut x = row.x;
 
@@ -627,10 +712,22 @@ pub(crate) fn draw_material_side_inputs_bar(
             }
             let r = Rect::new(x, py, w, pill_h);
             let (bg, _, fg) = theme.pill_colors(col, false);
-            dl.panel(r, bg, theme.subtle_border(col), theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                r,
+                bg,
+                theme.subtle_border(col),
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
 
             let body_r = Rect::new(r.x, r.y, (r.w - swap_w).max(12.0), r.h);
-            let max_c = ((body_r.w - theme.scale_px(10.0)) / cw).max(4.0) as usize;
+            let reserved = if side.stream_kind == MaterialStreamKind::Normalized {
+                crate::widgets::primitives::modulation_jack(dl, body_r, theme)
+            } else {
+                0.0
+            };
+            let max_c = ((body_r.w - reserved - theme.scale_px(10.0)) / cw).max(4.0) as usize;
             dl.text(
                 body_r.inset(theme.scale_px(5.0), 0.0),
                 trim_label(&lbl, max_c),
@@ -692,8 +789,8 @@ pub(crate) fn draw_material_trace_ribbon(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);
@@ -747,7 +844,14 @@ pub(crate) fn draw_material_trace_ribbon(
             };
             if st.active || st.muted_here {
                 let (bg, bdr, _) = theme.pill_colors(col, st.active);
-                dl.panel(r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    r,
+                    bg,
+                    bdr,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
             }
             let max_c = ((r.w - theme.scale_px(8.0)) / cw).max(4.0) as usize;
             dl.text(
@@ -771,166 +875,242 @@ pub(crate) fn draw_material_trace_ribbon(
     });
 }
 
-/// Draw Lens-level bottom live monitor strips (`OUT` + optional user-pinned intermediate stages).
+/// Distinguish the current input page (polyphonic, with true note durations)
+/// from the one-period summaries used by pinned stages and the placement output.
+enum MonitorPreview<'a> {
+    Page {
+        notes: &'a [(usize, u8, f32)],
+        pitch_range: (u8, u8),
+        steps: usize,
+    },
+    Notes(&'a [Option<f32>]),
+    Rhythm(&'a [bool]),
+    Values(&'a [f32]),
+}
+
+impl<'a> MonitorPreview<'a> {
+    fn summary(source: &'a SourcePreviewKind) -> Self {
+        match source {
+            SourcePreviewKind::Notes(notes) => Self::Notes(notes),
+            SourcePreviewKind::Rhythm(hits) => Self::Rhythm(hits),
+            SourcePreviewKind::Values(values) => Self::Values(values),
+        }
+    }
+
+    fn input(stage: &'a TransformStageView, steps: usize) -> Self {
+        match &stage.upstream_preview {
+            TransformUpstreamPreview::Notes { notes, pitch_range } => Self::Page {
+                notes,
+                pitch_range: *pitch_range,
+                steps,
+            },
+            TransformUpstreamPreview::Rhythm { hits } => Self::Rhythm(hits),
+            TransformUpstreamPreview::Values { points } => Self::Values(points),
+        }
+    }
+
+    fn draw(self, dl: &mut DisplayList, plot: Rect, col: Color, theme: &Theme) {
+        if plot.is_empty() {
+            return;
+        }
+        let inset = theme.stroke.hairline;
+        dl.with_clip(plot, |dl| {
+            let mut note = |steps: usize, step: usize, gate: f32, pitch: f32, height: f32| {
+                if step >= steps {
+                    return;
+                }
+                let width = plot.w / steps as f32;
+                let x = plot.x + step as f32 * width;
+                let y = plot.bottom() - height - pitch.clamp(0.0, 1.0) * (plot.h - height);
+                let w = (gate * width - inset).max(inset);
+                dl.rounded_glow(
+                    Rect::new(x, y, w, height),
+                    col,
+                    theme.radii.note.min(height * 0.5),
+                    theme.glow.subtle,
+                );
+            };
+            match self {
+                Self::Page {
+                    notes,
+                    pitch_range: (lo, hi),
+                    steps,
+                } => {
+                    let span = f32::from(hi.saturating_sub(lo).max(1));
+                    let height = (plot.h / (span + 1.))
+                        .clamp(theme.scale_px(3.), theme.scale_px(8.))
+                        .min(plot.h);
+                    for &(step, midi, gate) in notes {
+                        note(
+                            steps,
+                            step,
+                            gate,
+                            f32::from(midi.saturating_sub(lo)) / span,
+                            height,
+                        );
+                    }
+                }
+                Self::Notes(notes) => {
+                    let height = theme.scale_px(3.5).min(plot.h);
+                    for (step, pitch) in notes.iter().enumerate() {
+                        if let Some(pitch) = pitch {
+                            note(notes.len(), step, 1., *pitch, height);
+                        }
+                    }
+                }
+                Self::Rhythm(hits) => {
+                    for (step, &active) in hits.iter().enumerate() {
+                        if active {
+                            note(hits.len(), step, 1., 0., plot.h);
+                        }
+                    }
+                }
+                Self::Values(values) => {
+                    let span = values.len().saturating_sub(1).max(1) as f32;
+                    let points = values.iter().enumerate().map(|(step, &value)| {
+                        (
+                            plot.x + plot.w * step as f32 / span,
+                            plot.bottom() - inset - value * (plot.h - 2. * inset).max(0.),
+                        )
+                    });
+                    dl.polyline_iter(
+                        points,
+                        theme.stroke.focus,
+                        col,
+                        theme.glow.subtle,
+                        Some((plot.bottom(), 0.14)),
+                    );
+                }
+            }
+        });
+    }
+}
+
+struct MonitorStrip<'a> {
+    name: &'a str,
+    badge: &'a str,
+    col: Color,
+    is_output: bool,
+    preview: MonitorPreview<'a>,
+    open: PatternHit,
+    unpin: Option<PatternHit>,
+}
+
+impl MonitorStrip<'_> {
+    fn draw(self, dl: &mut DisplayList, row: Rect, theme: &Theme) -> Rect {
+        let font = theme.font.caption;
+        let gap = theme.space.xs;
+        let col = self.col;
+        dl.panel(
+            row,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
+        let (header, rest) = row.split_left(theme.scale_px(132.0).min(row.w * 0.38));
+        let badge_w = (theme.char_width(font) * self.badge.chars().count() as f32 + theme.space.sm)
+            .min(header.w * 0.42);
+        let (badge, label) = header.inset(gap, gap * 0.5).split_left(badge_w);
+        let (bg, _, fg) = theme.pill_colors(col, self.is_output);
+        dl.rounded(badge, bg, theme.radii.badge);
+        dl.text(badge, self.badge, font, true, fg, TextAlign::Center);
+        let label = label.inset(gap, 0.);
+        dl.text(
+            label,
+            trim_label(self.name, theme.fit_chars(label.w, font)),
+            font,
+            self.is_output,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+        dl.push_hit_rect(header, HitTarget::Pattern(self.open));
+        let (plot, action) = rest.split_right(theme.space.pill_h);
+        let (symbol, hit) = self.unpin.map_or(("↗", self.open), |unpin| ("×", unpin));
+        dl.text(
+            action,
+            symbol,
+            font,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(action, HitTarget::Pattern(hit));
+        let plot = plot.inset(gap, gap * 0.5);
+        self.preview.draw(dl, plot, col, theme);
+        plot
+    }
+}
+
+/// Reserve one monitor stack for placement output, pins and the input of the
+/// currently edited transform. A pinned input occupies exactly one row.
 pub(crate) fn draw_material_monitors(
     dl: &mut DisplayList,
     area: Rect,
     tile_id: TileId,
-    monitors: &[MaterialMonitorStripView],
+    view: &PatternDeckView,
     theme: &Theme,
-) {
-    if area.is_empty() || monitors.is_empty() {
-        return;
+) -> Rect {
+    let rack = view.material_rack.as_ref();
+    let pins: &[MaterialMonitorStripView] = rack.map_or(&[], |r| &r.monitors);
+    let input = view.transform_stage.as_deref().filter(|stage| {
+        rack.is_none_or(|r| r.tab == MaterialRackTab::Panel)
+            && !pins.iter().any(|m| m.id == stage.source_node_id)
+    });
+    let row_h = theme.scale_px(24.);
+    let capacity = ((area.h - theme.scale_px(112.)) / row_h).floor() as usize;
+    let count = (pins.len() + usize::from(input.is_some())).min(capacity);
+    if count == 0 {
+        return area;
     }
-    dl.with_clip(area, |dl| {
-        let row_h =
-            (area.h / monitors.len() as f32).clamp(theme.scale_px(18.0), theme.scale_px(30.0));
-        let font = theme.font.caption;
-        let cw = theme.char_width(font).max(1.0);
-        let label_w = theme.scale_px(124.0).min(area.w * 0.36);
-        let unpin_w = theme.scale_px(18.0);
-
-        for (idx, mon) in monitors.iter().enumerate() {
-            let sy = area.y + idx as f32 * row_h;
-            if sy + row_h * 0.5 > area.bottom() {
-                break;
-            }
-            let row = Rect::new(area.x, sy, area.w, (row_h - theme.scale_px(2.0)).max(14.0));
-            let col = if mon.is_output {
-                theme.accent.playhead
-            } else {
-                stream_accent(mon.stream_kind, theme)
-            };
-            dl.panel(
-                row,
-                theme.surface.recessed,
-                if mon.is_output {
-                    theme.subtle_border(col)
+    let (body, stack) = area.split_bottom(count as f32 * row_h);
+    dl.with_clip(stack, |dl| {
+        let mut rows = stack;
+        let mut take_row = || {
+            let (row, rest) = rows.split_top(row_h);
+            rows = rest;
+            row.inset(0., theme.stroke.hairline)
+        };
+        for mon in pins.iter().take(count) {
+            MonitorStrip {
+                name: &mon.name,
+                badge: mon.badge,
+                col: if mon.is_output {
+                    theme.accent.playhead
                 } else {
-                    theme.border.hairline
+                    stream_accent(mon.stream_kind, theme)
                 },
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-
-            let hdr_r = Rect::new(row.x, row.y, label_w, row.h);
-            let badge_w = (mon.badge.len() as f32 * cw + theme.scale_px(8.0)).min(hdr_r.w * 0.38);
-            let badge_r = Rect::new(
-                hdr_r.x + theme.scale_px(4.0),
-                hdr_r.y + theme.scale_px(2.0),
-                badge_w,
-                (hdr_r.h - theme.scale_px(4.0)).max(10.0),
-            );
-            let (bbg, _, bfg) = theme.pill_colors(col, mon.is_output);
-            dl.rounded(badge_r, bbg, theme.radii.badge);
-            dl.text(badge_r, mon.badge, font, true, bfg, TextAlign::Center);
-
-            let name_x = badge_r.right() + theme.scale_px(4.0);
-            let name_w = (hdr_r.right() - name_x - theme.scale_px(4.0)).max(0.0);
-            if name_w >= theme.scale_px(16.0) {
-                let max_c = (name_w / cw).max(3.0) as usize;
-                dl.text(
-                    Rect::new(name_x, hdr_r.y, name_w, hdr_r.h),
-                    trim_label(&mon.name, max_c),
-                    font,
-                    mon.is_output,
-                    theme.text.primary,
-                    TextAlign::Left,
-                );
-            }
-            dl.push_hit_rect(
-                hdr_r,
-                HitTarget::Pattern(PatternHit::MonitorHeader {
+                is_output: mon.is_output,
+                preview: MonitorPreview::summary(&mon.kind),
+                open: PatternHit::MonitorHeader {
+                    tile: tile_id,
+                    node_id: mon.id,
+                },
+                unpin: Some(PatternHit::MonitorUnpin {
                     tile: tile_id,
                     node_id: mon.id,
                 }),
-            );
-
-            let unpin_r = Rect::new(
-                row.right() - unpin_w - theme.scale_px(2.0),
-                row.y,
-                unpin_w,
-                row.h,
-            );
-            dl.text(
-                unpin_r,
-                "×",
-                font,
-                false,
-                theme.text.muted,
-                TextAlign::Center,
-            );
-            dl.push_hit_rect(
-                unpin_r,
-                HitTarget::Pattern(PatternHit::MonitorUnpin {
-                    tile: tile_id,
-                    node_id: mon.id,
-                }),
-            );
-
-            let plot = Rect::new(
-                hdr_r.right() + theme.scale_px(2.0),
-                row.y + theme.scale_px(2.0),
-                (unpin_r.x - hdr_r.right() - theme.scale_px(6.0)).max(1.0),
-                (row.h - theme.scale_px(4.0)).max(1.0),
-            );
-            match &mon.kind {
-                SourcePreviewKind::Rhythm(hits) if !hits.is_empty() => {
-                    let sw = plot.w / hits.len() as f32;
-                    for (i, &on) in hits.iter().enumerate() {
-                        if on {
-                            dl.rounded_glow(
-                                Rect::new(
-                                    plot.x + i as f32 * sw + 1.0,
-                                    plot.y + 1.0,
-                                    (sw - 2.0).max(2.0),
-                                    plot.h - 2.0,
-                                ),
-                                col,
-                                2.0,
-                                0.16,
-                            );
-                        }
-                    }
-                }
-                SourcePreviewKind::Notes(notes) if !notes.is_empty() => {
-                    let sw = plot.w / notes.len() as f32;
-                    for (i, opt) in notes.iter().enumerate() {
-                        if let Some(norm) = opt {
-                            let ny = plot.bottom() - 3.0 - norm * (plot.h - 5.0).max(1.0);
-                            dl.rounded_glow(
-                                Rect::new(
-                                    plot.x + i as f32 * sw + 1.0,
-                                    ny,
-                                    (sw - 2.0).max(3.0),
-                                    3.5,
-                                ),
-                                col,
-                                1.5,
-                                0.18,
-                            );
-                        }
-                    }
-                }
-                SourcePreviewKind::Values(vals) if vals.len() >= 2 => {
-                    let n = vals.len();
-                    let pts: Vec<(f32, f32)> = vals
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &v)| {
-                            (
-                                plot.x + plot.w * (i as f32 / (n - 1) as f32),
-                                plot.bottom() - 1.0 - v * (plot.h - 2.0).max(1.0),
-                            )
-                        })
-                        .collect();
-                    dl.polyline(&pts, 1.6, col, 0.18, Some((plot.bottom(), 0.14)));
-                }
-                _ => {}
             }
+            .draw(dl, take_row(), theme);
+        }
+        if let Some(stage) = input.filter(|_| count > pins.len()) {
+            let plot = MonitorStrip {
+                name: &stage.source_name,
+                badge: "IN",
+                col: theme.track_color(stage.source_node_id as usize),
+                is_output: false,
+                preview: MonitorPreview::input(stage, view.page_steps),
+                open: PatternHit::SourceChip {
+                    node_id: stage.source_node_id,
+                },
+                unpin: None,
+            }
+            .draw(dl, take_row(), theme);
+            super::pattern::draw_playheads(dl, plot, view, theme);
         }
     });
+    body.split_bottom(theme.space.xs).0
 }
 
 /// Draw the Material Rack `Patchbay` tab composing the shared `cable_graph.rs` SPOT renderer.

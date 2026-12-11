@@ -706,6 +706,12 @@ pub struct PlacementSample {
 /// IDs are supplied by the session allocator and never recycle through undo.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    /// Add a new output to the shared graph. All existing listeners of its
+    /// main input receive the processed stream. The original node and its
+    /// parameter bindings retain their identity.
+    InsertStage {
+        node: Node,
+    },
     PutNode {
         node: Node,
     },

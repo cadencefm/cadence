@@ -86,7 +86,6 @@ pub enum ArrangeHit {
         lane_id: u64,
     },
     TimelineBody,
-    EmptyCreate,
     AddLaneButton,
     FormToggle(TileId),
     FormSectionCard {
@@ -263,6 +262,7 @@ pub enum PatternHit {
 pub enum RackHit {
     Tab(RackTab),
     ModulePill(usize),
+    BrowseModule(usize),
     ModuleBypass(u16),
     ZonePill(usize),
     ZoneMute(usize),
@@ -439,6 +439,9 @@ pub enum OverlayHit {
     Row(usize),
     FieldRow(usize),
     ActionButton(usize),
+    BrowserAction(cadence_app::BrowserAction),
+    JamKey(char),
+    LaunchPart(usize),
 }
 
 /// Interactive targets inside floating Capsule Radials (`Q`, `Right-Click`, `G`, `T`, `Z`, `V`).

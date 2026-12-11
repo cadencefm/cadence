@@ -3,7 +3,7 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACK_MODULATORS, MAX_VOICE_RACKS};
+use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_MODULATORS};
 use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
 use std::sync::Arc;
@@ -790,9 +790,9 @@ pub struct AudioSnapshot {
     pub peak_right: f32,
     pub waveform: Vec<f32>,
     pub sample_rate: u32,
-    pub track_ids: [u64; MAX_VOICE_RACKS],
+    pub track_ids: [u64; MAX_RACKS],
     pub track_count: usize,
-    /// Full-rate dry Voice Rack output; no chain FX, Out fader/pan, or mute.
+    /// Dry voice signals and post-fader Bus and Return signals, keyed by rack ID.
     pub track_waveforms: Vec<Vec<f32>>,
     pub event_overflows: u64,
     pub rack_meters: Vec<RackMeter>,
@@ -828,7 +828,7 @@ impl Default for AudioSnapshot {
             peak_right: 0.0,
             waveform: Vec::new(),
             sample_rate: 0,
-            track_ids: [0; MAX_VOICE_RACKS],
+            track_ids: [0; MAX_RACKS],
             track_count: 0,
             track_waveforms: Vec::new(),
             event_overflows: 0,
@@ -996,7 +996,7 @@ impl AudioSnapshot {
     pub fn track_waveform(&self, rack_id: u64) -> &[f32] {
         self.track_ids
             .iter()
-            .take(self.track_count.min(MAX_VOICE_RACKS))
+            .take(self.track_count.min(MAX_RACKS))
             .position(|&id| id == rack_id)
             .and_then(|index| self.track_waveforms.get(index))
             .map_or(&[], Vec::as_slice)

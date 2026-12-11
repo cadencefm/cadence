@@ -1,19 +1,19 @@
 //! Sample Browser (`Cmd/Ctrl+Shift+B`, with GPU waveform preview) and Picker modal overlays.
 use super::{
-    draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+    draw_search_bar,
+    sheet::{draw_browser_actions, SheetRows},
+    OverlaySheet, SearchBarSpec,
 };
-use crate::display::{
-    centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
-};
+use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::{BrowserView, PickerView};
 
 pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView, theme: &Theme) {
-    let inner = draw_modal_sheet(dl, rect, &picker.title, theme.accent.focus, theme);
+    let inner = OverlaySheet::open(dl, rect, &picker.title, theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
-        let (filter_row, rest) = inner.split_top(26.0);
-        let (list_area, foot_row) = rest.split_bottom(22.0);
+        let (filter_row, rest) = inner.split_top(theme.space.row_h);
+        let list_area = rest.inset(0., theme.space.xs);
         draw_search_bar(
             dl,
             filter_row,
@@ -21,7 +21,7 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
                 query: picker.filter.as_deref().unwrap_or(""),
                 searching: picker.searching,
                 prefix: "/",
-                placeholder: "/ filter…",
+                placeholder: "Filter…",
                 filter_suffix: None,
                 right_meta: None,
                 active_accent: theme.accent.edit,
@@ -32,15 +32,14 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
             theme,
         );
 
-        let row_h = 24.0;
-        let visible = ((list_area.h - 8.0) / row_h).floor().max(1.0) as usize;
-        let total = picker.items.len();
-        let overflows = total > visible;
-        let row_w = if overflows {
-            (list_area.w - SCROLLBAR_RESERVE_PX).max(60.0)
-        } else {
-            list_area.w
-        };
+        let rows = SheetRows::new(
+            list_area,
+            picker.items.len(),
+            picker.cursor,
+            picker.scroll_offset,
+            theme.space.row_h,
+            theme,
+        );
         if picker.items.is_empty() {
             let empty_msg = match &picker.filter {
                 Some(f) if !f.is_empty() => format!("No matches for '/{f}'"),
@@ -60,21 +59,27 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
                 TextAlign::Left,
             );
         }
-        let first = picker.scroll_offset.map_or_else(
-            || centered_window_start(picker.cursor, total, visible),
-            |off| off.min(total.saturating_sub(visible)),
-        );
         let cw = theme.char_width(theme.font.small);
-        for (idx, (name, detail, current)) in
-            picker.items.iter().enumerate().skip(first).take(visible)
+        for (idx, (name, detail, current)) in picker
+            .items
+            .iter()
+            .enumerate()
+            .skip(rows.first)
+            .take(rows.visible)
         {
-            let y = list_area.y + 6.0 + (idx - first) as f32 * row_h;
-            let r = Rect::new(list_area.x, y, row_w, row_h - 2.0);
+            let r = rows.row(idx);
             dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(idx)));
             let sel = idx == picker.cursor;
             let (row_bg, row_border, row_fg) = theme.row_colors(sel, false);
             if sel {
-                dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.10);
+                dl.panel(
+                    r,
+                    row_bg,
+                    row_border,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
+                );
             }
             if idx < 10 {
                 let hotkey = if idx == 9 {
@@ -125,57 +130,27 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
                 );
             }
         }
-        if overflows {
-            draw_vertical_scrollbar(
-                dl,
-                Rect::new(
-                    list_area.x,
-                    list_area.y + 4.0,
-                    list_area.w,
-                    (list_area.h - 8.0).max(0.0),
-                ),
-                first as f32,
-                visible as f32,
-                total as f32,
-                theme.accent.focus,
-                theme,
-            );
-        }
-
-        let foot_text = if picker.audition {
-            "↑/↓ move · / filter (Enter apply · Esc clear) · A audition · Enter choose · Esc back"
-        } else {
-            "↑/↓ move · / filter (Enter apply · Esc clear) · Enter choose · Esc back"
-        };
-        let max_foot = (foot_row.w / cw).floor().max(12.0) as usize;
-        dl.text(
-            foot_row,
-            trim_label(foot_text, max_foot),
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
+        rows.draw_scrollbar(dl, theme);
     });
 }
 
 pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserView, theme: &Theme) {
-    let inner = draw_modal_sheet(dl, rect, &browser.title, theme.accent.focus, theme);
+    let inner = OverlaySheet::open(dl, rect, &browser.title, theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
-        let (top, rest) = inner.split_top(50.0);
-        let (body, bottom) = rest.split_bottom(46.0);
+        let (top, rest) = inner.split_top(theme.space.row_h * 2.);
+        let (body, bottom) = rest.split_bottom(theme.space.row_h);
 
         let cw = theme.char_width(theme.font.small);
         let max_dest = (top.w / cw).floor().max(12.0) as usize;
         dl.text(
-            Rect::new(top.x, top.y, top.w, 22.0),
+            top.split_top(theme.space.row_h).0,
             trim_label(browser.destination.as_str(), max_dest),
             theme.font.small,
             true,
             theme.accent.warning_key,
             TextAlign::Left,
         );
-        let search_rect = Rect::new(top.x, top.y + 24.0, top.w, 24.0);
+        let search_rect = top.split_top(theme.space.row_h).1;
         let count_meta = format!("{} / {} files", browser.filtered, browser.total);
         draw_search_bar(
             dl,
@@ -184,7 +159,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
                 query: &browser.query,
                 searching: browser.searching,
                 prefix: "/",
-                placeholder: "/ filter…",
+                placeholder: "Filter…",
                 filter_suffix: None,
                 right_meta: Some(&count_meta),
                 active_accent: theme.accent.edit,
@@ -195,51 +170,49 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             theme,
         );
 
-        let (list_rect, prev_rect) = body.split_left((body.w * 0.44).clamp(220.0, 380.0));
-        let prev_rect = Rect::new(
-            prev_rect.x + 12.0,
-            prev_rect.y + 6.0,
-            (prev_rect.w - 12.0).max(0.0),
-            (prev_rect.h - 12.0).max(0.0),
-        );
-
-        // Sample list
-        let list_inner = Rect::new(
-            list_rect.x,
-            list_rect.y + 6.0,
-            list_rect.w,
-            (list_rect.h - 12.0).max(0.0),
-        );
+        let (list_inner, prev_rect) =
+            OverlaySheet::split(body.inset(0., theme.space.gap), 0.5, 240., 560., theme);
         dl.panel(
             list_inner,
             theme.surface.recessed,
             theme.border.subtle,
             theme.radii.pill,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.with_clip(list_inner, |dl| {
-            let row_h = 22.0;
-            let visible = ((list_inner.h - 8.0) / row_h).floor().max(1.0) as usize;
-            let total = browser.entries.len();
-            let overflows = total > visible;
-            let row_w = if overflows {
-                (list_inner.w - 8.0 - SCROLLBAR_RESERVE_PX).max(40.0)
-            } else {
-                list_inner.w - 8.0
-            };
-            let selected = browser.entries.iter().position(|e| e.selected).unwrap_or(0);
-            let first = browser.scroll_offset.map_or_else(
-                || centered_window_start(selected, total, visible),
-                |off| off.min(total.saturating_sub(visible)),
+            let selected = browser
+                .entries
+                .iter()
+                .position(|entry| entry.selected)
+                .unwrap_or(0);
+            let rows = SheetRows::new(
+                list_inner.inset(theme.space.xs, theme.space.xs),
+                browser.entries.len(),
+                selected,
+                browser.scroll_offset,
+                theme.space.pill_h + theme.space.xs,
+                theme,
             );
-            for (i, entry) in browser.entries.iter().enumerate().skip(first).take(visible) {
-                let y = list_inner.y + 4.0 + (i - first) as f32 * row_h;
-                let r = Rect::new(list_inner.x + 4.0, y, row_w, row_h - 1.0);
+            for (i, entry) in browser
+                .entries
+                .iter()
+                .enumerate()
+                .skip(rows.first)
+                .take(rows.visible)
+            {
+                let r = rows.row(i);
                 dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(entry.index)));
                 let (row_bg, row_border, row_fg) = theme.row_colors(entry.selected, false);
                 if entry.selected {
-                    dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.10);
+                    dl.panel(
+                        r,
+                        row_bg,
+                        row_border,
+                        theme.radii.badge,
+                        theme.stroke.hairline,
+                        theme.glow.subtle,
+                    );
                 }
                 let max_c = ((r.w - 12.0) / cw) as usize;
                 let prefix = if entry.selected { "› " } else { "  " };
@@ -261,17 +234,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
                     TextAlign::Left,
                 );
             }
-            if overflows {
-                draw_vertical_scrollbar(
-                    dl,
-                    list_inner.inset(2.0, 4.0),
-                    first as f32,
-                    visible as f32,
-                    total as f32,
-                    theme.accent.focus,
-                    theme,
-                );
-            }
+            rows.draw_scrollbar(dl, theme);
         });
 
         // GPU waveform preview pane on right.
@@ -280,16 +243,16 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.pill,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let pin = prev_rect.inset(10.0, 8.0);
         dl.with_clip(pin, |dl| {
             if let Some(sample) = &browser.sample {
-                let (meta_r, wave_r) = pin.split_top(44.0);
+                let (meta_r, wave_r) = pin.split_top(2.0 * theme.space.row_h);
                 let max_name = (meta_r.w / theme.char_width(theme.font.body)).max(8.0) as usize;
                 dl.text(
-                    Rect::new(meta_r.x, meta_r.y, meta_r.w, 20.0),
+                    meta_r.split_top(theme.space.row_h).0,
                     trim_path_tail(&sample.name, max_name),
                     theme.font.body,
                     true,
@@ -298,7 +261,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
                 );
                 if let Some(meta_line) = browser.sample_meta_line.as_deref() {
                     dl.text(
-                        Rect::new(meta_r.x, meta_r.y + 22.0, meta_r.w, 18.0),
+                        meta_r.split_top(theme.space.row_h).1,
                         meta_line,
                         theme.font.small,
                         false,
@@ -337,9 +300,10 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             .error
             .as_ref()
             .map_or_else(|| browser.status.clone(), |e| format!("! {e}"));
-        let max_status = (bottom.w / cw).floor().max(12.0) as usize;
+        let status_area = draw_browser_actions(dl, bottom, &browser.actions, theme);
+        let max_status = theme.fit_chars(status_area.w, theme.font.small);
         dl.text(
-            Rect::new(bottom.x, bottom.y + 2.0, bottom.w, 20.0),
+            status_area,
             trim_label(&status_text, max_status),
             theme.font.small,
             browser.error.is_some(),
@@ -348,21 +312,6 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             } else {
                 theme.text.secondary
             },
-            TextAlign::Left,
-        );
-        let hint = if browser.searching {
-            "type filter  ·  ↑/↓ select  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc clear search"
-        } else if !browser.query.is_empty() {
-            "↑/↓ select  ·  / search  ·  A audition  ·  Enter choose  ·  Esc clear filter"
-        } else {
-            "↑/↓ select  ·  / search  ·  A audition  ·  Enter choose  ·  r reload  ·  Esc back"
-        };
-        dl.text(
-            Rect::new(bottom.x, bottom.y + 24.0, bottom.w, 20.0),
-            trim_label(hint, max_status),
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
             TextAlign::Left,
         );
     });
@@ -378,6 +327,10 @@ mod tests {
         let theme = Theme::cadence_dark();
         let rect = Rect::new(20.0, 20.0, 640.0, 420.0);
         let browser = BrowserView {
+            actions: vec![
+                cadence_app::BrowserAction::Audition,
+                cadence_app::BrowserAction::Load,
+            ],
             title: "SAMPLE BROWSER".into(),
             destination: "Assign to Kick · Zone 1 · Sampler".into(),
             query: String::new(),

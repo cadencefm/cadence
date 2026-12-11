@@ -481,6 +481,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             module: "ZONE",
             label: "Root Note".into(),
             display: "C2 (36)".into(),
+            compact_dial: "C2".into(),
             normalized: Some(36.0 / 127.0),
             base_normalized: Some(36.0 / 127.0),
             default_normalized: Some(60.0 / 127.0),
@@ -505,6 +506,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             module: "VOICE",
             label: "Glide".into(),
             display: "0.0 ms".into(),
+            compact_dial: "0.0ms".into(),
             normalized: Some(0.0),
             base_normalized: Some(0.0),
             default_normalized: Some(0.0),
@@ -824,9 +826,11 @@ fn empty_zones_fallback_and_compact_card_height_balance_clips() {
     );
     assert_eq!(dl_empty.current_clip(), dl_empty.viewport);
     assert!(dl_empty.base.texts.iter().any(|t| t.text == "0 ZONES"));
-    assert!(dl_empty.base.texts.iter().any(|t| t
-        .text
-        .contains("No zones · Click + or press C to add a zone")));
+    assert!(dl_empty
+        .base
+        .texts
+        .iter()
+        .any(|t| t.text.contains("No zones")));
 
     // 2. Compact viewport where overview card height < 120 px and body height < 120 px omits pill strip
     //    cleanly while rendering the zone map and balancing clips.
@@ -1406,6 +1410,7 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
             module: "OUT",
             label: label.into(),
             display: display.into(),
+            compact_dial: display.into(),
             normalized: Some(0.75),
             base_normalized: Some(0.75),
             default_normalized: Some(0.75),

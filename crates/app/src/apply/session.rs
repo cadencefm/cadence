@@ -79,6 +79,7 @@ impl App {
 
     pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
         let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
+        let preview = self.cancel_active_preview_browser()?;
         let saved = self.build_saved_project(&parent);
         document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
         let base_changed = parent != *self.doc.asset_base();
@@ -108,6 +109,7 @@ impl App {
             samples_changed: base_changed || bindings_changed,
             ..Outcome::default()
         };
+        out.merge(preview);
         if let Some(pending) = self.overlays.take_pending_confirm() {
             self.overlays.take_file_hub();
             let next = self.execute_confirmed_action(pending)?;

@@ -1,8 +1,6 @@
 //! Floating performance HUDs & inspection overlays: Jam HUD, Lane Layer HUD,
 //! Event Provenance Inspection, and Inspect/Assets text viewer.
-use super::{
-    draw_modal_sheet, draw_vertical_scrollbar, scroll_window_clamped, SCROLLBAR_RESERVE_PX,
-};
+use super::{draw_vertical_scrollbar, scroll_window_clamped, OverlaySheet, SCROLLBAR_RESERVE_PX};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
@@ -17,13 +15,14 @@ pub(super) fn draw_event_inspection(
     insp: &EventInspectionView,
     theme: &Theme,
 ) {
-    let inner = draw_modal_sheet(
+    let inner = OverlaySheet::open(
         dl,
         rect,
         "EVENT PROVENANCE  ·  SOURCE GRAPH",
         theme.accent.modulation,
         theme,
-    );
+    )
+    .body;
     dl.with_clip(inner, |dl| {
         let cw = theme.char_width(theme.font.small);
         if let Some(n) = &insp.event {
@@ -82,8 +81,8 @@ pub(super) fn draw_event_inspection(
                 theme.tint_surface(theme.accent.alert, 0.14),
                 theme.accent.alert,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             for (i, line) in err_lines.iter().enumerate() {
                 let ly = banner.y + 6.0 + i as f32 * 18.0;
@@ -132,7 +131,14 @@ pub(super) fn draw_event_inspection(
                 let sel = i == insp.selected;
                 let (row_bg, row_border, row_fg) = theme.row_colors(sel, false);
                 if sel {
-                    dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.12);
+                    dl.panel(
+                        r,
+                        row_bg,
+                        row_border,
+                        theme.radii.badge,
+                        theme.stroke.hairline,
+                        theme.glow.subtle,
+                    );
                 }
                 let indent = "  ".repeat(src.depth.min(6));
                 let line = format!(
@@ -168,25 +174,6 @@ pub(super) fn draw_event_inspection(
         });
 
         let footer_rect = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
-        let pos_w = if overflows { 64.0 } else { 0.0 };
-        let hint_rect = Rect::new(
-            footer_rect.x,
-            footer_rect.y,
-            (footer_rect.w - pos_w).max(40.0),
-            footer_rect.h,
-        );
-        let max_foot = (hint_rect.w / cw).floor().max(12.0) as usize;
-        dl.text(
-            hint_rect,
-            trim_label(
-                "↑/↓ source  ·  Enter/s follow source  ·  o local occurrence  ·  i instrument  ·  Esc back",
-                max_foot,
-            ),
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
         if overflows {
             dl.text(
                 footer_rect,
@@ -228,7 +215,7 @@ pub(super) fn draw_inspect(
     allow_sample_reload: bool,
     theme: &Theme,
 ) {
-    let inner = draw_modal_sheet(dl, rect, title, theme.accent.routing, theme);
+    let inner = OverlaySheet::open(dl, rect, title, theme.accent.routing, theme).body;
     dl.with_clip(inner, |dl| {
         let row_h = 18.0;
         let cw = theme.char_width(theme.font.small).max(1.0);
@@ -270,20 +257,17 @@ pub(super) fn draw_inspect(
                 theme,
             );
         }
-        let footer = if allow_sample_reload {
-            "↑/↓ scroll  ·  r reload samples  ·  Esc back"
-        } else {
-            "↑/↓ scroll  ·  Esc back"
-        };
         let footer_rect = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
-        dl.text(
-            footer_rect,
-            footer,
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
+        if allow_sample_reload {
+            dl.text(
+                footer_rect,
+                "Sample inventory",
+                theme.font.small,
+                true,
+                theme.text.secondary,
+                TextAlign::Left,
+            );
+        }
         if !wrapped.is_empty() && inner.w >= 340.0 {
             dl.text(
                 footer_rect,
@@ -322,15 +306,10 @@ pub fn draw_jam_hud(
         h,
     );
     let pad_x = if w < 460.0 { 8.0 } else { 12.0 };
-    dl.rounded(
-        rect,
-        theme.translucent_overlay(0.82),
-        theme.radii.panel + 1.0,
-    );
-    let mut shell = CardShell::stage_glass(theme.radii.panel + 1.0, pad_x, 8.0)
+    let shell = CardShell::stage_glass(theme.radii.panel + 1.0, pad_x, 8.0)
         .with_border(theme.focus_ring(theme.accent.jam));
-    shell.opacity = 1.0;
-    let inner = shell.draw(dl, rect, theme);
+
+    let inner = shell.draw_sheet(dl, rect, theme);
     dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
 
     dl.with_clip(inner, |dl| {
@@ -349,17 +328,7 @@ pub fn draw_jam_hud(
         // Header row inside Jam HUD.
         let (hdr, rows) = left.split_top(20.0);
         let bank_suffix = if jam.bank_count > 1 {
-            if left.w >= 460.0 {
-                format!(
-                    "  ·  Bank {}/{}  (Tab bank · </> oct · Shift accent · Esc leave)",
-                    jam.bank + 1,
-                    jam.bank_count
-                )
-            } else {
-                format!("  ·  B{}/{}  (Tab)", jam.bank + 1, jam.bank_count)
-            }
-        } else if left.w >= 380.0 {
-            "  (</> shift · Shift accent · Esc leave)".into()
+            format!("  ·  Bank {}/{}", jam.bank + 1, jam.bank_count)
         } else {
             String::new()
         };
@@ -381,7 +350,7 @@ pub fn draw_jam_hud(
 
         // Row 1: Sections (1..0).
         let (sec_row, lane_row) = rows.split_top((rows.h * 0.5).clamp(24.0, 38.0));
-        let cw = theme.char_width(theme.font.small - 0.5);
+        let cw = theme.char_width(theme.font.caption);
         let mut sx = sec_row.x;
         let sec_pill_h = 24.0_f32.min((sec_row.h - 4.0).max(16.0));
         let sec_pill_y = sec_row.y + (sec_row.h - sec_pill_h) * 0.5;
@@ -392,6 +361,7 @@ pub fn draw_jam_hud(
                 break;
             }
             let r = Rect::new(sx, sec_pill_y, pw, sec_pill_h);
+            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::JamKey(*k)));
             let (bg, border, fg, glow) = if *queued {
                 let (bg, border, fg) = theme.pill_colors(theme.accent.warning_key, true);
                 (bg, border, fg, 0.38)
@@ -406,14 +376,21 @@ pub fn draw_jam_hud(
                     0.0,
                 )
             };
-            dl.panel(r, bg, border, theme.radii.badge, 1.0, glow);
+            dl.panel(
+                r,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                glow,
+            );
             if *active || *queued {
                 draw_glass_top_sheen(dl, r, 3.0, theme.glass.highlight);
             }
             dl.text(
                 r.inset(5.0, 0.0),
                 lbl,
-                theme.font.small - 0.5,
+                theme.font.caption,
                 *active || *queued,
                 fg,
                 TextAlign::Left,
@@ -442,6 +419,7 @@ pub fn draw_jam_hud(
                 break;
             }
             let r = Rect::new(lx, lane_pill_y, pw, lane_pill_h);
+            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::JamKey(*k)));
             let (bg, border, fg) = if *overriding {
                 theme.pill_colors(theme.accent.override_bar, true)
             } else if *focused {
@@ -462,7 +440,11 @@ pub fn draw_jam_hud(
                 bg,
                 border,
                 theme.radii.badge,
-                if *focused || *overriding { 1.4 } else { 1.0 },
+                if *focused || *overriding {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
                 if *overriding {
                     0.35
                 } else if *focused {
@@ -477,7 +459,7 @@ pub fn draw_jam_hud(
             dl.text(
                 r.inset(5.0, 0.0),
                 lbl,
-                theme.font.small - 0.5,
+                theme.font.caption,
                 *focused || *overriding,
                 fg,
                 TextAlign::Left,
@@ -515,10 +497,11 @@ pub fn draw_jam_hud(
                     ww,
                     (kb_area.h - 6.0).max(16.0),
                 );
+                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(*key_ch)));
                 let (top_c, bot_c) = if held {
                     (
                         theme.lit_accent(theme.accent.playhead, 0.22),
-                        theme.dimmed(theme.accent.playhead, 0.86),
+                        theme.dimmed(theme.accent.playhead, theme.opacity.strong),
                     )
                 } else {
                     (theme.surface.elevated, theme.surface.recessed)
@@ -533,7 +516,7 @@ pub fn draw_jam_hud(
                             } else {
                                 theme.border.hairline
                             },
-                            1.0,
+                            theme.stroke.hairline,
                         )
                         .with_emissive(if held { 0.65 } else { 0.0 }),
                 );
@@ -557,6 +540,7 @@ pub fn draw_jam_hud(
                 let held = jam.held_midi.contains(&midi);
                 let bx = kb_area.x + pos * (ww + 2.0);
                 let kr = Rect::new(bx, kb_area.y + 4.0, bw, bh);
+                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(key_ch)));
                 let (top_c, bot_c, border_c, label_c) = if held {
                     (
                         theme.lit_accent(theme.accent.focus, 0.18),
@@ -583,13 +567,13 @@ pub fn draw_jam_hud(
                     kr,
                     QuadStyle::gradient(top_c, bot_c)
                         .with_radius(theme.radii.badge)
-                        .with_border(border_c, 1.0)
+                        .with_border(border_c, theme.stroke.hairline)
                         .with_emissive(if held { 0.70 } else { 0.0 }),
                 );
                 dl.text(
                     Rect::new(kr.x, kr.bottom() - 18.0, kr.w, 16.0),
                     key_ch.to_string(),
-                    theme.font.small - 1.0,
+                    theme.font.caption,
                     true,
                     label_c,
                     TextAlign::Center,
@@ -621,31 +605,18 @@ pub fn draw_lane_layer_hud(
         h,
     );
     let lane_col = theme.track_color(layer.lane_index);
-    dl.rounded(
-        rect,
-        theme.translucent_overlay(0.84),
-        theme.radii.panel + 1.0,
-    );
-    let mut shell = CardShell::stage_glass(theme.radii.panel + 1.0, 12.0, 8.0)
+    let shell = CardShell::stage_glass(theme.radii.panel + 1.0, 12.0, 8.0)
         .with_border(theme.focus_ring(lane_col));
-    shell.opacity = 1.0;
-    let inner = shell.draw(dl, rect, theme);
+
+    let inner = shell.draw_sheet(dl, rect, theme);
     dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
 
     dl.with_clip(inner, |dl| {
         let (hdr, rest) = inner.split_top(20.0);
         let (parts_row, hint_row) = rest.split_top(30.0);
 
-        let toggle_desc = if layer.overriding {
-            format!("{} release override", layer.key_char)
-        } else {
-            format!("{} launch last part", layer.key_char)
-        };
         let cw = theme.char_width(theme.font.small);
-        let hdr_text = format!(
-            "LANE LAYER  ·  {} ({})  ·  1–9 launch live override",
-            layer.lane_name, layer.key_char
-        );
+        let hdr_text = format!("LANE LAYER  ·  {} ({})", layer.lane_name, layer.key_char);
         dl.text(
             hdr,
             trim_label(&hdr_text, (hdr.w / cw).floor().max(8.0) as usize),
@@ -673,6 +644,7 @@ pub fn draw_lane_layer_hud(
                 break;
             }
             let r = Rect::new(px, parts_row.y + 3.0, pw, 24.0);
+            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::LaunchPart(*num - 1)));
             let (bg, border, fg, glow) = if *is_ov {
                 let (bg, border, fg) = theme.pill_colors(theme.accent.override_bar, true);
                 (bg, border, fg, 0.35)
@@ -687,7 +659,14 @@ pub fn draw_lane_layer_hud(
                     0.0,
                 )
             };
-            dl.panel(r, bg, border, theme.radii.badge, 1.0, glow);
+            dl.panel(
+                r,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                glow,
+            );
             if *is_ov || *active {
                 draw_glass_top_sheen(dl, r, 3.0, theme.glass.highlight);
             }
@@ -702,16 +681,18 @@ pub fn draw_lane_layer_hud(
             px += pw + 6.0;
         }
 
-        let hint_text = format!(
-            "{toggle_desc}  ·  Alt+x release  ·  Alt+c keep into arrangement  ·  Esc close"
-        );
-        let hint_max = (hint_row.w / theme.char_width(theme.font.small - 0.5))
+        let hint_text = if layer.overriding {
+            "Live override"
+        } else {
+            "Following score"
+        };
+        let hint_max = (hint_row.w / theme.char_width(theme.font.caption))
             .floor()
             .max(10.0) as usize;
         dl.text(
             hint_row,
-            trim_label(&hint_text, hint_max),
-            theme.font.small - 0.5,
+            trim_label(hint_text, hint_max),
+            theme.font.caption,
             false,
             theme.text.muted,
             TextAlign::Left,
@@ -760,8 +741,8 @@ mod tests {
                 .base
                 .texts
                 .iter()
-                .any(|t| t.text.contains("Bank 2/2") && t.text.contains("Tab bank")),
-            "Multi-bank Jam HUD must surface Bank indicator and Tab bank"
+                .any(|t| t.text.contains("Bank 2/2") && !t.text.contains("Tab bank")),
+            "Multi-bank Jam HUD must surface the selected bank without a shortcut legend"
         );
     }
 
@@ -828,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn lane_layer_hud_uses_plus_modifier_syntax() {
+    fn lane_layer_hud_shows_live_override_and_clickable_parts() {
         let theme = Theme::cadence_dark();
         let viewport = Rect::new(0.0, 0.0, 1280.0, 760.0);
         let layer = LaneLayerView {
@@ -841,16 +822,11 @@ mod tests {
         let mut dl = DisplayList::new(1280.0, 760.0, 1.0);
         draw_lane_layer_hud(&mut dl, viewport, 56.0, &layer, &theme);
         assert_eq!(dl.current_clip(), dl.viewport);
+        assert!(dl.base.texts.iter().any(|t| t.text == "Live override"));
         assert!(dl
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Alt+x release") && t.text.contains("Alt+c keep")));
-        assert!(!dl
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Alt-x") || t.text.contains("Alt-c")));
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::LaunchPart(0)))
+            .is_some());
     }
 
     #[test]
@@ -940,7 +916,9 @@ mod tests {
             "overflowing EventInspection must display position count 19/22, got: {texts:?}"
         );
         let expected_track = theme.meter.track_bg.to_linear();
-        let expected_thumb = theme.dimmed(theme.accent.modulation, 0.78).to_linear();
+        let expected_thumb = theme
+            .dimmed(theme.accent.modulation, theme.opacity.prominent)
+            .to_linear();
         assert!(
             dl.overlay
                 .quads

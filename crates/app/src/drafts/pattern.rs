@@ -934,7 +934,7 @@ impl Draft {
         }
     }
 
-    fn enter(&mut self, field: DraftField, project: &Project) {
+    pub(super) fn enter(&mut self, field: DraftField, project: &Project) {
         self.field = field;
         self.input.reset_on_enter();
         if field == DraftField::Name
@@ -1371,32 +1371,6 @@ impl Draft {
                 .or_else(|| candidates.first().and_then(|c| c.id))
         };
         self.set_reference(field, selected);
-    }
-
-    pub(crate) fn focus_search(&mut self) -> bool {
-        if self.field.is_reference() {
-            self.input.searching = true;
-            self.input.error = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn active_field(&self) -> DraftField {
-        self.field
-    }
-
-    pub(crate) fn select_field_index(&mut self, project: &Project, index: usize) -> bool {
-        let fields = self.fields();
-        let Some(&field) = fields.get(index) else {
-            return false;
-        };
-        if field != self.field {
-            self.enter(field, project);
-        }
-        self.input.error = None;
-        true
     }
 
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {

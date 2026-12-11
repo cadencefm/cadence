@@ -421,7 +421,7 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
         });
     }
     let voice_ids: Vec<u64> = project.voice_racks().map(|r| r.id).collect();
-    let mut track_ids = [0u64; 16];
+    let mut track_ids = [0u64; cadence_core::mixer::MAX_RACKS];
     for (i, &id) in voice_ids.iter().take(16).enumerate() {
         track_ids[i] = id;
     }

@@ -246,7 +246,13 @@ fn new_menu_works_in_every_workspace() {
         a.press_keys(["Esc"]).unwrap();
     }
     a.press_keys(["1", "Enter"]).unwrap();
-    assert!(a.is_authoring());
+    assert_eq!(a.project().lanes.len(), 1);
+    let lane = a.project().lanes[0].id;
+    a.set_arrange_cursor(Some(lane), 0);
+    a.press_keys(["Enter"]).unwrap();
+    assert_eq!(a.mode_name(), "PICK");
+    a.press_keys(["Esc"]).unwrap();
+    assert!(a.project().lane(lane).unwrap().placements.is_empty());
 }
 
 #[test]

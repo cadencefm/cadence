@@ -45,6 +45,11 @@ impl MeterOrientation {
     }
 }
 
+/// Height reserved by a horizontal stereo meter and its matching axis labels.
+pub(crate) fn correlation_height(height: f32, theme: &Theme) -> f32 {
+    (height * 0.24).clamp(theme.scale_px(4.0), theme.scale_px(6.0))
+}
+
 /// Render a live stereo phase correlation bar (`-1.0` inverted .. `0.0` uncorrelated .. `+1.0` mono/in-phase)
 /// with green (`>= +0.25`), amber (`0.0..+0.25`), and red (`< 0.0`) polarity indicator.
 pub fn draw_phase_correlation_bar(
@@ -67,8 +72,8 @@ pub fn draw_phase_correlation_bar(
         theme.meter.track_bg,
         theme.border.subtle,
         radius,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     let inner = rect.inset(1.0, 1.0);
     if inner.is_empty() {
@@ -96,7 +101,7 @@ pub fn draw_phase_correlation_bar(
     if seg_w > 0.5 {
         dl.rounded_glow(
             Rect::new(seg_x, inner.y, seg_w, inner.h),
-            theme.dimmed(fill_col, 0.75),
+            theme.dimmed(fill_col, theme.opacity.prominent),
             1.0,
             glow,
         );
@@ -105,7 +110,7 @@ pub fn draw_phase_correlation_bar(
     // Center `0` phase reference hairline.
     dl.fill(
         Rect::new(center_x - 0.5, inner.y, 1.0, inner.h),
-        theme.dimmed(theme.meter.zero_db, 0.55),
+        theme.dimmed(theme.meter.zero_db, theme.opacity.secondary),
     );
 
     // Crisp polarity tick at exact correlation value.
@@ -200,9 +205,9 @@ impl StereoMeter {
         // Optional stereo phase correlation strip docked cleanly along the bottom edge.
         let (meter_rect, corr_rect) = if self.correlation.is_some() && rect.h >= 16.0 {
             let corr_h = if horizontal {
-                (rect.h * 0.24).clamp(4.0, 6.0)
+                correlation_height(rect.h, theme)
             } else {
-                6.0
+                theme.scale_px(6.0)
             };
             let (top, bot) = rect.split_bottom(corr_h);
             (
@@ -263,8 +268,8 @@ impl StereoMeter {
             theme.meter.track_bg,
             theme.border.subtle,
             radius,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let inner = rect.inset(1.0, 1.0);
         if inner.is_empty() {
@@ -334,7 +339,7 @@ impl StereoMeter {
                         let ih = (inner.h * in_norm).clamp(0.0, inner.h);
                         Rect::new(inner.x, inner.bottom() - ih, 1.5_f32.min(inner.w * 0.3), ih)
                     };
-                    dl.fill(in_rect, theme.dimmed(in_col, 0.80));
+                    dl.fill(in_rect, theme.dimmed(in_col, theme.opacity.strong));
                 }
             }
             if let Some(in_holds) = self.norms.input_hold_norm {
@@ -478,7 +483,10 @@ impl StereoMeter {
                 1.0,
             )
         };
-        dl.fill(zero_line, theme.dimmed(theme.meter.zero_db, 0.70));
+        dl.fill(
+            zero_line,
+            theme.dimmed(theme.meter.zero_db, theme.opacity.subdued),
+        );
     }
 }
 
@@ -544,14 +552,14 @@ impl GrMeter {
         let horizontal = self.orientation.is_horizontal(rect);
 
         let (bar_rect, label_rect) = if self.show_readout {
-            if horizontal && rect.w >= 72.0 {
-                let (b, l) = rect.split_right(48.0);
+            if horizontal && rect.w >= theme.scale_px(72.0) {
+                let (b, l) = rect.split_right(theme.scale_px(48.0));
                 (
                     Rect::new(b.x, b.y, (b.w - 4.0).max(0.0), b.h),
                     Some((l, TextAlign::Right)),
                 )
-            } else if !horizontal && rect.h >= 34.0 {
-                let (b, l) = rect.split_bottom(14.0);
+            } else if !horizontal && rect.h >= theme.scale_px(34.0) {
+                let (b, l) = rect.split_bottom(theme.line_height(theme.font.caption));
                 (
                     Rect::new(b.x, b.y, b.w, (b.h - 2.0).max(0.0)),
                     Some((l, TextAlign::Center)),
@@ -569,8 +577,8 @@ impl GrMeter {
             theme.meter.track_bg,
             theme.border.subtle,
             radius,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let inner = bar_rect.inset(1.0, 1.0);
         if !inner.is_empty() {
@@ -717,8 +725,8 @@ impl<'a> Oscilloscope<'a> {
                 theme.surface.recessed,
                 theme.border.subtle,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             let inset = rect.inset(2.5, 2.0);
             if inset.is_empty() {
@@ -765,8 +773,8 @@ impl<'a> Oscilloscope<'a> {
             dl.polyline(
                 &[(inner.x, mid_y), (inner.right(), mid_y)],
                 (self.stroke_width * 0.85).max(1.0),
-                theme.dimmed(self.color, 0.55),
-                0.0,
+                theme.dimmed(self.color, theme.opacity.secondary),
+                theme.glow.none,
                 None,
             );
             return;

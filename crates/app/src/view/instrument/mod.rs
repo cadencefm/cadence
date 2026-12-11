@@ -57,6 +57,7 @@ pub struct ControlView {
     pub module: &'static str,
     pub label: String,
     pub display: String,
+    pub compact_dial: String,
     pub normalized: Option<f32>,
     pub base_normalized: Option<f32>,
     pub default_normalized: Option<f32>,
@@ -694,11 +695,26 @@ pub(in crate::view) fn map_controls_with_cache(
                 .map(|p| ControlDriverPillKind::classify(p))
                 .collect();
             let driver_bypassed = driver_pill_kinds.contains(&ControlDriverPillKind::Bypassed);
+            let compact_dial = address
+                .and_then(|addr| {
+                    let native = if live_active {
+                        project.denormalize_param_with_frames(
+                            addr,
+                            normalized?,
+                            app.total_frames_for_param(addr),
+                        )
+                    } else {
+                        project.read_param_native(addr)
+                    }?;
+                    Some(app.format_param_compact_dial(addr, native))
+                })
+                .unwrap_or_else(|| display.clone());
             ControlView {
                 control_index: i,
                 module: c.group,
                 label: c.label.clone(),
                 display,
+                compact_dial,
                 normalized,
                 base_normalized: base_norm,
                 default_normalized,

@@ -313,9 +313,7 @@ impl App {
             Some(ActiveOverlay::ValueInput(_)) => "VALUE ENTRY",
             Some(ActiveOverlay::Radial(r)) => r.mode_name(),
             Some(ActiveOverlay::Picker(_)) => "PICK",
-            Some(ActiveOverlay::Authoring { .. }) => "AUTHORING",
-            Some(ActiveOverlay::Create { .. }) => "NEW",
-            Some(ActiveOverlay::Workflow { .. }) => "WORKFLOW",
+            Some(ActiveOverlay::Properties(sheet)) => sheet.mode_name(),
             Some(ActiveOverlay::Browser(_)) => "SAMPLES",
             Some(ActiveOverlay::PresetBrowser(_)) => "PRESETS",
             Some(ActiveOverlay::GrooveBrowser(_)) => "FILTER GROOVES",
@@ -323,13 +321,22 @@ impl App {
             Some(ActiveOverlay::SongProperties(_)) => "SONG PROPS",
             Some(ActiveOverlay::Palette(_)) => "PALETTE",
             Some(ActiveOverlay::Search { .. }) => "SEARCH",
-            Some(ActiveOverlay::Help) => "HELP",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => "HELP",
             Some(ActiveOverlay::Settings) if self.settings_ui.editing_values => "SETTINGS · EDIT",
             Some(ActiveOverlay::Settings) => "SETTINGS",
             Some(ActiveOverlay::FileHub(h)) if h.editing_export => "FILES · EDIT",
             Some(ActiveOverlay::FileHub(_)) => "FILES",
-            Some(ActiveOverlay::Inspect) => "INSPECT",
-            Some(ActiveOverlay::Assets) => "ASSETS",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect,
+                ..
+            }) => "INSPECT",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Assets,
+                ..
+            }) => "ASSETS",
             Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
             None => match self.input.workspace_mode {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
@@ -422,7 +429,7 @@ impl App {
                     ("Esc", "close"),
                 ],
             },
-            Some(ActiveOverlay::Create { .. }) => vec![
+            Some(ActiveOverlay::Properties(sheet)) if sheet.is_chooser() => vec![
                 ("p", "placed lane"),
                 ("n/r/d/v/s/g/e/a", "node/derive"),
                 ("i/l/o/t", "song objects"),
@@ -431,7 +438,7 @@ impl App {
                 ("Esc", "cancel"),
             ],
             Some(ActiveOverlay::Browser(b)) => {
-                if b.searching {
+                if b.input.searching() {
                     vec![
                         ("type", "filter"),
                         ("↑/↓", "select"),
@@ -457,7 +464,7 @@ impl App {
                     ]
                 }
             }
-            Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Authoring { .. }) => vec![
+            Some(ActiveOverlay::Properties(_)) => vec![
                 ("Enter", "accept field"),
                 ("Cmd/Ctrl+Enter", "commit"),
                 ("↑/↓", "choose"),
@@ -466,7 +473,7 @@ impl App {
                 ("Esc", "cancel"),
             ],
             Some(ActiveOverlay::PresetBrowser(p)) => {
-                if p.list.searching {
+                if p.list.searching() {
                     vec![
                         ("type", "filter presets"),
                         ("↑/↓", "preview"),
@@ -496,7 +503,7 @@ impl App {
                 }
             }
             Some(ActiveOverlay::GrooveBrowser(g)) => {
-                if g.list.searching {
+                if g.list.searching() {
                     vec![
                         ("type", "filter grooves"),
                         ("↑/↓", "preview"),
@@ -551,14 +558,20 @@ impl App {
                 ("i", "rack"),
                 ("Esc", "back"),
             ],
-            Some(ActiveOverlay::Help) if self.help_ui.searching => vec![
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) if self.help_ui.searching => vec![
                 ("type", "filter help"),
                 ("↑/↓", "scroll"),
                 ("Enter", "apply filter"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "clear search"),
             ],
-            Some(ActiveOverlay::Help) => help_overlay_hints(!self.help_ui.query.is_empty()),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => help_overlay_hints(!self.help_ui.query.is_empty()),
             Some(ActiveOverlay::Settings) if self.settings_ui.editing.is_some() => vec![
                 ("type", "folder path"),
                 ("Enter", "add dir"),
@@ -568,7 +581,7 @@ impl App {
             Some(ActiveOverlay::Settings) => {
                 settings_overlay_hints(self.settings_ui.editing_values)
             }
-            Some(ActiveOverlay::FileHub(h)) if h.searching => vec![
+            Some(ActiveOverlay::FileHub(h)) if h.input.searching() => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
                 ("Enter", "apply filter"),
@@ -621,8 +634,14 @@ impl App {
                 ]);
                 items
             }
-            Some(ActiveOverlay::Inspect) => inspect_overlay_hints(false),
-            Some(ActiveOverlay::Assets) => inspect_overlay_hints(true),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect,
+                ..
+            }) => inspect_overlay_hints(false),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Assets,
+                ..
+            }) => inspect_overlay_hints(true),
             Some(ActiveOverlay::Picker(_)) => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),

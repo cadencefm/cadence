@@ -402,7 +402,7 @@ impl App {
                         self.focus_patchbay_module(&z_clone, mid);
                     }
                     self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable);
-                    self.status = self.describe_patchbay_cable(&z_clone, cable);
+                    self.status = self.patchbay_cable_summary(&z_clone, cable);
                 }
             }
             ParamRef::Effect { device, .. } => {
@@ -1175,9 +1175,7 @@ impl App {
                 "revert to Groove Bank".into(),
             ));
         } else {
-            self.status =
-                "Filter Env uses Groove Bank · Q/R-Click opens Filter Grooves or drag Env Pattern"
-                    .into();
+            self.status = "Filter Env uses Groove Bank".into();
             return Ok(Outcome::default());
         }
         self.open_link_menu_picker(format!("FILTER ENV · {dev_name}"), entries)
@@ -1548,7 +1546,7 @@ impl App {
                                 side: vec![curve_id],
                             },
                         );
-                        let redirect = self.chain_site_redirect_edit(site, stage_id)?;
+                        let redirect = self.chain_site_edit(site, stage_id)?;
                         let out = self.commit(
                             vec![
                                 Edit::PutNode { node: curve_node },
@@ -1699,34 +1697,6 @@ impl App {
                     ));
                 }
                 self.open_link_menu_picker(format!("CONTROL TARGET · {cname}"), entries)
-            }
-        }
-    }
-
-    fn chain_site_redirect_edit(&self, site: ChainSite, new_node: Id) -> Result<Edit> {
-        match site {
-            ChainSite::Placement(id) => {
-                let (lane, mut pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                pl.node = new_node;
-                self.put_placement(lane_id, pl)
-            }
-            ChainSite::Node(id) => {
-                let mut node = self.node(id).context("Node missing")?.clone();
-                node.body = node
-                    .body
-                    .with_main_source(new_node)
-                    .context("Target node has no main input")?;
-                Ok(Edit::PutNode { node })
-            }
-            ChainSite::Launch { lane, slot } => {
-                let mut lane_obj = self.lane(lane).context("Lane missing")?.clone();
-                let entry = lane_obj
-                    .launch
-                    .get_mut(slot)
-                    .context("Launch slot missing")?;
-                entry.node = new_node;
-                Ok(Edit::PutLane { lane: lane_obj })
             }
         }
     }

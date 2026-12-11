@@ -58,7 +58,7 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
         } else if vis_idx % 2 == 1 {
             dl.fill(
                 Rect::new(body.x, y, body.w, row_h),
-                theme.dimmed(theme.surface.recessed, 0.32),
+                theme.dimmed(theme.surface.recessed, theme.opacity.ghost),
             );
         }
         dl.fill(
@@ -136,17 +136,10 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
                 lbg,
                 lborder,
                 theme.radii.badge,
-                1.0,
+                theme.stroke.hairline,
                 theme.glow.override_bar * 0.45,
             );
-            dl.text(
-                lr,
-                "LIVE",
-                theme.font.small - 2.0,
-                true,
-                lfg,
-                TextAlign::Center,
-            );
+            dl.text(lr, "LIVE", theme.font.micro, true, lfg, TextAlign::Center);
         }
         if view.show_lane_meters {
             let meter_h = (row_h - 6.0).clamp(14.0, 28.0);
@@ -210,13 +203,13 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
                     );
                     dl.rounded_glow(
                         Rect::new(band.x, band.y, band.w, 1.5),
-                        theme.dimmed(theme.accent.override_bar, 0.85),
+                        theme.dimmed(theme.accent.override_bar, theme.opacity.strong),
                         0.5,
                         theme.glow.override_bar * 0.60,
                     );
                     dl.rounded_glow(
                         Rect::new(band.x, band.bottom() - 1.5, band.w, 1.5),
-                        theme.dimmed(theme.accent.override_bar, 0.85),
+                        theme.dimmed(theme.accent.override_bar, theme.opacity.strong),
                         0.5,
                         theme.glow.override_bar * 0.60,
                     );
@@ -254,9 +247,9 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
                     let mut vel_col =
                         theme.shaded_accent(base, 0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
                     if displaced {
-                        vel_col = theme.dimmed(vel_col, 0.28);
+                        vel_col = theme.dimmed(vel_col, theme.opacity.faint);
                     } else if note.rack_muted {
-                        vel_col = theme.dimmed(vel_col, 0.50);
+                        vel_col = theme.dimmed(vel_col, theme.opacity.muted);
                     }
                     let sounding = !displaced
                         && view.playing
@@ -265,7 +258,14 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
                             .is_some_and(|ph| ph >= onset && ph <= onset + f64::from(note.gate));
                     let nr = Rect::new(x0, ny, (x1 - x0).max(2.5), nh);
                     if note.selected {
-                        dl.panel(nr, vel_col, theme.accent.warning_key, 2.0, 1.25, 0.45);
+                        dl.panel(
+                            nr,
+                            vel_col,
+                            theme.accent.warning_key,
+                            2.0,
+                            theme.stroke.focus,
+                            0.45,
+                        );
                     } else {
                         let glow = if sounding {
                             theme.glow.active_note

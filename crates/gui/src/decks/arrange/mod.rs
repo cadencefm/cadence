@@ -6,7 +6,7 @@ mod placements;
 mod roll;
 
 use crate::chrome::{
-    deck_frame_header_rect_scaled, draw_deck_frame, tile_header_controls_reserve, DeckFrameSpec,
+    deck_frame_header_rect_scaled, draw_deck_frame, DeckFrameSpec, DeckHeaderGeometry,
 };
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ArrangeHit, HitTarget};
@@ -186,9 +186,9 @@ pub(super) fn draw_gutter_scrollbar(
         (body.h - 4.0).max(8.0),
     );
     let thumb_col = if focused {
-        theme.dimmed(theme.accent.focus, 0.75)
+        theme.dimmed(theme.accent.focus, theme.opacity.prominent)
     } else {
-        theme.dimmed(theme.text.secondary, 0.45)
+        theme.dimmed(theme.text.secondary, theme.opacity.muted)
     };
     draw_vertical_scrollbar(
         dl,
@@ -292,7 +292,7 @@ pub(super) fn draw_lane_name_and_voice_hint(
                 name_color,
                 TextAlign::Left,
             );
-            let hint_font = (theme.font.small - 2.0).max(8.5);
+            let hint_font = theme.font.micro;
             let max_h = (rect.w / theme.char_width(hint_font)) as usize;
             dl.text(
                 Rect::new(rect.x, rect.y + top_h - 1.0, rect.w, bot_h),
@@ -306,7 +306,7 @@ pub(super) fn draw_lane_name_and_voice_hint(
         }
         // Single-line compact row: fit name + muted voice hint inline if space allows.
         let name_cw = theme.char_width(theme.font.small);
-        let hint_font = (theme.font.small - 2.0).max(8.5);
+        let hint_font = theme.font.micro;
         let hint_cw = theme.char_width(hint_font);
         let raw_name_w = (name.chars().count() as f32 * name_cw + 4.0).min(rect.w * 0.62);
         let avail_hint_w = rect.w - raw_name_w - 3.0;
@@ -332,7 +332,14 @@ pub(super) fn draw_lane_name_and_voice_hint(
                 ph,
             );
             let (hint_bg, hint_border, hint_fg) = theme.pill_colors(theme.badges.conductor, false);
-            dl.panel(pr, hint_bg, hint_border, theme.radii.badge, 0.8, 0.0);
+            dl.panel(
+                pr,
+                hint_bg,
+                hint_border,
+                theme.radii.badge,
+                0.8,
+                theme.glow.none,
+            );
             dl.text(
                 pr.inset(2.5, 0.0),
                 trimmed_h,
@@ -369,11 +376,18 @@ pub(super) fn draw_folded_badge(
         theme.text.secondary
     };
     let (bg, border, fg) = theme.pill_colors(accent, selected);
-    dl.panel(rect, bg, border, theme.radii.badge, 1.0, 0.0);
+    dl.panel(
+        rect,
+        bg,
+        border,
+        theme.radii.badge,
+        theme.stroke.hairline,
+        theme.glow.none,
+    );
     dl.text(
         rect,
         format!("×{count}"),
-        theme.font.small - 1.5,
+        theme.font.micro,
         true,
         fg,
         TextAlign::Center,
@@ -402,7 +416,11 @@ pub(super) fn draw_lane_meter_pill(
         .clipped(clipped)
         .draw(dl, rect, theme);
     if muted {
-        dl.rounded(rect, theme.dimmed(theme.surface.recessed, 0.45), 2.0);
+        dl.rounded(
+            rect,
+            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
+            2.0,
+        );
     }
 }
 
@@ -502,7 +520,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
         dl,
         area,
         &DeckFrameSpec {
-            title: "ARRANGEMENT",
+            title: cadence_app::layout::DeckKind::Arrange.label(),
             right_badge: Some(&badge),
             accent: theme.accent.focus,
             focused: view.focused,
@@ -516,7 +534,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
     }
     dl.with_clip(inner, |dl| {
         let gutter_w = if view.mode == ArrangeView::Roll {
-            theme.scale_px(56.0).clamp(48.0, 84.0)
+            theme.scale_px(56.0)
         } else {
             (inner.w * 0.18)
                 .clamp(theme.scale_px(124.0), theme.scale_px(192.0))
@@ -525,9 +543,9 @@ pub fn draw_arrange_with_zoom_and_scroll(
         let show_form_rail = show_form && !view.form_cards.is_empty() && inner.h >= 160.0;
         let form_h = if show_form_rail {
             if view.form_return_arcs.is_empty() {
-                theme.scale_px(44.0).clamp(38.0, 56.0)
+                theme.scale_px(44.0)
             } else {
-                theme.scale_px(50.0).clamp(44.0, 64.0)
+                theme.scale_px(50.0)
             }
         } else {
             0.0
@@ -539,16 +557,16 @@ pub fn draw_arrange_with_zoom_and_scroll(
         let sec_h = if !has_sections {
             0.0
         } else if any_section_context && rest_after_form.h >= 120.0 {
-            theme.scale_px(22.0).clamp(18.0, 32.0)
+            theme.scale_px(22.0)
         } else {
-            theme.scale_px(20.0).clamp(17.0, 28.0)
+            theme.scale_px(20.0)
         };
-        let ruler_h = theme.scale_px(22.0).clamp(18.0, 32.0);
+        let ruler_h = theme.scale_px(22.0);
 
         let (sec_row, rest) = rest_after_form.split_top(sec_h);
         let (ruler_row, mut body) = rest.split_top(ruler_h);
         let inline_bar_rect = if view.inline_bar.is_some() && body.h >= theme.scale_px(92.0) {
-            let bar_h = theme.scale_px(26.0).clamp(22.0, 34.0);
+            let bar_h = ScoreInlineBarGeometry::height(theme);
             let (rest_body, bar_r) = body.split_bottom(bar_h);
             let (rest_body, _) = rest_body.split_bottom(theme.scale_px(2.0));
             body = rest_body;
@@ -599,7 +617,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
                     .total_rows
                     .saturating_sub(sw.first_row)
                     .min(sw.visible_rows);
-                let add_btn_h = theme.scale_px(22.0).clamp(18.0, 30.0);
+                let add_btn_h = theme.scale_px(22.0);
                 sw.overflows() || body.h - (shown as f32 * sw.row_h) < add_btn_h + 6.0
             });
         draw_bar_ruler(
@@ -679,7 +697,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
                         [bx, ruler_row.y + 6.0],
                         [bx, body.bottom()],
                         1.5,
-                        theme.dimmed(theme.accent.modulation, 0.78),
+                        theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
                         5.0,
                         4.0,
                         0.0,
@@ -802,25 +820,20 @@ fn draw_arrange_header_pills(
     if hdr.w < theme.scale_px(320.0) || hdr.h < 18.0 {
         return;
     }
-    let small_cw = theme.char_width(theme.font.small).max(1.0);
-    let title_x = hdr.x + 9.5;
-    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale(), dl.tile_zoomed);
-    let content_right = (hdr.right() - controls_reserve).max(title_x);
-    let title_min_w = ("ARRANGEMENT".chars().count() as f32 * small_cw + 8.0)
-        .min((content_right - title_x) * 0.52);
-    let max_badge_w = (content_right - title_x - title_min_w - 14.0).max(0.0);
-    let badge_w = (right_badge.chars().count() as f32 * small_cw + 16.0).min(max_badge_w);
-    let max_x = if badge_w >= 24.0 {
-        content_right - badge_w - 14.0
-    } else {
-        content_right - 10.0
-    };
-
-    let mut x = title_x + ("ARRANGEMENT".chars().count() as f32 * small_cw).ceil() + 12.0;
+    let actions = DeckHeaderGeometry::measure(
+        hdr,
+        cadence_app::layout::DeckKind::Arrange.label(),
+        Some(right_badge),
+        dl.tile_zoomed,
+        theme,
+    )
+    .actions;
+    let mut x = actions.x;
+    let max_x = actions.right();
     let font = theme.font.caption;
     let cw = theme.char_width(font).max(1.0);
-    let pill_h = (hdr.h - 8.0).clamp(14.0, 22.0);
-    let py = hdr.y + (hdr.h - pill_h) * 0.5;
+    let pill_h = actions.h;
+    let py = actions.y;
     let gap = theme.scale_px(5.0).max(4.0);
 
     let form_lbl = "§ Form";
@@ -839,7 +852,14 @@ fn draw_arrange_header_pills(
                 theme.text.secondary,
             )
         };
-        dl.panel(r, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            r,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(r, form_lbl, font, true, fg, TextAlign::Center);
         dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::FormToggle(tile_id)));
         x += form_w + gap;
@@ -855,8 +875,8 @@ fn draw_arrange_header_pills(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             r,
@@ -894,12 +914,52 @@ fn draw_arrange_header_pills(
                 bg,
                 border,
                 theme.radii.badge,
-                1.0,
-                if view.compare_active { 0.12 } else { 0.0 },
+                theme.stroke.hairline,
+                if view.compare_active {
+                    theme.glow.subtle
+                } else {
+                    theme.glow.none
+                },
             );
             dl.text(r, cmp_lbl, font, true, fg, TextAlign::Center);
             dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::CompareToggle));
         }
+    }
+}
+
+/// Metrics for the Score selection bar, shared across all three domains.
+/// Text measurement counts glyph cells, including non-ASCII names and symbols.
+struct ScoreInlineBarGeometry {
+    inner: Rect,
+    gap: f32,
+    cw: f32,
+    pill_pad: f32,
+    text_pad: f32,
+}
+
+impl ScoreInlineBarGeometry {
+    fn height(theme: &Theme) -> f32 {
+        theme
+            .scale_px(26.0)
+            .max(theme.line_height(theme.font.caption) + theme.space.sm)
+    }
+
+    fn new(bar: Rect, theme: &Theme) -> Self {
+        Self {
+            inner: bar.inset(theme.scale_px(5.), theme.scale_px(2.5)),
+            gap: theme.space.xs,
+            cw: theme.char_width(theme.font.caption),
+            pill_pad: theme.space.md,
+            text_pad: theme.space.sm,
+        }
+    }
+
+    fn pill_width(&self, text: &str, min: f32) -> f32 {
+        (text.chars().count() as f32 * self.cw + self.pill_pad).max(min)
+    }
+
+    fn text_width(&self, text: &str, max: f32) -> f32 {
+        (text.chars().count() as f32 * self.cw + self.text_pad).min(max.max(0.))
     }
 }
 
@@ -921,13 +981,12 @@ fn draw_score_inline_bar(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let font = theme.font.caption;
-        let cw = theme.char_width(font).max(1.0);
-        let inner = bar.inset(theme.scale_px(5.0), theme.scale_px(2.5));
-        let gap = theme.scale_px(4.0);
+        let geometry = ScoreInlineBarGeometry::new(bar,theme);
+        let ScoreInlineBarGeometry { cw,inner,gap,.. } = geometry;
         let mut x = inner.x;
 
         let draw_pill = |dl: &mut DisplayList,
@@ -937,8 +996,7 @@ fn draw_score_inline_bar(
                          accent: Option<Color>,
                          active: bool,
                          hit: ArrangeHit| {
-            let w = (label.chars().count() as f32 * cw + theme.scale_px(12.0))
-                .max(theme.scale_px(34.0));
+            let w = geometry.pill_width(label, theme.scale_px(34.0));
             if *x + w > max_r {
                 return;
             }
@@ -949,10 +1007,10 @@ fn draw_score_inline_bar(
                     dl.panel(
                         r,
                         bg,
-                        if active { bdr } else { theme.subtle_border(col) },
+                        if active { bdr } else { theme.border.hairline },
                         theme.radii.badge,
-                        1.0,
-                        if active { 0.10 } else { 0.0 },
+                        theme.stroke.hairline,
+                        if active { theme.glow.subtle } else { theme.glow.none },
                     );
                     dl.text(r, label, font, active, fg, TextAlign::Center);
                 }
@@ -962,8 +1020,8 @@ fn draw_score_inline_bar(
                         theme.surface.elevated,
                         theme.border.hairline,
                         theme.radii.badge,
-                        1.0,
-                        0.0,
+                        theme.stroke.hairline,
+                        theme.glow.none,
                     );
                     dl.text(r, label, font, false, theme.text.secondary, TextAlign::Center);
                 }
@@ -1043,13 +1101,12 @@ fn draw_score_inline_bar(
                 let mut rx = inner.right();
                 {
                     let jump_lbl = "Material Rack ↗";
-                    let jw = (jump_lbl.chars().count() as f32 * cw + theme.scale_px(12.0))
-                        .max(theme.scale_px(96.0));
+                    let jw = geometry.pill_width(jump_lbl, theme.scale_px(96.0));
                     if rx - jw >= x + gap {
                         rx -= jw;
                         let jr = Rect::new(rx, inner.y, jw, inner.h);
                         let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, true);
-                        dl.panel(jr, bg, bdr, theme.radii.badge, 1.0, 0.08);
+                        dl.panel(jr, bg, bdr, theme.radii.badge, theme.stroke.hairline, theme.glow.subtle);
                         dl.text(jr, jump_lbl, font, true, fg, TextAlign::Center);
                         dl.push_hit_rect(
                             jr,
@@ -1064,8 +1121,7 @@ fn draw_score_inline_bar(
                 }
 
                 let meta = format!("{node_name}  @ {start_label} · {length_label}");
-                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
-                    .min((rx - x).max(0.0) * 0.48);
+                let meta_w = geometry.text_width(&meta, (rx - x) * 0.48);
                 if meta_w >= theme.scale_px(40.0) {
                     dl.text(
                         Rect::new(x, inner.y, meta_w, inner.h),
@@ -1113,8 +1169,7 @@ fn draw_score_inline_bar(
                             },
                         );
                     } else {
-                        let sw = (scope_label.len() as f32 * cw + theme.scale_px(8.0))
-                            .min((rx - x).max(0.0));
+                        let sw = geometry.text_width(scope_label, rx - x);
                         if sw >= theme.scale_px(24.0) {
                             dl.text(
                                 Rect::new(x, inner.y, sw, inner.h),
@@ -1174,13 +1229,12 @@ fn draw_score_inline_bar(
             } => {
                 let mut rx = inner.right();
                 let edit_lbl = "Edit…";
-                let ew = (edit_lbl.len() as f32 * cw + theme.scale_px(12.0))
-                    .max(theme.scale_px(48.0));
+                let ew = geometry.pill_width(edit_lbl, theme.scale_px(48.0));
                 if rx - ew >= x + gap {
                     rx -= ew;
                     let er = Rect::new(rx, inner.y, ew, inner.h);
                     let (bg, bdr, fg) = theme.pill_colors(theme.accent.modulation, false);
-                    dl.panel(er, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                    dl.panel(er, bg, bdr, theme.radii.badge, theme.stroke.hairline, theme.glow.none);
                     dl.text(er, edit_lbl, font, true, fg, TextAlign::Center);
                     dl.push_hit_rect(
                         er,
@@ -1194,8 +1248,7 @@ fn draw_score_inline_bar(
                 let meta = format!(
                     "§ {name}  ·  {bars_label}  ·  {tempo_label}  ·  {meter_label}  ·  {key_label}  ·  {feel_label}  ·  ×{pass_count}"
                 );
-                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
-                    .min((rx - x).max(0.0) * 0.65);
+                let meta_w = geometry.text_width(&meta, (rx - x) * 0.65);
                 if meta_w >= theme.scale_px(48.0) {
                     dl.text(
                         Rect::new(x, inner.y, meta_w, inner.h),
@@ -1254,13 +1307,12 @@ fn draw_score_inline_bar(
             } => {
                 let mut rx = inner.right();
                 let rack_lbl = format!("Sound Rack: {rack_name} ↗");
-                let rw = (rack_lbl.chars().count() as f32 * cw + theme.scale_px(12.0))
-                    .clamp(theme.scale_px(92.0), theme.scale_px(190.0));
+                let rw = geometry.pill_width(&rack_lbl,theme.scale_px(92.)).min(theme.scale_px(190.));
                 if rx - rw >= x + gap {
                     rx -= rw;
                     let rr = Rect::new(rx, inner.y, rw, inner.h);
                     let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, true);
-                    dl.panel(rr, bg, bdr, theme.radii.badge, 1.0, 0.08);
+                    dl.panel(rr, bg, bdr, theme.radii.badge, theme.stroke.hairline, theme.glow.subtle);
                     dl.text(
                         rr.inset(theme.scale_px(4.0), 0.0),
                         trim_label(&rack_lbl, ((rr.w - theme.scale_px(8.0)) / cw).max(6.0) as usize),
@@ -1276,13 +1328,12 @@ fn draw_score_inline_bar(
                     rx -= gap;
                 }
                 let swap_lbl = "Swap…";
-                let sw = (swap_lbl.len() as f32 * cw + theme.scale_px(12.0))
-                    .max(theme.scale_px(48.0));
+                let sw = geometry.pill_width(swap_lbl, theme.scale_px(48.0));
                 if rx - sw >= x + gap {
                     rx -= sw;
                     let sr = Rect::new(rx, inner.y, sw, inner.h);
                     let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
-                    dl.panel(sr, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                    dl.panel(sr, bg, bdr, theme.radii.badge, theme.stroke.hairline, theme.glow.none);
                     dl.text(sr, swap_lbl, font, true, fg, TextAlign::Center);
                     dl.push_hit_rect(
                         sr,
@@ -1292,8 +1343,7 @@ fn draw_score_inline_bar(
                 }
 
                 let meta = format!("{name}  ·  Xpose {transpose_label}  ·  Dyn {dynamics_label}  ·  {feel_label}");
-                let meta_w = (meta.chars().count() as f32 * cw + theme.scale_px(8.0))
-                    .min((rx - x).max(0.0) * 0.56);
+                let meta_w = geometry.text_width(&meta, (rx - x) * 0.56);
                 if meta_w >= theme.scale_px(48.0) {
                     dl.text(
                         Rect::new(x, inner.y, meta_w, inner.h),
@@ -1397,13 +1447,13 @@ fn draw_form_rail(
             theme.surface.elevated,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             btn,
             "+ Section",
-            (theme.font.caption - 1.0).max(8.5),
+            theme.font.micro,
             true,
             theme.text.secondary,
             TextAlign::Center,
@@ -1415,9 +1465,9 @@ fn draw_form_rail(
     let track = Rect::new(geom.timeline_x, area.y, geom.timeline_w, area.h - 1.0);
     let has_arcs = !view.form_return_arcs.is_empty();
     let arc_h = if has_arcs {
-        theme.scale_px(15.0).clamp(13.0, 20.0)
+        theme.scale_px(15.0)
     } else {
-        theme.scale_px(4.0).clamp(3.0, 6.0)
+        theme.scale_px(4.0)
     };
     let card_y = track.y + arc_h;
     let card_h = (track.bottom() - card_y - 3.0).max(18.0);
@@ -1466,9 +1516,9 @@ fn draw_form_rail(
                     pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
                 }
                 let col = if highlighted {
-                    theme.dimmed(theme.accent.warning_key, 0.90)
+                    theme.dimmed(theme.accent.warning_key, theme.opacity.solid)
                 } else {
-                    theme.dimmed(theme.accent.warning_key, 0.42)
+                    theme.dimmed(theme.accent.warning_key, theme.opacity.muted)
                 };
                 draw_dashed_polyline(
                     dl,
@@ -1485,9 +1535,9 @@ fn draw_form_rail(
         }
 
         // Section cards.
-        let title_font = theme.font.small - 0.5;
+        let title_font = theme.font.caption;
         let title_cw = theme.char_width(title_font).max(1.0);
-        let sub_font = (theme.font.caption - 1.0).max(8.5);
+        let sub_font = theme.font.micro;
         let sub_cw = theme.char_width(sub_font).max(1.0);
 
         for (card, &r) in view.form_cards.iter().zip(&card_rects) {
@@ -1520,12 +1570,16 @@ fn draw_form_rail(
                     .with_border(
                         border,
                         if card.active || card.under_cursor {
-                            1.2
+                            theme.stroke.focus
                         } else {
-                            1.0
+                            theme.stroke.hairline
                         },
                     )
-                    .with_emissive(if card.active { 0.14 } else { 0.0 }),
+                    .with_emissive(if card.active {
+                        theme.glow.active
+                    } else {
+                        theme.glow.none
+                    }),
             );
             dl.push_hit_rect(
                 r,
@@ -1549,7 +1603,7 @@ fn draw_form_rail(
                 let dh = (top_h - 3.0).clamp(11.0, 14.0);
                 let dr = Rect::new(right_edge - dw, r.y + (top_h - dh) * 0.5 + 1.0, dw, dh);
                 let (dbg, dbdr, dfg) = theme.pill_colors(theme.accent.warning_key, false);
-                dl.panel(dr, dbg, dbdr, theme.radii.badge, 0.8, 0.0);
+                dl.panel(dr, dbg, dbdr, theme.radii.badge, 0.8, theme.glow.none);
                 dl.text(dr, "Δ", sub_font, true, dfg, TextAlign::Center);
                 right_edge = dr.x - 3.0;
             }
@@ -1561,7 +1615,7 @@ fn draw_form_rail(
                 let ph = (top_h - 3.0).clamp(11.0, 14.0);
                 let pr = Rect::new(right_edge - pw, r.y + (top_h - ph) * 0.5 + 1.0, pw, ph);
                 let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, false);
-                dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+                dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, theme.glow.none);
                 dl.text(pr, plbl, sub_font, true, pfg, TextAlign::Center);
                 right_edge = pr.x - 4.0;
             }
@@ -1684,7 +1738,7 @@ fn draw_section_strip(
                     r,
                     QuadStyle::gradient(fill_top, fill_bot)
                         .with_radius(theme.radii.badge)
-                        .with_emissive(0.24),
+                        .with_emissive(theme.glow.focus_border),
                 );
                 draw_dashed_rect_outline(dl, r, 1.2, border, 5.0, 3.0);
             } else {
@@ -1692,8 +1746,19 @@ fn draw_section_strip(
                     r,
                     QuadStyle::gradient(fill_top, fill_bot)
                         .with_radius(theme.radii.badge)
-                        .with_border(border, if sec.sibling_pass { 1.2 } else { 1.0 })
-                        .with_emissive(if sec.queued { 0.28 } else { 0.0 }),
+                        .with_border(
+                            border,
+                            if sec.sibling_pass {
+                                theme.stroke.focus
+                            } else {
+                                theme.stroke.hairline
+                            },
+                        )
+                        .with_emissive(if sec.queued {
+                            theme.glow.focus_border
+                        } else {
+                            theme.glow.none
+                        }),
                 );
                 if sec.sibling_pass && r.w >= 8.0 {
                     dl.fill(
@@ -1717,7 +1782,7 @@ fn draw_section_strip(
                     Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
                     _ => format!("{prefix}{}", sec.name),
                 };
-                let title_font = theme.font.small - 0.5;
+                let title_font = theme.font.caption;
                 let title_cw = theme.char_width(title_font);
                 if !sec.conductor_badges.is_empty() {
                     let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
@@ -1737,7 +1802,7 @@ fn draw_section_strip(
                     );
                     let mut px = lbl_rect.x + max_name_w + 4.0;
                     if px + 36.0 <= lbl_rect.right() {
-                        let pill_font = (theme.font.small - 2.0).max(8.5);
+                        let pill_font = theme.font.micro;
                         let pill_cw = theme.char_width(pill_font);
                         let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
                         let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
@@ -1755,7 +1820,14 @@ fn draw_section_strip(
                                     let mr = Rect::new(px, pill_y, mw, pill_h);
                                     let (mbg, mborder, mfg) =
                                         theme.pill_colors(theme.badges.conductor, false);
-                                    dl.panel(mr, mbg, mborder, theme.radii.badge, 0.8, 0.0);
+                                    dl.panel(
+                                        mr,
+                                        mbg,
+                                        mborder,
+                                        theme.radii.badge,
+                                        0.8,
+                                        theme.glow.none,
+                                    );
                                     dl.text(mr, more, pill_font, true, mfg, TextAlign::Center);
                                 }
                                 break;
@@ -1766,7 +1838,7 @@ fn draw_section_strip(
                             let trimmed = trim_label(&badge.label, max_c);
                             let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
                             let pr = Rect::new(px, pill_y, pw, pill_h);
-                            dl.panel(pr, pbg, pborder, theme.radii.badge, 0.8, 0.0);
+                            dl.panel(pr, pbg, pborder, theme.radii.badge, 0.8, theme.glow.none);
                             dl.text(
                                 pr.inset(4.0, 0.0),
                                 trimmed,
@@ -1825,9 +1897,9 @@ pub(super) fn draw_vertical_time_grid(
         let x = geom.step_to_x(bar_start);
         if x >= geom.timeline_x - 1.0 && x <= right {
             let line_col = if bar.meter_change.is_some() {
-                theme.dimmed(theme.accent.routing, 0.75)
+                theme.dimmed(theme.accent.routing, theme.opacity.prominent)
             } else {
-                theme.dimmed(theme.grid_line(true), 0.65)
+                theme.dimmed(theme.grid_line(true), theme.opacity.subdued)
             };
             dl.fill(Rect::new(x, area.y, 1.0, area.h), line_col);
         }
@@ -1839,7 +1911,7 @@ pub(super) fn draw_vertical_time_grid(
                 if bx >= geom.timeline_x && bx < right {
                     dl.fill(
                         Rect::new(bx, area.y, 1.0, area.h),
-                        theme.dimmed(theme.border.grid_beat, 0.50),
+                        theme.dimmed(theme.border.grid_beat, theme.opacity.muted),
                     );
                 }
                 beat_off += sp_beat;
@@ -1854,7 +1926,7 @@ pub(super) fn draw_vertical_time_grid(
                 if sx >= geom.timeline_x && sx < right {
                     dl.fill(
                         Rect::new(sx, area.y, 1.0, area.h),
-                        theme.dimmed(theme.grid_line(false), 0.36),
+                        theme.dimmed(theme.grid_line(false), theme.opacity.ghost),
                     );
                 }
             }
@@ -1879,13 +1951,13 @@ fn draw_bar_ruler(
         HitTarget::Arrange(ArrangeHit::Ruler),
     );
     let badge_text = scroll.and_then(ArrangeScrollWindow::badge_label);
-    let badge_font = theme.font.small - 1.5;
+    let badge_font = theme.font.micro;
     let badge_w = badge_text.as_deref().map_or(0.0, |b| {
         (b.chars().count() as f32 * theme.char_width(badge_font) + 10.0)
             .clamp(24.0, (geom.gutter_w * 0.44).max(24.0))
     });
     let add_pill_w = if show_header_add_lane && geom.gutter_w >= 68.0 {
-        theme.scale_px(18.0).clamp(16.0, 24.0)
+        theme.scale_px(18.0)
     } else {
         0.0
     };
@@ -1904,7 +1976,7 @@ fn draw_bar_ruler(
     let full_hdr = if view.mode == ArrangeView::Roll {
         "PITCH"
     } else if view.jam_active {
-        "LANES (q..p JAM)"
+        "LANES · JAM"
     } else {
         "LANES"
     };
@@ -1935,7 +2007,14 @@ fn draw_bar_ruler(
             theme.text.secondary
         };
         let (pbg, pborder, pfg) = theme.pill_colors(accent, false);
-        dl.panel(pill, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            pill,
+            pbg,
+            pborder,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(pill, badge, badge_font, true, pfg, TextAlign::Center);
         right_edge = pill.x - 4.0;
     }
@@ -1946,8 +2025,8 @@ fn draw_bar_ruler(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             add_pill,
@@ -1972,7 +2051,7 @@ fn draw_bar_ruler(
                     r,
                     theme.translucent_tint(theme.accent.routing, 1.0),
                     2.0,
-                    0.20,
+                    theme.glow.active,
                 );
                 dl.fill(Rect::new(r.x, r.y, r.w, 2.0), theme.accent.routing);
             } else {
@@ -2002,7 +2081,7 @@ fn draw_bar_ruler(
     } else {
         1
     };
-    let meter_font = (theme.font.small - 1.5).max(8.5);
+    let meter_font = theme.font.micro;
     let meter_cw = theme.char_width(meter_font);
     for bar in &view.bars {
         let bar_idx = bar.bar_number.saturating_sub(1);
@@ -2057,7 +2136,14 @@ fn draw_bar_ruler(
                         (ruler_row.h - 6.0).max(12.0),
                     );
                     let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.routing, false);
-                    dl.panel(pill, mbg, mborder, theme.radii.badge, 1.0, 0.0);
+                    dl.panel(
+                        pill,
+                        mbg,
+                        mborder,
+                        theme.radii.badge,
+                        theme.stroke.hairline,
+                        theme.glow.none,
+                    );
                     dl.text(pill, meter_lbl, meter_font, true, mfg, TextAlign::Center);
                 }
             }

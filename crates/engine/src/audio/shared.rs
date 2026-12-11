@@ -584,7 +584,7 @@ pub(super) struct SharedControlPlane {
     pub(super) event_sequences: [AtomicU64; MAILBOXES],
     pub(super) event_generations: [AtomicU64; MAILBOXES],
     pub(super) event_audition_generations: [AtomicU32; MAILBOXES],
-    pub(super) track_ids: [AtomicU64; MAX_VOICE_RACKS],
+    pub(super) track_ids: [AtomicU64; cadence_core::mixer::MAX_RACKS],
     pub(super) mixer_meters: Box<[SharedRackMeter]>,
     pub(super) effect_meters: Box<[SharedEffectMeter]>,
     pub(super) rack_activity: Box<SharedRackActivity>,
@@ -715,7 +715,7 @@ impl Shared {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let rack_activity = Box::new(SharedRackActivity::new());
-        let track_waveform = (0..MAX_VOICE_RACKS)
+        let track_waveform = (0..cadence_core::mixer::MAX_RACKS)
             .map(|_| std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())))
             .collect::<Vec<_>>()
             .into_boxed_slice();

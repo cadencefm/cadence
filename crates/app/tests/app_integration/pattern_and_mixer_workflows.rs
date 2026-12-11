@@ -1797,39 +1797,46 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert!(fv.chrome.live_timing_cycle);
     assert!(fv.chrome.live_edits_on_launch);
 
-    // Settings overlay (`Ctrl+,`) exposes Appearance rows (0..=2), Contextual Key Hints (4),
-    // Monitoring rows (5..=8), Auto-Record Takes (10), Default Scale (13), and LiveTiming
-    // rows 14, 15, 16 without marking global `config_dirty`!
+    // Settings groups timing controls separately from persisted preferences.
     app.settings_ui_mut().config_dirty = false;
     app.press_keys(["Ctrl+,"]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
         panic!("expected Settings overlay");
     };
-    assert_eq!(sv.rows.len(), 19);
-    assert_eq!(sv.rows[0].group, "APPEARANCE");
-    assert_eq!(sv.rows[1].label, "GPU Font");
-    assert_eq!(sv.rows[2].label, "UI Scale");
-    assert_eq!(sv.rows[4].group, "WORKSPACE");
-    assert_eq!(sv.rows[4].label, "Contextual Key Hints");
-    assert_eq!(sv.rows[5].group, "MONITORING");
-    assert_eq!(sv.rows[5].label, "Output Monitor");
-    assert_eq!(sv.rows[6].label, "Top-Bar DSP CPU");
-    assert_eq!(sv.rows[7].label, "Top-Bar Stereo Meter");
-    assert_eq!(sv.rows[8].label, "Arrange Lane Meters");
-    assert_eq!(sv.rows[10].group, "TRANSPORT");
-    assert_eq!(sv.rows[10].label, "Auto-Record Takes");
-    assert_eq!(sv.rows[13].group, "NEW PROJECT");
-    assert_eq!(sv.rows[13].label, "Default Scale");
-    assert_eq!(sv.rows[14].group, "LIVE TIMING (PROJECT)");
-    assert_eq!(sv.rows[14].label, "Launch Quantize");
-    assert_eq!(sv.rows[15].label, "Live Edit Timing");
-    assert_eq!(sv.rows[16].label, "Late Tolerance");
-    assert_eq!(sv.rows[17].group, "ASSET DIRECTORIES");
-    assert_eq!(sv.rows[18].group, "ASSET DIRECTORIES");
-
-    // Navigate to row 16 (Late Tolerance) and nudge +1 -> 2 steps via `Right`.
-    for _ in 0..16 {
+    let find = |label: &str| {
+        sv.rows
+            .iter()
+            .position(|r| r.label == label)
+            .unwrap_or_else(|| panic!("missing Settings row {label}"))
+    };
+    for (group, labels) in [
+        ("APPEARANCE", &["GPU Theme", "GPU Font", "UI Scale"][..]),
+        ("WORKSPACE", &["Startup Layout"]),
+        (
+            "MONITORING",
+            &[
+                "Output Monitor",
+                "Top-Bar Stereo Meter",
+                "Score Lane Meters",
+            ],
+        ),
+        ("TRANSPORT", &["Auto-Record Takes"]),
+        ("NEW PROJECT", &["Default Scale"]),
+        (
+            "LIVE TIMING (PROJECT)",
+            &["Launch Quantize", "Live Edit Timing", "Late Tolerance"],
+        ),
+        (
+            "ASSET DIRECTORIES",
+            &["Sample Directories", "Preset Directories"],
+        ),
+    ] {
+        for label in labels {
+            assert_eq!(sv.rows[find(label)].group, group);
+        }
+    }
+    for _ in 0..find("Late Tolerance") {
         app.press_keys(["Down"]).unwrap();
     }
     app.press_keys(["Right"]).unwrap();
@@ -2707,9 +2714,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     // The header names the parameter, and modeless drags coalesce into a single undo entry.
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
     assert!(app
-        .frame_view(&AudioSnapshot::default(), "ready")
-        .chrome
-        .hints
+        .hints()
         .iter()
         .any(|(keys, what)| keys == "Q" && what == "pie"));
 

@@ -188,7 +188,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Macros));
     let trail = app.trail();
     assert_eq!(trail.len(), 4);
-    assert_eq!(trail[0], "ARRANGE");
+    assert_eq!(trail[0], "SCORE");
     app.apply_pointer_op(PointerOp::ActivateTrailCrumb(2))
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
@@ -792,7 +792,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         delta_y: 3.0,
     })
     .unwrap();
-    assert!(app.help_ui.overlay_scroll > 0);
+    assert!(app.overlays.card_scroll().unwrap() > 0);
     app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
     assert!(!app.show_help());
 
@@ -1075,20 +1075,20 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 }
 
 #[test]
-fn empty_compose_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
+fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     let mut app = App::new_in_memory(Project::empty(), "scratch.json".into()).unwrap();
-    app.apply_workspace_preset(WorkspacePreset::Compose);
+    app.apply_workspace_preset(WorkspacePreset::SoundDesign);
     assert!(
         app.workspace.layout.find_kind(DeckKind::Bank).is_some()
             && app.workspace.layout.find_kind(DeckKind::Rack).is_none(),
-        "empty Compose starts with Bank placeholder until first Voice Rack exists"
+        "empty Sound Design starts with Bank placeholder until first Voice Rack exists"
     );
 
     // 1. Adding the first Lane promotes the unpinned Bank placeholder to Rack in-place.
     app.apply_pointer_op(PointerOp::QuickAddLane).unwrap();
     assert_eq!(
         app.workspace.layout.active_preset(),
-        Some(WorkspacePreset::Compose)
+        Some(WorkspacePreset::SoundDesign)
     );
     assert!(
         app.workspace.layout.find_kind(DeckKind::Rack).is_some(),
@@ -1113,6 +1113,7 @@ fn empty_compose_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     assert_eq!(app.project().lane(lane_id).unwrap().name, "Track 1");
     assert_eq!(app.project().rack(rack_id).unwrap().name, "Track 1 Synth");
 
+    app.apply_workspace_preset(WorkspacePreset::Compose);
     // 3. Double-clicking an empty lane snaps clip start AND cues playhead to bar start (step 16).
     let out = app
         .apply_pointer_op(PointerOp::CreateAndPlacePatternAt { lane_id, step: 23 })
@@ -1232,4 +1233,101 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
     assert!(app.session.takes.armed);
     app.apply_pointer_op(PointerOp::ToggleTakeArmed).unwrap();
     assert!(!app.session.takes.armed);
+}
+
+#[test]
+fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_voices() {
+    use cadence_core::domain::{NoteGate, Velocity};
+    use cadence_core::music::{ChordTone, NoteEvent, Pitch};
+    let mut app = demo_app();
+    let mut chord = NoteEvent::midi(0, 55).with_gate(NoteGate::new(2.0).unwrap());
+    chord.chord.push(ChordTone {
+        pitch: Pitch::Midi(60),
+        gate: NoteGate::new(0.5).unwrap(),
+        velocity: Velocity::new(0.3).unwrap(),
+    });
+    let other = NoteEvent::midi(5, 62)
+        .with_gate(NoteGate::new(1.5).unwrap())
+        .with_velocity(Velocity::new(0.7).unwrap());
+    app.apply(Action::CreateNode {
+        name: Some("Spread".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![chord, other],
+        },
+    })
+    .unwrap();
+    let id = app.selected_node().unwrap();
+    let original = app.project().clone();
+    app.apply_pointer_op(PointerOp::MarqueeSelectPatternNotes {
+        start_step: 0,
+        end_step: 5,
+        min_midi: 60,
+        max_midi: 62,
+    })
+    .unwrap();
+    let values = |app: &App| {
+        let NodeBody::Notes { events, .. } = &app.node(id).unwrap().body else {
+            panic!("expected notes")
+        };
+        let root = &events[0];
+        let tone = &root.chord[0];
+        [
+            root.gate.as_f32(),
+            tone.gate.as_f32(),
+            events[1].gate.as_f32(),
+            tone.velocity.as_f32(),
+            events[1].velocity.as_f32(),
+        ]
+    };
+    let check = |app: &App, expected: [f32; 5]| {
+        let actual = values(app);
+        for (a, b) in actual.iter().zip(expected) {
+            assert!((*a - b).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
+    };
+    app.begin_pointer_drag();
+    for gate in [1.0, 0.5, 0.25] {
+        app.apply_pointer_op(PointerOp::SetPatternNoteGate {
+            step: 5,
+            voice: 0,
+            gate,
+        })
+        .unwrap();
+    }
+    check(&app, [2.0, 0.05, 1.05, 0.3, 0.7]);
+    app.apply_pointer_op(PointerOp::SetPatternNoteGate {
+        step: 5,
+        voice: 0,
+        gate: 2.0,
+    })
+    .unwrap();
+    check(&app, [2.0, 1.0, 2.0, 0.3, 0.7]);
+    app.end_pointer_drag();
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+
+    app.apply_pointer_op(PointerOp::SetPatternNoteGate {
+        step: 0,
+        voice: 1,
+        gate: 64.0,
+    })
+    .unwrap();
+    check(&app, [2.0, 63.0, 64.0, 0.3, 0.7]);
+    app.apply(Action::Undo).unwrap();
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 1,
+        velocity: 0.5,
+    })
+    .unwrap();
+    check(&app, [2.0, 0.5, 1.5, 0.5, 0.9]);
+    app.apply(Action::Undo).unwrap();
+    app.apply_pointer_op(PointerOp::SetPatternNoteGate {
+        step: 0,
+        voice: 0,
+        gate: 3.0,
+    })
+    .unwrap();
+    check(&app, [3.0, 0.5, 1.5, 0.3, 0.7]);
 }

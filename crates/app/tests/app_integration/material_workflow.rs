@@ -540,8 +540,6 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
         !app.workspace_zoomed() && !app.deck_zoomed(),
         "moving focus ends a zoom"
     );
-    app.view_state_mut().tips = false;
-    assert!(!app.view_state().tips);
     app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     assert!(!app.hints().is_empty());
     app.press_keys(["Esc", "2", "3"]).unwrap();
@@ -968,8 +966,11 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let midi_from = app.project().midi_of(source.pitch);
     let midi_to = app.project().midi_of(source.pitch.shifted_degrees(1));
     app.apply_pointer_op(PointerOp::MovePatternNote {
-        from_step: 0,
-        from_midi: midi_from,
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: midi_from,
+            voice: 0,
+        },
         to_step: 0,
         to_midi: midi_to,
     })

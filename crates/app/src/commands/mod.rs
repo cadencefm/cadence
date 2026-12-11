@@ -9,18 +9,69 @@ mod catalog;
 pub(crate) use bindings::{
     normalize_chord_key, resolve_chord_binding, resolve_confirm_binding,
     resolve_file_hub_export_binding, resolve_file_hub_save_binding, resolve_help_binding,
-    resolve_inspect_binding, resolve_normal_binding, resolve_settings_binding,
-    resolve_song_props_binding,
+    resolve_inspect_binding, resolve_normal_binding, resolve_property_binding,
+    resolve_settings_binding, CHORD_BINDINGS, NORMAL_BINDINGS,
 };
 #[cfg(test)]
 pub(crate) use bindings::{
-    CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
-    HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, SETTINGS_BINDINGS, SONG_PROPS_BINDINGS,
+    CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS,
+    INSPECT_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS,
 };
 pub use catalog::HELP_ENTRIES;
 pub(crate) use catalog::{StaticPaletteOp, COMMANDS};
 
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
+
+/// Musical transport intents shared by the palette and the marking menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TransportCommand {
+    ToggleFollow,
+    CueBar,
+    LoopSection,
+    ClearLoop,
+    CancelAllPending,
+    CycleLaunchBoundary,
+    OpenCyclePicker,
+    ToggleEditTiming,
+    CycleEndRule,
+    Stop,
+    ToggleTakeArmed,
+    RestartLoop,
+    ToggleAudioRecord,
+    OpenRecordDialog,
+    CycleInputMonitor,
+    CueCursor { play: bool },
+    ClearMeters,
+    OpenBounceDialog,
+}
+
+impl App {
+    pub(crate) fn execute_transport(
+        &mut self,
+        command: TransportCommand,
+    ) -> anyhow::Result<crate::Outcome> {
+        match command {
+            TransportCommand::ToggleFollow => Ok(self.toggle_follow()),
+            TransportCommand::CueBar => self.begin_cue_bar_value_input(),
+            TransportCommand::LoopSection => self.loop_section_at_cursor(),
+            TransportCommand::ClearLoop => self.clear_loop_region(),
+            TransportCommand::CancelAllPending => self.cancel_pending(true),
+            TransportCommand::CycleLaunchBoundary => self.cycle_launch_boundary(1),
+            TransportCommand::OpenCyclePicker => self.open_cycle_boundary_picker(),
+            TransportCommand::ToggleEditTiming => self.toggle_edit_timing(),
+            TransportCommand::CycleEndRule => self.set_end_rule(self.end_rule().next()),
+            TransportCommand::Stop => self.apply_stop(),
+            TransportCommand::ToggleTakeArmed => self.toggle_take_armed(),
+            TransportCommand::RestartLoop => self.apply_restart_loop(),
+            TransportCommand::ToggleAudioRecord => self.toggle_audio_recording(),
+            TransportCommand::OpenRecordDialog => self.open_record_dialog(),
+            TransportCommand::CycleInputMonitor => self.cycle_input_monitor(),
+            TransportCommand::CueCursor { play } => self.cue_selection(play),
+            TransportCommand::ClearMeters => Ok(self.clear_meters(None)),
+            TransportCommand::OpenBounceDialog => self.open_bounce_dialog(),
+        }
+    }
+}
 
 // ============================================================================
 // Generic Scoped Binding Engine
@@ -367,6 +418,7 @@ pub(crate) enum NormalVerb {
     ExactValueEntry,
     ResetDefault,
     RenameOrProperties,
+    MidiLearn,
     AuditionTarget,
     DuplicateOrDerive,
     DeriveTransform,
@@ -428,27 +480,15 @@ pub(crate) enum HelpVerb {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsVerb {
-    NextRow,
-    PrevRow,
-    FirstRow,
-    LastRow,
-    PageUp,
-    PageDown,
-    NextGroup,
-    PrevGroup,
-    PickCycleBoundary,
     AddDir,
     RemoveDir,
     PickFolderDialog,
     ResetConfig,
     SaveConfig,
-    ActivateRow,
-    Adjust { direction: i8, coarse: bool },
-    ResetRow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum SongPropsVerb {
+pub(crate) enum PropertyMove {
     NextRow,
     PrevRow,
     FirstRow,
@@ -457,9 +497,14 @@ pub(crate) enum SongPropsVerb {
     PageDown,
     NextGroup,
     PrevGroup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PropertyVerb {
+    Navigate(PropertyMove),
     PickCycleBoundary,
     ActivateRow,
-    Adjust { direction: i8, coarse: bool },
+    Adjust(i8),
     ResetRow,
 }
 

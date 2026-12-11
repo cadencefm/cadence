@@ -63,7 +63,7 @@ pub struct UserConfig {
     pub font_family: FontFamily,
     /// Continuous logical UI typography and chrome scale factor (`0.85..=1.50`).
     pub ui_scale: f32,
-    /// Startup deck layout preset (`1` Compose, `2` Perform, `3` Sound, `4` Mix).
+    /// Startup deck layout preset (`1` Compose, `2` Sound Design, `3` Mix, `4` Song Map).
     pub default_preset: u8,
     /// Default viewport follow behavior on startup.
     pub default_follow: FollowMode,
@@ -71,14 +71,10 @@ pub struct UserConfig {
     pub auto_record_takes: bool,
     /// Show the Final Output oscilloscope/meter strip by default.
     pub show_output_monitor: bool,
-    /// Show the compact DSP CPU load pill in the top chrome bar alongside `FINAL`.
-    pub show_top_bar_cpu: bool,
     /// Visibility policy for the compact stereo meter bar beside `FINAL` (`Auto`, `Always`, `Off`).
     pub top_bar_meter: TopBarMeterMode,
     /// Show compact vertical stereo level meter pills inside Arrange lane gutters.
     pub show_arrange_lane_meters: bool,
-    /// Show contextual keyboard hints in the footer chrome bar.
-    pub show_key_hints: bool,
     /// Default tempo for newly created (`--empty` / `:new`) projects (`20.0..=300.0`).
     pub default_bpm: f64,
     /// Default musical key root MIDI note (`24..=84`, e.g. `62` = D4, `53` = F3).
@@ -148,10 +144,8 @@ impl Default for UserConfig {
             default_follow: FollowMode::Off,
             auto_record_takes: false,
             show_output_monitor: true,
-            show_top_bar_cpu: true,
             top_bar_meter: TopBarMeterMode::Auto,
             show_arrange_lane_meters: false,
-            show_key_hints: true,
             default_bpm: 124.0,
             default_root_midi: 62,
             default_scale: default_scale(),

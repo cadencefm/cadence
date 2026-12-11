@@ -187,7 +187,6 @@ impl App {
     }
 
     /// Format a compact centered dial readout directly from native units for any [`ParamRef`].
-    #[allow(dead_code)]
     pub(crate) fn format_param_compact_dial(&self, address: ParamRef, native: f32) -> String {
         let frames = self.total_frames_for_param(address);
         self.doc

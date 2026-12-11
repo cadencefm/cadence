@@ -175,11 +175,11 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
         if cable_focused {
             theme.focus_ring(accent)
         } else {
-            theme.dimmed(accent, 0.48)
+            theme.dimmed(accent, theme.opacity.muted)
         },
         theme.radii.pill,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     dl.rounded(
         Rect::new(
@@ -202,7 +202,7 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
         let mut right_reserve = 0.0;
         if pb.has_feedback && inner.w >= 160.0 {
             let fb_text = format!("{} FEEDBACK", pb.feedback_badge);
-            let ffont = theme.font.small - 1.5;
+            let ffont = theme.font.micro;
             let fw = (fb_text.chars().count() as f32 * theme.char_width(ffont) + 12.0).min(110.0);
             let fr = Rect::new(
                 inner.right() - fw,
@@ -211,7 +211,14 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
                 16.0_f32.min(inner.h),
             );
             let (fb_bg, fb_border, fb_fg) = theme.pill_colors(theme.accent.alert, false);
-            dl.panel(fr, fb_bg, fb_border, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                fr,
+                fb_bg,
+                fb_border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(fr, fb_text, ffont, true, fb_fg, TextAlign::Center);
             right_reserve = fw + 8.0;
         }

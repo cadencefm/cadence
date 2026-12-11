@@ -1,12 +1,11 @@
 //! 5-tab File Hub modal (`Cmd/Ctrl+F` / `Cmd/Ctrl+O`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
 use super::{
-    draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+    draw_search_bar, draw_vertical_scrollbar, sheet::draw_tabs, OverlaySheet, SearchBarSpec,
 };
-use crate::display::{
-    centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
-};
+use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
+use crate::widgets::layout_stack::{layout_grouped_rows_custom_with_scroll, GroupedListItem};
 
 pub(super) fn draw_file_hub(
     dl: &mut DisplayList,
@@ -14,69 +13,44 @@ pub(super) fn draw_file_hub(
     hub: &cadence_app::view::FileHubView,
     theme: &Theme,
 ) {
-    let inner = draw_modal_sheet(
+    let inner = OverlaySheet::open(
         dl,
         rect,
         "PROJECT & FILE HUB  ·  SAVE · LOAD · BUNDLE · IMPORT · EXPORT",
         theme.accent.focus,
         theme,
-    );
+    )
+    .body;
     dl.with_clip(inner, |dl| {
-        // 1. Tab strip + right-side native Finder badge (30px).
-        let (tabs_row, rest) = inner.split_top(30.0);
         let cw = theme.char_width(theme.font.small);
-        let mut tx = tabs_row.x;
-        for (idx, (label, active)) in hub.tabs.iter().enumerate() {
-            let text = format!("{}  {label}", idx + 1);
-            let tw = text.chars().count() as f32 * cw + 20.0;
-            let tr = Rect::new(tx, tabs_row.y + 2.0, tw, 24.0);
-            let (tbg, tborder, tfg) = if *active {
-                theme.pill_colors(theme.accent.focus, true)
-            } else {
-                (
-                    theme.surface.recessed,
-                    theme.border.subtle,
-                    theme.text.secondary,
-                )
-            };
-            dl.panel(
-                tr,
-                tbg,
-                tborder,
-                theme.radii.pill,
-                if *active { 1.2 } else { 1.0 },
-                if *active { 0.25 } else { 0.0 },
-            );
-            dl.text(tr, text, theme.font.small, *active, tfg, TextAlign::Center);
-            dl.push_hit_rect(tr, HitTarget::Overlay(OverlayHit::Tab(idx)));
-            tx += tw + 8.0;
-        }
-
-        let finder_lbl = "[F] Native Finder";
-        let fw = finder_lbl.chars().count() as f32 * cw + 18.0;
-        let fr = Rect::new(tabs_row.right() - fw, tabs_row.y + 2.0, fw, 24.0);
+        let (tabs_row, rest) = inner.split_top(theme.space.row_h);
+        let finder_lbl = if inner.w < theme.scale_px(680.) { "Finder" } else { "Native Finder" };
+        let fw = finder_lbl.chars().count() as f32 * cw + theme.space.lg;
+        let (tabs, action) = tabs_row.split_right(fw.min(tabs_row.w*0.33));
+        draw_tabs(dl,tabs.split_right(theme.space.sm).0,&hub.tabs,false,theme);
+        let fr = action.inset(0.0,((action.h-theme.space.pill_h)*0.5).max(0.0));
         let (fbg, fborder, ffg) = theme.pill_colors(theme.accent.warning_key, true);
-        dl.panel(fr, fbg, fborder, theme.radii.pill, 1.0, 0.0);
+        dl.panel(fr, fbg, fborder, theme.radii.pill, theme.stroke.hairline, theme.glow.none);
         dl.text(fr, finder_lbl, theme.font.small, true, ffg, TextAlign::Center);
         dl.push_hit_rect(fr, HitTarget::Overlay(OverlayHit::ActionButton(0)));
 
         let rest = Rect::new(rest.x, rest.y + 6.0, rest.w, (rest.h - 6.0).max(0.0));
 
         // 2. Context bar: active inline path editor OR directory + shared search bar (28px).
-        let (ctx_row, rest) = rest.split_top(28.0);
+        let (ctx_row, rest) = rest.split_top(theme.space.row_h);
         if let Some(editing) = &hub.editing_field {
             dl.panel(
                 ctx_row,
                 theme.tint_surface(theme.accent.focus, 0.58),
                 theme.focus_ring(theme.accent.focus),
                 theme.radii.badge,
-                1.2,
-                0.20,
+                theme.stroke.focus,
+                theme.glow.active,
             );
             let edit_rect = ctx_row.inset(10.0, 0.0);
             let max_edit_line = (edit_rect.w / cw) as usize;
             let prefix = "EDIT PATH: ";
-            let suffix = "▏   (Enter apply · Ctrl+u clear · Esc cancel)";
+            let suffix = "▏";
             let fixed = prefix.chars().count() + suffix.chars().count();
             let edit_line = if max_edit_line > fixed + 4 {
                 format!(
@@ -101,7 +75,7 @@ pub(super) fn draw_file_hub(
                 TextAlign::Left,
             );
         } else if hub.active_tab.is_list_tab() {
-            let search_w = 240.0_f32.min(ctx_row.w * 0.34);
+            let search_w = theme.scale_px(240.0).min(ctx_row.w * 0.34);
             let dir_rect = Rect::new(
                 ctx_row.x,
                 ctx_row.y,
@@ -115,7 +89,7 @@ pub(super) fn draw_file_hub(
                 dl.text(
                     dir_rect.inset(8.0, 0.0),
                     trim_label(
-                        "Quick Open  ·  New, Recent, Examples & Takes  ·  2 Browse folders",
+                        "Quick Open  ·  Recent, Examples & Takes",
                         max_info,
                     ),
                     theme.font.small,
@@ -124,54 +98,13 @@ pub(super) fn draw_file_hub(
                     TextAlign::Left,
                 );
             } else {
-                let jump_hint = "~ home · . proj";
-                let jump_w = jump_hint.chars().count() as f32
-                    * theme.char_width(theme.font.small - 1.0)
-                    + 12.0;
-                let show_jump = dir_rect.w >= 460.0;
-                let path_w = if show_jump {
-                    (dir_rect.w - jump_w - 16.0).max(80.0)
-                } else {
-                    (dir_rect.w - 16.0).max(40.0)
-                };
-                let max_dir = (path_w / cw) as usize;
-                let dir_prefix = "DIR: ";
-                let dir_text = if max_dir > dir_prefix.len() + 2 {
-                    format!(
-                        "{dir_prefix}{}",
-                        trim_path_tail(&hub.current_dir, max_dir - dir_prefix.len())
-                    )
-                } else {
-                    trim_path_tail(&hub.current_dir, max_dir)
-                };
-                dl.text(
-                    Rect::new(dir_rect.x + 8.0, dir_rect.y, path_w, dir_rect.h),
-                    dir_text,
-                    theme.font.small,
-                    false,
-                    theme.text.secondary,
-                    TextAlign::Left,
-                );
-                if show_jump {
-                    dl.text(
-                        Rect::new(
-                            dir_rect.right() - jump_w - 6.0,
-                            dir_rect.y,
-                            jump_w,
-                            dir_rect.h,
-                        ),
-                        jump_hint,
-                        theme.font.small - 1.0,
-                        false,
-                        theme.text.muted,
-                        TextAlign::Right,
-                    );
-                }
+                let path=dir_rect.inset(theme.space.sm,0.);
+                dl.text(path,trim_path_tail(&hub.current_dir,theme.fit_chars(path.w,theme.font.small)),theme.font.small,false,theme.text.secondary,TextAlign::Left);
             }
             let placeholder = match hub.active_tab {
-                cadence_app::FileHubTab::Import => "/ filter · R reload",
-                cadence_app::FileHubTab::Quick => "/ search all…",
-                _ => "/ filter files…",
+                cadence_app::FileHubTab::Import => "Filter imports…",
+                cadence_app::FileHubTab::Quick => "Search all…",
+                _ => "Filter files…",
             };
             draw_search_bar(
                 dl,
@@ -194,10 +127,10 @@ pub(super) fn draw_file_hub(
             dl.rounded(ctx_row, theme.surface.recessed, theme.radii.badge);
             let tip = match hub.active_tab {
                 cadence_app::FileHubTab::Save => {
-                    "Click row or press Enter to save  ·  F pick path/folder in Finder"
+                    "Project file and bundle destinations"
                 }
                 cadence_app::FileHubTab::Export => {
-                    "Click row to cycle/render  ·  ←/→ adjust  ·  F pick destination in Finder"
+                    "Render range and destination"
                 }
                 _ => "",
             };
@@ -214,9 +147,9 @@ pub(super) fn draw_file_hub(
         let rest = Rect::new(rest.x, rest.y + 8.0, rest.w, (rest.h - 8.0).max(0.0));
         let footer_h =
             if hub.active_tab == cadence_app::FileHubTab::Export && hub.export_summary.is_some() {
-                86.0
+                theme.scale_px(84.0)
             } else {
-                54.0
+                theme.space.row_h + theme.space.gap
             };
         let (list_area, bottom) = rest.split_bottom(footer_h);
         let list_rect = Rect::new(
@@ -232,68 +165,29 @@ pub(super) fn draw_file_hub(
             theme.surface.recessed,
             theme.border.subtle,
             theme.radii.panel,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let list_inner = list_rect.inset(8.0, 6.0);
 
-        enum DisplayItem<'a> {
-            Section(&'static str),
-            Row(usize, &'a cadence_app::view::FileHubRowView),
-        }
-        let mut items: Vec<DisplayItem<'_>> = Vec::with_capacity(hub.rows.len() + 6);
-        let mut last_sec: Option<&'static str> = None;
-        let mut sel_item_idx = 0usize;
-        let mut override_item_idx: Option<usize> = None;
-        let clamped_override = hub
-            .scroll_offset
-            .map(|r| r.min(hub.rows.len().saturating_sub(1)));
-        for (row_idx, row) in hub.rows.iter().enumerate() {
-            let mut sec_header_idx = None;
-            if last_sec != Some(row.section) {
-                sec_header_idx = Some(items.len());
-                items.push(DisplayItem::Section(row.section));
-                last_sec = Some(row.section);
-            }
-            if row.selected {
-                sel_item_idx = items.len();
-            }
-            if clamped_override == Some(row_idx) {
-                override_item_idx = Some(sec_header_idx.unwrap_or(items.len()));
-            }
-            items.push(DisplayItem::Row(row_idx, row));
-        }
-
-        let is_form = matches!(
-            hub.active_tab,
-            cadence_app::FileHubTab::Save | cadence_app::FileHubTab::Export
-        );
-        let row_h = if is_form { 44.0 } else { 25.0 };
-        let visible = (list_inner.h / row_h).floor().max(1.0) as usize;
-        let total_items = items.len();
-        let overflows = total_items > visible;
-        let row_w = if overflows {
-            (list_inner.w - SCROLLBAR_RESERVE_PX).max(80.0)
-        } else {
-            list_inner.w
-        };
-        let first = override_item_idx.map_or_else(
-            || centered_window_start(sel_item_idx, total_items, visible),
-            |off| off.min(total_items.saturating_sub(visible)),
-        );
+        let is_form = matches!(hub.active_tab,cadence_app::FileHubTab::Save|cadence_app::FileHubTab::Export);
+        let row_h=if is_form {theme.line_height(theme.font.body)+theme.line_height(theme.font.caption)+theme.space.md} else {theme.space.row_h};
+        let rows=layout_grouped_rows_custom_with_scroll(&hub.rows,0.0,list_inner.h,theme.space.pill_h,0.,row_h,2.,theme.space.xs,hub.scroll_offset,|row|row.section,|row|row.selected);
+        let overflows = rows.content_h>list_inner.h;
+        let row_w = (list_inner.w-if overflows{theme.space.sm}else{0.}).max(0.);
         dl.with_clip(list_inner, |dl| {
-            if items.is_empty() {
+            if hub.rows.is_empty() {
                 let empty_msg = if hub.query.is_empty() {
                     if hub.active_tab == cadence_app::FileHubTab::Quick {
-                        "No recent projects or examples yet · press 2 to Browse folders or F for Finder"
+                        "No recent projects or examples yet"
                             .into()
                     } else {
-                        "No matching files in this directory · Backspace up · ~ home · . project · F Finder"
+                        "No matching files in this directory"
                             .into()
                     }
                 } else {
                     format!(
-                        "No files match '/{}' · press Esc to clear filter or F for Finder",
+                        "No files match ‘{}’",
                         hub.query
                     )
                 };
@@ -307,28 +201,14 @@ pub(super) fn draw_file_hub(
                 );
             }
 
-            for (vis_idx, item) in items.iter().skip(first).take(visible).enumerate() {
-                let y = list_inner.y + vis_idx as f32 * row_h;
+            for (top,height,item) in rows.items {
+                let y=list_inner.y+top-rows.scroll_y;
+                if y+height<=list_inner.y || y>=list_inner.bottom(){continue;}
+                let r=Rect::new(list_inner.x,y,row_w,height);
                 match item {
-                    DisplayItem::Section(sec) => {
-                        let hr = Rect::new(
-                            list_inner.x,
-                            y + (row_h - 18.0).max(2.0),
-                            row_w,
-                            16.0,
-                        );
-                        dl.text(
-                            hr,
-                            *sec,
-                            theme.font.small - 1.0,
-                            true,
-                            theme.accent.routing,
-                            TextAlign::Left,
-                        );
-                    }
-                    DisplayItem::Row(row_idx, row) => {
-                        let r = Rect::new(list_inner.x, y + 1.0, row_w, row_h - 3.0);
-                        dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(*row_idx)));
+                    GroupedListItem::Header(sec) => dl.text(r,sec,theme.font.caption,true,theme.accent.routing,TextAlign::Left),
+                    GroupedListItem::Row(row_idx,row) => {
+                        dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::Row(row_idx)));
                         let badge_col = match row.badge_tone {
                             cadence_app::view::FileHubBadgeTone::Playhead => theme.accent.playhead,
                             cadence_app::view::FileHubBadgeTone::ExternalImport => {
@@ -357,22 +237,23 @@ pub(super) fn draw_file_hub(
                                 bg,
                                 border,
                                 theme.radii.badge,
-                                1.2,
-                                if row.is_action { 0.25 } else { 0.10 },
+                                theme.stroke.focus,
+                                if row.is_action { theme.glow.focus_border } else { theme.glow.subtle },
                             );
                         } else {
                             let (rbg, _, _) = theme.row_colors(false, false);
                             dl.rounded(r, rbg, theme.radii.badge);
                         }
 
-                        let bw = 60.0;
-                        let br = Rect::new(r.x + 6.0, r.y + (r.h - 17.0) * 0.5, bw, 17.0);
-                        let (bbg, bborder, bfg) = theme.pill_colors(badge_col, true);
-                        dl.panel(br, bbg, bborder, theme.radii.badge, 1.0, 0.0);
+                        let bw = theme.scale_px(60.0).min(r.w*0.22);
+                        let badge_h=theme.space.pill_h.min(r.h);
+                        let br = Rect::new(r.x+theme.space.gap,r.y+(r.h-badge_h)*0.5,bw,badge_h);
+                        let (bbg, bborder, bfg) = theme.pill_colors(badge_col, row.selected);
+                        dl.panel(br, bbg, bborder, theme.radii.badge, theme.stroke.hairline, theme.glow.none);
                         dl.text(
                             br,
                             row.badge,
-                            theme.font.small - 1.5,
+                            theme.font.micro,
                             true,
                             bfg,
                             TextAlign::Center,
@@ -381,18 +262,17 @@ pub(super) fn draw_file_hub(
                         let content_x = br.right() + 10.0;
                         let content_w = (r.right() - content_x - 8.0).max(60.0);
                         if is_form {
-                            let top_r = Rect::new(content_x, r.y + 4.0, content_w, 18.0);
-                            let sub_r = Rect::new(content_x, r.y + 22.0, content_w, 16.0);
-                            let lbl_w = (content_w * 0.34).clamp(150.0, 260.0);
+                            let (top_r,sub_r)=Rect::new(content_x,r.y,content_w,r.h).inset(0.,theme.space.xs).split_top(theme.line_height(theme.font.body));
+                            let lbl_w = (content_w*0.4).min(theme.scale_px(260.0));
                             dl.text(
                                 Rect::new(top_r.x, top_r.y, lbl_w, top_r.h),
-                                &row.label,
+                                trim_label(&row.label,theme.fit_chars(lbl_w,theme.font.body)),
                                 theme.font.body,
                                 row.selected || row.is_action,
                                 theme.text.primary,
                                 TextAlign::Left,
                             );
-                            let val_w = (content_w - lbl_w - 8.0).max(80.0);
+                            let val_w=(content_w-lbl_w-8.0).max(0.0);
                             let max_val = (val_w / cw) as usize;
                             dl.text(
                                 Rect::new(top_r.x + lbl_w + 8.0, top_r.y, val_w, top_r.h),
@@ -407,11 +287,11 @@ pub(super) fn draw_file_hub(
                                 TextAlign::Right,
                             );
                             let max_det =
-                                (content_w / theme.char_width(theme.font.small - 1.0)) as usize;
+                                (content_w / theme.char_width(theme.font.caption)) as usize;
                             dl.text(
                                 sub_r,
                                 trim_path_or_label(&row.detail, max_det),
-                                theme.font.small - 1.0,
+                                theme.font.caption,
                                 false,
                                 if row.selected {
                                     theme.text.secondary
@@ -421,8 +301,8 @@ pub(super) fn draw_file_hub(
                                 TextAlign::Left,
                             );
                         } else {
-                            let det_w = (content_w * 0.50).min(440.0);
-                            let lbl_w = (content_w - det_w - 8.0).max(120.0);
+                            let det_w = (content_w * 0.50).min(theme.scale_px(440.0));
+                            let lbl_w = (content_w - det_w - 8.0).max(0.0);
                             dl.text(
                                 Rect::new(content_x, r.y, lbl_w, r.h),
                                 trim_label(&row.label, (lbl_w / cw) as usize),
@@ -437,11 +317,11 @@ pub(super) fn draw_file_hub(
                                 },
                                 TextAlign::Left,
                             );
-                            let det_cw = theme.char_width(theme.font.small - 0.5);
+                            let det_cw = theme.char_width(theme.font.caption);
                             dl.text(
                                 Rect::new(r.right() - det_w - 8.0, r.y, det_w, r.h),
                                 trim_path_or_label(&row.detail, (det_w / det_cw) as usize),
-                                theme.font.small - 0.5,
+                                theme.font.caption,
                                 false,
                                 if row.selected {
                                     theme.text.secondary
@@ -458,9 +338,9 @@ pub(super) fn draw_file_hub(
                 draw_vertical_scrollbar(
                     dl,
                     list_inner,
-                    first as f32,
-                    visible as f32,
-                    total_items as f32,
+                    rows.scroll_y,
+                    list_inner.h,
+                    rows.content_h,
                     theme.accent.focus,
                     theme,
                 );
@@ -473,10 +353,10 @@ pub(super) fn draw_file_hub(
             theme.surface.elevated,
             theme.border.subtle,
             theme.radii.pill,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
-        let b_inner = bottom.inset(10.0, 6.0);
+        let b_inner = bottom.inset(theme.space.sm, theme.space.xs);
         let max_p = (b_inner.w / cw) as usize;
         dl.text(
             Rect::new(b_inner.x, b_inner.y, b_inner.w, 18.0),
@@ -515,7 +395,7 @@ pub(super) fn draw_file_hub(
                     )
                 };
                 dl.text(
-                    Rect::new(b_inner.x, b_inner.y + 22.0, b_inner.w, 18.0),
+                    Rect::new(b_inner.x,b_inner.y+theme.space.pill_h,b_inner.w,theme.space.pill_h),
                     export_line,
                     theme.font.small,
                     false,
@@ -523,7 +403,7 @@ pub(super) fn draw_file_hub(
                     TextAlign::Left,
                 );
                 dl.text(
-                    Rect::new(b_inner.x, b_inner.y + 42.0, b_inner.w, 18.0),
+                    Rect::new(b_inner.x,b_inner.y+theme.space.pill_h*2.,b_inner.w,theme.space.pill_h),
                     format!(
                         "Peak L {:+.1} dBFS  ·  Peak R {:+.1} dBFS  ·  RMS {:+.1} dBFS  ·  {} clips",
                         sum.peak_left_db, sum.peak_right_db, sum.rms_db, sum.clips
@@ -534,41 +414,6 @@ pub(super) fn draw_file_hub(
                     TextAlign::Left,
                 );
             }
-        } else {
-            let footer_text = if hub.searching {
-                "type filter  ·  ↑/↓ select  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc clear search"
-            } else if !hub.query.is_empty() {
-                "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open/run  ·  / filter  ·  F Finder  ·  Esc clear filter"
-            } else {
-                match hub.active_tab {
-                    cadence_app::FileHubTab::Quick => {
-                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open  ·  / search all  ·  2 Browse  ·  F Finder  ·  Esc close"
-                    }
-                    cadence_app::FileHubTab::Browse => {
-                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open/dir  ·  Backspace up  ·  ~ home · . proj  ·  / filter  ·  F Finder"
-                    }
-                    cadence_app::FileHubTab::Import => {
-                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter import/dir  ·  Backspace up  ·  ~ home · . proj  ·  R reload  ·  F Finder"
-                    }
-                    cadence_app::FileHubTab::Save => {
-                        "Click or Enter save  ·  ←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  F Finder  ·  Esc close"
-                    }
-                    cadence_app::FileHubTab::Export => {
-                        "Click row to cycle/render  ·  ←/→ Tab 1–5 tabs  ·  ↑/↓ row  ·  F Finder  ·  Esc close"
-                    }
-                }
-            };
-            dl.text(
-                Rect::new(b_inner.x, b_inner.bottom() - 18.0, b_inner.w, 18.0),
-                trim_label(
-                    footer_text,
-                    (b_inner.w / theme.char_width(theme.font.small - 0.5)) as usize,
-                ),
-                theme.font.small - 0.5,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
         }
     });
 }

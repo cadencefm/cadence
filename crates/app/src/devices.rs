@@ -159,16 +159,15 @@ impl App {
     pub fn observe_audio_health(&mut self, health: &AudioHealth) {
         if health.overloaded && !self.capture.devices.last_overloaded {
             self.status = if cfg!(debug_assertions) {
-                "Audio overload — paused safely · raise Buffer Size in Devices (Ctrl+d) or run --release"
+                "Audio overload — paused safely · raise Buffer Size in Devices · Audio or run --release"
                     .into()
             } else {
-                "Audio overload — paused safely · raise Buffer Size in Devices (Ctrl+d)".into()
+                "Audio overload — paused safely · raise Buffer Size in Devices · Audio".into()
             };
         }
         if health.failed && !self.capture.devices.last_failed {
             self.status =
-                "Audio stream error — press Ctrl+d (Audio) to restart or switch output device"
-                    .into();
+                "Audio stream error — open Devices · Audio to restart or switch output".into();
         }
         self.capture.devices.last_overloaded = health.overloaded;
         self.capture.devices.last_failed = health.failed;
@@ -280,7 +279,7 @@ impl App {
         self.maybe_persist_config();
         self.capture.recording.last_input_failed = false;
         self.status = match &next {
-            Some(name) => format!("Audio Input → {name} · T pie records & monitors"),
+            Some(name) => format!("Audio Input → {name}"),
             None => "Audio Input → None (input stream closed)".into(),
         };
         Outcome {

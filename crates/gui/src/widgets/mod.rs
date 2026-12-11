@@ -14,13 +14,12 @@ pub use layout_stack::{
     ShedRule, SheddingRow, VStack,
 };
 pub use param_pill_strip::{
-    compact_dial_center_value, draw_param_pill_strip, draw_pod_control_grid,
-    param_knob_grid_height, param_knob_min_col_width, param_pill_strip_height, pill_scroll_window,
-    pod_control_grid_metrics, PodGridMetrics,
+    draw_param_pill_strip, draw_pod_control_grid, param_knob_grid_height, param_knob_min_col_width,
+    param_pill_strip_height, pill_scroll_window, pod_control_grid_metrics, PodGridMetrics,
 };
 pub use radial_halo::{
-    compute_radial_layout, draw_marking_ray_overlay, draw_radial_halo, radial_sector_for_ray,
-    RadialBloomAnim, RadialLayout, MARKING_RAY_DEADZONE_PX,
+    compute_radial_layout, draw_marking_ray_overlay, draw_radial_halo, marking_ray_deadzone,
+    radial_sector_for_ray, RadialBloomAnim, RadialLayout, MARKING_RAY_DEADZONE_PX,
 };
 pub use rotary_dial::{
     draw_rotary_dial, rotary_arc_point, sample_rotary_arc, RotaryDialSpec, ROTARY_ARC_START_RAD,

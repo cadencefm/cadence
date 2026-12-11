@@ -5,7 +5,7 @@
 //! shared by both pointer drag-drop and the translucent snap preview overlay.
 use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
-use crate::metrics::{scaled_chrome_heights, LAYOUT_GAP, UI_SCALE_DEFAULT};
+use crate::metrics::{effective_ui_scale, scaled_chrome_heights, LAYOUT_GAP, UI_SCALE_DEFAULT};
 use crate::widgets::layout_stack::Dock;
 use cadence_app::layout::{
     sanitize_ratio, DeckKind, DropZone, Layout, SplitAxis, SplitId, TileId, TileNode,
@@ -49,9 +49,9 @@ pub struct ViewportPaneMetrics {
     pub bank_material_rows: usize,
 }
 
-fn bank_rows_for_pane(rect: Rect, zoomed: bool, inset_y: f32) -> (usize, usize) {
-    let inner_w = (rect.w - DECK_FRAME_INSET_X).max(0.0);
-    let inner_h = (rect.h - inset_y).max(0.0);
+fn bank_rows_for_pane(rect: Rect, zoomed: bool, inset_y: f32, scale: f32) -> (usize, usize) {
+    let inner_w = (rect.w - DECK_FRAME_INSET_X).max(0.0) / scale;
+    let inner_h = (rect.h - inset_y).max(0.0) / scale;
     let sec_h = if inner_h >= 160.0 { 44.0 } else { 0.0 };
     let parts_cap = if zoomed {
         inner_h * 0.62 - sec_h
@@ -223,11 +223,12 @@ pub fn compute_pane_metrics_scaled(
     let body = root.center().inset(GAP, GAP);
 
     let inset_y = deck_frame_inset_y_scaled(ui_scale);
+    let scale = effective_ui_scale(viewport, ui_scale);
     if layout.zoomed() {
-        let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(body, true, inset_y);
+        let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(body, true, inset_y, scale);
         return ViewportPaneMetrics {
-            mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0),
-            mixer_inner_h: (body.h - inset_y).max(0.0),
+            mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0) / scale,
+            mixer_inner_h: (body.h - inset_y).max(0.0) / scale,
             bank_lane_rows,
             bank_material_rows,
         };
@@ -246,11 +247,11 @@ pub fn compute_pane_metrics_scaled(
         .find(|&&(id, _)| layout.deck(id).is_some_and(|d| d.kind == DeckKind::Bank))
         .map(|&(_, r)| r)
         .unwrap_or(body);
-    let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(bank_rect, false, inset_y);
+    let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(bank_rect, false, inset_y, scale);
 
     ViewportPaneMetrics {
-        mixer_inner_w: (mixer_rect.w - DECK_FRAME_INSET_X).max(0.0),
-        mixer_inner_h: (mixer_rect.h - inset_y).max(0.0),
+        mixer_inner_w: (mixer_rect.w - DECK_FRAME_INSET_X).max(0.0) / scale,
+        mixer_inner_h: (mixer_rect.h - inset_y).max(0.0) / scale,
         bank_lane_rows,
         bank_material_rows,
     }

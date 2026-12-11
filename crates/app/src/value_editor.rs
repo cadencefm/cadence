@@ -6,17 +6,24 @@
 //! Length) with live keystroke parse validation.
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
+use cadence_core::dsp::{MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS, MAX_DERIVED_OFFSET};
 use cadence_core::music::{note_name, TimeSignature, MAX_STEPS_PER_BAR};
 use cadence_core::params::parse_midi_note;
 
-fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
-    let norm = parse_percent(trimmed).context("Enter 5%..100% (e.g. 60, 60%, or 0.6)")?;
+fn parse_transient_gap(raw: &str) -> Result<f32> {
+    let raw = raw.trim();
+    let ms = raw
+        .strip_suffix("ms")
+        .unwrap_or(raw)
+        .trim()
+        .parse::<f32>()
+        .context("Enter the time between transients in milliseconds")?;
     ensure!(
-        (0.05..=1.0).contains(&norm),
-        "Sensitivity must be 5%..100% (0.05..1.0)"
+        (MIN_TRANSIENT_GAP_MS..=MAX_TRANSIENT_GAP_MS).contains(&ms),
+        "Min gap must be {MIN_TRANSIENT_GAP_MS}..{MAX_TRANSIENT_GAP_MS} ms"
     );
-    Ok(norm)
+    Ok(ms)
 }
 
 fn parse_node_value_input(unit: ValueUnit, trimmed: &str) -> Result<f32> {
@@ -83,6 +90,7 @@ pub struct ValueInputView {
     pub units_hint: String,
     pub current_display: String,
     pub input: String,
+    pub select_all: bool,
     pub live_preview: Option<String>,
     pub error: Option<String>,
 }
@@ -404,6 +412,7 @@ impl App {
             units_hint: input.prompt.units_hint.clone(),
             current_display: input.prompt.current_display.clone(),
             input: input.text.clone(),
+            select_all: input.select_all,
             live_preview: input.live_preview.clone(),
             error: input.error.clone(),
         })
@@ -497,6 +506,10 @@ impl App {
         field: ZoneControl,
         initial: String,
     ) -> Result<Outcome> {
+        if field == ZoneControl::Name {
+            let zone = self.active_rack_zone(rack).context("Rack zone missing")?.id;
+            return self.begin_rename_entity(EntityRef::Zone { rack, zone });
+        }
         let Some(units_hint) = field.units_hint() else {
             return Ok(Outcome::default());
         };
@@ -802,7 +815,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let units_hint = match field {
-            NoteSculptField::Velocity => "5%..100% or 0.05..1.0 (e.g. 80%, 0.8)",
+            NoteSculptField::Velocity => "0%..100% or 0.0..1.0 (e.g. 80%, 0.8)",
             NoteSculptField::Gate => "16th-note steps 0.05..64 (e.g. 0.75, 1.5, 4)",
             NoteSculptField::Probability => "0%..100% or 0..1 (e.g. 75%, 0.5)",
         };
@@ -1145,12 +1158,42 @@ impl App {
                 )
             }
             EntityRef::Node(id) => {
+                if self.focused_deck_kind() == Some(DeckKind::Pattern) {
+                    self.workspace
+                        .material_state()
+                        .edit_scope
+                        .ensure_stage_editable()?;
+                }
                 let node = project.node(id).context("Material node missing")?;
                 (
                     "Material",
                     format!("MATERIAL  ·  {}", node.body.summary()),
                     node.display_name(),
                     "1–120 printable characters",
+                )
+            }
+            EntityRef::Zone { rack, zone } => {
+                let item = project
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .context("Rack zone missing")?;
+                (
+                    "Zone",
+                    format!("{} · z{zone}", self.rack_name(RackRef::Rack(rack))),
+                    item.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            EntityRef::RackMod { rack, modulator } => {
+                let item = project
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Rack modulator missing")?;
+                (
+                    "Modulator",
+                    format!("{} · {}", self.rack_name(rack), item.kind.label()),
+                    item.name.clone(),
+                    "1–80 printable characters",
                 )
             }
             EntityRef::Module { rack, zone, module } => {
@@ -1170,7 +1213,7 @@ impl App {
         self.open_value_input_state(
             ValueInputTarget::RenameEntity(entity),
             ValueInputPrompt {
-                title: format!("Rename {kind_label} · {current_name}"),
+                title: format!("RENAME · {kind_label}"),
                 subtitle,
                 units_hint: units_hint.into(),
                 current_display: current_name.clone(),
@@ -1694,19 +1737,14 @@ impl App {
                 }
                 match field {
                     SampleToolbarField::Sensitivity => {
-                        let norm = parse_sample_sensitivity(trimmed)?;
+                        let norm = parse_percent(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{:.0}%", norm * 100.0)),
                             op: ParsedValueOp::SampleToolbarSensitivity(norm),
                         })
                     }
                     SampleToolbarField::MinGap => {
-                        let v: f32 = trimmed
-                            .trim_end_matches("ms")
-                            .trim()
-                            .parse()
-                            .context("Enter 10..500 ms")?;
-                        ensure!((10.0..=500.0).contains(&v), "Min gap must be 10..500 ms");
+                        let v = parse_transient_gap(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{v:.0}ms")),
                             op: ParsedValueOp::SampleToolbarMinGap(v),
@@ -1774,19 +1812,14 @@ impl App {
                         trimmed.to_string()
                     }
                     EntityRef::Node(id) => {
-                        drafts::form::validate_new_name(
-                            trimmed,
-                            project
-                                .nodes
-                                .iter()
-                                .filter(|n| n.id != *id)
-                                .filter_map(|n| n.name.as_deref()),
-                            120,
-                        )?;
+                        self.plan_node_rename(*id, Some(trimmed))?;
                         trimmed.to_string()
                     }
-                    EntityRef::Module { .. } => {
-                        drafts::form::validate_printable_name("Module", trimmed, 32)?
+                    EntityRef::Module { .. } | EntityRef::Zone { .. } => {
+                        drafts::form::validate_printable_name(entity.badge(), trimmed, 32)?
+                    }
+                    EntityRef::RackMod { .. } => {
+                        drafts::form::validate_printable_name("Modulator", trimmed, 80)?
                     }
                     other => bail!("{} entities cannot be renamed here", other.badge()),
                 };
@@ -1869,8 +1902,12 @@ impl App {
                 mutated = true;
             }
             KeyCode::Backspace => {
+                if state.select_all {
+                    state.text.clear();
+                } else {
+                    state.text.pop();
+                }
                 state.select_all = false;
-                state.text.pop();
                 mutated = true;
             }
             KeyCode::Char(c)
@@ -1883,7 +1920,7 @@ impl App {
                     state.text.clear();
                     state.select_all = false;
                 }
-                if state.text.len() < max_len {
+                if state.text.chars().count() < max_len {
                     state.text.push(c);
                     mutated = true;
                 }
@@ -2103,20 +2140,17 @@ impl App {
             }
             ParsedValueOp::SampleToolbarSensitivity(norm) => {
                 self.sample_ui.sensitivity = norm;
-                self.status = format!(
-                    "Transient sensitivity → {:.0}% · press d to re-slice",
-                    norm * 100.0
-                );
+                self.status = format!("Transient sensitivity → {:.0}%", norm * 100.0);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbarMinGap(v) => {
                 self.sample_ui.min_gap_ms = v;
-                self.status = format!("Transient min gap → {v:.0}ms · press d to re-slice");
+                self.status = format!("Transient min gap → {v:.0}ms");
                 Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbarGridDivisions(n) => {
                 self.sample_ui.grid_divisions = n;
-                self.status = format!("Grid divisions → {n} · press D to grid-slice");
+                self.status = format!("Grid divisions → {n}");
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
@@ -2125,7 +2159,23 @@ impl App {
                 EntityRef::Effect(device) => self.apply_rename_effect(device, name),
                 EntityRef::Macro(index) => self.apply_rename_macro(index, name),
                 EntityRef::Section(section) => self.apply_rename_section(section, name),
-                EntityRef::Node(node) => self.apply_rename_node(node, Some(name)),
+                EntityRef::Node(node) => {
+                    let (edit, label) = self.plan_node_rename(node, Some(&name))?;
+                    if self.node(node).and_then(Node::name_str) == Some(name.as_str()) {
+                        return Ok(Outcome::default());
+                    }
+                    self.commit_material(vec![edit], label)
+                }
+                EntityRef::Zone { rack, zone } => self.rename_zone(rack, zone, &name),
+                EntityRef::RackMod { rack, modulator } => {
+                    self.commit_edit(Edit::UpdateRackModulator {
+                        rack,
+                        modulator,
+                        name: Some(name),
+                        bypassed: None,
+                        trigger_lane: None,
+                    })
+                }
                 EntityRef::Module { rack, zone, module } => {
                     self.apply_rack_rename_module(rack, zone, module, name)
                 }
@@ -2175,24 +2225,24 @@ impl App {
         let (current_display, units_hint) = match field {
             SampleToolbarField::Sensitivity => (
                 format!("{:.0}%", self.sample_ui.sensitivity * 100.0),
-                "5–100% (e.g. 60, 60%, or 0.6)",
+                "0–100% (e.g. 60, 60%, or 0.6)".to_owned(),
             ),
             SampleToolbarField::MinGap => (
                 format!("{:.0}ms", self.sample_ui.min_gap_ms),
-                "10..500 ms (refractory gap)",
+                format!("{MIN_TRANSIENT_GAP_MS}–{MAX_TRANSIENT_GAP_MS} ms (refractory gap)"),
             ),
             SampleToolbarField::GridDivisions => (
                 format!("{}", self.sample_ui.grid_divisions),
-                "2..32 equal divisions",
+                "2..32 equal divisions".to_owned(),
             ),
-            _ => (String::new(), "Value"),
+            _ => (String::new(), "Value".to_owned()),
         };
         self.open_value_input_state(
             ValueInputTarget::SampleToolbar { field },
             ValueInputPrompt {
                 title: format!("Sample · {}", field.label()),
                 subtitle: "SAMPLE DECK  ·  Slicing parameter".into(),
-                units_hint: units_hint.into(),
+                units_hint,
                 current_display,
             },
             String::new(),
@@ -2364,6 +2414,15 @@ mod tests {
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transient_gap_input_matches_detector_bounds() {
+        assert_eq!(parse_transient_gap("15 ms").unwrap(), MIN_TRANSIENT_GAP_MS);
+        assert_eq!(parse_transient_gap("500").unwrap(), MAX_TRANSIENT_GAP_MS);
+        for invalid in ["14ms", "501", "NaN", "inf", "37msms"] {
+            assert!(parse_transient_gap(invalid).is_err());
+        }
     }
 
     #[test]
@@ -2614,6 +2673,41 @@ mod tests {
             )),
             "last_edit must retain the forked node edit instead of clobbering to pre-fork node: {recorded_edits:?}"
         );
+    }
+
+    #[test]
+    fn rename_enters_with_selected_text_and_commits_to_stable_zone_and_modulator_ids() {
+        let mut p = Project::demo();
+        let rack = p.racks[0].id;
+        let zone = p.voice_patch(rack).unwrap().zones[0].id;
+        p.racks[0]
+            .modulators
+            .push(cadence_core::mixer::RackModulator::lfo(1, "Motion"));
+        let mut app = App::new_in_memory(p, "demo.json".into()).unwrap();
+        for (entity, title, name) in [
+            (EntityRef::Zone { rack, zone }, "RENAME · Zone", "Warm"),
+            (
+                EntityRef::RackMod {
+                    rack: RackRef::Rack(rack),
+                    modulator: 1,
+                },
+                "RENAME · Modulator",
+                "Sweep",
+            ),
+        ] {
+            let before = app.project().entity_name(entity);
+            app.begin_rename_entity(entity).unwrap();
+            let input = app.value_input_view().unwrap();
+            assert_eq!(input.title, title);
+            assert!(input.select_all);
+            app.press_key("Backspace").unwrap();
+            assert!(app.value_input_view().unwrap().input.is_empty());
+            app.type_text(name).unwrap();
+            app.press_key("Enter").unwrap();
+            assert_eq!(app.project().entity_name(entity), name);
+            app.apply(Action::Undo).unwrap();
+            assert_eq!(app.project().entity_name(entity), before);
+        }
     }
 
     #[test]

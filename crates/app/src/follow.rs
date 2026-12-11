@@ -171,8 +171,8 @@ impl App {
     pub(super) fn describe_follow(&mut self) {
         self.status = match self.session.follow.mode() {
             FollowMode::Off => "Follow off · viewport uses editing position",
-            FollowMode::Active => "Follow on · viewport tracks playhead · T Pie toggles",
-            FollowMode::Suspended => "Follow suspended at playhead · T Pie resumes",
+            FollowMode::Active => "Follow on · viewport tracks playhead",
+            FollowMode::Suspended => "Follow suspended at playhead",
         }
         .into();
     }
@@ -350,17 +350,7 @@ impl App {
                 hub.scroll_offset = None;
             }
             Some(ActiveOverlay::Palette(pal)) => {
-                pal.scroll_offset = None;
-            }
-            Some(ActiveOverlay::Picker(_)) => {
-                self.help_ui.picker_scroll_offset = None;
-            }
-            Some(
-                ActiveOverlay::Create { .. }
-                | ActiveOverlay::Authoring { .. }
-                | ActiveOverlay::Workflow { .. },
-            ) => {
-                self.help_ui.draft_scroll_offset = None;
+                pal.list.scroll_offset = None;
             }
             Some(ActiveOverlay::ArrangementInspect) => {
                 self.arrange_ui.inspect_scroll_offset = None;

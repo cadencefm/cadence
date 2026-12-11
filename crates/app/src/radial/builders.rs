@@ -636,14 +636,10 @@ impl App {
             ));
 
             // 2. MIDI Learn (`MidiTarget::Param` or `ProjectMacro`).
-            let learn_cmd = match address {
-                ParamRef::Macro { index } => RadialCommand::MidiLearnMacro { index },
-                _ => RadialCommand::MidiLearnParam { address },
-            };
             petals.push(RadialPetal::action(
                 't',
                 "MIDI Learn",
-                learn_cmd,
+                RadialCommand::MidiLearnParam { address },
                 Some("CC".into()),
                 false,
             ));
@@ -2612,6 +2608,16 @@ impl App {
 
         let sample_actions = vec![
             RadialPetal::action(
+                'r',
+                "Rename Zone",
+                RadialCommand::RenameEntity(EntityRef::Zone {
+                    rack: rack_id,
+                    zone: zone_id,
+                }),
+                None,
+                false,
+            ),
+            RadialPetal::action(
                 'e',
                 "Preset Browser",
                 RadialCommand::OpenPresetBrowser { rack_id },
@@ -2987,6 +2993,13 @@ impl App {
             if m.bypassed { "Enable" } else { "Bypass" },
             RadialCommand::ToggleEntityBypass(EntityRef::RackMod { rack, modulator }),
             Some(if m.bypassed { "BYP" } else { "ON" }.into()),
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            'r',
+            "Rename Modulator",
+            RadialCommand::RenameEntity(EntityRef::RackMod { rack, modulator }),
+            None,
             false,
         ));
         let trig_label = m
@@ -3629,7 +3642,7 @@ impl App {
             RadialPetal::action(
                 't',
                 "MIDI Learn",
-                RadialCommand::MidiLearnMacro { index },
+                RadialCommand::MidiLearnParam { address: addr },
                 Some("CC".into()),
                 false,
             ),
@@ -3678,7 +3691,7 @@ impl App {
                 RadialPetal::action(
                     'c',
                     "Clear Clips",
-                    RadialCommand::TransportClearMeters,
+                    RadialCommand::Transport(crate::TransportCommand::ClearMeters),
                     Some("T".into()),
                     false,
                 ),
@@ -3720,7 +3733,7 @@ impl App {
                     } else {
                         "Arm Take"
                     },
-                    RadialCommand::TransportToggleTakeArmed,
+                    RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
                     Some(
                         if self.session.takes.armed {
                             "ARMED"
@@ -3742,7 +3755,7 @@ impl App {
                 RadialPetal::action(
                     'r',
                     "Record Audio",
-                    RadialCommand::TransportToggleAudioRecord,
+                    RadialCommand::Transport(crate::TransportCommand::ToggleAudioRecord),
                     Some(
                         if self.capture.recording.is_active() {
                             "REC"

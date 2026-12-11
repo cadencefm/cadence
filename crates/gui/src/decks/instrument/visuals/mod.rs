@@ -44,6 +44,7 @@ pub(super) fn draw_module_visual(
 pub(in crate::decks::instrument) fn draw_quick_card_plot(
     dl: &mut DisplayList,
     plot: Rect,
+    quick_slot: Option<usize>,
     visual: &ModuleVisualView,
     theme: &Theme,
 ) {
@@ -85,7 +86,7 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                     loop_mode: *loop_mode,
                     loop_start: *loop_start,
                     loop_end: *loop_end,
-                    quick_card: true,
+                    quick_slot,
                 },
                 theme,
             );
@@ -229,10 +230,9 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
 
 /// Shared full-width primary stage card giving 2D Bode / Oscillator / Envelope / LFO plots
 /// 100% unobstructed stage width (live `DRY SCOPE` belongs strictly on `Out` and blank racks).
-fn draw_module_card_with_scope(
+fn draw_module_card(
     dl: &mut DisplayList,
     area: Rect,
-    _live_waveform: &[f32],
     theme: &Theme,
     draw_main: impl FnOnce(&mut DisplayList, Rect, Rect),
 ) {
@@ -321,7 +321,7 @@ fn draw_pinned_overview(
 
     let pin_badge = (*pin_count > 0).then(|| format!("{pin_count} PINS"));
     if slots.is_empty() {
-        draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+        draw_module_card(dl, area, theme, |dl, hdr, plot| {
             draw_simple_card_header(
                 dl,
                 hdr,
@@ -418,14 +418,13 @@ fn draw_vco_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         fm_active,
         unison_voices,
         active,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let wave_col = if !*active {
             theme.text.muted
         } else if *fm_active {
@@ -467,14 +466,13 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
         loop_mode,
         loop_start,
         loop_end,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = if sample_name.is_some() {
             theme.accent.focus
         } else {
@@ -490,8 +488,8 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
         let title = match (custom.is_empty(), sample_name) {
             (true, Some(sn)) => sn.clone(),
             (false, Some(sn)) => format!("{custom} · {sn}"),
-            (true, None) => "NO SAMPLE · Click Sample or press Cmd/Ctrl+B".into(),
-            (false, None) => format!("{custom} · NO SAMPLE · Click Sample or press Cmd/Ctrl+B"),
+            (true, None) => "NO SAMPLE".into(),
+            (false, None) => format!("{custom} · NO SAMPLE"),
         };
         let right_sum = sample_name
             .as_ref()
@@ -515,7 +513,7 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
                 loop_mode: *loop_mode,
                 loop_start: *loop_start,
                 loop_end: *loop_end,
-                quick_card: false,
+                quick_slot: None,
             },
             theme,
         );
@@ -531,14 +529,13 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
         band_curve,
         highpass_norm,
         lowpass_norm,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::Noise, theme);
         let badges = [("NOISE", accent), (*color_label, theme.accent.routing)];
         draw_badge_header(
@@ -572,14 +569,13 @@ fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         curve,
         stage_callouts,
         bursts,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = theme.accent.playhead;
         let burst_txt = format!("{bursts}x BURST");
         let burst_tok = format!("{bursts}x");
@@ -606,14 +602,13 @@ fn draw_lfo_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         sync,
         rate_label,
         curve,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = theme.accent.modulation;
         let badges = [
             ("LFO", accent),
@@ -662,14 +657,13 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
         mod_cutoff_norm,
         handle_callout,
         mix,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = theme.accent.warning_key;
         let mix_txt = format!("MIX {:.0}%", mix * 100.0);
         let badges = [
@@ -703,14 +697,13 @@ fn draw_vca_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         cv_patched,
         ring_mod,
         transfer_curve,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let (mode_tag, accent) = if *ring_mod {
             ("RING MOD", theme.accent.modulation)
         } else if *cv_patched {
@@ -739,14 +732,13 @@ fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
         mode,
         mode_label,
         transfer_curve,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = match mode {
             DriveMode::Fold => theme.accent.modulation,
             DriveMode::HardClip => theme.accent.alert,
@@ -773,14 +765,13 @@ fn draw_lofi_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView,
         rate_label,
         mix,
         transfer_curve,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::LoFi, theme);
         let bits_txt = format!("{bits:.1}b");
         let mix_txt = format!("MIX {:.0}%", mix * 100.0);
@@ -818,14 +809,13 @@ fn draw_resonator_visual(
         brightness,
         mix,
         modes,
-        live_waveform,
         ..
     } = visual
     else {
         return;
     };
 
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         let accent = module_tag_accent(ModuleKindTag::Resonator, theme);
         let dec_txt = if *decay_ms >= 1000.0 {
             format!("{:.2}s", decay_ms * 0.001)
@@ -875,7 +865,7 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
     let pan_badge = format!("Pan {pan_label}");
     let spread_badge = format!("Width {:.0}%", spread * 100.0);
     let right_summary = (!voice_summary.is_empty()).then_some(voice_summary.as_str());
-    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+    draw_module_card(dl, area, theme, |dl, hdr, plot| {
         draw_badge_header(
             dl,
             hdr,

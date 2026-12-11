@@ -145,7 +145,8 @@ impl Boundary {
 
 pub fn edit_label(edit: &Edit) -> &'static str {
     match edit {
-        Edit::PutNode { .. }
+        Edit::InsertStage { .. }
+        | Edit::PutNode { .. }
         | Edit::RemoveNode { .. }
         | Edit::RenameNode { .. }
         | Edit::ResizeNode { .. }

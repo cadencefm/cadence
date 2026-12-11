@@ -12,7 +12,7 @@ use cadence_core::dsp::{
     control_stride_mask, one_pole_decay_ms, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
     TAIL_SILENCE_FLOOR_F32,
 };
-use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_VOICE_RACKS};
+use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS};
 use cadence_core::runtime::{
     sort_sample_bank, AudioInputStatus, CapturePhase, RackActivityTelemetry,
 };
@@ -66,8 +66,6 @@ pub(super) struct Engine {
     wave_mask: u32,
     wave_peak: f32,
     track_wave_peak: [f32; MAX_RACKS],
-    voice_scope_racks: [u8; MAX_VOICE_RACKS],
-    voice_scope_count: usize,
     meter_counter: u32,
     meter_mask: u32,
     audition_serial: u32,
@@ -151,8 +149,6 @@ impl Engine {
             wave_mask: control_stride_mask(sr, WAVE_DOWNSAMPLE_TARGET_HZ),
             wave_peak: 0.0,
             track_wave_peak: [0.0; MAX_RACKS],
-            voice_scope_racks: [0; MAX_VOICE_RACKS],
-            voice_scope_count: 0,
             meter_counter: 0,
             meter_mask: control_stride_mask(sr, METER_PUBLISH_TARGET_HZ),
             audition_serial: 0,
@@ -384,25 +380,15 @@ impl Engine {
                 .store(0, Ordering::Relaxed);
             self.track_wave_peak.fill(0.0);
         }
-        let mut voice_count = 0usize;
-        let mut voice_ids = [0u64; MAX_VOICE_RACKS];
-        for (rack_idx, sr) in self.project.racks.iter().take(MAX_RACKS).enumerate() {
-            if sr.rack.role() == RackRole::Voice && voice_count < MAX_VOICE_RACKS {
-                self.voice_scope_racks[voice_count] = rack_idx as u8;
-                voice_ids[voice_count] = sr.rack.id;
-                voice_count += 1;
-            }
-        }
-        self.voice_scope_count = voice_count;
-        for (index, &id) in voice_ids.iter().enumerate() {
+        let count = self.project.racks.len().min(MAX_RACKS);
+        for index in 0..count.max(previous_count).min(MAX_RACKS) {
+            let id = self.project.racks.get(index).map_or(0, |sr| sr.rack.id);
             if boundary
                 || index >= previous_count
-                || index >= voice_count
+                || index >= count
                 || self.shared.track_ids[index].load(Ordering::Relaxed) != id
             {
-                if index < voice_count {
-                    self.track_wave_peak[self.voice_scope_racks[index] as usize] = 0.0;
-                }
+                self.track_wave_peak[index] = 0.0;
                 for sample in &self.shared.track_waveform[index] {
                     sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 }
@@ -412,7 +398,7 @@ impl Engine {
         self.shared
             .output
             .track_count
-            .store(voice_count, Ordering::Release);
+            .store(count, Ordering::Release);
         self.shared
             .output
             .scope_generation
@@ -1028,8 +1014,9 @@ impl Engine {
         }
 
         // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates
-        // for both Master (`waveform`) and per-Voice Rack dry scopes (`track_waveform`).
-        let scope_mask = self.voice_block.scope_active_mask;
+        // for Master, dry Voice Racks and post-fader buses and returns.
+        let (post_mask, post_scopes) = self.mixer.post_fader_scopes();
+        let scope_mask = self.voice_block.scope_active_mask | post_mask;
         let mut wave_write = self.shared.output.wave_write.load(Ordering::Relaxed);
         let mut track_wave_write = self.shared.output.track_wave_write.load(Ordering::Relaxed);
         let mut wave_dirty = false;
@@ -1043,7 +1030,11 @@ impl Engine {
                 let rack_idx = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 if rack_idx < rack_count {
-                    let s = self.voice_block.track_scope[rack_idx][frame_idx];
+                    let s = if post_mask & (1 << rack_idx) != 0 {
+                        post_scopes[rack_idx][frame_idx]
+                    } else {
+                        self.voice_block.track_scope[rack_idx][frame_idx]
+                    };
                     if s.abs() >= self.track_wave_peak[rack_idx].abs() {
                         self.track_wave_peak[rack_idx] = s;
                     }
@@ -1053,9 +1044,8 @@ impl Engine {
             if self.wave_counter == 0 {
                 self.shared.waveform[wave_write].store(self.wave_peak.to_bits(), Ordering::Relaxed);
                 wave_write = (wave_write + 1) % WAVE_SAMPLES;
-                for scope_i in 0..self.voice_scope_count {
-                    let rack_idx = self.voice_scope_racks[scope_i] as usize;
-                    self.shared.track_waveform[scope_i][track_wave_write]
+                for rack_idx in 0..rack_count {
+                    self.shared.track_waveform[rack_idx][track_wave_write]
                         .store(self.track_wave_peak[rack_idx].to_bits(), Ordering::Relaxed);
                     self.track_wave_peak[rack_idx] = 0.0;
                 }

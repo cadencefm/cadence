@@ -67,7 +67,7 @@ pub fn draw_macros_with_scroll(
     if inner.w < 180.0 || inner.h < 100.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         let body = inner;
 
         // Split top 1D horizontal Macro strip (M1–M8) and bottom scrollable Selected Macro Bindings panel.
@@ -208,7 +208,7 @@ fn draw_macro_console(
             if has_left {
                 theme.accent.focus
             } else {
-                theme.dimmed(theme.text.muted, 0.32)
+                theme.dimmed(theme.text.muted, theme.opacity.ghost)
             },
             TextAlign::Center,
         );
@@ -220,7 +220,7 @@ fn draw_macro_console(
             if has_right {
                 theme.accent.focus
             } else {
-                theme.dimmed(theme.text.muted, 0.32)
+                theme.dimmed(theme.text.muted, theme.opacity.ghost)
             },
             TextAlign::Center,
         );
@@ -262,12 +262,8 @@ fn draw_macro_card(
         theme.focus_ring(theme.accent.focus)
     } else if slot.selected {
         theme.subtle_border(accent)
-    } else if automated {
-        theme.subtle_border(theme.accent.modulation)
-    } else if slot.configured {
-        theme.border.hairline
     } else {
-        theme.border.subtle
+        theme.border.hairline
     };
     let border_w = if active_edit || slot.learning {
         1.8
@@ -340,7 +336,7 @@ fn draw_macro_card(
         },
         TextAlign::Left,
     );
-    let assign_w = theme.scale_px(16.0).clamp(14.0, 22.0);
+    let assign_w = theme.scale_px(16.0);
     let assign_h = (top_row.h - 1.0).clamp(12.0, 16.0);
     let assign_x = top_row.x + idx_w + 6.0;
     let badge_reserve_left = if assign_x + assign_w <= top_row.right() - 2.0 {
@@ -352,8 +348,7 @@ fn draw_macro_card(
         );
         let has_bindings = !slot.bindings.is_empty();
         let (abg, abdr, afg) = if has_bindings || slot.selected {
-            let (bg, _, fg) = theme.pill_colors(theme.accent.modulation, false);
-            (bg, theme.subtle_border(theme.accent.modulation), fg)
+            theme.pill_colors(theme.accent.modulation, slot.selected)
         } else {
             (
                 theme.surface.recessed,
@@ -361,15 +356,15 @@ fn draw_macro_card(
                 theme.text.muted,
             )
         };
-        dl.panel(ar, abg, abdr, theme.radii.badge, 1.0, 0.0);
-        dl.text(
+        dl.panel(
             ar,
-            "⊕",
-            (theme.font.caption - 0.5).max(8.5),
-            true,
-            afg,
-            TextAlign::Center,
+            abg,
+            abdr,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
+        dl.text(ar, "⊕", theme.font.micro, true, afg, TextAlign::Center);
         dl.push_hit_rect(ar, HitTarget::Macros(MacroHit::AssignHandle(slot.index)));
         ar.right() + 4.0
     } else {
@@ -381,14 +376,14 @@ fn draw_macro_card(
         (top_row.right() - badge_reserve_left).max(0.0),
         top_row.h,
     );
-    let badge_cw = theme.char_width(theme.font.small - 1.5).max(1.0);
+    let badge_cw = theme.char_width(theme.font.micro).max(1.0);
     let max_badge = (badge_rect.w / badge_cw).floor() as usize;
     if max_badge >= 2 {
         if slot.learning {
             dl.text(
                 badge_rect,
                 trim_label("◉ LEARN", max_badge),
-                theme.font.small - 1.5,
+                theme.font.micro,
                 true,
                 theme.accent.warning_key,
                 TextAlign::Right,
@@ -397,7 +392,7 @@ fn draw_macro_card(
             dl.text(
                 badge_rect,
                 trim_label(cc, max_badge),
-                theme.font.small - 1.5,
+                theme.font.micro,
                 false,
                 theme.accent.warning_key,
                 TextAlign::Right,
@@ -406,7 +401,7 @@ fn draw_macro_card(
             dl.text(
                 badge_rect,
                 if slot.live_value { "LIVE" } else { "MOD" },
-                theme.font.small - 1.5,
+                theme.font.micro,
                 true,
                 if slot.live_value {
                     theme.accent.warning_key
@@ -480,7 +475,7 @@ fn draw_macro_card(
             dl.text(
                 Rect::new(dial_area.x, cy + 7.0, dial_area.w, 12.0),
                 if slot.live_value { "LIVE" } else { "MOD" },
-                theme.font.small - 2.0,
+                theme.font.micro,
                 true,
                 if slot.live_value {
                     theme.accent.warning_key
@@ -497,7 +492,12 @@ fn draw_macro_card(
         dl.rounded(rail, theme.meter.track_bg, 3.0);
         let fw = rail.w * slot.value.clamp(0.0, 1.0);
         if fw > 0.5 {
-            dl.rounded_glow(Rect::new(rail.x, rail.y, fw, rail.h), accent, 3.0, 0.20);
+            dl.rounded_glow(
+                Rect::new(rail.x, rail.y, fw, rail.h),
+                accent,
+                3.0,
+                theme.glow.active,
+            );
         }
         if let Some(eff) = slot.effective_value {
             let gx = rail.x + rail.w * eff.clamp(0.0, 1.0);
@@ -544,12 +544,12 @@ fn draw_macro_card(
         } else {
             "empty".into()
         };
-        let sub_cw = theme.char_width(theme.font.small - 1.5);
+        let sub_cw = theme.char_width(theme.font.micro);
         let max_sub = (sub_row.w / sub_cw).max(4.0) as usize;
         dl.text(
             sub_row,
             trim_label(&sub_text, max_sub),
-            theme.font.small - 1.5,
+            theme.font.micro,
             automated,
             if automated {
                 theme.accent.modulation
@@ -618,7 +618,7 @@ fn draw_bindings_panel(
     dl.text(
         hdr_r,
         trim_label(&right_info, (hdr_r.w / cw).max(8.0) as usize),
-        theme.font.small - 0.5,
+        theme.font.caption,
         slot.effective_value.is_some(),
         if slot.effective_value.is_some() {
             theme.accent.modulation
@@ -644,9 +644,7 @@ fn draw_bindings_panel(
         let idx1 = usize::from(slot.index) + 1;
         dl.text(
             rows_rect,
-            format!(
-                "No parameter bindings on M{idx1} · Right-Click any knob or press C to bind · R rename"
-            ),
+            format!("M{idx1} has no parameter bindings."),
             theme.font.small,
             false,
             theme.text.muted,
@@ -706,7 +704,7 @@ fn draw_bindings_panel(
         dl.text(
             foot,
             format!("{up}showing #{}–#{shown_end} of {total}{dn}", first + 1),
-            theme.font.small - 1.5,
+            theme.font.micro,
             false,
             theme.text.muted,
             TextAlign::Right,
@@ -740,19 +738,19 @@ fn draw_binding_row(
             sbg,
             theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
-            1.4,
+            theme.stroke.focus,
             theme.glow.focus_border,
         );
     } else if vis_i % 2 == 1 {
         dl.rounded(
             r,
-            theme.dimmed(theme.surface.elevated, 0.50),
+            theme.dimmed(theme.surface.elevated, theme.opacity.muted),
             theme.radii.badge,
         );
     } else {
         dl.rounded(
             r,
-            theme.dimmed(theme.surface.elevated, 0.24),
+            theme.dimmed(theme.surface.elevated, theme.opacity.faint),
             theme.radii.badge,
         );
     }
@@ -775,7 +773,7 @@ fn draw_binding_row(
     dl.text(
         Rect::new(r.x + 6.0, r.y, idx_w, r.h),
         format!("#{}", b.index + 1),
-        theme.font.small - 0.5,
+        theme.font.caption,
         false,
         theme.text.muted,
         TextAlign::Left,
@@ -785,11 +783,18 @@ fn draw_binding_row(
     let kcol = target_kind_color(b.target_kind, theme);
     let krect = Rect::new(r.x + idx_w + 4.0, r.y + 3.0, kind_w, r.h - 6.0);
     let (kbg, kbdr, kfg) = theme.pill_colors(kcol, false);
-    dl.panel(krect, kbg, kbdr, theme.radii.badge, 1.0, 0.0);
+    dl.panel(
+        krect,
+        kbg,
+        kbdr,
+        theme.radii.badge,
+        theme.stroke.hairline,
+        theme.glow.none,
+    );
     dl.text(
         krect,
         b.target_kind.badge(),
-        theme.font.small - 1.5,
+        theme.font.micro,
         true,
         kfg,
         TextAlign::Center,
@@ -812,14 +817,21 @@ fn draw_binding_row(
     } else {
         format!("{} → {}", b.min_display, b.max_display)
     };
-    let range_font = theme.font.small - 0.5;
+    let range_font = theme.font.caption;
     let range_cw = theme.char_width(range_font);
     if b.inverted {
         let pill_w = (range_text.chars().count() as f32 * range_cw + 16.0).clamp(112.0, range_w);
         let inv_pill = Rect::new(rx + range_w - pill_w, r.y + 2.5, pill_w, r.h - 5.0);
         let max_chars = ((pill_w - 8.0) / range_cw).max(6.0) as usize;
         let (ibg, ibdr, ifg) = theme.pill_colors(theme.accent.warning_key, false);
-        dl.panel(inv_pill, ibg, ibdr, theme.radii.badge, 1.0, 0.12);
+        dl.panel(
+            inv_pill,
+            ibg,
+            ibdr,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.subtle,
+        );
         dl.text(
             inv_pill.inset(4.0, 0.0),
             trim_label(&range_text, max_chars),
@@ -850,9 +862,9 @@ fn draw_binding_row(
         let sx = track.x + track.w * lo;
         let sw = (track.w * (hi - lo)).max(2.0);
         let span_col = if b.inverted {
-            theme.dimmed(theme.accent.warning_key, 0.42)
+            theme.dimmed(theme.accent.warning_key, theme.opacity.muted)
         } else {
-            theme.dimmed(accent, 0.38)
+            theme.dimmed(accent, theme.opacity.ghost)
         };
         dl.rounded(Rect::new(sx, track.y, sw, track.h), span_col, 3.5);
 

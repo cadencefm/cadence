@@ -24,7 +24,7 @@ pub(super) fn draw_zones_tab(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let zone_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+    let zone_row_h = theme.scale_px(26.0);
     let (pill_row, after_zones) = if !rack.zones.is_empty() && body.h >= 120.0 {
         let (p, r) = body.split_top(zone_row_h);
         (Some(p), r)
@@ -75,14 +75,7 @@ pub(super) fn draw_zones_tab(
             (after_zones, None)
         };
 
-    draw_active_zone_overview_card(
-        dl,
-        vis_area,
-        &rack.kit_name,
-        &rack.zones,
-        &rack.live_waveform,
-        theme,
-    );
+    draw_active_zone_overview_card(dl, vis_area, &rack.kit_name, &rack.zones, theme);
 
     if let Some(p_rect) = pods_area {
         draw_semantic_pods_row(
@@ -96,7 +89,7 @@ pub(super) fn draw_zones_tab(
     }
 }
 
-fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
+pub(super) fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
     match z.source_kind {
         RackZoneSourceKind::Sampler => theme.accent.routing,
         RackZoneSourceKind::Synth => theme.accent.focus,
@@ -125,7 +118,7 @@ fn draw_zone_pill_strip(
     }
     dl.with_clip(row, |dl| {
         let font = theme.font.small;
-        let tag_font = theme.font.small - 2.0;
+        let tag_font = theme.font.micro;
         let cw = theme.char_width(font);
         let tcw = theme.char_width(tag_font);
         let gap = 5.0;
@@ -153,6 +146,12 @@ fn draw_zone_pill_strip(
         let mut x = row.x;
         if start > 0 {
             let r = Rect::new(x, pill_y, 14.0, pill_h);
+            dl.push_hit_rect(
+                r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip {
+                    target_first: start - 1,
+                }),
+            );
             dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
             x += 16.0;
         }
@@ -182,8 +181,12 @@ fn draw_zone_pill_strip(
                     bg,
                     border,
                     theme.radii.badge,
-                    1.3,
-                    if z.audible { 0.18 } else { 0.0 },
+                    theme.stroke.focus,
+                    if z.audible {
+                        theme.glow.active
+                    } else {
+                        theme.glow.none
+                    },
                 );
             } else {
                 dl.panel(
@@ -191,12 +194,19 @@ fn draw_zone_pill_strip(
                     theme.surface.recessed,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, if z.audible { 0.78 } else { 0.35 }),
+                    theme.dimmed(
+                        accent,
+                        if z.audible {
+                            theme.opacity.prominent
+                        } else {
+                            theme.opacity.ghost
+                        },
+                    ),
                     1.0,
                 );
             }
@@ -205,25 +215,13 @@ fn draw_zone_pill_strip(
             let tag_w = (tag_str.chars().count() as f32 * tcw + 6.0).min(pw * 0.45);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
             let (tag_bg, _, tag_fg) = theme.pill_colors(accent, z.selected && z.audible);
-            dl.rounded(
-                tag_rect,
-                if z.selected && z.audible {
-                    theme.translucent_tint(accent, 0.95)
-                } else {
-                    tag_bg
-                },
-                theme.radii.badge,
-            );
+            dl.rounded(tag_rect, tag_bg, theme.radii.badge);
             dl.text(
                 tag_rect,
                 tag_str.as_str(),
                 tag_font,
                 true,
-                if z.selected && z.audible {
-                    theme.focus_ring(accent)
-                } else {
-                    tag_fg
-                },
+                tag_fg,
                 TextAlign::Center,
             );
 
@@ -280,6 +278,10 @@ fn draw_zone_pill_strip(
 
         if end < zones.len() {
             let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
+            dl.push_hit_rect(
+                r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip { target_first: end }),
+            );
             dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
         }
     });
@@ -290,7 +292,6 @@ fn draw_active_zone_overview_card(
     card: Rect,
     kit_name: &str,
     zones: &[RackZoneView],
-    _live_waveform: &[f32],
     theme: &Theme,
 ) {
     let inner = draw_card_panel(dl, card, theme);
@@ -312,7 +313,7 @@ fn draw_active_zone_overview_card(
         );
         dl.text(
             body,
-            "No zones · Click + or press C to add a zone",
+            "No zones",
             theme.font.small,
             false,
             theme.text.muted,
@@ -469,8 +470,8 @@ fn draw_zone_key_velocity_map(
             theme.surface.recessed,
             theme.border.subtle,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let plot_inner = plot_outer.inset(1.0, 1.0);
         if plot_inner.w < 24.0 || plot_inner.h < 24.0 {
@@ -484,7 +485,7 @@ fn draw_zone_key_velocity_map(
 
         // Velocity Y-axis labels aligned strictly to the velocity matrix above the piano strip.
         if show_vel_axis && grid.h >= 24.0 {
-            let af = (theme.font.small - 2.5).max(8.0);
+            let af = theme.font.nano;
             let lh = 11.0;
             let gx = vel_gutter.x;
             let gw = (vel_gutter.w - 4.0).max(16.0);
@@ -502,7 +503,7 @@ fn draw_zone_key_velocity_map(
                     "50%",
                     af,
                     false,
-                    theme.dimmed(theme.text.muted, 0.75),
+                    theme.dimmed(theme.text.muted, theme.opacity.prominent),
                     TextAlign::Right,
                 );
             }
@@ -534,12 +535,12 @@ fn draw_zone_key_velocity_map(
                     if midi % 12 == 0 {
                         dl.fill(
                             Rect::new(x0, grid.y, 1.0, grid.h),
-                            theme.dimmed(theme.grid_line(true), 0.78),
+                            theme.dimmed(theme.grid_line(true), theme.opacity.prominent),
                         );
                     } else if key_w >= 8.0 {
                         dl.fill(
                             Rect::new(x0, grid.y, 1.0, grid.h),
-                            theme.dimmed(theme.border.hairline, 0.40),
+                            theme.dimmed(theme.border.hairline, theme.opacity.muted),
                         );
                     }
                 }
@@ -549,14 +550,14 @@ fn draw_zone_key_velocity_map(
             let y50 = vel_to_y(grid, 0.5);
             dl.fill(
                 Rect::new(grid.x, y50, grid.w, 1.0),
-                theme.dimmed(theme.grid_line(true), 0.55),
+                theme.dimmed(theme.grid_line(true), theme.opacity.secondary),
             );
             if grid.h >= 62.0 {
                 for v in [0.25_f32, 0.75_f32] {
                     let yv = vel_to_y(grid, v);
                     dl.fill(
                         Rect::new(grid.x, yv, grid.w, 1.0),
-                        theme.dimmed(theme.grid_line(false), 0.65),
+                        theme.dimmed(theme.grid_line(false), theme.opacity.subdued),
                     );
                 }
             }
@@ -570,7 +571,7 @@ fn draw_zone_key_velocity_map(
                 span_b.cmp(&span_a).then_with(|| a.cmp(&b))
             });
 
-            let block_font = (theme.font.small - 2.0).max(8.5);
+            let block_font = theme.font.micro;
             let bcw = theme.char_width(block_font);
 
             for idx in sibling_indices {
@@ -581,19 +582,22 @@ fn draw_zone_key_velocity_map(
                 let accent = zone_source_accent(z, theme);
                 dl.quad_full(
                     br,
-                    QuadStyle::gradient(theme.dimmed(accent, 0.32), theme.dimmed(accent, 0.10))
-                        .with_radius(2.0)
-                        .with_border(theme.dimmed(accent, 0.52), 1.0),
+                    QuadStyle::gradient(
+                        theme.dimmed(accent, theme.opacity.ghost),
+                        theme.dimmed(accent, theme.opacity.trace),
+                    )
+                    .with_radius(2.0)
+                    .with_border(theme.border.hairline, theme.stroke.hairline),
                 );
                 // Subtle top/bottom velocity cap lines so velocity thresholds read clearly.
                 dl.fill(
                     Rect::new(br.x + 1.0, br.y, (br.w - 2.0).max(1.0), 1.5),
-                    theme.dimmed(accent, 0.75),
+                    theme.dimmed(accent, theme.opacity.prominent),
                 );
                 if z.low_vel > 0.01 {
                     dl.fill(
                         Rect::new(br.x + 1.0, br.bottom() - 1.5, (br.w - 2.0).max(1.0), 1.5),
-                        theme.dimmed(accent, 0.55),
+                        theme.dimmed(accent, theme.opacity.secondary),
                     );
                 }
                 if br.w >= 17.0 && br.h >= 15.0 {
@@ -625,22 +629,22 @@ fn draw_zone_key_velocity_map(
                     dl.panel(
                         col_frame,
                         theme.translucent_tint(active_accent, 0.22),
-                        theme.dimmed(active_accent, 0.28),
+                        theme.dimmed(active_accent, theme.opacity.faint),
                         2.0,
-                        1.0,
-                        0.0,
+                        theme.stroke.hairline,
+                        theme.glow.none,
                     );
                 }
 
                 dl.quad_full(
                     br,
                     QuadStyle::gradient(
-                        theme.dimmed(active_accent, 0.52),
-                        theme.dimmed(active_accent, 0.18),
+                        theme.dimmed(active_accent, theme.opacity.secondary),
+                        theme.dimmed(active_accent, theme.opacity.trace),
                     )
                     .with_radius(2.5)
-                    .with_border(theme.focus_ring(active_accent), 1.6)
-                    .with_emissive(0.24),
+                    .with_border(theme.focus_ring(active_accent), theme.stroke.focus)
+                    .with_emissive(theme.glow.focus_border),
                 );
                 dl.push_hit_rect(
                     br,
@@ -654,7 +658,7 @@ fn draw_zone_key_velocity_map(
                 );
                 dl.fill(
                     Rect::new(br.x + 1.5, br.bottom() - 2.0, (br.w - 3.0).max(1.0), 1.5),
-                    theme.dimmed(active_accent, 0.90),
+                    theme.dimmed(active_accent, theme.opacity.solid),
                 );
 
                 // For multi-key spans, give the root-note key column a soft warm amber fill wash
@@ -681,11 +685,11 @@ fn draw_zone_key_velocity_map(
                     );
                     dl.fill(
                         Rect::new(rx0, br.y + 0.5, rw, 2.0),
-                        theme.dimmed(theme.accent.warning_key, 0.90),
+                        theme.dimmed(theme.accent.warning_key, theme.opacity.solid),
                     );
                     dl.fill(
                         Rect::new(rx0, br.bottom() - 2.0, rw, 1.5),
-                        theme.dimmed(theme.accent.warning_key, 0.85),
+                        theme.dimmed(theme.accent.warning_key, theme.opacity.strong),
                     );
                 }
 
@@ -764,9 +768,9 @@ fn draw_zone_key_velocity_map(
 
                 if midi > view_lo {
                     let sep_col = if midi % 12 == 0 {
-                        theme.dimmed(theme.grid_line(true), 0.85)
+                        theme.dimmed(theme.grid_line(true), theme.opacity.strong)
                     } else {
-                        theme.dimmed(theme.border.hairline, 0.55)
+                        theme.dimmed(theme.border.hairline, theme.opacity.secondary)
                     };
                     if midi % 12 == 0 || key_w >= 6.5 {
                         dl.fill(Rect::new(x0, piano_rect.y, 1.0, piano_rect.h), sep_col);
@@ -777,7 +781,7 @@ fn draw_zone_key_velocity_map(
             // Crisp octave labels (`C1`, `C2`, `C3`...) on C keys positioned cleanly above any root pip.
             let oct_px = key_w * 12.0;
             let oct_stride: u8 = if oct_px >= 28.0 { 1 } else { 2 };
-            let key_font = (theme.font.small - 2.5).max(8.0);
+            let key_font = theme.font.nano;
             let label_h = (piano_rect.h - 5.5).max(9.0);
             for midi in view_lo..=view_hi {
                 if midi % 12 != 0 {
@@ -838,19 +842,26 @@ fn draw_zone_corner_label(
     let max_c = ((avail_w - 6.0) / cw).floor().max(1.0) as usize;
     let text = trim_label(&raw, max_c);
     let pill_w = (text.chars().count() as f32 * cw + 8.0).min(avail_w);
-    let pill_h = (font + 4.0).min(br.h - 4.0).max(11.0);
+    let pill_h = theme.line_height(font).min(br.h - theme.space.xs);
     let pr = Rect::new(br.x + 4.0, br.y + 3.5, pill_w, pill_h);
     dl.panel(
         pr,
-        theme.dimmed(theme.surface.recessed, if active { 0.88 } else { 0.72 }),
+        theme.dimmed(
+            theme.surface.recessed,
+            if active {
+                theme.opacity.strong
+            } else {
+                theme.opacity.prominent
+            },
+        ),
         if active {
             theme.subtle_border(accent)
         } else {
-            theme.dimmed(accent, 0.42)
+            theme.border.hairline
         },
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     dl.text(
         pr,

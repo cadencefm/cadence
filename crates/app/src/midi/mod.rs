@@ -96,7 +96,7 @@ impl MidiFeedbackCache {
 }
 
 impl App {
-    /// Whether the Devices Deck (`g -> D` / `Ctrl+d`) currently has focus.
+    /// Whether the Devices lens currently has focus.
     pub fn devices_focused(&self) -> bool {
         self.workspace
             .layout

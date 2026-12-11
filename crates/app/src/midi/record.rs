@@ -54,7 +54,7 @@ impl App {
             .flatten()
     }
 
-    /// Toggle live MIDI note + CC automation recording (`R`): step-entry when stopped,
+    /// Toggle live MIDI note + CC automation recording: step-entry when stopped,
     /// quantized note overdub & CC automation recording when playing.
     pub fn toggle_midi_record(&mut self) -> Outcome {
         self.capture.midi.record = !self.capture.midi.record;

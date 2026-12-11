@@ -95,27 +95,16 @@ impl App {
     }
 
     /// Default `Compose` tiled preset: `Arrange` across the top over `Pattern` (left) and `Rack` (right).
-    pub(super) fn default_layout_for(
-        selected_node: Option<Id>,
-        selected_rack: Option<RackRef>,
-    ) -> Layout {
-        let pat = Deck::new(
+    pub(super) fn default_layout_for(selected_node: Option<Id>) -> Layout {
+        let material = Deck::new(
             DeckKind::Pattern,
             selected_node.map_or(Target::Song, Target::Node),
         );
-        let rack = selected_rack.map(|r| Deck::new(DeckKind::Rack, Target::Rack(r)));
-        Layout::from_preset(WorkspacePreset::Compose, pat, rack)
+        Layout::from_preset(WorkspacePreset::Compose, material, None)
     }
 
     pub(super) fn reset_layout(&mut self) {
-        let initial_rack = self
-            .selected_voice_rack_id()
-            .map(RackRef::Rack)
-            .or_else(|| {
-                self.rack_ref(self.selected_rack)
-                    .map(|_| self.selected_rack)
-            });
-        self.workspace.layout = Self::default_layout_for(self.selected_node, initial_rack);
+        self.workspace.layout = Self::default_layout_for(self.selected_node);
         self.sync_selection_from_focused_tile();
         self.sync_view();
     }
@@ -197,6 +186,7 @@ impl App {
     /// focus, anything else opens in the working spot. Callers record the trail
     /// with `push_back` first.
     pub(super) fn show_deck(&mut self, deck: Deck) {
+        self.status.clear();
         self.workspace.layout.show(deck);
         self.sync_selection_from_focused_tile();
         self.reset_midi_pickup();
@@ -219,6 +209,7 @@ impl App {
 
     /// Tab and Shift+Tab cycle decks consistently everywhere.
     pub(super) fn cycle_decks(&mut self, forward: bool) {
+        self.status.clear();
         self.workspace.layout.cycle(forward);
         self.sync_selection_from_focused_tile();
         self.sync_view();
@@ -226,6 +217,7 @@ impl App {
     }
 
     pub(super) fn move_deck_focus(&mut self, direction: Direction) {
+        self.status.clear();
         let moved = self.workspace.layout.move_focus(direction);
         self.sync_selection_from_focused_tile();
         self.sync_view();
@@ -715,7 +707,7 @@ mod tests {
         let trail = app.trail();
         assert_eq!(
             trail,
-            vec!["ARRANGE".to_string(), format!("PATTERN {node_name}")],
+            vec!["SCORE".to_string(), format!("MATERIAL RACK {node_name}")],
             "revisit cycles must collapse back to the revisited crumb"
         );
 
@@ -760,7 +752,7 @@ mod tests {
         assert_eq!(trail.len(), MAX_TRAIL_CRUMBS);
         let expected: Vec<String> = created[created.len() - MAX_TRAIL_CRUMBS..]
             .iter()
-            .map(|(_, name)| format!("PATTERN {name}"))
+            .map(|(_, name)| format!("MATERIAL RACK {name}"))
             .collect();
         assert_eq!(trail, expected);
 

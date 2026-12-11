@@ -36,7 +36,9 @@ pub struct SideInputTrace {
     pub node_name: String,
     /// Clock time sampled on this side input.
     pub stage_time: i64,
-    /// Evaluated value at `stage_time` in the step's active [`EvalContext`].
+    /// Sub-step offset of the onset that sampled this input.
+    pub offset: f32,
+    /// Evaluated value at `stage_time + offset` in the step's active [`EvalContext`].
     pub value: NodeValue,
 }
 
@@ -483,6 +485,26 @@ impl Project {
                             tree_children,
                         })
                     }
+                    TransformOp::Arp { .. } => {
+                        let mut inputs = Vec::new();
+                        self.visit_arp_tones(ctx, node, stage_time, 0, memo, |tone, _, _| {
+                            if !inputs.contains(&tone.source_step) {
+                                inputs.push(tone.source_step);
+                            }
+                        })?;
+                        if inputs.is_empty() {
+                            inputs.push(stage_time);
+                        }
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, inputs[0])),
+                            chain_sides: Vec::new(),
+                            tree_children: inputs
+                                .into_iter()
+                                .map(|step| (*main, "Arp chord".into(), step))
+                                .collect(),
+                        })
+                    }
                     TransformOp::Control { target } => {
                         let mut tree_children = vec![(*main, "Notes".into(), stage_time)];
                         if let Some(&ctrl) = side.first() {
@@ -509,7 +531,6 @@ impl Project {
                     | TransformOp::Swing { .. }
                     | TransformOp::Ratchet { .. }
                     | TransformOp::Chance { .. }
-                    | TransformOp::Arp { .. }
                     | TransformOp::RangeFold { .. }
                     | TransformOp::Stack => {
                         let chain_sides = side
@@ -589,17 +610,50 @@ impl Project {
                 let side_name = self
                     .node(effective_side)
                     .map_or_else(|| format!("Node {effective_side}"), |n| n.display_name());
-                let value = self.evaluate_memoized(ctx, effective_side, side_time, 1, &mut memo)?;
-                side_inputs.push(SideInputTrace {
-                    input_index,
-                    role,
-                    authored_node: authored_side,
-                    effective_node: effective_side,
-                    override_scope: side_scope,
-                    node_name: side_name,
-                    stage_time: side_time,
-                    value,
-                });
+                let mut record = |offset, value| {
+                    side_inputs.push(SideInputTrace {
+                        input_index,
+                        role,
+                        authored_node: authored_side,
+                        effective_node: effective_side,
+                        override_scope: side_scope,
+                        node_name: side_name.clone(),
+                        stage_time: side_time,
+                        offset,
+                        value,
+                    })
+                };
+                if !children.bypassed
+                    && matches!(
+                        node.body,
+                        NodeBody::Apply {
+                            op: TransformOp::Control { .. },
+                            ..
+                        }
+                    )
+                {
+                    // The stage appends its own sample after any incoming controls.
+                    // Each note in a ratchet may sample a different curve position.
+                    let mut events = Vec::new();
+                    self.evaluate_notes_events_memoized(
+                        ctx,
+                        effective_node,
+                        stage_time,
+                        0,
+                        &mut memo,
+                        &mut events,
+                    )?;
+                    for event in events {
+                        if let Some((_, sample)) = event.controls.last() {
+                            record(event.offset, NodeValue::Value(*sample));
+                        }
+                    }
+                } else {
+                    record(
+                        0.0,
+                        self.evaluate_memoized(ctx, effective_side, side_time, 1, &mut memo)?,
+                    );
+                }
             }
 
             stages.push(StageTrace {
@@ -618,7 +672,7 @@ impl Project {
             if matches!(
                 node.body,
                 NodeBody::Apply {
-                    op: TransformOp::TimeScale { .. },
+                    op: TransformOp::TimeScale { .. } | TransformOp::Arp { .. },
                     ..
                 }
             ) {

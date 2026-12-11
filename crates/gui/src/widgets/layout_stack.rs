@@ -324,6 +324,20 @@ impl CardShell {
 
     /// Draw the card frame into `dl` and return the inner padded content [`Rect`].
     pub fn draw(&self, dl: &mut DisplayList, rect: Rect, theme: &Theme) -> Rect {
+        self.draw_surface(dl, rect, theme, theme.glass_surface(self.opacity))
+    }
+
+    pub fn draw_sheet(&self, dl: &mut DisplayList, rect: Rect, theme: &Theme) -> Rect {
+        self.draw_surface(dl, rect, theme, theme.sheet_surface())
+    }
+
+    fn draw_surface(
+        &self,
+        dl: &mut DisplayList,
+        rect: Rect,
+        theme: &Theme,
+        surface: (Color, Color, Color),
+    ) -> Rect {
         if rect.is_empty() {
             return Rect::ZERO;
         }
@@ -339,12 +353,15 @@ impl CardShell {
             self.radius + self.shadow_expand,
         );
 
-        let (glass_top, glass_bot, glass_border) = theme.glass_surface(self.opacity);
+        let (glass_top, glass_bot, glass_border) = surface;
         dl.quad_full(
             rect,
             QuadStyle::gradient(glass_top, glass_bot)
                 .with_radius(self.radius)
-                .with_border(self.border_override.unwrap_or(glass_border), 1.0),
+                .with_border(
+                    self.border_override.unwrap_or(glass_border),
+                    theme.stroke.hairline,
+                ),
         );
         draw_glass_top_sheen(dl, rect, self.sheen_inset_x, theme.glass.highlight);
         rect.inset(self.pad_x, self.pad_y)
@@ -410,7 +427,7 @@ pub fn draw_vertical_scrollbar(
         scroll_y,
         body.h,
         content_h,
-        theme.dimmed(theme.accent.focus, 0.70),
+        theme.dimmed(theme.accent.focus, theme.opacity.subdued),
         theme,
     );
 }

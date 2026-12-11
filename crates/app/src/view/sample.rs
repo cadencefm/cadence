@@ -8,10 +8,11 @@ use crate::state::SampleWaveformCache;
 use crate::SampleToolbarField;
 use cadence_core::dsp::{
     compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, slice_regions,
+    step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS,
 };
 use cadence_core::material::Id;
 use cadence_core::music::note_name;
-use cadence_core::rack::{ModuleKind, SampleLoopMode, MAX_ZONES};
+use cadence_core::rack::{ModuleKind, ModuleParam, SampleLoopMode, MAX_ZONES};
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, AudioSnapshot, CapturePhase, InputMonitorMode,
 };
@@ -132,6 +133,36 @@ pub struct SampleDeckView {
     pub grid_divisions: usize,
     pub snap_zero: bool,
     pub record_monitor: Option<Box<SampleRecordMonitorView>>,
+}
+
+impl SampleDeckView {
+    /// Normalization for continuous sample controls. Grid and snap are discrete.
+    pub fn toolbar_norm(&self, field: SampleToolbarField) -> Option<f32> {
+        match field {
+            SampleToolbarField::Cursor => Some(
+                self.cursor_frame.min(self.total_frames.saturating_sub(1)) as f32
+                    / self.total_frames.saturating_sub(1).max(1) as f32,
+            ),
+            SampleToolbarField::Sensitivity => Some(self.sensitivity),
+            SampleToolbarField::MinGap => Some(
+                (self.min_gap_ms - MIN_TRANSIENT_GAP_MS)
+                    / (MAX_TRANSIENT_GAP_MS - MIN_TRANSIENT_GAP_MS),
+            ),
+            SampleToolbarField::LoopXfade => {
+                ModuleParam::LoopXfade.normalize_with_frames(self.loop_xfade_ms, self.total_frames)
+            }
+            SampleToolbarField::GridDivisions | SampleToolbarField::SnapZero => None,
+        }
+    }
+
+    pub fn crop_bars(&self) -> f64 {
+        if self.sample_rate == 0 || self.steps_per_bar == 0 {
+            return 0.0;
+        }
+        let seconds =
+            self.sample_end.saturating_sub(self.sample_start) as f64 / f64::from(self.sample_rate);
+        seconds / (f64::from(self.steps_per_bar) * step_seconds_at_bpm(self.bpm))
+    }
 }
 
 impl App {

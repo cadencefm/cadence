@@ -31,7 +31,7 @@ pub fn draw_take_with_scroll(
 ) {
     let badge = if view.empty {
         if view.take_armed {
-            "ARMED · Press Space to record".into()
+            "ARMED".into()
         } else {
             "UNARMED".into()
         }
@@ -76,9 +76,9 @@ pub fn draw_take_with_scroll(
     if inner.w < 120.0 || inner.h < 48.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         if view.empty {
-            let pad = theme.scale_px(12.0).clamp(10.0, 18.0);
+            let pad = theme.scale_px(12.0);
             let content = inner.inset(pad, pad);
             if content.is_empty() {
                 return;
@@ -91,8 +91,9 @@ pub fn draw_take_with_scroll(
             let btn_font = theme.font.small;
             let btn_w = (btn_lbl.chars().count() as f32 * theme.char_width(btn_font)
                 + theme.scale_px(22.0))
-            .clamp(theme.scale_px(96.0), content.w.min(theme.scale_px(164.0)));
-            let btn_h = theme.scale_px(26.0).clamp(22.0, 34.0).min(content.h);
+            .clamp(theme.scale_px(96.0), theme.scale_px(164.0))
+            .min(content.w);
+            let btn_h = theme.scale_px(26.0).min(content.h);
             let btn_r = Rect::new(content.x, content.y, btn_w, btn_h);
             let btn_accent = if view.take_armed {
                 theme.accent.alert
@@ -105,16 +106,24 @@ pub fn draw_take_with_scroll(
                 bg,
                 border,
                 theme.radii.pill,
-                if view.take_armed { 1.3 } else { 1.0 },
-                if view.take_armed { 0.20 } else { 0.08 },
+                if view.take_armed {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
+                if view.take_armed {
+                    theme.glow.active
+                } else {
+                    theme.glow.subtle
+                },
             );
             dl.text(btn_r, btn_lbl, btn_font, true, fg, TextAlign::Center);
             dl.push_hit_rect(btn_r, HitTarget::Take(TakeHit::ArmToggle));
 
             let msg = if view.take_armed {
-                "Take recording is armed. Press Space to capture a live take."
+                "Recording starts with playback."
             } else {
-                "Arm Take recording, then press Space to capture live variations and edits."
+                "Capture live variations and edits during playback."
             };
             let text_y = btn_r.bottom() + theme.scale_px(8.0);
             let text_h = (content.bottom() - text_y).min(theme.scale_px(20.0).max(16.0));
@@ -163,14 +172,19 @@ pub fn draw_take_with_scroll(
         let shown_bars = view.bars.len().saturating_sub(first).min(visible);
         let hidden_bars = view.bars.len().saturating_sub(shown_bars);
 
-        let hdr_font = theme.font.small - 0.5;
+        let hdr_font = theme.font.caption;
         let hdr_cw = theme.char_width(hdr_font);
-        let body_font = theme.font.small - 1.0;
+        let body_font = theme.font.caption;
         let body_cw = theme.char_width(body_font);
 
         for (vis_idx, bar) in view.bars.iter().skip(first).take(visible).enumerate() {
             let x = cards_strip.x + vis_idx as f32 * (card_w + gap);
-            let r = Rect::new(x, cards_strip.y + 2.0, card_w, (cards_strip.h - 6.0).max(24.0));
+            let r = Rect::new(
+                x,
+                cards_strip.y + 2.0,
+                card_w,
+                (cards_strip.h - 6.0).max(24.0),
+            );
             dl.push_hit_rect(
                 r,
                 HitTarget::Take(TakeHit::BarCard(bar.take_bar.saturating_sub(1))),
@@ -207,7 +221,7 @@ pub fn draw_take_with_scroll(
                 (
                     theme.tint_surface(theme.accent.override_bar, 0.30),
                     theme.surface.recessed,
-                    theme.subtle_border(theme.accent.override_bar),
+                    theme.border.hairline,
                     1.0,
                     0.0,
                     false,
@@ -290,11 +304,20 @@ pub fn draw_take_with_scroll(
                     0.0
                 };
                 for (lane_idx, node_name) in bar.overrides.iter().take(direct_count) {
-                    let chip_w = (rest.w - inline_badge_w - if inline_badge_w > 0.0 { 2.0 } else { 0.0 }).max(12.0);
+                    let chip_w =
+                        (rest.w - inline_badge_w - if inline_badge_w > 0.0 { 2.0 } else { 0.0 })
+                            .max(12.0);
                     let chip = Rect::new(rest.x, cy, chip_w, 14.0);
                     let col = theme.track_color(*lane_idx);
                     let (cbg, cborder, _) = theme.pill_colors(col, true);
-                    dl.panel(chip, cbg, cborder, 2.0, 1.0, 0.0);
+                    dl.panel(
+                        chip,
+                        cbg,
+                        cborder,
+                        2.0,
+                        theme.stroke.hairline,
+                        theme.glow.none,
+                    );
                     let max_c = ((chip.w - 6.0).max(0.0) / body_cw).floor().max(1.0) as usize;
                     dl.text(
                         chip.inset(3.0, 0.0),
@@ -308,7 +331,14 @@ pub fn draw_take_with_scroll(
                         let more_r = Rect::new(chip.right() + 2.0, cy, inline_badge_w, 14.0);
                         let (mbg, mborder, mfg) =
                             theme.pill_colors(theme.accent.override_bar, false);
-                        dl.panel(more_r, mbg, mborder, 2.0, 0.9, 0.0);
+                        dl.panel(
+                            more_r,
+                            mbg,
+                            mborder,
+                            2.0,
+                            theme.stroke.hairline,
+                            theme.glow.none,
+                        );
                         dl.text(
                             more_r,
                             format!("+{hidden_ov}"),
@@ -323,7 +353,14 @@ pub fn draw_take_with_scroll(
                 if overflow_ov && max_ov_slots >= 2 && hidden_ov > 0 {
                     let more_chip = Rect::new(rest.x, cy, rest.w, 14.0);
                     let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.override_bar, false);
-                    dl.panel(more_chip, mbg, mborder, 2.0, 0.9, 0.0);
+                    dl.panel(
+                        more_chip,
+                        mbg,
+                        mborder,
+                        2.0,
+                        theme.stroke.hairline,
+                        theme.glow.none,
+                    );
                     let max_m = ((more_chip.w - 6.0).max(0.0) / body_cw).floor().max(2.0) as usize;
                     let more_lbl = if max_m >= 7 {
                         format!("+{hidden_ov} more")
@@ -378,7 +415,14 @@ pub fn draw_take_with_scroll(
                     22.0_f32.min(pill_area.h),
                 );
                 let (pbg, pborder, pfg) = theme.pill_colors(theme.accent.focus, false);
-                dl.panel(pr, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    pr,
+                    pbg,
+                    pborder,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(
                     pr,
                     format!("+{hidden_bars}"),
@@ -414,9 +458,15 @@ pub fn draw_take_with_scroll(
                         .min((events_area.right() - ex).max(0.0));
                     if mw >= 22.0 {
                         let mr = Rect::new(ex, events_area.y + 3.0, mw, 17.0);
-                        let (mbg, mborder, mfg) =
-                            theme.pill_colors(theme.accent.modulation, false);
-                        dl.panel(mr, mbg, mborder, theme.radii.badge, 1.0, 0.0);
+                        let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.modulation, false);
+                        dl.panel(
+                            mr,
+                            mbg,
+                            mborder,
+                            theme.radii.badge,
+                            theme.stroke.hairline,
+                            theme.glow.none,
+                        );
                         dl.text(mr, more_txt, body_font, true, mfg, TextAlign::Center);
                     }
                     break;
@@ -431,7 +481,14 @@ pub fn draw_take_with_scroll(
                     theme.accent.modulation
                 };
                 let (pbg, pborder, pfg) = theme.pill_colors(col, false);
-                dl.panel(pr, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    pr,
+                    pbg,
+                    pborder,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(
                     pr.inset(5.0, 0.0),
                     lbl,
@@ -444,17 +501,13 @@ pub fn draw_take_with_scroll(
             }
         }
 
-        let tr_hint = if view.active_recording || view.take_armed {
-            "T → R disarm"
-        } else {
-            "T → R arm"
-        };
         let footer_text = if view.visual_selecting {
-            "VISUAL  ·  Shift+Click extend range  ·  Enter/Alt+C keep  ·  Esc clear".into()
+            match view.mark_range {
+                Some((start, end)) => format!("Selection  ·  bars {}–{}", start + 1, end + 1),
+                None => format!("Selection  ·  bar {}", view.cursor_bar + 1),
+            }
         } else {
-            format!(
-                "Click bar  ·  Shift+Click range  ·  Enter keep  ·  Cmd/Ctrl+S save  ·  X clear  ·  Shift+X discard  ·  {tr_hint}"
-            )
+            format!("Bar {} of {}", view.cursor_bar + 1, view.total_bars)
         };
         // Right-aligned clickable `[● Arm Take]` / `[■ Disarm]` pill in the footer strip.
         let arm_lbl = if view.take_armed {
@@ -462,7 +515,7 @@ pub fn draw_take_with_scroll(
         } else {
             "● Arm Take"
         };
-        let arm_font = (theme.font.small - 0.5).max(8.5);
+        let arm_font = theme.font.caption;
         let arm_w = (arm_lbl.chars().count() as f32 * theme.char_width(arm_font) + 14.0)
             .clamp(theme.scale_px(68.0), theme.scale_px(116.0));
         let (footer_text_r, arm_btn_r) = if footer.w >= arm_w + 48.0 {
@@ -506,8 +559,12 @@ pub fn draw_take_with_scroll(
                 bg,
                 border,
                 theme.radii.badge,
-                1.0,
-                if view.take_armed { 0.16 } else { 0.0 },
+                theme.stroke.hairline,
+                if view.take_armed {
+                    theme.glow.active
+                } else {
+                    theme.glow.none
+                },
             );
             dl.text(btn_r, arm_lbl, arm_font, true, fg, TextAlign::Center);
             dl.push_hit_rect(btn_r, HitTarget::Take(TakeHit::ArmToggle));
@@ -575,15 +632,11 @@ mod tests {
         );
         assert_eq!(dl_rec.current_clip(), dl_rec.viewport);
         assert!(dl_rec
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.ends_with("T → R disarm")));
-        assert!(!dl_rec
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.ends_with("T → R arm")));
+            .hits()
+            .find_target(HitTarget::Take(TakeHit::ArmToggle))
+            .is_some());
+        assert!(dl_rec.base.texts.iter().any(|t| t.text == "■ Disarm"));
+        assert!(!dl_rec.base.texts.iter().any(|t| t.text == "● Arm Take"));
 
         let armed_sealed = sample_take_view(true, false, false);
         let mut dl_arm = DisplayList::new(area.w, area.h, 1.0);
@@ -595,11 +648,7 @@ mod tests {
             UiModeKind::Normal,
             &theme,
         );
-        assert!(dl_arm
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.ends_with("T → R disarm")));
+        assert!(dl_arm.base.texts.iter().any(|t| t.text == "■ Disarm"));
 
         let disarmed = sample_take_view(false, false, false);
         let mut dl_off = DisplayList::new(area.w, area.h, 1.0);
@@ -611,16 +660,8 @@ mod tests {
             UiModeKind::Normal,
             &theme,
         );
-        assert!(dl_off
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.ends_with("T → R arm")));
-        assert!(!dl_off
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.ends_with("T → R disarm")));
+        assert!(dl_off.base.texts.iter().any(|t| t.text == "● Arm Take"));
+        assert!(!dl_off.base.texts.iter().any(|t| t.text == "■ Disarm"));
 
         let visual = sample_take_view(true, true, true);
         let mut dl_vis = DisplayList::new(area.w, area.h, 1.0);
@@ -629,7 +670,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.starts_with("VISUAL")));
+            .any(|t| t.text == "Selection  ·  bars 2–3"));
     }
 
     #[test]

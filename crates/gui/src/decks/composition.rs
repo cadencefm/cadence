@@ -127,7 +127,7 @@ pub fn draw_composition_with_zoom_and_scroll(
         return;
     }
     dl.with_clip(inner, |dl| {
-        let (legend_row, canvas) = inner.split_top(22.0);
+        let (legend_row, canvas) = inner.split_top(theme.scale_px(22.0));
         draw_cable_legend(
             dl,
             legend_row,

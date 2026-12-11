@@ -49,13 +49,13 @@ pub(super) fn draw_roll(
         dl.fill(Rect::new(geom.timeline_x, y, geom.timeline_w, row_h), bg);
         dl.fill(
             Rect::new(geom.timeline_x, y + row_h - 1.0, geom.timeline_w, 1.0),
-            theme.dimmed(theme.grid_line(false), 0.65),
+            theme.dimmed(theme.grid_line(false), theme.opacity.subdued),
         );
         if row_h >= 12.0 || pc == eval.root_pc || pc == 0 {
             dl.text(
                 Rect::new(body.x + 4.0, y, geom.gutter_w - 8.0, row_h.max(13.0)),
                 midi_note_str_in_key(midi, eval.prefers_flats),
-                (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
+                theme.font.caption.min(row_h * 0.85).max(theme.font.nano),
                 pc == eval.root_pc,
                 if pc == eval.root_pc {
                     theme.accent.focus
@@ -175,13 +175,13 @@ pub(super) fn draw_roll(
                     active_border
                 };
                 if displaced {
-                    fill_top = theme.dimmed(fill_top, 0.24);
-                    fill_bot = theme.dimmed(fill_bot, 0.24);
-                    border = theme.dimmed(border, 0.35);
+                    fill_top = theme.dimmed(fill_top, theme.opacity.faint);
+                    fill_bot = theme.dimmed(fill_bot, theme.opacity.faint);
+                    border = theme.dimmed(border, theme.opacity.ghost);
                 } else if note.rack_muted {
-                    fill_top = theme.dimmed(fill_top, 0.50);
-                    fill_bot = theme.dimmed(fill_bot, 0.50);
-                    border = theme.dimmed(border, 0.65);
+                    fill_top = theme.dimmed(fill_top, theme.opacity.muted);
+                    fill_bot = theme.dimmed(fill_bot, theme.opacity.muted);
+                    border = theme.dimmed(border, theme.opacity.subdued);
                 }
                 dl.quad_full(
                     nr,
@@ -214,7 +214,7 @@ pub(super) fn draw_roll(
                     dl.text(
                         nr.inset(3.0, 0.0),
                         note.note_name.as_str(),
-                        theme.font.small - 1.5,
+                        theme.font.micro,
                         true,
                         label_col,
                         TextAlign::Left,
@@ -230,7 +230,7 @@ pub(super) fn draw_roll(
             let avail = ox1 - ox0 - 8.0;
             if avail >= 48.0 {
                 let lbl = format!("▶ LIVE · {}", ov.node_name);
-                let font_sz = theme.font.small - 1.0;
+                let font_sz = theme.font.caption;
                 let max_c = ((avail - 10.0) / theme.char_width(font_sz)) as usize;
                 let text = trim_label(&lbl, max_c);
                 let pill_w = (text.chars().count() as f32 * theme.char_width(font_sz) + 12.0)
@@ -242,7 +242,7 @@ pub(super) fn draw_roll(
                     theme.translucent_overlay(0.92),
                     theme.accent.override_bar,
                     theme.radii.badge,
-                    1.0,
+                    theme.stroke.hairline,
                     theme.glow.override_bar * 0.50,
                 );
                 dl.text(

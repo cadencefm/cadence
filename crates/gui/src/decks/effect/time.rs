@@ -1,6 +1,6 @@
 //! Multi-mode Delay (`PingPong` / `Stereo`) tap timeline and Chorus quadrature LFO visualizers.
 use super::{
-    build_curve_pts, draw_card_header, draw_card_panel, draw_mode_badge_header, ModeBadgeHeader,
+    build_curve_pts, draw_card_header, draw_mode_badge_header, EffectPresentation, ModeBadgeHeader,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -10,6 +10,7 @@ pub(super) fn draw_delay_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -27,8 +28,7 @@ pub(super) fn draw_delay_visual(
     let (mode, delay_ms, grid_steps) = (*mode, *delay_ms, *grid_steps);
 
     // Full-width Rhythmic Step-Grid Feedback Tap Bars.
-    let inner = draw_card_panel(dl, area, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, area, theme);
     let tap_l_col = if bypassed {
         theme.text.muted
     } else {
@@ -66,7 +66,7 @@ pub(super) fn draw_delay_visual(
         let plot = plot_outer.inset(6.0, 4.0);
         if !plot.is_empty() {
             let total_steps = grid_steps.max(4.0);
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
 
             // Beat / bar vertical grid lines + clean non-overlapping step labels.
             let label_stride = if total_steps <= 20.0 {
@@ -87,7 +87,7 @@ pub(super) fn draw_delay_visual(
                     if is_bar {
                         theme.grid_line(true)
                     } else if is_beat {
-                        theme.dimmed(theme.grid_line(true), 0.58)
+                        theme.dimmed(theme.grid_line(true), theme.opacity.secondary)
                     } else {
                         theme.grid_line(false)
                     },
@@ -139,8 +139,15 @@ pub(super) fn draw_delay_visual(
                     dl.polyline(
                         &env_pts,
                         1.3,
-                        theme.dimmed(tap_r_col, if bypassed { 0.25 } else { 0.55 }),
-                        0.0,
+                        theme.dimmed(
+                            tap_r_col,
+                            if bypassed {
+                                theme.opacity.faint
+                            } else {
+                                theme.opacity.secondary
+                            },
+                        ),
+                        theme.glow.none,
                         None,
                     );
                 }
@@ -163,7 +170,7 @@ pub(super) fn draw_delay_visual(
                             dl.gradient_v(
                                 bar,
                                 col,
-                                theme.dimmed(col, 0.28),
+                                theme.dimmed(col, theme.opacity.faint),
                                 2.0,
                                 if bypassed { 0.0 } else { 0.28 },
                             );
@@ -186,7 +193,7 @@ pub(super) fn draw_delay_visual(
                         dl.gradient_v(
                             bar,
                             col,
-                            theme.dimmed(col, 0.28),
+                            theme.dimmed(col, theme.opacity.faint),
                             2.5,
                             if bypassed || tap.is_dry { 0.0 } else { 0.28 },
                         );
@@ -209,7 +216,7 @@ pub(super) fn draw_delay_visual(
                         legend,
                         font_sz,
                         true,
-                        theme.dimmed(badge_col, 0.88),
+                        theme.dimmed(badge_col, theme.opacity.strong),
                         TextAlign::Right,
                     );
                 }
@@ -222,6 +229,7 @@ pub(super) fn draw_chorus_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -238,8 +246,7 @@ pub(super) fn draw_chorus_visual(
     let phase_deg = *phase_deg;
 
     // Full-width Dual Quadrature LFO Phase/Depth Sine Waves.
-    let inner = draw_card_panel(dl, area, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, area, theme);
     let l_col = if bypassed {
         theme.text.muted
     } else {
@@ -263,7 +270,7 @@ pub(super) fn draw_chorus_visual(
         if !plot.is_empty() {
             let bounds = [-1.1_f32, 1.1_f32];
             let mid_y = plot.y + plot.h * 0.5;
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             for (v, label) in [(1.0_f32, "+"), (0.0, "0"), (-1.0, "-")] {
                 let yn = ((v - bounds[0]) / (bounds[1] - bounds[0])).clamp(0.0, 1.0);
                 let y = plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0);

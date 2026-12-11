@@ -32,7 +32,7 @@ pub struct PaletteItemView {
     pub category_tone: PaletteCategoryTone,
     pub label: String,
     pub detail: String,
-    pub shortcut: &'static str,
+    pub shortcut: String,
     pub selected: bool,
 }
 
@@ -45,11 +45,49 @@ pub struct PaletteView {
     pub total_matches: usize,
 }
 
+/// Freeze action identities while the palette is open. Playback changes
+/// must never reorder the rows under a pointer or a keyboard selection.
 #[derive(Clone, Debug)]
 pub(crate) struct PaletteState {
-    pub query: String,
-    pub cursor: usize,
-    pub scroll_offset: Option<usize>,
+    pub list: crate::preview_browser::FilterPicker<PaletteEntry>,
+    matches: Vec<usize>,
+}
+
+impl PaletteState {
+    fn new(entries: Vec<PaletteEntry>, query: String) -> Self {
+        let mut state = Self {
+            list: crate::preview_browser::FilterPicker::new(entries, 0),
+            matches: Vec::new(),
+        };
+        state.list.query = query;
+        state.rank();
+        state
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn rank(&mut self) {
+        self.list.cursor = 0;
+        self.list.scroll_offset = None;
+        let query = self.list.query.trim().to_lowercase();
+        if query.is_empty() {
+            self.matches = (0..self.list.entries.len()).collect();
+            return;
+        }
+        let mut ranked: Vec<_> = self
+            .list
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                match_rank(&query, entry).map(|rank| (std::cmp::Reverse(rank), i))
+            })
+            .collect();
+        ranked.sort_unstable();
+        self.matches = ranked.into_iter().map(|(_, i)| i).collect();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -64,7 +102,6 @@ enum PaletteAction {
     BrowseFilterGrooves,
     RenameEntity(EntityRef),
     DeleteEntity(EntityRef),
-    GoRack,
     ToggleJam,
     ToggleStage,
     KeepLiveValue {
@@ -75,8 +112,6 @@ enum PaletteAction {
     },
     ReleaseLiveValues,
     PlayPause,
-    ToggleTakeArmed,
-    CycleEndRule,
     SetSectionConductor(Option<Id>, ConductorSlotParam),
     SetSongTimeSignature,
     SetSectionTimeSignature(Id),
@@ -85,8 +120,6 @@ enum PaletteAction {
     SetPlacementContext(Id),
     QuickAddEffect(&'static str),
     OpenSettingsRow(SettingsCoreRow),
-    ToggleKeyHints,
-    ToggleTopBarCpu,
     CycleTopBarMeter,
     ToggleArrangeLaneMeters,
     JumpSection(Id),
@@ -119,40 +152,222 @@ enum PaletteAction {
 }
 
 #[derive(Clone, Debug)]
-struct PaletteEntry {
+pub(crate) struct PaletteEntry {
     category: &'static str,
     label: String,
     detail: String,
     keywords: String,
-    shortcut: &'static str,
+    shortcut: String,
     priority: i32,
     action: PaletteAction,
 }
 
-/// Crisp subsequence fuzzy scorer (higher is better; `None` means no match).
-/// Matches every whitespace-separated token in `query` against `haystack`, rewarding
-/// exact prefix matches, word-boundary hits, and consecutive character runs.
-fn fuzzy_score(query: &str, label: &str, extra: &str) -> Option<i32> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Some(0);
-    }
-    let label_lc = label.to_ascii_lowercase();
-    let full_lc = format!("{label_lc} {}", extra.to_ascii_lowercase());
-    let mut total = 0i32;
+/// Derive shortcuts from the same bindings and tagged petals that dispatch inputs.
+/// Resolve the rings once per palette projection, including any nested sub-rings.
+pub(crate) struct ShortcutIndex {
+    scope: commands::NormalScope,
+    radial: Vec<(RadialCommand, String)>,
+}
 
-    for token in q.split_whitespace() {
-        let tok = token.to_ascii_lowercase();
-        if tok.is_empty() {
-            continue;
+impl ShortcutIndex {
+    fn key(&self, verb: commands::NormalVerb) -> Option<String> {
+        commands::NORMAL_BINDINGS
+            .iter()
+            .find(|b| b.verb == verb && b.scope.matches(self.scope))
+            .map(|b| match b.key {
+                KeyCode::Char(' ') => "Space".to_string(),
+                KeyCode::Char(ch) => ch.to_ascii_uppercase().to_string(),
+                _ => format_key_stroke(b.key, KeyModifiers::NONE),
+            })
+    }
+
+    fn chord(verb: commands::ChordVerb) -> Option<String> {
+        let b = commands::CHORD_BINDINGS.iter().find(|b| b.verb == verb)?;
+        let mut mods = KeyModifiers::CONTROL;
+        if b.scope.modifier == commands::ChordMod::CtrlShift {
+            mods |= KeyModifiers::SHIFT;
         }
-        if let Some(label_score) = score_token(&tok, &label_lc) {
-            total += label_score + 40;
-        } else {
-            total += score_token(&tok, &full_lc)?;
+        Some(format_key_stroke(b.key, mods))
+    }
+
+    pub(crate) fn new(app: &App) -> Self {
+        use commands::NormalVerb;
+        let mut index = Self {
+            scope: app.normal_scope(),
+            radial: Vec::new(),
+        };
+        for (leader, verb) in [
+            (RadialLeader::Go, NormalVerb::OpenGoPie),
+            (RadialLeader::Transport, NormalVerb::OpenTransportPie),
+            (RadialLeader::Window, NormalVerb::OpenLayoutPie),
+            (RadialLeader::Lens, NormalVerb::OpenLensPie),
+        ] {
+            if let Some(key) = index.key(verb) {
+                index.add(&key, app.build_leader_radial_ring(leader).petals);
+            }
+        }
+        if let Some(key) = index.key(NormalVerb::OpenTargetPie) {
+            index.add(
+                &key,
+                app.build_radial_ring(app.radial_target_from_focus()).petals,
+            );
+        }
+        index
+    }
+
+    fn add(&mut self, prefix: &str, petals: Vec<RadialPetal>) {
+        for petal in petals {
+            let Some(tag) = petal.tag else { continue };
+            let path = format!("{prefix} → {}", tag.to_ascii_uppercase());
+            match petal.kind {
+                RadialPetalKind::Action { command, .. } => self.radial.push((command, path)),
+                RadialPetalKind::SubRing { petals, .. } => self.add(&path, petals),
+                _ => {}
+            }
         }
     }
-    Some(total)
+
+    pub(crate) fn label(&self, op: commands::StaticPaletteOp) -> String {
+        use commands::{ChordVerb as C, NormalVerb as N, StaticPaletteOp as Op};
+        let direct = match op {
+            Op::GoDeck(DeckKind::Arrange) => self.key(N::FocusArrange),
+            Op::GoDeck(DeckKind::Pattern) => self.key(N::FocusPattern),
+            Op::GoDeck(DeckKind::Rack) => self.key(N::FocusRack),
+            Op::GoDeck(DeckKind::Mixer) => self.key(N::FocusMixer),
+            Op::GoDeck(DeckKind::Sample) => self.key(N::FocusSample),
+            Op::ToggleLoop => self.key(N::ToggleSongLoop),
+            Op::OpenHelp => self.key(N::OpenHelp),
+            Op::MidiLearn => self.key(N::MidiLearn),
+            Op::OpenFileHub(FileHubTab::Quick) => Self::chord(C::OpenFileHubQuick),
+            Op::OpenFileHub(FileHubTab::Save) => Self::chord(C::OpenSaveAs),
+            Op::OpenFileHub(FileHubTab::Export) => Self::chord(C::OpenExport),
+            Op::BrowseSamples => Self::chord(C::BrowseSamples),
+            Op::OpenSettings => Self::chord(C::OpenSettings),
+            Op::NewProject => Self::chord(C::NewProject),
+            Op::Quit => Self::chord(C::Quit),
+            Op::Undo => Self::chord(C::Undo),
+            Op::Redo => Self::chord(C::Redo),
+            Op::CreateNode => Self::chord(C::BeginCreate),
+            Op::ZoomViewIn => Self::chord(C::ZoomIn),
+            Op::ZoomViewOut => Self::chord(C::ZoomOut),
+            Op::ZoomViewReset => Self::chord(C::ZoomReset),
+            _ => None,
+        };
+        let radial = match op {
+            Op::GoDeck(kind) => Some(RadialCommand::GoDeck(kind)),
+            Op::Transport(cmd) => Some(RadialCommand::Transport(cmd)),
+            Op::LayoutPreset(n) => Some(RadialCommand::WindowLayoutPreset(n)),
+            Op::ToggleZoom => Some(RadialCommand::WindowZoomActive),
+            Op::ToggleOutputMonitor => Some(RadialCommand::GoDeck(DeckKind::Output)),
+            Op::ZoomViewIn => Some(RadialCommand::WindowZoomView(1)),
+            Op::ZoomViewOut => Some(RadialCommand::WindowZoomView(-1)),
+            Op::ZoomViewReset => Some(RadialCommand::WindowZoomViewReset),
+            Op::OpenSettings => Some(RadialCommand::OpenSettings),
+            Op::OpenHelp => Some(RadialCommand::OpenHelp),
+            Op::BrowseSamples => Some(RadialCommand::BrowseSamples),
+            Op::OpenFileHub(FileHubTab::Quick) => Some(RadialCommand::OpenFileHub),
+            _ => None,
+        };
+        let path = radial.and_then(|cmd| {
+            self.radial
+                .iter()
+                .find(|(c, _)| *c == cmd)
+                .map(|(_, path)| path)
+        });
+        match (direct, path) {
+            (Some(key), Some(path)) => format!("{key} · {path}"),
+            (Some(key), None) => key,
+            (None, Some(path)) => path.clone(),
+            (None, None) => self
+                .radial
+                .iter()
+                .find_map(|(command, path)| {
+                    use RadialCommand as R;
+                    let matches = match (op, command) {
+                        (Op::SampleAutoSlice, R::SampleDetectTransients { .. })
+                        | (Op::SampleGridSlice, R::SampleEqualGridSlice { .. })
+                        | (Op::SampleSliceToKit, R::SampleBuildPadKit { .. })
+                        | (Op::SampleWriteRiffMeta, R::SampleWriteRiff { .. })
+                        | (Op::FreezeNode, R::FreezeNode { .. })
+                        | (Op::DiscardTake, R::DiscardTake)
+                        | (Op::RescanAudio, R::DevicesRescan)
+                        | (Op::RestartAudio, R::DevicesRestartAudio)
+                        | (Op::AudioPanic, R::DevicesAudioPanic) => true,
+                        (Op::SampleProcess(action), R::SampleProcess { op, .. }) => action == *op,
+                        (Op::GoDevices(tab), R::SetDevicesTab(active)) => tab == *active,
+                        _ => false,
+                    };
+                    matches.then(|| path.clone())
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// Lexicographic ranking keeps even a long fuzzy match below a direct title hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchBand {
+    Subtitle,
+    Badge,
+    Subsequence,
+    AllTokens,
+    Substring,
+    WordBoundary,
+    Prefix,
+    Exact,
+}
+
+fn match_rank(query: &str, entry: &PaletteEntry) -> Option<(MatchBand, i32)> {
+    use MatchBand::*;
+    let label = entry.label.to_lowercase();
+    let band = if label == query {
+        Exact
+    } else if label.starts_with(query) {
+        Prefix
+    } else if label.match_indices(query).any(|(i, _)| {
+        label[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    }) {
+        WordBoundary
+    } else if label.contains(query) {
+        Substring
+    } else if query.split_whitespace().all(|t| label.contains(t)) {
+        AllTokens
+    } else if query
+        .split_whitespace()
+        .all(|t| score_token(t, &label).is_some())
+    {
+        Subsequence
+    } else {
+        let badges = format!(
+            "{label} {} {}",
+            entry.category.to_lowercase(),
+            entry.shortcut.to_lowercase()
+        );
+        if query.split_whitespace().all(|t| badges.contains(t)) {
+            Badge
+        } else {
+            let extra = format!(
+                "{badges} {} {}",
+                entry.keywords.to_lowercase(),
+                entry.detail.to_lowercase()
+            );
+            if !query
+                .split_whitespace()
+                .all(|t| score_token(t, &extra).is_some())
+            {
+                return None;
+            }
+            Subtitle
+        }
+    };
+    let relevance = query
+        .split_whitespace()
+        .filter_map(|t| score_token(t, &label))
+        .sum::<i32>();
+    Some((band, relevance + entry.priority))
 }
 
 fn score_token(needle: &str, haystack: &str) -> Option<i32> {
@@ -200,12 +415,10 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 impl App {
     /// Open the Fuzzy Action Palette (`` ` `` or `Cmd/Ctrl+K`), optionally pre-populated with `initial`.
     pub(crate) fn open_palette(&mut self, initial: String) {
+        self.status.clear();
         self.input.count = None;
-        self.overlays.open_palette(Box::new(PaletteState {
-            query: initial,
-            cursor: 0,
-            scroll_offset: None,
-        }));
+        let palette = PaletteState::new(self.build_palette_entries(), initial);
+        self.overlays.open_palette(Box::new(palette));
     }
 
     fn focused_live_value_target(&self) -> Option<ParamRef> {
@@ -237,7 +450,6 @@ impl App {
             label: impl Into<String>,
             detail: impl Into<String>,
             keywords: impl Into<String>,
-            shortcut: &'static str,
             action: PaletteAction,
         ) {
             entries.push(PaletteEntry {
@@ -245,7 +457,7 @@ impl App {
                 label: label.into(),
                 detail: detail.into(),
                 keywords: keywords.into(),
-                shortcut,
+                shortcut: String::new(),
                 priority: 0,
                 action,
             });
@@ -266,7 +478,6 @@ impl App {
                 p.bars.get()
             ),
             "project properties tempo bpm key scale bars end rule timing",
-            "Cmd/Ctrl+I · G → F → R",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Title,
                 edit: false,
@@ -278,7 +489,6 @@ impl App {
             "Set Song Key & Scale",
             format!("Currently {} {}", song_root, scale_label(&p.scale)),
             "song key scale root major minor dorian phrygian lydian mixolydian blues chromatic",
-            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::KeyRoot,
                 edit: false,
@@ -290,7 +500,6 @@ impl App {
             "Set Tempo (BPM)",
             format!("Currently {:.1} BPM", p.bpm.as_f64()),
             "song tempo bpm speed",
-            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Tempo,
                 edit: false,
@@ -302,7 +511,6 @@ impl App {
             "Set Song Length (Bars)",
             format!("Currently {} bars", p.bars.get()),
             "song length bars arrangement duration",
-            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Bars,
                 edit: false,
@@ -314,7 +522,6 @@ impl App {
             "Rename Song",
             format!("Currently '{}'", p.title),
             "song title rename project",
-            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Title,
                 edit: true,
@@ -340,7 +547,6 @@ impl App {
             "Browse Rack Presets",
             format!("Live non-destructive preview on {active_voice_label}"),
             "preset browser presets patch sound instrument load",
-            "3: Q → Presets",
             PaletteAction::BrowsePresets,
         );
         if let Some(last) = entries.last_mut() {
@@ -352,7 +558,6 @@ impl App {
             "Save Rack Preset",
             format!("Save {active_voice_label} to disk"),
             "save preset export patch instrument json",
-            "Cmd/Ctrl+Shift+S",
             PaletteAction::SavePreset,
         );
         let active_rack_target = match self.detail {
@@ -365,7 +570,6 @@ impl App {
             "Rename Sound Rack",
             format!("Rename {active_rack_label}"),
             "rename rack instrument channel sound bus strip",
-            "R",
             PaletteAction::RenameEntity(EntityRef::Rack(active_rack_target)),
         );
         push(
@@ -374,17 +578,17 @@ impl App {
             "Delete Sound Rack",
             format!("Delete {active_rack_label} (with dependency confirmation)"),
             "delete remove rack instrument channel bus sound",
-            "3: Shift+X",
             PaletteAction::DeleteEntity(EntityRef::Rack(active_rack_target)),
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
+        let shortcuts = ShortcutIndex::new(self);
         for spec in crate::commands::COMMANDS {
             entries.push(PaletteEntry {
                 category: spec.category,
                 label: spec.label.to_owned(),
                 detail: spec.detail.to_owned(),
                 keywords: format!("{} {}", spec.id, spec.keywords),
-                shortcut: spec.shortcut,
+                shortcut: String::new(),
                 priority: spec.priority,
                 action: PaletteAction::Static(spec.op),
             });
@@ -401,7 +605,6 @@ impl App {
             },
             "Toggle song playback",
             "play pause transport start",
-            "Space",
             PaletteAction::PlayPause,
         );
         push(
@@ -414,8 +617,9 @@ impl App {
             },
             "Toggle take recording on playback",
             "arm take disarm record performance",
-            "T → R → T",
-            PaletteAction::ToggleTakeArmed,
+            PaletteAction::Static(commands::StaticPaletteOp::Transport(
+                TransportCommand::ToggleTakeArmed,
+            )),
         );
         push(
             &mut entries,
@@ -423,8 +627,9 @@ impl App {
             "Cycle Song End Rule",
             format!("Currently {:?}", p.end),
             "end rule loop stop continue",
-            "T → D",
-            PaletteAction::CycleEndRule,
+            PaletteAction::Static(commands::StaticPaletteOp::Transport(
+                TransportCommand::CycleEndRule,
+            )),
         );
 
         // 4. Authoring & Mixing Workflows
@@ -435,7 +640,6 @@ impl App {
                 "Replace Placement Node",
                 "Swap the node played by the focused placement",
                 "replace placement node pattern swap",
-                "R",
                 PaletteAction::ReplacePlacement(pid, verbs::Replace::Node),
             );
             push(
@@ -444,7 +648,6 @@ impl App {
                 "Replace Placement Sound Rack",
                 "Swap the Voice Rack played by the focused placement's lane",
                 "replace placement rack instrument sound swap",
-                "R (on Rack)",
                 PaletteAction::ReplacePlacement(pid, verbs::Replace::Rack),
             );
             let ctx_desc = self
@@ -457,7 +660,6 @@ impl App {
                 "Set Placement Context",
                 format!("{ctx_desc} · Follow, Own, or specific section instance"),
                 "placement context follow own instance harmony key tempo feel",
-                "Click / E",
                 PaletteAction::SetPlacementContext(pid),
             );
         }
@@ -474,7 +676,6 @@ impl App {
                 |name| format!("Extract literal Rhythm hits from '{name}'"),
             ),
             "extract rhythm hits trigger node pattern notes derive separate",
-            "Palette",
             PaletteAction::ExtractRhythm,
         );
         push(
@@ -486,7 +687,6 @@ impl App {
                 |name| format!("Extract literal Degrees Values contour from '{name}'"),
             ),
             "extract contour degrees values melody pitch node pattern notes derive separate",
-            "Palette",
             PaletteAction::ExtractContour,
         );
         let bar_map = p.bar_map();
@@ -506,7 +706,6 @@ impl App {
             "Silence Lane at Cursor",
             silence_detail,
             "silence lane mute gap block rest section override arrange",
-            "Palette",
             PaletteAction::SilenceLaneAtCursor,
         );
         let fold_detail = self
@@ -534,7 +733,6 @@ impl App {
             "Fold / Unfold Shared Rack Lanes",
             fold_detail,
             "fold unfold collapse expand shared rack instrument lanes arrange group",
-            "1: Q → F → F",
             PaletteAction::ToggleFoldSharedLanes,
         );
         push(
@@ -546,7 +744,6 @@ impl App {
                 |placed| format!("Override tempo (BPM) on section '{}'", placed.name),
             ),
             "set section tempo bpm conductor speed override",
-            "Palette",
             PaletteAction::SetSectionConductor(
                 self.section_at_cursor().map(|p| p.section),
                 ConductorSlotParam::Tempo,
@@ -561,7 +758,6 @@ impl App {
                 |placed| format!("Override feel/swing on section '{}'", placed.name),
             ),
             "set section feel swing groove conductor override",
-            "Palette",
             PaletteAction::SetSectionConductor(
                 self.section_at_cursor().map(|p| p.section),
                 ConductorSlotParam::Feel,
@@ -573,7 +769,6 @@ impl App {
             "Add Effect (Choose Kind)",
             format!("Add chain FX onto {}", self.rack_name(self.selected_rack())),
             "add effect fx insert chain plugin",
-            "4: C",
             PaletteAction::Static(crate::commands::StaticPaletteOp::Workflow(
                 WorkflowKind::Effect,
             )),
@@ -625,7 +820,6 @@ impl App {
                     self.rack_name(self.selected_rack())
                 ),
                 format!("fx effect insert chain {fx_kind} {fx_detail}"),
-                "4: C",
                 PaletteAction::QuickAddEffect(fx_kind),
             );
         }
@@ -638,17 +832,7 @@ impl App {
                 self.assets.filter_grooves.len()
             ),
             "filter groove browser picker pcf rhythmic envelope pattern",
-            "FX: E / Q",
             PaletteAction::BrowseFilterGrooves,
-        );
-        push(
-            &mut entries,
-            "DECK",
-            "Open Sound Rack",
-            format!("Inspect {active_rack_label}"),
-            "deck sound rack instrument synth sampler kit modular bus return master",
-            "3",
-            PaletteAction::GoRack,
         );
         push(
             &mut entries,
@@ -660,7 +844,6 @@ impl App {
             },
             "Open or close the floating live performance keyboard & launch surface",
             "toggle jam live keyboard perform surface",
-            "Cmd/Ctrl+J",
             PaletteAction::ToggleJam,
         );
         push(
@@ -673,7 +856,6 @@ impl App {
             },
             "Start synchronized multi-lane staging or open Stage finish prompt",
             "stage staging fire synchronized live launch",
-            "Alt+Enter",
             PaletteAction::ToggleStage,
         );
         let live_val_count = self.session.perf.live_values().len();
@@ -692,7 +874,6 @@ impl App {
             "Keep Live Value",
             focused_live_desc,
             "keep live value commit breakpoint ride automation parameter",
-            "Palette",
             PaletteAction::KeepLiveValue { flatten: false },
         );
         push(
@@ -709,7 +890,6 @@ impl App {
                 },
             ),
             "flatten live value constant keep commit ride overwrite",
-            "Palette",
             PaletteAction::KeepLiveValue { flatten: true },
         );
         push(
@@ -725,7 +905,6 @@ impl App {
                 "Commit all active live values into the document (breakpoint default)".into()
             },
             "keep all live values commit breakpoints ride automation",
-            "Palette",
             PaletteAction::KeepAllLiveValues { flatten: false },
         );
         push(
@@ -741,7 +920,6 @@ impl App {
                 "Flatten all active live values directly to constant parameter values".into()
             },
             "flatten all live values constant keep commit overwrite",
-            "Palette",
             PaletteAction::KeepAllLiveValues { flatten: true },
         );
         push(
@@ -757,34 +935,7 @@ impl App {
                 "Release all live parameter rides back to authored values".into()
             },
             "release clear all live values ride reset",
-            "Palette",
             PaletteAction::ReleaseLiveValues,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Toggle Contextual Key Hints",
-            if self.view_state.tips {
-                "Currently visible · hide contextual footer shortcut hints"
-            } else {
-                "Currently hidden · show contextual footer shortcut hints"
-            },
-            "toggle contextual key hints tips footer bar",
-            "Cmd/Ctrl+,",
-            PaletteAction::ToggleKeyHints,
-        );
-        push(
-            &mut entries,
-            "VIEW",
-            "Toggle Top-Bar DSP CPU Pill",
-            if self.config.show_top_bar_cpu {
-                "Currently visible · hide DSP CPU pill in the top bar"
-            } else {
-                "Currently hidden · show DSP CPU pill in the top bar"
-            },
-            "toggle top bar dsp cpu load meter chrome monitoring",
-            "Cmd/Ctrl+,",
-            PaletteAction::ToggleTopBarCpu,
         );
         push(
             &mut entries,
@@ -795,7 +946,6 @@ impl App {
                 self.config.top_bar_meter.label()
             ),
             "cycle top bar stereo meter compact final chrome output hidden",
-            "Cmd/Ctrl+,",
             PaletteAction::CycleTopBarMeter,
         );
         push(
@@ -808,7 +958,6 @@ impl App {
                 "Currently hidden · show vertical per-lane meter pills in Arrange"
             },
             "toggle arrange lane meters vertical gutter level monitoring",
-            "Cmd/Ctrl+,",
             PaletteAction::ToggleArrangeLaneMeters,
         );
         let default_scale_lbl = cadence_core::music::named_scale(&self.config.default_scale)
@@ -820,7 +969,6 @@ impl App {
             "Default New-Project Scale",
             format!("Currently {default_scale_lbl} · edit in Settings"),
             "default scale new project settings key",
-            "Cmd/Ctrl+,",
             PaletteAction::OpenSettingsRow(SettingsCoreRow::DefaultScale),
         );
         if self.can_edit_current_node_notes() {
@@ -833,7 +981,6 @@ impl App {
                     self.workspace.pattern_state().cursor + 1
                 ),
                 "substep offset micro timing flam triplet swing nudge fraction pattern note",
-                "2: Q",
                 PaletteAction::SetNoteSubStepOffset,
             );
         }
@@ -847,7 +994,6 @@ impl App {
                 p.time_signature.steps_per_bar()
             ),
             "time signature meter bars beats compound 3/4 4/4 5/4 6/8 7/8 9/8 12/8",
-            "Cmd/Ctrl+I",
             PaletteAction::SetSongTimeSignature,
         );
 
@@ -879,7 +1025,6 @@ impl App {
                     "open section inspect detail orbit ~{} {}",
                     sec.name, sec.name
                 ),
-                "Section",
                 PaletteAction::OpenSection(sec.id),
             );
             push(
@@ -888,7 +1033,6 @@ impl App {
                 format!("Jump Section: {}", sec.name),
                 format!("{len_bars} bars · {placed}"),
                 format!("jump section goto {}", sec.name),
-                "Alt+1–0",
                 PaletteAction::JumpSection(sec.id),
             );
             push(
@@ -897,7 +1041,6 @@ impl App {
                 format!("Loop Section: {}", sec.name),
                 format!("Loop its next {len_bars} bars · {placed}"),
                 format!("loop section repeat {}", sec.name),
-                "T → E",
                 PaletteAction::LoopSection(sec.id),
             );
             // What can be done with the section at the Arrange cursor's bar.
@@ -913,7 +1056,6 @@ impl App {
                     format!("Capture Into Section: {}", sec.name),
                     "Take what the song plays under it here; every instance plays it",
                     format!("capture section own take {}", sec.name),
-                    "Palette",
                     PaletteAction::CaptureSection(sec.id),
                 );
                 if self.section_block_at_cursor().is_some() {
@@ -923,7 +1065,6 @@ impl App {
                         format!("Make This Block This {}'s Own", sec.name),
                         "Edits then stay on this instance only; Scope or x reverts to every instance",
                         format!("own vary override instance block {}", sec.name),
-                        "Palette",
                         PaletteAction::OwnSectionBlock,
                     );
                 }
@@ -934,7 +1075,6 @@ impl App {
                         format!("Revert This Block To Every {}", sec.name),
                         "Remove this instance's override so the section's shared block plays again",
                         format!("revert shared section block override {}", sec.name),
-                        "Palette",
                         PaletteAction::RevertSectionBlock(block.id()),
                     );
                 }
@@ -944,7 +1084,6 @@ impl App {
                     format!("Pin Parameter on Instance: {} @ bar {placed_bar}", sec.name),
                     "Pin any sound or score parameter override for this section instance only",
                     format!("pin value parameter override instance section {}", sec.name),
-                    "",
                     PaletteAction::PinValue(PinScope::Instance(placed_here.instance)),
                 );
                 push(
@@ -953,7 +1092,6 @@ impl App {
                     format!("Detach Section Here: {}", sec.name),
                     "These bars become the song's own placements again",
                     format!("detach section unfold edit {}", sec.name),
-                    "Palette",
                     PaletteAction::DetachSection(sec.id),
                 );
                 push(
@@ -965,7 +1103,6 @@ impl App {
                         sec.name
                     ),
                     format!("unplace remove instance section {}", sec.name),
-                    "",
                     PaletteAction::UnplaceSection(placed_here.instance),
                 );
             } else {
@@ -975,7 +1112,6 @@ impl App {
                     format!("Place Section Here: {}", sec.name),
                     format!("Another instance at bar {here} · {placed}"),
                     format!("place section instance repeat {}", sec.name),
-                    "",
                     PaletteAction::PlaceSection(sec.id),
                 );
                 push(
@@ -984,7 +1120,6 @@ impl App {
                     format!("Redefine Section From Here: {}", sec.name),
                     format!("It becomes what bar {here} onward plays, and is placed here"),
                     format!("capture redefine section from {}", sec.name),
-                    "",
                     PaletteAction::CaptureSection(sec.id),
                 );
             }
@@ -994,7 +1129,6 @@ impl App {
                 format!("Pin Parameter on Section: {}", sec.name),
                 "Pin any sound or score parameter value across every instance of this section",
                 format!("pin value parameter section conductor {}", sec.name),
-                "",
                 PaletteAction::PinValue(PinScope::Section(sec.id)),
             );
             push(
@@ -1006,7 +1140,6 @@ impl App {
                     |t| format!("Currently {t:.1} BPM"),
                 ),
                 format!("set section tempo bpm {}", sec.name),
-                "",
                 PaletteAction::SetSectionConductor(Some(sec.id), ConductorSlotParam::Tempo),
             );
             push(
@@ -1018,7 +1151,6 @@ impl App {
                     |f| format!("Currently {:.0}%", f * 100.0),
                 ),
                 format!("set section feel swing {}", sec.name),
-                "",
                 PaletteAction::SetSectionConductor(Some(sec.id), ConductorSlotParam::Feel),
             );
             push(
@@ -1036,7 +1168,6 @@ impl App {
                     },
                 ),
                 format!("set section meter time signature {}", sec.name),
-                "",
                 PaletteAction::SetSectionTimeSignature(sec.id),
             );
         }
@@ -1054,7 +1185,6 @@ impl App {
                 format!("Open Pattern: {name}"),
                 format!("{} · {}", lbl, node.body.summary()),
                 format!("open pattern node material {name} {lbl}"),
-                "2",
                 PaletteAction::OpenNode(node.id),
             );
         }
@@ -1089,7 +1219,6 @@ impl App {
                 format!("Open Rack: {rack_name}"),
                 detail,
                 format!("open rack sound instrument channel bus return strip {rack_name}"),
-                "3",
                 PaletteAction::OpenRack(r_ref),
             );
         }
@@ -1106,7 +1235,6 @@ impl App {
                     dev.name,
                     dev.kind.label()
                 ),
-                "FX",
                 PaletteAction::OpenEffect(dev.id),
             );
         }
@@ -1124,7 +1252,6 @@ impl App {
                     if lane.launch.len() == 1 { "" } else { "s" }
                 ),
                 format!("open lane track arrange {} {rack_name}", lane.name),
-                "1",
                 PaletteAction::OpenLane(lane.id),
             );
             push(
@@ -1133,7 +1260,6 @@ impl App {
                 format!("Inspect Lane: {}", lane.name),
                 format!("Open Lane Detail ({rack_name}, voice slots, launch slots)"),
                 format!("inspect detail lane {} {rack_name}", lane.name),
-                "Lane",
                 PaletteAction::InspectLane(lane.id),
             );
         }
@@ -1146,73 +1272,55 @@ impl App {
                 format!("Open Modulation: {}", m.name),
                 format!("{node} → {target}"),
                 format!("open edit modulation automation {} {node} {target}", m.name),
-                "2",
                 PaletteAction::OpenModulation(m.id),
             );
         }
 
-        entries
-    }
-
-    pub(crate) fn filtered_palette_count(&self, state: &PaletteState) -> usize {
-        self.filtered_palette_entries(state).len()
-    }
-
-    fn filtered_palette_entries(&self, state: &PaletteState) -> Vec<PaletteEntry> {
-        let mut ranked: Vec<(i32, usize, PaletteEntry)> = self
-            .build_palette_entries()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(idx, entry)| {
-                let extra = format!(
-                    "{} {} {} {}",
-                    entry.category, entry.detail, entry.keywords, entry.shortcut
-                );
-                let score = fuzzy_score(&state.query, &entry.label, &extra)?;
-                Some((score + entry.priority, idx, entry))
-            })
-            .collect();
-
-        if !state.query.trim().is_empty() {
-            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for entry in &mut entries {
+            use commands::{ChordVerb, NormalVerb};
+            entry.shortcut = match entry.action {
+                PaletteAction::Static(op) => shortcuts.label(op),
+                PaletteAction::PlayPause => {
+                    shortcuts.key(NormalVerb::TogglePlay).unwrap_or_default()
+                }
+                PaletteAction::ToggleJam => {
+                    ShortcutIndex::chord(ChordVerb::ToggleJam).unwrap_or_default()
+                }
+                PaletteAction::SongProperties { edit: false, .. } => {
+                    ShortcutIndex::chord(ChordVerb::OpenSongProperties).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
         }
-
-        ranked.into_iter().map(|(_, _, e)| e).collect()
-    }
-
-    pub(crate) fn palette_match_count(&self) -> usize {
-        self.overlays
-            .palette()
-            .map_or(0, |s| self.filtered_palette_entries(s).len())
+        entries
     }
 
     pub fn palette_view(&self) -> Option<PaletteView> {
         let state = self.overlays.palette()?;
-        let entries = self.filtered_palette_entries(state);
-        let cursor = if entries.is_empty() {
-            0
-        } else {
-            state.cursor.min(entries.len() - 1)
-        };
-        let total_matches = entries.len();
-        let items = entries
-            .into_iter()
+        let list = &state.list;
+        let cursor = list.cursor;
+        let items = state
+            .matches
+            .iter()
             .enumerate()
-            .map(|(i, e)| PaletteItemView {
-                category: e.category,
-                category_tone: PaletteCategoryTone::for_category(e.category),
-                label: e.label,
-                detail: e.detail,
-                shortcut: e.shortcut,
-                selected: i == cursor,
+            .map(|(i, &index)| {
+                let entry = &list.entries[index];
+                PaletteItemView {
+                    category: entry.category,
+                    category_tone: PaletteCategoryTone::for_category(entry.category),
+                    label: entry.label.clone(),
+                    detail: entry.detail.clone(),
+                    shortcut: entry.shortcut.clone(),
+                    selected: i == cursor,
+                }
             })
             .collect();
         Some(PaletteView {
-            query: state.query.clone(),
+            query: list.query.clone(),
             items,
             cursor,
-            scroll_offset: state.scroll_offset,
-            total_matches,
+            scroll_offset: list.scroll_offset,
+            total_matches: state.len(),
         })
     }
 
@@ -1231,9 +1339,8 @@ impl App {
             match key.code {
                 KeyCode::Char('u') => {
                     if let Some(p) = self.overlays.palette_mut() {
-                        p.query.clear();
-                        p.cursor = 0;
-                        p.scroll_offset = None;
+                        p.list.query.clear();
+                        p.rank();
                     }
                     return Ok(Outcome::default());
                 }
@@ -1266,16 +1373,16 @@ impl App {
             }
             KeyCode::Backspace => {
                 if let Some(p) = self.overlays.palette_mut() {
-                    p.query.pop();
-                    p.cursor = 0;
+                    p.list.query.pop();
+                    p.rank();
                 }
                 Ok(Outcome::default())
             }
             KeyCode::Char(c) if !c.is_control() => {
                 if let Some(p) = self.overlays.palette_mut() {
-                    if p.query.len() < 2048 {
-                        p.query.push(c);
-                        p.cursor = 0;
+                    if p.list.query.len() < 2048 {
+                        p.list.query.push(c);
+                        p.rank();
                     }
                 }
                 Ok(Outcome::default())
@@ -1288,32 +1395,24 @@ impl App {
         let Some(state) = self.overlays.take_palette() else {
             return Ok(Outcome::default());
         };
-        let entries = self.filtered_palette_entries(&state);
-        if entries.is_empty() {
-            let q = state.query.trim();
+        let Some(&index) = state.matches.get(state.list.cursor) else {
+            let q = state.list.query.trim();
             if !q.is_empty() {
                 self.status = format!("No matching action for '{q}'");
             }
             return Ok(Outcome::default());
-        }
-
-        let idx = state.cursor.min(entries.len().saturating_sub(1));
-        let action = entries[idx].action.clone();
-        self.execute_palette_action(action)
+        };
+        let mut list = state.list;
+        self.execute_palette_action(list.entries.swap_remove(index).action)
     }
 
     pub(crate) fn move_palette_cursor(&mut self, delta: isize) {
-        let Some(state) = self.overlays.palette() else {
-            return;
-        };
-        let len = self.filtered_palette_entries(state).len();
-        if len == 0 {
-            return;
-        }
-        if let Some(p) = self.overlays.palette_mut() {
-            let next = (p.cursor as isize + delta).rem_euclid(len as isize) as usize;
-            p.cursor = next;
-            p.scroll_offset = None;
+        if let Some(state) = self.overlays.palette_mut() {
+            if state.len() > 0 {
+                state.list.cursor =
+                    (state.list.cursor as isize + delta).rem_euclid(state.len() as isize) as usize;
+                state.list.scroll_offset = None;
+            }
         }
     }
 
@@ -1323,6 +1422,9 @@ impl App {
     ) -> Result<Outcome> {
         use crate::commands::StaticPaletteOp as Op;
         match op {
+            Op::MidiLearn => Ok(self.toggle_midi_learn()),
+            Op::QuickAddLane => self.quick_add_lane(),
+            Op::ToggleMidiRecord => Ok(self.toggle_midi_record()),
             Op::ForkFilterGroove => self.fork_active_filter_groove(),
             Op::SaveFilterGroove => self.begin_save_active_filter_groove(),
             Op::LoadFilterGrooveBank => {
@@ -1390,6 +1492,16 @@ impl App {
                 self.open_sample_deck_for(rack, zone, module)?;
                 self.apply_process_sample(rack, zone, module, edit)
             }
+            Op::Transport(command) => self.execute_transport(command),
+            Op::ToggleForm => {
+                if self.layout().find_kind(DeckKind::Arrange).is_none() {
+                    self.open_deck(DeckKind::Arrange)?;
+                }
+                if let Some(tile) = self.layout().active_tile_id_for_kind(DeckKind::Arrange) {
+                    self.toggle_tile_form(tile);
+                }
+                Ok(Outcome::default())
+            }
             Op::GoDeck(kind) => self.focus_docked_deck(kind),
             Op::GoDevices(tab) => {
                 self.open_devices_deck(tab);
@@ -1434,16 +1546,8 @@ impl App {
                 self.zoom_view_reset();
                 Ok(Outcome::default())
             }
-            Op::Stop => self.apply_stop(),
-            Op::CueBar => self.begin_cue_bar_value_input(),
-            Op::CancelAllPending => self.cancel_pending(true),
             Op::ToggleLoop => self.toggle_song_loop(),
-            Op::ToggleFollow => Ok(self.toggle_follow()),
             Op::DiscardTake => self.request_discard_take(),
-            Op::BounceSelection => self.open_bounce_dialog(),
-            Op::ToggleAudioRecord => self.toggle_audio_recording(),
-            Op::OpenRecordDialog => self.open_record_dialog(),
-            Op::CycleInputMonitor => self.cycle_input_monitor(),
             Op::CreateNode => self.begin_create(),
             Op::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
             Op::VaryNode => {
@@ -1472,7 +1576,7 @@ impl App {
                         self.doc.project().nodes.iter().filter_map(Node::name_str),
                     )
                 });
-                self.apply_fork_node(id, name)
+                self.apply_fork_node(id, name, None)
             }
             Op::FreezeNode => {
                 let id = self.selected_node.context("Select a node to freeze")?;
@@ -1514,14 +1618,11 @@ impl App {
             }
             Op::WrapTransform => self.wrap_active_target(),
             Op::OpenInspect => {
-                self.help_ui.overlay_scroll = 0;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
-                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
+                self.open_card_overlay(OverlayCard::Inspect, 0);
                 Ok(Outcome::default())
             }
             Op::NewProject => self.request_new_project(),
             Op::Workflow(kind) => self.begin_workflow(kind),
-            Op::ClearMeters => Ok(self.clear_meters(None)),
             Op::OpenFileHub(tab) => {
                 self.open_file_hub(tab);
                 Ok(Outcome::default())
@@ -1550,8 +1651,7 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::OpenAssets => {
-                self.help_ui.overlay_scroll = 0;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Assets);
+                self.open_card_overlay(OverlayCard::Assets, 0);
                 Ok(Outcome::default())
             }
             Op::Quit => Ok(self.request_quit()),
@@ -1575,11 +1675,6 @@ impl App {
             PaletteAction::BrowseFilterGrooves => self.open_groove_browser(),
             PaletteAction::RenameEntity(entity) => self.begin_rename_entity(entity),
             PaletteAction::DeleteEntity(entity) => self.request_delete_entity(entity),
-            PaletteAction::GoRack => {
-                let r = self.detail_rack().unwrap_or_else(|| self.selected_rack());
-                self.open_rack(r)?;
-                Ok(Outcome::default())
-            }
             PaletteAction::ToggleJam => Ok(if self.is_jam() {
                 self.leave_jam()
             } else {
@@ -1595,8 +1690,6 @@ impl App {
             PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
             PaletteAction::ReleaseLiveValues => self.release_live_values(),
             PaletteAction::PlayPause => self.apply_play(!self.session.perf.playing),
-            PaletteAction::ToggleTakeArmed => self.toggle_take_armed(),
-            PaletteAction::CycleEndRule => self.set_end_rule(self.end_rule().next()),
             PaletteAction::SetSectionConductor(section, slot) => match section {
                 Some(section) => {
                     self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())
@@ -1622,14 +1715,6 @@ impl App {
                 self.settings_ui.cursor = row.index().min(max);
                 self.settings_ui.editing_values = false;
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
-                Ok(Outcome::default())
-            }
-            PaletteAction::ToggleKeyHints => {
-                self.set_key_hints_visible(!self.view_state.tips);
-                Ok(Outcome::default())
-            }
-            PaletteAction::ToggleTopBarCpu => {
-                self.set_top_bar_cpu_visible(!self.config.show_top_bar_cpu);
                 Ok(Outcome::default())
             }
             PaletteAction::CycleTopBarMeter => {
@@ -1729,6 +1814,37 @@ impl App {
                 self.begin_workflow(WorkflowKind::EditModulation(id))
             }
             PaletteAction::ReplacePlacement(id, what) => self.open_replace(id, what),
+        }
+    }
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+
+    #[test]
+    fn title_match_bands_dominate_other_metadata() {
+        let app = App::new_in_memory(Project::demo(), "palette.json".into()).unwrap();
+        let mut entry = app.build_palette_entries().remove(0);
+        let mut previous = None;
+        for (label, shortcut, detail) in [
+            ("bass note", "", ""),
+            ("Bass Note level", "", ""),
+            ("Move bass note", "", ""),
+            ("Subbass note", "", ""),
+            ("Note on bass", "", ""),
+            ("Basic sides north entry", "", ""),
+            ("Set gain", "Bass Note", ""),
+            ("Set gain", "", "Bass note"),
+        ] {
+            entry.label = label.into();
+            entry.shortcut = shortcut.into();
+            entry.detail = detail.into();
+            let band = match_rank("bass note", &entry).unwrap().0;
+            if let Some(higher) = previous {
+                assert!(higher > band, "{higher:?} before {band:?}");
+            }
+            previous = Some(band);
         }
     }
 }

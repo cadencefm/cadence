@@ -11,8 +11,7 @@ use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::{pill_scroll_window, HStack, VStack};
 use cadence_app::view::{
-    ModuleVisualView, RackLensView, RackModulePillView, RackZoneSourceKind, RackZoneView,
-    UiModeKind, VoiceRackView,
+    ModuleVisualView, RackLensView, RackModulePillView, RackZoneView, UiModeKind, VoiceRackView,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -27,7 +26,7 @@ pub(super) fn draw_panel_tab(
     theme: &Theme,
 ) {
     let mut stack = VStack::new(body, 0.0);
-    let bar_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+    let bar_h = theme.scale_px(26.0);
     let is_quick = matches!(rack.visual, ModuleVisualView::PinnedOverview { .. })
         || !rack.quick_cards.is_empty();
 
@@ -98,7 +97,14 @@ fn draw_kit_zone_bar(
         let grid_rect = Rect::new(row.x, pill_y, grid_w.min(row.w), pill_h);
         if kit_grid {
             let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
-            dl.panel(grid_rect, bg, border, theme.radii.badge, 1.1, 0.14);
+            dl.panel(
+                grid_rect,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.active,
+            );
             dl.text(grid_rect, grid_lbl, font, true, fg, TextAlign::Center);
         } else {
             dl.panel(
@@ -106,8 +112,8 @@ fn draw_kit_zone_bar(
                 theme.surface.recessed,
                 theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             dl.text(
                 grid_rect,
@@ -145,6 +151,7 @@ fn draw_kit_zone_bar(
         );
         if start > 0 {
             let r = strip.take_full(12.0);
+            dl.push_hit_rect(r, HitTarget::Rack(RackHit::ZonePill(start - 1)));
             dl.text(r, "◀", font, true, theme.text.muted, TextAlign::Center);
         }
         for idx in start..end {
@@ -154,15 +161,17 @@ fn draw_kit_zone_bar(
                 break;
             }
             let pr = strip.take_full(pw);
-            let accent = match z.source_kind {
-                RackZoneSourceKind::Sampler => theme.accent.routing,
-                RackZoneSourceKind::Synth => theme.accent.focus,
-                RackZoneSourceKind::Noise => theme.accent.warning_key,
-                RackZoneSourceKind::Modular => theme.accent.modulation,
-            };
+            let accent = super::zones::zone_source_accent(z, theme);
             if z.selected && !kit_grid {
                 let (bg, border, fg) = theme.pill_colors(accent, true);
-                dl.panel(pr, bg, border, theme.radii.badge, 1.1, 0.14);
+                dl.panel(
+                    pr,
+                    bg,
+                    border,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.active,
+                );
                 let max_c = ((pr.w - 8.0) / cw).floor().max(3.0) as usize;
                 dl.text(
                     pr.inset(4.0, 0.0),
@@ -178,12 +187,12 @@ fn draw_kit_zone_bar(
                     theme.surface.elevated,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.0, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, 0.72),
+                    theme.dimmed(accent, theme.opacity.prominent),
                     1.0,
                 );
                 let max_c = ((pr.w - 10.0) / cw).floor().max(3.0) as usize;
@@ -204,6 +213,7 @@ fn draw_kit_zone_bar(
         }
         if end < zones.len() {
             let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
+            dl.push_hit_rect(r, HitTarget::Rack(RackHit::ZonePill(end)));
             dl.text(r, "▶", font, true, theme.text.muted, TextAlign::Center);
         }
     });
@@ -269,6 +279,12 @@ fn draw_module_pill_strip(
         );
         if start > 0 {
             let r = strip.take_full(14.0);
+            dl.push_hit_rect(
+                r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip {
+                    target_first: start - 1,
+                }),
+            );
             dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
             strip.spacer((2.0 - gap).max(0.0));
         }
@@ -293,8 +309,12 @@ fn draw_module_pill_strip(
                     bg,
                     border,
                     theme.radii.badge,
-                    1.2,
-                    if p.bypassed { 0.0 } else { 0.16 },
+                    theme.stroke.focus,
+                    if p.bypassed {
+                        theme.glow.none
+                    } else {
+                        theme.glow.active
+                    },
                 );
             } else {
                 dl.panel(
@@ -302,12 +322,19 @@ fn draw_module_pill_strip(
                     theme.surface.elevated,
                     theme.border.hairline,
                     theme.radii.badge,
-                    1.0,
-                    0.0,
+                    theme.stroke.hairline,
+                    theme.glow.none,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, if p.bypassed { 0.35 } else { 0.72 }),
+                    theme.dimmed(
+                        accent,
+                        if p.bypassed {
+                            theme.opacity.ghost
+                        } else {
+                            theme.opacity.prominent
+                        },
+                    ),
                     1.0,
                 );
             }
@@ -315,28 +342,29 @@ fn draw_module_pill_strip(
             let tag_text = if p.bypassed { "BYP" } else { p.tag };
             let tag_w = (tag_text.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
+            let (tag_bg, _, tag_fg) = theme.pill_colors(accent, is_active);
             if is_active {
-                dl.rounded(
-                    tag_rect,
-                    theme.translucent_tint(accent, 0.90),
-                    theme.radii.badge,
-                );
+                dl.rounded(tag_rect, tag_bg, theme.radii.badge);
             }
             dl.text(
                 tag_rect,
                 tag_text,
                 tag_font,
                 true,
-                if is_active {
-                    theme.focus_ring(accent)
-                } else {
-                    theme.dimmed(accent, if p.bypassed { 0.65 } else { 0.80 })
-                },
+                if p.bypassed { theme.text.muted } else { tag_fg },
                 TextAlign::Center,
             );
 
             let lbl_x = tag_rect.right() + 5.0;
-            let lbl_w = (pr.right() - lbl_x - 5.0).max(0.0);
+            let reserve = if matches!(
+                p.kind,
+                Some(cadence_app::view::ModuleKindTag::Lfo | cadence_app::view::ModuleKindTag::Env)
+            ) {
+                crate::widgets::primitives::modulation_jack(dl, pr, theme)
+            } else {
+                0.0
+            };
+            let lbl_w = (pr.right() - lbl_x - 5.0 - reserve).max(0.0);
             if lbl_w >= 14.0 {
                 let max_c = (lbl_w / cw).floor().max(1.0) as usize;
                 dl.text(
@@ -360,6 +388,10 @@ fn draw_module_pill_strip(
 
         if end < pills.len() {
             let r = Rect::new(voice_right - 14.0, pill_y, 14.0, pill_h);
+            dl.push_hit_rect(
+                r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip { target_first: end }),
+            );
             dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
         }
 

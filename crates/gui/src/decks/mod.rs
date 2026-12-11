@@ -1363,6 +1363,10 @@ mod tests {
         // 7. Sample Browser (absolute entry index)
         let mut browser_frame = app.frame_view(&snap, STATUS);
         browser_frame.overlay = Some(OverlayView::Browser(BrowserView {
+            actions: vec![
+                cadence_app::BrowserAction::Audition,
+                cadence_app::BrowserAction::Load,
+            ],
             title: "Sample Browser".into(),
             destination: "Sampler".into(),
             sample_meta_line: None,

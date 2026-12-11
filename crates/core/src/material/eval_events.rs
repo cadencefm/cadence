@@ -11,7 +11,8 @@ use crate::music::{self, NoteEvent, StepCondition};
 use crate::params::NodeParam;
 use anyhow::{bail, ensure, Context, Result};
 
-struct ArpTone {
+pub(super) struct ArpTone {
+    pub(super) source_step: i64,
     pitch: music::Pitch,
     velocity: Velocity,
     controls: Vec<(String, f32)>,
@@ -382,6 +383,102 @@ impl Project {
         self.evaluate_notes_events_uncached(ctx, id, time, depth, memo, out)?;
         if depth > 0 {
             memo.notes.insert(key, out[start..].to_vec());
+        }
+        Ok(())
+    }
+
+    /// Resolve the actual held tone for every tick. Playback and inspection
+    /// must agree about octave collisions, tick order, rate and random seeds.
+    pub(super) fn visit_arp_tones(
+        &self,
+        ctx: &EvalContext<'_>,
+        node: &super::Node,
+        time: i64,
+        depth: usize,
+        memo: &mut EvalMemo,
+        mut visit: impl FnMut(&ArpTone, f32, f32),
+    ) -> Result<()> {
+        let id = node.id;
+        let NodeBody::Apply {
+            op: TransformOp::Arp { mode, rate },
+            main,
+            ..
+        } = &node.body
+        else {
+            bail!("Expected an arpeggiator")
+        };
+        let period = self.cached_node_period(ctx.override_scope, *main, memo)? as i64;
+        let mut pitches: Vec<ArpTone> = Vec::new();
+        let mut probe = Vec::with_capacity(4);
+        for back in 0..period.min(NoteGate::MAX.as_f32() as i64 + 1) {
+            probe.clear();
+            self.evaluate_notes_events_memoized(
+                ctx,
+                *main,
+                time - back,
+                depth + 1,
+                memo,
+                &mut probe,
+            )?;
+            for ev in &probe {
+                let held = back == 0 || (ev.offset + ev.event.gate.as_f32()) > back as f32;
+                if held {
+                    pitches.push(ArpTone {
+                        source_step: time - back,
+                        pitch: ev.event.pitch,
+                        velocity: ev.event.velocity,
+                        controls: ev.controls.clone(),
+                    });
+                }
+                for t in &ev.event.chord {
+                    if back == 0 || (ev.offset + t.gate.as_f32()) > back as f32 {
+                        pitches.push(ArpTone {
+                            source_step: time - back,
+                            pitch: t.pitch,
+                            velocity: t.velocity,
+                            controls: ev.controls.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if pitches.is_empty() {
+            return Ok(());
+        }
+        pitches.sort_by_key(|tone| ctx.midi_of(tone.pitch));
+        pitches.dedup_by_key(|tone| ctx.midi_of(tone.pitch));
+        let r = (self
+            .effective_node_param(ctx, id, NodeParam::ArpRate, f32::from(*rate))
+            .round() as i32)
+            .clamp(i32::from(*ARP_RATE.start()), i32::from(*ARP_RATE.end())) as u8;
+        let sub_span = 1.0 / f32::from(r);
+        let len = pitches.len();
+        for k in 0..r {
+            let tick = time * i64::from(r) + i64::from(k);
+            let idx = match mode {
+                ArpMode::Up => tick.rem_euclid(len as i64) as usize,
+                ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
+                ArpMode::UpDown => {
+                    if len <= 1 {
+                        0
+                    } else {
+                        let cycle = (2 * len - 2) as i64;
+                        let p = tick.rem_euclid(cycle) as usize;
+                        if p < len {
+                            p
+                        } else {
+                            2 * len - 2 - p
+                        }
+                    }
+                }
+                ArpMode::Random => {
+                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
+                    ((h * len as f32) as usize).min(len - 1)
+                }
+            };
+            let tone = &pitches[idx];
+            let off = (f32::from(k) * sub_span).clamp(0.0, 0.9999);
+            visit(tone, off, sub_span);
         }
         Ok(())
     }
@@ -974,90 +1071,26 @@ impl Project {
                             out,
                         )?;
                     }
-                    TransformOp::Arp { mode, rate } => {
-                        let period =
-                            self.cached_node_period(ctx.override_scope, *main, memo)? as i64;
-                        let mut pitches: Vec<ArpTone> = Vec::new();
-                        let mut probe = Vec::with_capacity(4);
-                        for back in 0..period.min(65) {
-                            probe.clear();
-                            self.evaluate_notes_events_memoized(
-                                ctx,
-                                *main,
-                                time - back,
-                                depth + 1,
-                                memo,
-                                &mut probe,
-                            )?;
-                            for ev in &probe {
-                                let held =
-                                    back == 0 || (ev.offset + ev.event.gate.as_f32()) > back as f32;
-                                if held {
-                                    pitches.push(ArpTone {
-                                        pitch: ev.event.pitch,
-                                        velocity: ev.event.velocity,
-                                        controls: ev.controls.clone(),
-                                    });
-                                }
-                                for t in &ev.event.chord {
-                                    if back == 0 || (ev.offset + t.gate.as_f32()) > back as f32 {
-                                        pitches.push(ArpTone {
-                                            pitch: t.pitch,
-                                            velocity: t.velocity,
-                                            controls: ev.controls.clone(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        if pitches.is_empty() {
-                            return Ok(());
-                        }
-                        pitches.sort_by_key(|tone| ctx.midi_of(tone.pitch));
-                        pitches.dedup_by_key(|tone| ctx.midi_of(tone.pitch));
-                        let r = (self
-                            .effective_node_param(ctx, id, NodeParam::ArpRate, f32::from(*rate))
-                            .round() as i32)
-                            .clamp(i32::from(*ARP_RATE.start()), i32::from(*ARP_RATE.end()))
-                            as u8;
-                        let sub_span = 1.0 / f32::from(r);
-                        let len = pitches.len();
-                        for k in 0..r {
-                            let tick = time * i64::from(r) + i64::from(k);
-                            let idx = match mode {
-                                ArpMode::Up => tick.rem_euclid(len as i64) as usize,
-                                ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
-                                ArpMode::UpDown => {
-                                    if len <= 1 {
-                                        0
-                                    } else {
-                                        let cycle = (2 * len - 2) as i64;
-                                        let p = tick.rem_euclid(cycle) as usize;
-                                        if p < len {
-                                            p
-                                        } else {
-                                            2 * len - 2 - p
-                                        }
-                                    }
-                                }
-                                ArpMode::Random => {
-                                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
-                                    ((h * len as f32) as usize).min(len - 1)
-                                }
-                            };
-                            let tone = &pitches[idx];
-                            let off = (f32::from(k) * sub_span).clamp(0.0, 0.9999);
-                            out.push(EvaluatedEvent {
-                                offset: off,
-                                event: NoteEvent::note(0, tone.pitch)
-                                    .with_offset(off)
-                                    .with_velocity(tone.velocity)
-                                    .with_gate(NoteGate::clamped(
-                                        (0.72 * sub_span).clamp(0.08, 2.0),
-                                    )),
-                                controls: tone.controls.clone(),
-                            });
-                        }
+                    TransformOp::Arp { .. } => {
+                        self.visit_arp_tones(
+                            ctx,
+                            node,
+                            time,
+                            depth,
+                            memo,
+                            |tone, off, sub_span| {
+                                out.push(EvaluatedEvent {
+                                    offset: off,
+                                    event: NoteEvent::note(0, tone.pitch)
+                                        .with_offset(off)
+                                        .with_velocity(tone.velocity)
+                                        .with_gate(NoteGate::clamped(
+                                            (0.72 * sub_span).clamp(0.08, 2.0),
+                                        )),
+                                    controls: tone.controls.clone(),
+                                });
+                            },
+                        )?;
                     }
                     TransformOp::RangeFold {
                         low_midi,

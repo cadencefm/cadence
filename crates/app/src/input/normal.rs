@@ -462,6 +462,16 @@ impl App {
             NormalVerb::ExactValueEntry => self.execute_hover_exact_value(),
             NormalVerb::ResetDefault => self.execute_hover_reset_default(),
             NormalVerb::RenameOrProperties => self.execute_hover_rename_or_properties(),
+            NormalVerb::MidiLearn => {
+                if self.capture.midi.learn.is_none() {
+                    let hovered = self.hovered_context().and_then(|h| h.param);
+                    self.sync_hovered_selection_for_action();
+                    if let Some(address) = hovered {
+                        return Some(self.arm_midi_learn_param(address));
+                    }
+                }
+                Some(Ok(self.toggle_midi_learn()))
+            }
             NormalVerb::AuditionTarget => self.execute_hover_audition(),
             NormalVerb::DuplicateOrDerive => self.execute_hover_duplicate_or_derive(false),
             NormalVerb::DeriveTransform => self.execute_hover_duplicate_or_derive(true),
@@ -936,6 +946,40 @@ impl App {
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
         self.sync_hovered_selection_for_action();
+        let hovered = match self.hovered_context().and_then(|h| h.entity) {
+            Some(HoveredEntity::ArrangeLane { lane_id }) => Some(EntityRef::Lane(lane_id)),
+            Some(HoveredEntity::ArrangeSection { instance_id }) => self
+                .project()
+                .instance(instance_id)
+                .map(|visit| EntityRef::Section(visit.section)),
+            Some(HoveredEntity::RackZone {
+                rack_id, zone_id, ..
+            }) => Some(EntityRef::Zone {
+                rack: rack_id,
+                zone: zone_id,
+            }),
+            Some(HoveredEntity::RackModule {
+                rack_id,
+                zone_id,
+                module_id,
+                ..
+            }) => Some(EntityRef::Module {
+                rack: rack_id,
+                zone: zone_id,
+                module: module_id,
+            }),
+            Some(HoveredEntity::Effect { device_id, .. }) => Some(EntityRef::Effect(device_id)),
+            Some(HoveredEntity::MacroSlot { index, .. }) => Some(EntityRef::Macro(index)),
+            Some(HoveredEntity::PatternSource { node_id }) => Some(EntityRef::Node(node_id)),
+            Some(HoveredEntity::BankMaterial { index }) => self
+                .visible_nodes()
+                .get(index)
+                .map(|node| EntityRef::Node(node.id)),
+            _ => None,
+        };
+        if let Some(entity) = hovered {
+            return Some(self.begin_rename_entity(entity));
+        }
         let scope = self.normal_scope();
         match scope {
             NormalScope::DetailRackPanel
@@ -1213,6 +1257,19 @@ impl App {
                 Some(self.open_mixer_add_picker(rack))
             }
             NormalScope::Bank if !self.bank_target_is_material() => Some(self.bank_parts_add()),
+            NormalScope::Bank => {
+                let origin = self
+                    .hovered_context()
+                    .map_or(RadialOrigin::Keyboard, |hover| RadialOrigin::Pointer {
+                        x: hover.cursor_pos[0],
+                        y: hover.cursor_pos[1],
+                    });
+                self.open_radial(RadialTarget::NewMaterial { tile: None }, origin);
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::ArrangePlacements if self.doc.project().lanes.is_empty() => {
+                Some(self.quick_add_lane())
+            }
             NormalScope::Macros => {
                 self.clamp_macro_binding_cursor();
                 let slot = self.view_state.macro_cursor as u8;
@@ -1263,6 +1320,12 @@ impl App {
     }
 
     pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
+        if self.focused_deck_kind() == Some(DeckKind::Pattern) {
+            self.workspace
+                .material_state()
+                .edit_scope
+                .ensure_stage_editable()?;
+        }
         let id = self.selected_node.context("Select a node to edit")?;
         self.begin_authoring(Draft::edit(self.doc.project(), id)?)
     }
@@ -1289,7 +1352,7 @@ impl App {
                 self.doc.project().nodes.iter().filter_map(Node::name_str),
             )
         });
-        self.apply_fork_node(id, name)
+        self.apply_fork_node(id, name, None)
     }
 
     pub(super) fn audition_selected_node(&mut self) -> Result<Outcome> {
@@ -1359,6 +1422,11 @@ impl App {
     }
 
     fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
+        if let Some(rack) = self.detail_rack() {
+            if let RackChainFocus::Modulator(modulator) = self.rack_chain_focus(rack) {
+                return self.begin_rename_entity(EntityRef::RackMod { rack, modulator });
+            }
+        }
         if let Some(ctrl) = self
             .control_descriptors()
             .get(self.workspace.control_cursor())
@@ -1571,6 +1639,72 @@ mod tests {
     use cadence_core::material::Project;
     use cadence_core::mixer::{EffectKind, RackRef};
     use std::collections::HashSet;
+
+    #[test]
+    fn rename_prefers_the_hovered_lane_to_the_section_at_the_cursor() {
+        let mut app = App::new_in_memory(Project::demo(), "rename.json".into()).unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        let lane_id = app.project().lanes[0].id;
+        let sections = app.project().sections.clone();
+        app.set_hovered_context(Some(crate::pointer::HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: app.layout().find_kind(DeckKind::Arrange),
+            deck: Some(DeckKind::Arrange),
+            entity: Some(HoveredEntity::ArrangeLane { lane_id }),
+            param: None,
+            radial_target: None,
+        }));
+        app.press_keys(["r"]).unwrap();
+        assert_eq!(app.value_input_view().unwrap().title, "RENAME · Lane");
+        app.press_keys([KeyStep::text("Lead take"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.lane(lane_id).unwrap().name, "Lead take");
+        assert_eq!(app.project().sections, sections);
+    }
+
+    #[test]
+    fn learn_key_prefers_the_hovered_parameter_and_rejects_key_repeat() {
+        let mut app = App::new_in_memory(Project::demo(), "learn.json".into()).unwrap();
+        let hovered = ParamRef::Song {
+            slot: ConductorSlotParam::Tempo,
+        };
+        app.set_hovered_context(Some(crate::pointer::HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: None,
+            deck: None,
+            entity: None,
+            param: Some(hovered),
+            radial_target: None,
+        }));
+        app.press_keys(["m"]).unwrap();
+        assert!(app.is_param_learning(hovered));
+        let mut repeat = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        app.handle_key(repeat).unwrap();
+        assert!(app.is_param_learning(hovered));
+        app.press_keys(["M"]).unwrap();
+        assert!(app.capture.midi.learn.is_none());
+
+        app.set_hovered_context(None);
+        app.open_deck(DeckKind::Macros).unwrap();
+        app.press_keys(["m"]).unwrap();
+        assert!(app.is_macro_learning(0));
+        app.press_keys(["Esc"]).unwrap();
+        assert!(app.capture.midi.learn.is_none());
+    }
+
+    #[test]
+    fn midi_record_palette_action_is_independent_of_audio_and_take_recording() {
+        let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
+        let armed = app.session.takes.armed;
+        for expected in [true, false] {
+            app.open_palette_view("Toggle MIDI Note + CC Recording");
+            app.press_keys(["Enter"]).unwrap();
+            assert_eq!(app.capture.midi.record, expected);
+            assert_eq!(app.session.takes.armed, armed);
+            assert!(!app.capture.recording.is_active());
+        }
+    }
 
     #[test]
     fn normal_scope_classifies_all_27_scopes_cleanly() {

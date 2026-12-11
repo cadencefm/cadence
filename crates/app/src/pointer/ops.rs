@@ -11,6 +11,9 @@ impl App {
             self.sync_follow_after_cursor_change(snap);
         }
         self.sync_viewports();
+        if let Err(error) = &res {
+            self.set_status(format!("{error:#}"));
+        }
         res
     }
 
@@ -25,6 +28,7 @@ impl App {
             if self.workspace.layout.set_focus(tile_id) {
                 self.sync_selection_from_focused_tile();
                 if tile_id != prev {
+                    self.status.clear();
                     self.reset_midi_pickup();
                 }
                 self.sync_view();
@@ -38,6 +42,65 @@ impl App {
         }
         match op {
             // ── Chrome, Focus & BSP Tiling ──
+            PointerOp::OpenGoMenu => {
+                self.open_leader_radial(crate::RadialLeader::Go);
+                Ok(Outcome::default())
+            }
+            PointerOp::SongProperties => {
+                self.open_song_properties_view(crate::SongPropRow::Tempo, false);
+                Ok(Outcome::default())
+            }
+            PointerOp::FileHub => {
+                self.open_file_hub(crate::FileHubTab::Quick);
+                Ok(Outcome::default())
+            }
+            PointerOp::Palette => {
+                self.open_palette_view("");
+                Ok(Outcome::default())
+            }
+            PointerOp::Help => {
+                self.open_help_view(None, 0);
+                Ok(Outcome::default())
+            }
+            PointerOp::BeginMacroAssignment(index) => {
+                let out = self.apply_pointer_op_inner(PointerOp::SelectMacro { index })?;
+                self.status = format!(
+                    "Drag to a dial or fader to assign M{}",
+                    usize::from(index) + 1
+                );
+                Ok(out)
+            }
+            PointerOp::StepDiscrete { address, delta } => {
+                let cur = self
+                    .read_param_normalized(address)
+                    .context("Parameter missing")?;
+                let next =
+                    self.param_native_nudge_normalized(address, cur, i32::from(delta), false);
+                let norm = if (next - cur).abs() <= f32::EPSILON {
+                    if delta > 0 {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    next
+                };
+                self.pointer_set_param_normalized(address, norm)
+            }
+            PointerOp::ClickControl { row, delta, wrap } => {
+                let baseline = wrap.and_then(|a| self.read_param_normalized(a).map(|v| (a, v)));
+                let out = self.apply_pointer_op_inner(PointerOp::NudgeControlRow { row, delta })?;
+                if let Some((address, prev)) = baseline {
+                    let at_limit = (delta > 0 && prev >= 0.999) || (delta < 0 && prev <= 0.001);
+                    if at_limit && self.read_param_normalized(address) == Some(prev) {
+                        return self.pointer_set_param_normalized(
+                            address,
+                            if delta > 0 { 0.0 } else { 1.0 },
+                        );
+                    }
+                }
+                Ok(out)
+            }
             PointerOp::TogglePlay => self.toggle_play_or_stop_preview(),
             PointerOp::ClearClips => Ok(self.clear_meters(None)),
             PointerOp::CycleFollow => Ok(self.toggle_follow()),
@@ -91,6 +154,18 @@ impl App {
                 self.activate_trail_crumb(index);
                 Ok(Outcome::default())
             }
+            PointerOp::JamKey(key) => {
+                ensure!(self.is_jam(), "Jam is inactive");
+                self.handle_jam(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), false)
+            }
+            PointerOp::LaunchPart(slot) => {
+                let lane = self.lane_layer().context("Lane layer closed")?;
+                let entry = self.lane_launch_at(lane, slot)?;
+                let result = self.launch(lane, entry, None)?;
+                self.input.lane_layer = None;
+                Ok(result)
+            }
+            PointerOp::BrowserAction(action) => self.activate_browser_action(action),
             PointerOp::DismissOverlay => self.dismiss_active_overlay(),
 
             // ── Arrange ──
@@ -512,13 +587,12 @@ impl App {
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
-            PointerOp::DeletePatternNote { step, midi } => {
+            PointerOp::DeletePatternNote { step, voice, midi } => {
                 self.lock_pattern_pitch_viewport_for_edit(Some(midi));
-                self.delete_step_note_midi(step, midi)
+                self.delete_step_note_voice(step, voice, midi)
             }
             PointerOp::MovePatternNote {
-                from_step,
-                from_midi,
+                from,
                 to_step,
                 to_midi,
             } => {
@@ -529,34 +603,31 @@ impl App {
                     scope: self.workspace.pattern_scope(),
                     step: to_step,
                 });
-                let out = self.move_or_duplicate_step_note(
-                    from_step,
-                    from_midi,
-                    to_step,
-                    to_midi,
-                    false,
-                    Some(key),
-                )?;
+                let out =
+                    self.move_or_duplicate_step_note(from, to_step, to_midi, false, Some(key))?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
             PointerOp::DuplicatePatternNote {
-                from_step,
-                from_midi,
+                from,
                 to_step,
                 to_midi,
             } => {
                 self.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
-                self.move_or_duplicate_step_note(from_step, from_midi, to_step, to_midi, true, None)
+                self.move_or_duplicate_step_note(from, to_step, to_midi, true, None)
             }
             PointerOp::SetPatternNoteGate { step, voice, gate } => {
-                self.pointer_set_pattern_note_gate(step, voice, gate)
+                self.pointer_adjust_voice(step, voice, crate::editing::VoiceAdjustment::Gate(gate))
             }
             PointerOp::SetPatternNoteVelocity {
                 step,
                 voice,
                 velocity,
-            } => self.pointer_set_pattern_note_velocity(step, voice, velocity),
+            } => self.pointer_adjust_voice(
+                step,
+                voice,
+                crate::editing::VoiceAdjustment::Velocity(velocity),
+            ),
             PointerOp::ToggleRhythmStep { step } => {
                 self.suspend_follow();
                 self.set_pattern_step_click_target(step);
@@ -909,7 +980,7 @@ impl App {
                     if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                         if zone.cable(cable_id).is_some() {
                             self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
-                            self.status = self.describe_patchbay_cable(&zone, cable_id);
+                            self.status = self.patchbay_cable_summary(&zone, cable_id);
                         }
                     }
                 }
@@ -1318,14 +1389,7 @@ impl App {
                 self.view_state.macro_binding_cursor = (count > 0).then(|| binding.min(count - 1));
                 Ok(Outcome::default())
             }
-            PointerOp::BindMacroToParam { index, address } => {
-                ensure!(
-                    address.is_automatable() && !matches!(address, ParamRef::Macro { .. }),
-                    "Target parameter cannot be assigned to a Macro"
-                );
-                self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
-                self.apply_bind_macro(index, address, 0.0, 1.0)
-            }
+            PointerOp::BindControl { source, address } => self.bind_control(source, address),
             PointerOp::ActivateMacroFocused => self.activate_macro_focused(),
             PointerOp::SetMacroStripScroll(first) => {
                 self.view_state.macro_strip_scroll =
@@ -1487,12 +1551,8 @@ impl App {
             PointerOp::SelectDevicesTab(tab) => {
                 self.capture.devices.tab = tab;
                 self.status = match tab {
-                    DevicesTab::Audio => {
-                        "Devices · Audio · click row to pick/run · R rescan".into()
-                    }
-                    DevicesTab::Midi => {
-                        "Devices · MIDI · click row to pick/learn · C add · R rescan".into()
-                    }
+                    DevicesTab::Audio => "Audio devices".into(),
+                    DevicesTab::Midi => "MIDI devices".into(),
                 };
                 Ok(Outcome::default())
             }
@@ -1521,28 +1581,10 @@ impl App {
                 self.pointer_select_overlay_row(row, activate)
             }
             PointerOp::SelectOverlayFieldRow { field_index } => {
-                let project = self.doc.project().clone();
-                let changed = match self.overlays.top() {
-                    Some(ActiveOverlay::Workflow { .. }) => self
-                        .overlays
-                        .workflow_mut()
-                        .is_some_and(|draft| draft.select_field_index(&project, field_index)),
-                    Some(ActiveOverlay::Authoring { .. }) => self
-                        .overlays
-                        .authoring_mut()
-                        .is_some_and(|draft| draft.select_field_index(&project, field_index)),
-                    _ => false,
-                };
-                if changed {
-                    self.help_ui.draft_scroll_offset = None;
+                if let Some(sheet) = self.overlays.properties_mut() {
+                    sheet.select_field(self.doc.project(), field_index);
                 }
                 Ok(Outcome::default())
-            }
-            PointerOp::OpenCreateMenu { bank_material } => {
-                if bank_material {
-                    self.view_state.bank_material_active = true;
-                }
-                self.begin_create()
             }
             PointerOp::ResetOverlayRow { row } => self.pointer_reset_overlay_row(row),
             PointerOp::SelectOverlayTab(tab) => self.pointer_select_overlay_tab(tab),
@@ -1708,14 +1750,15 @@ impl App {
         let Some(top) = self.overlays.top() else {
             return Ok(Outcome::default());
         };
+        if !matches!(top, ActiveOverlay::Radial(_)) {
+            self.status.clear();
+        }
         match top {
             ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_) => {
                 self.cancel_active_preview_browser()
             }
             ActiveOverlay::Browser(_) => Ok(self.close_browser()),
-            ActiveOverlay::Create { .. }
-            | ActiveOverlay::Workflow { .. }
-            | ActiveOverlay::Authoring { .. } => {
+            ActiveOverlay::Properties(_) => {
                 self.cancel_workflow_origin();
                 Ok(self.stop_preview_audition_silent())
             }
@@ -1757,7 +1800,7 @@ impl App {
                 self.overlays.pop();
                 Ok(Outcome::default())
             }
-            ActiveOverlay::Help | ActiveOverlay::Inspect | ActiveOverlay::Assets => {
+            ActiveOverlay::Card { .. } => {
                 self.help_ui.searching = false;
                 self.help_ui.query.clear();
                 self.overlays.pop();
@@ -1807,40 +1850,21 @@ impl App {
         self.select_or_insert_step_note(step, midi)
     }
 
-    fn pointer_set_pattern_note_gate(
+    fn pointer_adjust_voice(
         &mut self,
         step: usize,
         voice: usize,
-        gate: f32,
+        adjustment: crate::editing::VoiceAdjustment,
     ) -> Result<Outcome> {
-        let max_step = self.current_length().saturating_sub(1);
-        let clamped_step = step.min(max_step);
-        let node = self.selected_node.unwrap_or(0);
+        let Some(node) = self.selected_node else {
+            return Ok(Outcome::default());
+        };
         let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
             node,
             scope: self.workspace.pattern_scope(),
-            step: clamped_step,
+            step,
         });
-        let out = self.set_step_voice_gate_with_key(step, voice, gate, key)?;
-        self.record_pointer_drag_edit(&out);
-        Ok(out)
-    }
-
-    fn pointer_set_pattern_note_velocity(
-        &mut self,
-        step: usize,
-        voice: usize,
-        velocity: f32,
-    ) -> Result<Outcome> {
-        let max_step = self.current_length().saturating_sub(1);
-        let clamped_step = step.min(max_step);
-        let node = self.selected_node.unwrap_or(0);
-        let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
-            node,
-            scope: self.workspace.pattern_scope(),
-            step: clamped_step,
-        });
-        let out = self.set_step_voice_velocity_with_key(step, voice, velocity, key)?;
+        let out = self.adjust_pattern_voices(step, voice, adjustment, key)?;
         self.record_pointer_drag_edit(&out);
         Ok(out)
     }
@@ -2022,12 +2046,8 @@ impl App {
                 }
             }
             ActiveOverlay::Palette(_) => {
-                let count = self
-                    .overlays
-                    .palette()
-                    .map_or(0, |p| self.filtered_palette_count(p));
-                if let Some(p) = self.overlays.palette_mut() {
-                    p.cursor = row.min(count.saturating_sub(1));
+                if let Some(state) = self.overlays.palette_mut() {
+                    state.list.select_row(row, state.len());
                 }
                 if activate {
                     self.activate_palette_selection()
@@ -2047,7 +2067,7 @@ impl App {
             }
             ActiveOverlay::PresetBrowser(_) => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
-                    let count = pb.visible_indices().len();
+                    let count = pb.visible_count();
                     pb.list.select_row(row, count);
                 }
                 if activate {
@@ -2058,7 +2078,7 @@ impl App {
             }
             ActiveOverlay::GrooveBrowser(_) => {
                 if let Some(gb) = self.overlays.groove_browser_mut() {
-                    let count = gb.visible_indices().len();
+                    let count = gb.visible_count();
                     gb.list.select_row(row, count);
                 }
                 if activate {
@@ -2098,7 +2118,7 @@ impl App {
                     if hub.cursor != next_row {
                         hub.editing_field = None;
                     }
-                    hub.searching = false;
+                    hub.input.finish_search();
                     hub.cursor = next_row;
                     if hub.tab.is_list_tab() {
                         self.warm_file_hub_preview(&mut hub);
@@ -2111,25 +2131,9 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            ActiveOverlay::Create { .. } => {
-                let max = drafts::CREATE_CHOICES.len().saturating_sub(1);
-                if let Some(c) = self.overlays.create_cursor_mut() {
-                    *c = row.min(max);
-                }
-                if activate {
-                    self.handle_create(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
-            ActiveOverlay::Help => {
-                let max = self.help_entry_count().saturating_sub(1);
-                self.help_ui.overlay_scroll = row.min(max);
-                Ok(Outcome::default())
-            }
-            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
-                let max = self.inspect_overlay_lines().len().saturating_sub(1);
-                self.help_ui.overlay_scroll = row.min(max);
+            ActiveOverlay::Card { kind, .. } => {
+                let last = self.card_line_count(*kind).saturating_sub(1);
+                self.overlays.scroll_card_to(row.min(last));
                 Ok(Outcome::default())
             }
             ActiveOverlay::ArrangementInspect => {
@@ -2147,26 +2151,13 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            ActiveOverlay::Authoring { .. } => {
-                let project = self.doc.project().clone();
+            ActiveOverlay::Properties(_) => {
                 let selected = self
                     .overlays
-                    .authoring_mut()
-                    .is_some_and(|draft| draft.select_candidate_row(&project, row));
+                    .properties_mut()
+                    .is_some_and(|sheet| sheet.select_candidate(self.doc.project(), row));
                 if selected && activate {
-                    self.handle_authoring(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
-            ActiveOverlay::Workflow { .. } => {
-                let project = self.doc.project().clone();
-                let selected = self
-                    .overlays
-                    .workflow_mut()
-                    .is_some_and(|draft| draft.select_candidate_row(&project, row));
-                if selected && activate {
-                    self.handle_workflow(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                    self.handle_property_sheet(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
                 } else {
                     Ok(Outcome::default())
                 }
@@ -2226,7 +2217,7 @@ impl App {
         match top {
             ActiveOverlay::Browser(_) => {
                 if let Some(b) = self.overlays.browser_mut() {
-                    b.searching = true;
+                    b.input.begin_search(&self.assets.library.query);
                 }
             }
             ActiveOverlay::PresetBrowser(_) => {
@@ -2240,26 +2231,26 @@ impl App {
                 }
             }
             ActiveOverlay::Picker(_) => {
-                let _ = self.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+                if let Some(picker) = self.overlays.picker_mut() {
+                    picker.begin_search();
+                }
             }
-            ActiveOverlay::Help => {
+            ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            } => {
                 self.help_ui.searching = true;
             }
             ActiveOverlay::FileHub(_) => {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     if hub.tab.is_list_tab() {
-                        hub.searching = true;
+                        hub.input.begin_search(&hub.query);
                     }
                 }
             }
-            ActiveOverlay::Authoring { .. } => {
-                if let Some(draft) = self.overlays.authoring_mut() {
-                    let _ = draft.focus_search();
-                }
-            }
-            ActiveOverlay::Workflow { .. } => {
-                if let Some(draft) = self.overlays.workflow_mut() {
-                    let _ = draft.focus_search();
+            ActiveOverlay::Properties(_) => {
+                if let Some(sheet) = self.overlays.properties_mut() {
+                    sheet.focus_search();
                 }
             }
             _ => {}
@@ -2283,23 +2274,14 @@ impl App {
                     _ => self.dismiss_active_overlay(),
                 }
             }
-            Some(ActiveOverlay::Workflow { .. }) => {
+            Some(ActiveOverlay::Properties(sheet)) => {
                 if index == 0 {
-                    self.handle_workflow(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL))
-                } else {
-                    self.dismiss_active_overlay()
-                }
-            }
-            Some(ActiveOverlay::Authoring { .. }) => {
-                if index == 0 {
-                    self.handle_authoring(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL))
-                } else {
-                    self.dismiss_active_overlay()
-                }
-            }
-            Some(ActiveOverlay::Create { .. }) => {
-                if index == 0 {
-                    self.handle_create(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                    let modifiers = if sheet.is_chooser() {
+                        KeyModifiers::NONE
+                    } else {
+                        KeyModifiers::CONTROL
+                    };
+                    self.handle_property_sheet(KeyEvent::new(KeyCode::Enter, modifiers))
                 } else {
                     self.dismiss_active_overlay()
                 }
@@ -2325,10 +2307,13 @@ impl App {
 
     fn pointer_select_overlay_tab(&mut self, tab: usize) -> Result<Outcome> {
         match self.overlays.top() {
-            Some(ActiveOverlay::Help) => {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
                 let max = crate::view::HelpTab::ALL.len().saturating_sub(1);
                 self.help_ui.tab = tab.min(max);
-                self.help_ui.overlay_scroll = 0;
+                self.overlays.scroll_card_to(0);
                 Ok(Outcome::default())
             }
             Some(ActiveOverlay::FileHub(_)) => {

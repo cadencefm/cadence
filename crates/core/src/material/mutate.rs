@@ -303,8 +303,66 @@ impl Project {
         self.mutate(edit)
     }
 
+    fn insert_stage(&mut self, node: &Node) -> Result<()> {
+        let input = node
+            .body
+            .main_source()
+            .context("Stage requires a main input")?;
+        ensure!(self.node(input).is_some(), "Stage input missing");
+        ensure!(self.node(node.id).is_none(), "Stage already exists");
+        let output = node.id;
+        let redirect = |id: Id| if id == input { output } else { id };
+        for consumer in &mut self.nodes {
+            if consumer.body.sources().contains(&input) {
+                consumer.body = consumer.body.remap_sources(redirect);
+            }
+        }
+        for lane in &mut self.lanes {
+            for p in &mut lane.placements {
+                p.node = redirect(p.node);
+            }
+            for entry in &mut lane.launch {
+                entry.node = redirect(entry.node);
+            }
+        }
+        let sections = self
+            .sections
+            .iter_mut()
+            .map(|s| (&mut s.items, &mut s.node_overrides, &mut s.conductor));
+        let visits = self
+            .instances
+            .iter_mut()
+            .map(|v| (&mut v.overrides, &mut v.node_overrides, &mut v.conductor));
+        for (items, substitutions, conductor) in sections.chain(visits) {
+            for p in items.iter_mut().filter_map(super::Item::as_play_mut) {
+                p.node = redirect(p.node);
+            }
+            // An override on the original input remains upstream of the new stage.
+            for (_, replacement) in substitutions {
+                *replacement = redirect(*replacement);
+            }
+            conductor.harmony = conductor.harmony.map(redirect);
+        }
+        self.harmony = self.harmony.map(redirect);
+        for modulation in &mut self.modulations {
+            modulation.node = redirect(modulation.node);
+        }
+        for effect in self.all_effects_mut() {
+            if let crate::mixer::EffectKind::Filter(patch) = &mut effect.kind {
+                patch.env_node_id = patch.env_node_id.map(redirect);
+            }
+        }
+        if let super::Boundary::Cycle { node } = &mut self.timing.launch {
+            *node = redirect(*node);
+        }
+        // Append last so the stage never reads its own output.
+        self.nodes.push(node.clone());
+        Ok(())
+    }
+
     fn mutate(&mut self, edit: &Edit) -> Result<()> {
         match edit {
+            Edit::InsertStage { node } => self.insert_stage(node)?,
             Edit::PutNode { node } => {
                 let node_id = node.id;
                 let next_body = node.body.clone();

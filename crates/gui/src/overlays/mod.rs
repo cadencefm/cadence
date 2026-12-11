@@ -10,6 +10,7 @@ mod hud;
 mod palette;
 mod preset_browser;
 mod settings;
+mod sheet;
 mod song_props;
 mod split_browser;
 
@@ -19,9 +20,9 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::layout_stack::CardShell;
 use crate::widgets::radial_halo::draw_radial_halo;
 use cadence_app::view::OverlayView;
+use sheet::OverlaySheet;
 
 /// Standard horizontal gutter width reserved for vertical scrollbars inside overflowing lists.
 pub(crate) const SCROLLBAR_RESERVE_PX: f32 = 8.0;
@@ -53,7 +54,7 @@ pub(crate) fn draw_vertical_scrollbar(
         offset,
         visible,
         total,
-        theme.dimmed(accent, 0.78),
+        theme.dimmed(accent, theme.opacity.prominent),
         theme,
     )
 }
@@ -115,7 +116,14 @@ pub(super) fn draw_search_bar(
         rect,
         QuadStyle::gradient(fill_top, fill_bot)
             .with_radius(radius)
-            .with_border(border_col, if spec.searching { 1.4 } else { 1.0 })
+            .with_border(
+                border_col,
+                if spec.searching {
+                    theme.stroke.focus
+                } else {
+                    theme.stroke.hairline
+                },
+            )
             .with_emissive(emissive),
     );
     dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Search));
@@ -307,8 +315,12 @@ pub(super) fn draw_scrim(dl: &mut DisplayList, viewport: Rect, theme: &Theme) {
 }
 
 pub(super) fn centered(viewport: Rect, base_w: f32, base_h: f32, theme: &Theme) -> Rect {
-    let w = theme.scale_px(base_w).min((viewport.w - 32.0).max(260.0));
-    let h = theme.scale_px(base_h).min((viewport.h - 48.0).max(120.0));
+    let w = theme
+        .scale_px(base_w)
+        .min((viewport.w - theme.space.md * 2.0).max(0.0));
+    let h = theme
+        .scale_px(base_h)
+        .min((viewport.h - theme.space.lg * 2.0).max(0.0));
     Rect::new(
         viewport.x + (viewport.w - w) * 0.5,
         viewport.y + (viewport.h - h) * 0.5,
@@ -316,53 +328,6 @@ pub(super) fn centered(viewport: Rect, base_w: f32, base_h: f32, theme: &Theme) 
         h,
     )
 }
-
-/// Render a 2-stop floating glass modal sheet with soft backdrop shadow, top specular sheen,
-/// tinted header ribbon, and title text, returning the padded content area.
-pub(super) fn draw_modal_sheet(
-    dl: &mut DisplayList,
-    rect: Rect,
-    title: &str,
-    accent: Color,
-    theme: &Theme,
-) -> Rect {
-    let mut shell = CardShell::stage_glass(theme.radii.panel + 1.0, 1.5, 1.5)
-        .with_border(theme.focus_ring(accent));
-    shell.opacity = 1.0;
-    let frame_inner = shell.draw(dl, rect, theme);
-    dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
-    let hdr_h = theme.scale_px(28.0).max(24.0);
-    let (hdr, body) = frame_inner.split_top(hdr_h);
-    dl.quad_full(
-        hdr,
-        QuadStyle::gradient(
-            theme.translucent_tint(accent, 0.72),
-            theme.translucent_tint(accent, 0.18),
-        )
-        .with_radius((theme.radii.panel - 0.5).max(2.0)),
-    );
-    dl.fill(
-        Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
-        theme.border.hairline,
-    );
-    let title_rect = hdr.inset(12.0, 0.0);
-    let max_title = (title_rect.w / theme.char_width(theme.font.body))
-        .floor()
-        .max(8.0) as usize;
-    dl.text(
-        title_rect,
-        trim_label(title, max_title),
-        theme.font.body,
-        true,
-        theme.focus_ring(accent),
-        TextAlign::Left,
-    );
-    body.inset(12.0, 10.0)
-}
-
-pub(super) use crate::widgets::{
-    layout_grouped_rows_with_scroll, GroupedListItem, GroupedListLayout,
-};
 
 /// Clamp an explicit scroll offset so the last page stays pinned cleanly to the bottom.
 pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize) -> usize {
@@ -404,7 +369,6 @@ mod tests {
             summary: "Summary".into(),
             error: None,
             can_commit: true,
-            hints: vec![("Enter", "accept")],
         };
         let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);
         dl.begin_overlay();

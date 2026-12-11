@@ -168,9 +168,9 @@ impl DeckKind {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Arrange => "ARRANGE",
+            Self::Arrange => "SCORE",
             Self::Bank => "BANK",
-            Self::Pattern => "PATTERN",
+            Self::Pattern => "MATERIAL RACK",
             Self::Orbit => "ORBIT",
             Self::Sample => "SAMPLE",
             Self::Mixer => "MIXER",
@@ -179,7 +179,7 @@ impl DeckKind {
             Self::Graph => "GRAPH",
             Self::Midi => "DEVICES",
             Self::Macros => "MACROS",
-            Self::Rack => "RACK",
+            Self::Rack => "SOUND RACK",
             Self::Effect => "EFFECT",
         }
     }
@@ -187,9 +187,9 @@ impl DeckKind {
     /// Compact title-case lens label for tile header pills and menus.
     pub const fn lens_name(self) -> &'static str {
         match self {
-            Self::Arrange => "Arrange",
+            Self::Arrange => "Score",
             Self::Bank => "Bank",
-            Self::Pattern => "Pattern",
+            Self::Pattern => "Material Rack",
             Self::Orbit => "Orbit",
             Self::Sample => "Sample",
             Self::Mixer => "Mixer",
@@ -198,7 +198,7 @@ impl DeckKind {
             Self::Graph => "Song Graph",
             Self::Midi => "Devices",
             Self::Macros => "Macros",
-            Self::Rack => "Rack",
+            Self::Rack => "Sound Rack",
             Self::Effect => "Effect",
         }
     }
@@ -275,6 +275,14 @@ pub enum MaterialEditScope {
 }
 
 impl MaterialEditScope {
+    pub(crate) fn ensure_stage_editable(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.local_placement().is_none(),
+            "Local edits affect steps only. Choose Source, Section or Visit to change a stage."
+        );
+        Ok(())
+    }
+
     pub fn local_placement(self) -> Option<Id> {
         match self {
             Self::PlacementLocal(id) => Some(id),
@@ -283,20 +291,34 @@ impl MaterialEditScope {
     }
 
     pub(crate) fn authored_stage_id(self, project: &cadence_core::material::Project, id: Id) -> Id {
-        let bindings = match self {
-            MaterialEditScope::ThisVisit(iid) => project.instance(iid).map(|i| &i.node_overrides),
-            MaterialEditScope::SharedSection(sid) => {
-                project.section(sid).map(|s| &s.node_overrides)
+        // A visit inherits the section's replacements. New overrides are keyed by
+        // the original authored stage, even when the editor shows an inherited copy.
+        let (visit, section) = match self {
+            Self::ThisVisit(iid) => {
+                let visit = project.instance(iid);
+                (visit, visit.and_then(|i| project.section(i.section)))
             }
-            _ => None,
+            Self::SharedSection(sid) => (None, project.section(sid)),
+            Self::SharedSource | Self::PlacementLocal(_) => return id,
         };
-        bindings
-            .and_then(|entries| {
-                entries
-                    .iter()
-                    .find_map(|&(from, to)| (to == id).then_some(from))
-            })
-            .unwrap_or(id)
+        let bindings = visit
+            .into_iter()
+            .flat_map(|i| &i.node_overrides)
+            .chain(section.into_iter().flat_map(|s| &s.node_overrides));
+        let mut current = id;
+        for _ in 0..cadence_core::material::MAX_DEPTH {
+            let Some(&(source, _)) = bindings.clone().find(|&&(source, replacement)| {
+                replacement == current
+                    && project
+                        .resolve_node_override(self.override_scope(), source)
+                        .0
+                        == id
+            }) else {
+                break;
+            };
+            current = source;
+        }
+        current
     }
 
     pub(crate) fn override_edit(
@@ -940,46 +962,38 @@ impl Layout {
             }
         };
 
-        let right_rack = instrument.unwrap_or_else(|| Deck::song(DeckKind::Bank));
-
         let (root, focus) = match preset {
             WorkspacePreset::Compose => {
-                let arrange = mk_tile(Deck::song(DeckKind::Arrange), true, true);
-                let pat = mk_tile(pattern, false, true);
-                let rack = mk_tile(right_rack, false, true);
-                let focus_id = arrange.id;
-                let bottom = mk_split(
-                    SplitAxis::Horizontal,
-                    0.56,
-                    TileNode::Leaf(Box::new(pat)),
-                    TileNode::Leaf(Box::new(rack)),
-                );
-                let root = mk_split(
-                    SplitAxis::Vertical,
-                    0.42,
-                    TileNode::Leaf(Box::new(arrange)),
-                    bottom,
-                );
-                (root, focus_id)
+                let score = mk_tile(Deck::song(DeckKind::Arrange), true, true);
+                let focus = score.id;
+                let material = mk_tile(pattern, false, true);
+                (
+                    mk_split(
+                        SplitAxis::Vertical,
+                        0.46,
+                        TileNode::Leaf(Box::new(score)),
+                        TileNode::Leaf(Box::new(material)),
+                    ),
+                    focus,
+                )
             }
             WorkspacePreset::SoundDesign => {
-                let arrange = mk_tile(Deck::song(DeckKind::Arrange), true, false);
-                let pat = mk_tile(pattern, false, true);
-                let rack = mk_tile(right_rack, false, true);
-                let focus_id = rack.id;
-                let bottom = mk_split(
-                    SplitAxis::Horizontal,
-                    0.38,
-                    TileNode::Leaf(Box::new(pat)),
-                    TileNode::Leaf(Box::new(rack)),
+                let material = mk_tile(pattern, false, true);
+                let sound = mk_tile(
+                    instrument.unwrap_or_else(|| Deck::song(DeckKind::Bank)),
+                    false,
+                    true,
                 );
-                let root = mk_split(
-                    SplitAxis::Vertical,
-                    0.30,
-                    TileNode::Leaf(Box::new(arrange)),
-                    bottom,
-                );
-                (root, focus_id)
+                let focus = sound.id;
+                (
+                    mk_split(
+                        SplitAxis::Horizontal,
+                        0.46,
+                        TileNode::Leaf(Box::new(material)),
+                        TileNode::Leaf(Box::new(sound)),
+                    ),
+                    focus,
+                )
             }
             WorkspacePreset::Mix => {
                 let arrange = mk_tile(Deck::song(DeckKind::Arrange), true, true);
@@ -996,13 +1010,13 @@ impl Layout {
             WorkspacePreset::SongMap => {
                 let graph = mk_tile(Deck::song(DeckKind::Graph), false, true);
                 let pat = mk_tile(pattern, false, true);
-                let rack = mk_tile(right_rack, false, true);
+                let score = mk_tile(Deck::song(DeckKind::Arrange), true, true);
                 let focus_id = graph.id;
                 let right = mk_split(
                     SplitAxis::Vertical,
                     0.52,
+                    TileNode::Leaf(Box::new(score)),
                     TileNode::Leaf(Box::new(pat)),
-                    TileNode::Leaf(Box::new(rack)),
                 );
                 let root = mk_split(
                     SplitAxis::Horizontal,
@@ -1325,13 +1339,10 @@ impl Layout {
         true
     }
 
-    /// Swap the `--empty` placeholder `Bank` tile in `Compose` / `SoundDesign` to `Rack` once the
+    /// Swap the `--empty` placeholder `Bank` tile in `SoundDesign` to `Rack` once the
     /// user creates their first Lane/Rack, preserving `active_preset`.
     pub fn promote_bank_placeholder_to_rack(&mut self, rack_ref: RackRef) -> bool {
-        if !matches!(
-            self.active_preset,
-            Some(WorkspacePreset::Compose | WorkspacePreset::SoundDesign)
-        ) {
+        if !matches!(self.active_preset, Some(WorkspacePreset::SoundDesign)) {
             return false;
         }
         if self.find_kind(DeckKind::Rack).is_some() {
@@ -1697,16 +1708,28 @@ mod tests {
         )
     }
 
+    fn layout_with_sound_rack() -> Layout {
+        let mut layout = compose_layout();
+        let score = layout.focus();
+        let pat = layout.find_kind(DeckKind::Pattern).unwrap();
+        layout
+            .split_tile(
+                pat,
+                SplitAxis::Horizontal,
+                Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(20))),
+            )
+            .unwrap();
+        layout.set_focus(score);
+        layout
+    }
+
     #[test]
-    fn compose_preset_starts_with_arrange_over_pattern_and_rack() {
+    fn compose_opens_the_score_above_the_material_rack() {
         let layout = compose_layout();
-        assert_eq!(layout.tile_count(), 3);
+        assert_eq!(layout.tile_count(), 2);
         assert_eq!(layout.active_preset(), Some(WorkspacePreset::Compose));
         let kinds: Vec<DeckKind> = layout.tiles().iter().map(|t| t.deck.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![DeckKind::Arrange, DeckKind::Pattern, DeckKind::Rack]
-        );
+        assert_eq!(kinds, vec![DeckKind::Arrange, DeckKind::Pattern]);
         assert_eq!(layout.focused().map(|d| d.kind), Some(DeckKind::Arrange));
         assert!(layout.is_pinned(layout.focus()));
     }
@@ -1723,7 +1746,7 @@ mod tests {
                 Deck::new(DeckKind::Pattern, Target::Node(11)),
             )
             .unwrap();
-        assert_eq!(layout.tile_count(), 4);
+        assert_eq!(layout.tile_count(), 3);
         assert_eq!(layout.focus(), child_id);
         assert_eq!(layout.active_preset(), None);
         assert_eq!(
@@ -1734,7 +1757,7 @@ mod tests {
 
     #[test]
     fn toggle_pin_snapshots_live_target_and_blocks_follow_retargeting() {
-        let mut layout = compose_layout();
+        let mut layout = layout_with_sound_rack();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
         assert!(!layout.is_pinned(pat_id));
 
@@ -1759,7 +1782,7 @@ mod tests {
 
     #[test]
     fn dock_tile_snaps_and_swaps_and_resize_clamps_ratio() {
-        let mut layout = compose_layout();
+        let mut layout = layout_with_sound_rack();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
         let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
@@ -1791,7 +1814,7 @@ mod tests {
 
     #[test]
     fn spatial_directional_focus_walks_nested_splits() {
-        let mut layout = compose_layout();
+        let mut layout = layout_with_sound_rack();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
         let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
@@ -1811,7 +1834,7 @@ mod tests {
 
     #[test]
     fn close_tile_lifts_sibling_and_never_closes_last_tile() {
-        let mut layout = compose_layout();
+        let mut layout = layout_with_sound_rack();
         let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
@@ -1826,7 +1849,7 @@ mod tests {
 
     #[test]
     fn retain_drops_deleted_targets_and_falls_back_to_arrange() {
-        let mut layout = compose_layout();
+        let mut layout = layout_with_sound_rack();
         layout.retain(|d| d.target != Target::Node(10));
         assert_eq!(layout.tile_count(), 2);
         assert!(layout.find_kind(DeckKind::Pattern).is_none());

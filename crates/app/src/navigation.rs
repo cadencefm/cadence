@@ -548,9 +548,9 @@ impl App {
             self.workspace.set_control_cursor(0);
         }
         self.status = if is_voice {
-            format!("Rack '{name}' · Drag knobs · V tab · Q/R-Click pie")
+            format!("Rack '{name}'")
         } else {
-            format!("{role_label} Rack '{name}' · Drag knobs · + FX · Q/R-Click pie")
+            format!("{role_label} Rack '{name}'")
         };
         Ok(())
     }
@@ -561,7 +561,7 @@ impl App {
         self.selected_rack = owner;
         self.show_detail(Detail::Effect(device));
         self.workspace.set_control_cursor(0);
-        self.status = format!("Effect '{name}' · Drag knobs/plot · W bypass · Q/R-Click pie");
+        self.status = format!("Effect '{name}'");
         Ok(())
     }
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
@@ -707,8 +707,7 @@ impl App {
             self.help_ui.tab = HelpTab::ALL.iter().position(|&t| t == tab).unwrap_or(0);
         }
         let max_scroll = self.help_entry_count().saturating_sub(1);
-        self.help_ui.overlay_scroll = scroll.min(max_scroll);
-        self.overlays.open_sheet(crate::state::ActiveOverlay::Help);
+        self.open_card_overlay(OverlayCard::Help, scroll.min(max_scroll));
     }
 
     pub fn open_song_properties_view(&mut self, row: SongPropRow, edit_title: bool) {
@@ -1079,8 +1078,10 @@ impl App {
                     if let Some(reach) = self.block(id).and_then(|b| self.block_reach(b.home)) {
                         self.status = reach;
                     }
+                } else if let Some(lane) = self.selected_lane {
+                    return self.open_place_existing_on_lane_picker(lane, self.arrange_ui.step);
                 } else {
-                    return self.begin_workflow(WorkflowKind::Place);
+                    return self.quick_add_lane();
                 }
                 Ok(Outcome::default())
             }

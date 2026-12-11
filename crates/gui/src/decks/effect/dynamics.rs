@@ -1,7 +1,7 @@
 //! Compressor & Brickwall Limiter transfer-curve + Gain Reduction visualizers.
 use super::{
-    draw_card_header, draw_card_panel, draw_gr_meter_panel, draw_handle_callout_pill,
-    split_side_card, GrMeterSpec, TransferPlot,
+    draw_card_header, draw_gr_meter_panel, draw_handle_callout_pill, EffectPresentation,
+    GrMeterSpec, TransferPlot,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -12,6 +12,7 @@ pub(super) fn draw_compressor_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -41,11 +42,10 @@ pub(super) fn draw_compressor_visual(
         *makeup_db,
     );
     let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
-    let (left_card, right_card) = split_side_card(area, gr_w);
+    let (left_card, right_card) = presentation.split_side_card(area, gr_w);
 
     // Left: Input-vs-Output dB Transfer Curve (-48..+6 dB float headroom).
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let curve_col = if bypassed {
         theme.text.muted
     } else {
@@ -68,7 +68,7 @@ pub(super) fn draw_compressor_visual(
             let tp = TransferPlot { plot };
             let db_span = (COMP_TRANSFER_MAX_DB - COMP_TRANSFER_MIN_DB).max(1.0);
             let db_norm = |db: f32| ((db - COMP_TRANSFER_MIN_DB) / db_span).clamp(0.0, 1.0);
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             let show_plus6_y = plot.h >= 96.0;
             let dense_y = plot.h >= 66.0;
             let show_zero_x = plot.w >= 180.0;
@@ -187,11 +187,25 @@ pub(super) fn draw_compressor_visual(
                 let ty_unity = tp.py_of(threshold_norm);
                 dl.fill(
                     Rect::new(tx, plot.y, 1.0, plot.h),
-                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.25 } else { 0.52 }),
+                    theme.dimmed(
+                        theme.accent.warning_key,
+                        if bypassed {
+                            theme.opacity.faint
+                        } else {
+                            theme.opacity.secondary
+                        },
+                    ),
                 );
                 dl.fill(
                     Rect::new(plot.x, ty_unity, plot.w, 1.0),
-                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.18 } else { 0.36 }),
+                    theme.dimmed(
+                        theme.accent.warning_key,
+                        if bypassed {
+                            theme.opacity.trace
+                        } else {
+                            theme.opacity.ghost
+                        },
+                    ),
                 );
 
                 // Faint pre-makeup compression curve when makeup gain lifts the output.
@@ -200,7 +214,13 @@ pub(super) fn draw_compressor_visual(
                         .iter()
                         .map(|&(nx, ny)| (tp.px_of(nx), tp.py_of(ny)))
                         .collect();
-                    dl.polyline(&cpts, 1.3, theme.dimmed(theme.text.muted, 0.72), 0.0, None);
+                    dl.polyline(
+                        &cpts,
+                        1.3,
+                        theme.dimmed(theme.text.muted, theme.opacity.prominent),
+                        theme.glow.none,
+                        None,
+                    );
                 }
 
                 // Active transfer curve with makeup + mix & glowing threshold knee handle halo.
@@ -242,6 +262,7 @@ pub(super) fn draw_limiter_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
@@ -268,11 +289,10 @@ pub(super) fn draw_limiter_visual(
         *ceiling_norm,
     );
     let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
-    let (left_card, right_card) = split_side_card(area, gr_w);
+    let (left_card, right_card) = presentation.split_side_card(area, gr_w);
 
     // Left: Brickwall Limiter Transfer Curve + Ceiling Line (-48..0 dB).
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let curve_col = if bypassed {
         theme.text.muted
     } else if modulated {
@@ -300,7 +320,7 @@ pub(super) fn draw_limiter_visual(
         let x_axis = Rect::new(plot.x, x_axis_full.y, plot.w, x_axis_full.h);
         if !plot.is_empty() {
             let tp = TransferPlot { plot };
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             let dense_y = plot.h >= 66.0;
 
             for (db, label) in [
@@ -361,7 +381,14 @@ pub(super) fn draw_limiter_visual(
                 let knee_x = tp.px_of(knee_norm);
                 dl.fill(
                     Rect::new(knee_x, plot.y, 1.0, plot.h),
-                    theme.dimmed(theme.accent.warning_key, if bypassed { 0.20 } else { 0.48 }),
+                    theme.dimmed(
+                        theme.accent.warning_key,
+                        if bypassed {
+                            theme.opacity.faint
+                        } else {
+                            theme.opacity.muted
+                        },
+                    ),
                 );
 
                 // Glowing horizontal brickwall ceiling line.

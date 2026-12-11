@@ -10,6 +10,9 @@ mod composition;
 pub mod effect;
 mod graph;
 mod instrument;
+mod interaction;
+pub use crate::overrides::WHEEL_ZOOM_BASE_FACTOR;
+pub use interaction::InteractionView;
 pub(crate) mod live_params;
 mod macros;
 mod midi;
@@ -38,6 +41,7 @@ pub use cadence_core::config::{
     FontFamily, ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
 };
+pub use cadence_core::domain::{NoteGate, Velocity};
 pub use cadence_core::dsp::{
     CHANNEL_GAIN_UNITY_NORM, METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB,
     METER_SCALE_MARKS, METER_ZERO_DB_NORM,
@@ -284,6 +288,7 @@ pub struct DeckZoomView {
 /// Complete semantic snapshot of one Cadence frame.
 #[derive(Clone, Debug)]
 pub struct FrameView {
+    pub interaction: InteractionView,
     pub chrome: ChromeView,
     pub tile_tree: TileNode,
     pub active_preset: Option<WorkspacePreset>,
@@ -375,7 +380,6 @@ pub struct ChromeView {
     /// How many driven parameters have a live value heard in place of their curve.
     pub live_values: usize,
     pub output_observed: bool,
-    pub show_dsp_cpu: bool,
     pub show_compact_meter: bool,
     pub peak_left: f32,
     pub peak_right: f32,
@@ -390,7 +394,6 @@ pub struct ChromeView {
     pub pending_key_count: Option<usize>,
     pub chain: String,
     pub search_line: Option<String>,
-    pub hints: Vec<(String, String)>,
     pub status: String,
     pub status_alert: bool,
     pub trail: Vec<String>,
@@ -571,6 +574,7 @@ impl App {
             },
         };
         FrameView {
+            interaction: self.interaction_view(&decks),
             chrome,
             tile_tree: layout.root().clone(),
             active_preset: layout.active_preset(),
@@ -866,7 +870,6 @@ impl App {
                 .count(),
             live_values: self.session.perf.live_values().len(),
             output_observed: output_observed(snapshot),
-            show_dsp_cpu: self.config.show_top_bar_cpu,
             show_compact_meter: match self.config.top_bar_meter {
                 cadence_core::config::TopBarMeterMode::Auto => !self.monitor_visible(),
                 cadence_core::config::TopBarMeterMode::Always => true,
@@ -893,11 +896,6 @@ impl App {
             pending_key_count: self.pending_count(),
             chain: self.chain(),
             search_line: self.search_line().map(str::to_owned),
-            hints: if self.view_state.tips {
-                self.hints()
-            } else {
-                Vec::new()
-            },
             status,
             status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
             trail: self.trail(),
@@ -933,6 +931,7 @@ impl App {
                         cursor: deck.state.cursor,
                         source_cursor: deck.state.source_cursor,
                         focused,
+                        pinned,
                         zoom: deck.state.pattern_zoom(),
                         step_scroll: deck.state.pattern_step_scroll,
                         material: deck.state.material,

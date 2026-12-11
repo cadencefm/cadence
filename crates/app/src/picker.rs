@@ -4,6 +4,7 @@ use super::links_ui::LinkMenuAction;
 use super::verbs::Replace;
 use super::*;
 use crate::layout::TileId;
+use crate::preview_browser::{FilterListKeyOutcome, FilterPicker};
 use crate::view::GraphCable;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS};
@@ -218,12 +219,9 @@ impl Purpose {
 pub(super) struct Picker {
     purpose: Purpose,
     title: String,
-    /// Each choice: its ID, name and a short description.
-    items: Vec<(Id, String, String)>,
+    /// Each choice carries a stable ID alongside its name and description.
+    list: FilterPicker<(Id, String, String)>,
     current: Option<Id>,
-    query: String,
-    pub(crate) searching: bool,
-    cursor: usize,
 }
 
 /// What the UI shows for an open picker.
@@ -244,32 +242,33 @@ impl Picker {
         &self.purpose
     }
 
-    pub(crate) fn visible_len(&self) -> usize {
-        self.visible().len()
-    }
-
-    #[inline]
-    pub(crate) fn cursor(&self) -> usize {
-        self.cursor
+    fn matches(item: &(Id, String, String), query: &str) -> bool {
+        query.is_empty() || matches_query(query, &item.1)
     }
 
     pub(crate) fn set_cursor(&mut self, row: usize) {
-        let len = self.visible_len();
-        self.cursor = row.min(len.saturating_sub(1));
+        let count = self.list.visible_count(Self::matches);
+        self.list.select_row(row, count);
+    }
+
+    pub(crate) fn scroll(&mut self, delta: isize) {
+        let count = self.list.visible_count(Self::matches);
+        self.list.step_scroll(delta, count);
+    }
+
+    pub(crate) fn begin_search(&mut self) {
+        self.list.begin_search();
+    }
+
+    pub(crate) fn searching(&self) -> bool {
+        self.list.searching()
     }
 
     fn visible(&self) -> Vec<&(Id, String, String)> {
-        let trimmed = self.query.trim().to_lowercase();
-        if trimmed.is_empty() {
-            return self.items.iter().collect();
-        }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        self.items
+        self.list
+            .entries
             .iter()
-            .filter(|(_, name, _)| {
-                let lower = name.to_lowercase();
-                tokens.iter().all(|tok| lower.contains(tok))
-            })
+            .filter(|item| Self::matches(item, &self.list.query))
             .collect()
     }
 }
@@ -350,11 +349,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::Replace { placement, what },
             title,
-            items,
+            list: FilterPicker::new(items, cursor),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         Ok(Outcome::default())
     }
@@ -371,11 +367,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::ReplaceLaneRack { lane: lane_id },
             title: format!("REBIND SOUND · {lane_name}"),
-            items,
+            list: FilterPicker::new(items, cursor),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         Ok(Outcome::default())
     }
@@ -410,11 +403,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::PlacementContext { placement, choices },
             title: format!("PLACEMENT CONTEXT · {lane_name}"),
-            items,
+            list: FilterPicker::new(items, current_idx),
             current: Some(current_idx as Id),
-            query: String::new(),
-            searching: false,
-            cursor: current_idx,
         });
         self.status = "Placement context · ↑/↓ select · Enter applies · Esc cancels".into();
         Ok(Outcome::default())
@@ -443,11 +433,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::PinValue { scope, targets },
             title: format!("PIN VALUE ON {} · {label}", scope.kind()),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status =
             format!("Pin parameter on '{label}' · / search · Enter enters value · Esc cancels");
@@ -494,11 +481,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::SectionConductorSlot { slot, sections },
             title: format!("SET SECTION {}", slot.label().to_ascii_uppercase()),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = format!(
             "Choose section for {} · Enter sets value · Esc cancels",
@@ -546,11 +530,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::BankAddLaunchable { lane },
             title: format!("ADD LAUNCH SLOT · {lane_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -594,11 +575,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MoveEffectToRack { device_id },
             title: format!("MOVE EFFECT TO RACK · {dev_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -627,11 +605,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::PlaceExistingOnLane { lane, start_step },
             title: format!("PLACE MATERIAL ON {lane_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -643,6 +618,14 @@ impl App {
     ) -> Result<Outcome> {
         use cadence_core::material::{ArpMode, NodeBody, NodeType, TransformOp, ValueUnit};
 
+        self.workspace
+            .layout
+            .deck(tile)
+            .context("Material Rack closed")?
+            .state
+            .material
+            .edit_scope
+            .ensure_stage_editable()?;
         let project = self.doc.project();
         let anchor = project.node(anchor_node).context("Material node missing")?;
         let anchor_name = anchor.display_name();
@@ -1002,11 +985,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MaterialAddStage { tile, bodies },
             title: format!("ADD STAGE AFTER {anchor_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -1017,6 +997,14 @@ impl App {
         target_node: Id,
         side_index: usize,
     ) -> Result<Outcome> {
+        self.workspace
+            .layout
+            .deck(tile)
+            .context("Material Rack closed")?
+            .state
+            .material
+            .edit_scope
+            .ensure_stage_editable()?;
         let project = self.doc.project();
         let target = project.node(target_node).context("Stage node missing")?;
         let roles = target.body.source_roles();
@@ -1050,11 +1038,8 @@ impl App {
                 side_index,
             },
             title: format!("SWAP {role_label} ON {}", target.display_name()),
-            items,
+            list: FilterPicker::new(items, 0),
             current: Some(current_side_id),
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -1098,11 +1083,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MaterialJumpUse { targets },
             title: format!("USES OF {node_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -1133,11 +1115,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::LaunchCycle,
             title: "LAUNCH QUANTIZE · CYCLE NODE".into(),
-            items,
+            list: FilterPicker::new(items, cursor),
             current,
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         Ok(Outcome::default())
     }
@@ -1177,11 +1156,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::FilterEnvSource { device },
             title: format!("FILTER ENV SOURCE · {dev_name}"),
-            items,
+            list: FilterPicker::new(items, cursor),
             current,
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         Ok(Outcome::default())
     }
@@ -1219,11 +1195,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::GraphRouteRack { rack },
             title: format!("ROUTE OUTPUT · {rack_name}"),
-            items,
+            list: FilterPicker::new(items, cursor),
             current: Some(current_id),
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         Ok(Outcome::default())
     }
@@ -1247,11 +1220,8 @@ impl App {
                 Purpose::GraphEditCable { cables }
             },
             title,
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         Ok(Outcome::default())
     }
@@ -1299,11 +1269,8 @@ impl App {
                 kinds,
             },
             title: format!("ADD MODULE · {zone_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => {
@@ -1370,11 +1337,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::RackAddZone { rack },
             title: format!("ADD ZONE · {rack_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => format!("Add zone · {digits} or Enter choose · / filter · Esc cancel"),
@@ -1433,11 +1397,8 @@ impl App {
                 preset_ids,
             },
             title,
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = "Choose single-zone preset · / filter · Enter load · Esc cancel".into();
         Ok(Outcome::default())
@@ -1568,11 +1529,8 @@ impl App {
                 targets,
             },
             title: format!("RE-PATCH c{cable_id} FROM {src_name} → TARGET.PORT"),
-            items,
+            list: FilterPicker::new(items, 0),
             current,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = format!(
             "Re-patch c{cable_id} from {src_name} (preserves pins & modulations) · Enter choose"
@@ -1617,11 +1575,8 @@ impl App {
                 targets,
             },
             title: format!("PATCH FROM {src_name} → TARGET.PORT"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = format!("Patch from {src_name} · select target.port · Enter sets amount");
         Ok(Outcome::default())
@@ -1677,11 +1632,8 @@ impl App {
                 cables,
             },
             title: "EDIT PATCH CABLE AMOUNT".into(),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = "Select cable to edit amount · Enter edits · Esc cancel".into();
         Ok(Outcome::default())
@@ -1722,11 +1674,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MacroBindTarget { slot, targets },
             title: format!("BIND TARGET → M{} {mname}", usize::from(slot) + 1),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = format!(
             "Bind parameter to M{} · / fuzzy search · ↑/↓ select · Enter binds · Esc cancel",
@@ -1750,11 +1699,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::LinkMenu { actions },
             title,
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => format!("Links · {digits} / Enter choose · / filter · Esc cancel"),
@@ -1786,10 +1732,7 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::GraphAdd,
             title: "ADD GRAPH CONNECTION".into(),
-            items,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
+            list: FilterPicker::new(items, 0),
             current: None,
         });
         self.status = format!("Add Graph connection · ↑/↓ select · {choose} choose · Esc cancel");
@@ -1830,11 +1773,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MixerAdd { rack },
             title: format!("ADD TO MIXER · {rack_name}"),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => {
@@ -1887,11 +1827,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MidiPort { is_input, ports },
             title: title.into(),
-            items,
+            list: FilterPicker::new(items, current as usize),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor: current as usize,
         });
         self.status = format!("{title} · ↑/↓ select · Enter connect · / filter · Esc cancel");
         Ok(Outcome::default())
@@ -1938,11 +1875,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MidiProfile,
             title: "MIDI CONTROLLER PROFILE".into(),
-            items,
+            list: FilterPicker::new(items, cursor),
             current,
-            query: String::new(),
-            searching: false,
-            cursor,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => {
@@ -1995,11 +1929,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::SliceToKit { rack, zone, module },
             title: format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
-            items,
+            list: FilterPicker::new(items, 0),
             current: Some(0),
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => format!("Slice to Rack Kit · {digits} / Enter choose · Esc cancel"),
@@ -2081,11 +2012,8 @@ impl App {
                 "OFFLINE SAMPLE EDIT · {} (new WAV · Cmd/Ctrl+Z undoes)",
                 sample.name
             ),
-            items,
+            list: FilterPicker::new(items, if has_crop { 0 } else { 1 }),
             current: Some(if has_crop { 0 } else { 1 }),
-            query: String::new(),
-            searching: false,
-            cursor: if has_crop { 0 } else { 1 },
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => format!("Offline Sample Edit · {digits} / Enter apply · Esc cancel"),
@@ -2116,11 +2044,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MidiPadMode,
             title: "PERFORMANCE PAD MODE".into(),
-            items,
+            list: FilterPicker::new(items, current),
             current: Some(current as Id),
-            query: String::new(),
-            searching: false,
-            cursor: current,
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => format!("Pad Mode · {digits} / Enter choose · Esc cancel"),
@@ -2248,11 +2173,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::MidiAddMapping { targets },
             title: "ADD MIDI MAPPING".into(),
-            items,
+            list: FilterPicker::new(items, 0),
             current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
         });
         self.status = "Add MIDI Mapping · / filter · Enter arms MIDI Learn · Esc cancel".into();
         Ok(Outcome::default())
@@ -2290,11 +2212,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::AudioOutput { devices },
             title: title.into(),
-            items,
+            list: FilterPicker::new(items, current as usize),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor: current as usize,
         });
         self.status = format!("{title} · ↑/↓ select · Enter apply · / filter · Esc cancel");
         Ok(Outcome::default())
@@ -2327,11 +2246,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::AudioInput { devices },
             title: "AUDIO INPUT DEVICE".into(),
-            items,
+            list: FilterPicker::new(items, current as usize),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor: current as usize,
         });
         self.status = "AUDIO INPUT DEVICE · ↑/↓ select · Enter save · / filter · Esc cancel".into();
         Ok(Outcome::default())
@@ -2367,11 +2283,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::AudioSampleRate { rates },
             title: "AUDIO SAMPLE RATE".into(),
-            items,
+            list: FilterPicker::new(items, current as usize),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor: current as usize,
         });
         self.status = "AUDIO SAMPLE RATE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
@@ -2413,11 +2326,8 @@ impl App {
         self.open_picker(Picker {
             purpose: Purpose::AudioBufferSize { sizes },
             title: "AUDIO BUFFER SIZE".into(),
-            items,
+            list: FilterPicker::new(items, current as usize),
             current: Some(current),
-            query: String::new(),
-            searching: false,
-            cursor: current as usize,
         });
         self.status = "AUDIO BUFFER SIZE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
@@ -2455,20 +2365,22 @@ impl App {
 
     fn open_picker(&mut self, picker: Picker) {
         self.input.count = None;
-        self.help_ui.picker_scroll_offset = None;
+        self.status.clone_from(&picker.title);
         self.overlays.open_picker(Box::new(picker));
     }
 
     pub fn picker_searching(&self) -> bool {
-        self.overlays.picker().is_some_and(|p| p.searching)
+        self.overlays.picker().is_some_and(Picker::searching)
     }
 
     pub fn picker_query(&self) -> &str {
-        self.overlays.picker().map_or("", |p| p.query.as_str())
+        self.overlays.picker().map_or("", |p| p.list.query.as_str())
     }
 
     pub(crate) fn picker_visible_count(&self) -> usize {
-        self.overlays.picker().map_or(0, |p| p.visible().len())
+        self.overlays
+            .picker()
+            .map_or(0, |p| p.list.visible_count(Picker::matches))
     }
 
     pub(crate) fn picker_supports_audition(&self) -> bool {
@@ -2488,196 +2400,149 @@ impl App {
                     (name.clone(), detail.clone(), Some(*id) == picker.current)
                 })
                 .collect(),
-            cursor: picker.cursor.min(visible.len().saturating_sub(1)),
-            scroll_offset: self.help_ui.picker_scroll_offset,
-            filter: (picker.searching || !picker.query.is_empty()).then(|| picker.query.clone()),
-            searching: picker.searching,
+            cursor: picker.list.cursor.min(visible.len().saturating_sub(1)),
+            scroll_offset: picker.list.scroll_offset,
+            filter: (picker.searching() || !picker.list.query.is_empty())
+                .then(|| picker.list.query.clone()),
+            searching: picker.searching(),
             audition: picker.purpose.supports_audition(),
         })
     }
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
-        self.help_ui.picker_scroll_offset = None;
         let Some(picker) = self.overlays.picker_mut() else {
             self.close_modal();
             return Ok(Outcome::default());
         };
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            return Ok(Outcome::default());
-        }
-        let count = picker.visible().len();
-        if picker.searching {
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u') {
-                return Ok(Outcome::default());
+        // Digits outside the filter address visible choices, including 0 for the tenth.
+        if key.kind == KeyEventKind::Press
+            && !picker.searching()
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            if let KeyCode::Char(c @ '0'..='9') = key.code {
+                let row = if c == '0' {
+                    9
+                } else {
+                    c as usize - '1' as usize
+                };
+                return self.choose_picked(Some(row));
             }
-            match key.code {
-                KeyCode::Esc => {
-                    picker.searching = false;
-                    picker.query.clear();
-                    picker.cursor = 0;
-                }
-                KeyCode::Enter | KeyCode::Tab => {
-                    picker.searching = false;
-                    picker.cursor = picker.cursor.min(count.saturating_sub(1));
-                }
-                KeyCode::Backspace => {
-                    picker.query.pop();
-                    picker.cursor = 0;
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    picker.query.clear();
-                    picker.cursor = 0;
-                }
-                KeyCode::Down => picker.cursor = (picker.cursor + 1).min(count.saturating_sub(1)),
-                KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-                KeyCode::Char(c)
-                    if !c.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && picker.query.len() < 64 =>
-                {
-                    picker.query.push(c);
-                    picker.cursor = 0;
-                }
-                _ => {}
-            }
-            return Ok(Outcome::default());
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return Ok(Outcome::default());
-        }
-        match key.code {
-            KeyCode::Esc => {
-                if !picker.query.is_empty() {
-                    picker.query.clear();
-                    picker.cursor = 0;
-                    return Ok(Outcome::default());
-                }
-                let cancel_msg = self
-                    .overlays
-                    .picker()
-                    .map_or("Cancelled", |p| p.purpose.cancel_message());
+        match picker.list.handle_key(key, Picker::matches) {
+            FilterListKeyOutcome::CancelBrowser => {
+                let message = picker.purpose.cancel_message();
                 self.close_modal();
                 let out = if self.is_any_auditioning() {
                     self.stop_audition()?
                 } else {
                     Outcome::default()
                 };
-                self.status = cancel_msg.into();
+                self.status = message.into();
                 return Ok(out);
             }
-            KeyCode::Char('/') => picker.searching = true,
-            KeyCode::Down => picker.cursor = (picker.cursor + 1).min(count.saturating_sub(1)),
-            KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-            KeyCode::Home => picker.cursor = 0,
-            KeyCode::End => picker.cursor = count.saturating_sub(1),
-            KeyCode::PageUp => picker.cursor = picker.cursor.saturating_sub(6),
-            KeyCode::PageDown => picker.cursor = (picker.cursor + 6).min(count.saturating_sub(1)),
-            KeyCode::Char(c @ '1'..='9') => {
-                return self.choose_picked(Some(c as usize - '1' as usize))
+            FilterListKeyOutcome::CommitBrowser => return self.choose_picked(None),
+            FilterListKeyOutcome::Unhandled => {}
+            _ => return Ok(Outcome::default()),
+        }
+        if key.code == KeyCode::Char('A') && key.kind == KeyEventKind::Press {
+            let Some(picker) = self.overlays.picker() else {
+                return Ok(Outcome::default());
+            };
+            if !picker.purpose.supports_audition() {
+                return Ok(Outcome::default());
             }
-            KeyCode::Char('0') => return self.choose_picked(Some(9)),
-            KeyCode::Enter => return self.choose_picked(None),
-            KeyCode::Char('A') => {
-                let Some(picker) = self.overlays.picker() else {
-                    return Ok(Outcome::default());
-                };
-                if !picker.purpose.supports_audition() {
-                    return Ok(Outcome::default());
+            let Some(chosen_id) = picker.list.selected(Picker::matches).map(|e| e.0) else {
+                return Ok(Outcome::default());
+            };
+            match picker.purpose {
+                Purpose::Replace {
+                    what: Replace::Node,
+                    ..
+                } => return self.start_audition(chosen_id, None),
+                Purpose::Replace {
+                    placement,
+                    what: Replace::Rack,
+                } => {
+                    let node = self
+                        .placement(placement)
+                        .map(|(_, p)| p.node)
+                        .context("Placement node missing")?;
+                    return self.start_audition_on(node, chosen_id, None);
                 }
-                let Some(chosen_id) = picker.visible().get(picker.cursor).map(|e| e.0) else {
-                    return Ok(Outcome::default());
-                };
-                match picker.purpose {
-                    Purpose::Replace {
-                        what: Replace::Node,
-                        ..
-                    } => return self.start_audition(chosen_id, None),
-                    Purpose::Replace {
-                        placement,
-                        what: Replace::Rack,
-                    } => {
-                        let node = self
-                            .placement(placement)
-                            .map(|(_, p)| p.node)
-                            .context("Placement node missing")?;
+                Purpose::ReplaceLaneRack { lane } => {
+                    let node = self
+                        .selected_placement
+                        .and_then(|pid| self.placement(pid))
+                        .filter(|(l, _)| l.id == lane)
+                        .map(|(_, p)| p.node)
+                        .or_else(|| {
+                            self.lane(lane).and_then(|l| {
+                                l.placements
+                                    .first()
+                                    .map(|p| p.node)
+                                    .or_else(|| l.launch.first().map(|e| e.node))
+                            })
+                        });
+                    if let Some(node) = node {
                         return self.start_audition_on(node, chosen_id, None);
                     }
-                    Purpose::ReplaceLaneRack { lane } => {
-                        let node = self
-                            .selected_placement
-                            .and_then(|pid| self.placement(pid))
-                            .filter(|(l, _)| l.id == lane)
-                            .map(|(_, p)| p.node)
-                            .or_else(|| {
-                                self.lane(lane).and_then(|l| {
-                                    l.placements
-                                        .first()
-                                        .map(|p| p.node)
-                                        .or_else(|| l.launch.first().map(|e| e.node))
-                                })
-                            });
-                        if let Some(node) = node {
-                            return self.start_audition_on(node, chosen_id, None);
-                        }
-                    }
-                    Purpose::BankAddLaunchable { lane } => {
-                        if chosen_id != 0 {
-                            if let Some(rack) = self.lane(lane).map(|l| l.rack) {
-                                return self.start_audition_on(chosen_id, rack, None);
-                            }
-                        }
-                    }
-                    Purpose::LaunchCycle | Purpose::FilterEnvSource { .. } => {
-                        if chosen_id != 0
-                            && self
-                                .doc
-                                .project()
-                                .node_type(chosen_id)
-                                .is_ok_and(|t| t == NodeType::Notes)
-                        {
-                            return self.start_audition(chosen_id, None);
-                        }
-                    }
-                    Purpose::PlacementContext { .. }
-                    | Purpose::PinValue { .. }
-                    | Purpose::SectionConductorSlot { .. }
-                    | Purpose::GraphRouteRack { .. }
-                    | Purpose::GraphEditCable { .. }
-                    | Purpose::GraphDeleteCable { .. }
-                    | Purpose::RackAddModule { .. }
-                    | Purpose::RackAddZone { .. }
-                    | Purpose::RackZonePreset { .. }
-                    | Purpose::RackConnectCable { .. }
-                    | Purpose::RackRepatchCable { .. }
-                    | Purpose::RackSelectCable { .. }
-                    | Purpose::MacroBindTarget { .. }
-                    | Purpose::LinkMenu { .. }
-                    | Purpose::MixerAdd { .. }
-                    | Purpose::GraphAdd
-                    | Purpose::MidiPort { .. }
-                    | Purpose::MidiProfile
-                    | Purpose::MidiPadMode
-                    | Purpose::MidiAddMapping { .. }
-                    | Purpose::AudioOutput { .. }
-                    | Purpose::AudioInput { .. }
-                    | Purpose::AudioSampleRate { .. }
-                    | Purpose::AudioBufferSize { .. }
-                    | Purpose::SliceToKit { .. }
-                    | Purpose::SampleEdit { .. }
-                    | Purpose::MoveEffectToRack { .. }
-                    | Purpose::MaterialAddStage { .. }
-                    | Purpose::MaterialSwapSideInput { .. }
-                    | Purpose::MaterialJumpUse { .. } => {}
-                    Purpose::PlaceExistingOnLane { .. } => {
-                        if chosen_id != 0 {
-                            return self.start_audition(chosen_id, None);
+                }
+                Purpose::BankAddLaunchable { lane } => {
+                    if chosen_id != 0 {
+                        if let Some(rack) = self.lane(lane).map(|l| l.rack) {
+                            return self.start_audition_on(chosen_id, rack, None);
                         }
                     }
                 }
+                Purpose::LaunchCycle | Purpose::FilterEnvSource { .. } => {
+                    if chosen_id != 0
+                        && self
+                            .doc
+                            .project()
+                            .node_type(chosen_id)
+                            .is_ok_and(|t| t == NodeType::Notes)
+                    {
+                        return self.start_audition(chosen_id, None);
+                    }
+                }
+                Purpose::PlacementContext { .. }
+                | Purpose::PinValue { .. }
+                | Purpose::SectionConductorSlot { .. }
+                | Purpose::GraphRouteRack { .. }
+                | Purpose::GraphEditCable { .. }
+                | Purpose::GraphDeleteCable { .. }
+                | Purpose::RackAddModule { .. }
+                | Purpose::RackAddZone { .. }
+                | Purpose::RackZonePreset { .. }
+                | Purpose::RackConnectCable { .. }
+                | Purpose::RackRepatchCable { .. }
+                | Purpose::RackSelectCable { .. }
+                | Purpose::MacroBindTarget { .. }
+                | Purpose::LinkMenu { .. }
+                | Purpose::MixerAdd { .. }
+                | Purpose::GraphAdd
+                | Purpose::MidiPort { .. }
+                | Purpose::MidiProfile
+                | Purpose::MidiPadMode
+                | Purpose::MidiAddMapping { .. }
+                | Purpose::AudioOutput { .. }
+                | Purpose::AudioInput { .. }
+                | Purpose::AudioSampleRate { .. }
+                | Purpose::AudioBufferSize { .. }
+                | Purpose::SliceToKit { .. }
+                | Purpose::SampleEdit { .. }
+                | Purpose::MoveEffectToRack { .. }
+                | Purpose::MaterialAddStage { .. }
+                | Purpose::MaterialSwapSideInput { .. }
+                | Purpose::MaterialJumpUse { .. } => {}
+                Purpose::PlaceExistingOnLane { .. } => {
+                    if chosen_id != 0 {
+                        return self.start_audition(chosen_id, None);
+                    }
+                }
             }
-            _ => {}
         }
         Ok(Outcome::default())
     }
@@ -2688,7 +2553,7 @@ impl App {
                 return Ok(Outcome::default());
             };
             let visible = picker.visible();
-            let target_idx = index.unwrap_or(picker.cursor);
+            let target_idx = index.unwrap_or(picker.list.cursor);
             match visible.get(target_idx) {
                 Some((id, _, _)) => *id,
                 None => {
@@ -3085,21 +2950,7 @@ impl App {
                     .get(chosen as usize)
                     .cloned()
                     .context("Stage choice missing")?;
-                let prev_max = self.doc.project().max_id();
-                let out = self.apply_create_node(Some(name.clone()), body)?;
-                if let Some(new_id) = self
-                    .doc
-                    .project()
-                    .nodes
-                    .iter()
-                    .rev()
-                    .find(|n| n.id > prev_max)
-                    .map(|n| n.id)
-                {
-                    self.select_material_stage_in_tile(tile, new_id, None, true)?;
-                    self.status = format!("Added stage {name}");
-                }
-                out
+                self.insert_material_stage(tile, name, body)?
             }
             Purpose::MaterialSwapSideInput {
                 tile,
@@ -3117,14 +2968,22 @@ impl App {
                     .project()
                     .node(chosen)
                     .map_or_else(|| "Node".into(), Node::display_name);
-                if let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body {
-                    let slot = side.get_mut(side_index).context("Side input missing")?;
-                    *slot = chosen;
+                let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body else {
+                    bail!("Selected stage no longer has a side input");
+                };
+                let slot = side.get_mut(side_index).context("Side input missing")?;
+                if *slot == chosen {
+                    return Ok(out);
                 }
+                *slot = chosen;
+                let scope = self.workspace.material_state().edit_scope;
+                let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
                 let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
-                let scope = self.workspace.material_state().edit_scope.override_scope();
-                let effective = self.project().resolve_node_override(scope, target_node).0;
+                let effective = self
+                    .project()
+                    .resolve_node_override(scope.override_scope(), authored)
+                    .0;
                 self.select_material_stage_in_tile(tile, effective, None, false)?;
                 out
             }

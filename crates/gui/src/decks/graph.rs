@@ -6,7 +6,7 @@
 //! All multi-column layout, node card rendering, offscreen scroll stubs, and cubic-Bezier
 //! cable rendering are delegated to the shared [`crate::decks::cable_graph`] SPOT module.
 use crate::chrome::{
-    deck_frame_header_rect_scaled, draw_deck_frame, tile_header_controls_reserve, DeckFrameSpec,
+    deck_frame_header_rect_scaled, draw_deck_frame, DeckFrameSpec, DeckHeaderGeometry,
 };
 use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
@@ -32,25 +32,14 @@ pub(super) fn draw_graph_mode_pills(
     if hdr.w < theme.scale_px(360.0) || hdr.h < 18.0 {
         return;
     }
-    let small_cw = theme.char_width(theme.font.small).max(1.0);
-    let title_x = hdr.x + 9.5;
-    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale(), dl.tile_zoomed);
-    let content_right = (hdr.right() - controls_reserve).max(title_x);
-    let title_min_w =
-        (title.chars().count() as f32 * small_cw + 8.0).min((content_right - title_x) * 0.52);
-    let max_badge_w = (content_right - title_x - title_min_w - 14.0).max(0.0);
-    let badge_w = (right_badge.chars().count() as f32 * small_cw + 16.0).min(max_badge_w);
-    let max_x = if badge_w >= 24.0 {
-        content_right - badge_w - 14.0
-    } else {
-        content_right - 10.0
-    };
-
-    let mut x = title_x + (title.chars().count() as f32 * small_cw).ceil() + 12.0;
+    let actions =
+        DeckHeaderGeometry::measure(hdr, title, Some(right_badge), dl.tile_zoomed, theme).actions;
+    let mut x = actions.x;
+    let max_x = actions.right();
     let font = theme.font.caption;
     let cw = theme.char_width(font).max(1.0);
-    let pill_h = (hdr.h - 8.0).clamp(14.0, 22.0);
-    let py = hdr.y + (hdr.h - pill_h) * 0.5;
+    let pill_h = actions.h;
+    let py = actions.y;
     let gap = theme.scale_px(4.0).max(3.0);
 
     for (mode, label, accent) in [
@@ -74,7 +63,14 @@ pub(super) fn draw_graph_mode_pills(
                 theme.text.secondary,
             )
         };
-        dl.panel(r, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.panel(
+            r,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(r, label, font, true, fg, TextAlign::Center);
         dl.push_hit_rect(r, HitTarget::Graph(GraphHit::ModeToggle(mode)));
         x += w + gap;
@@ -192,7 +188,7 @@ pub fn draw_graph_with_zoom_and_scroll(
         return;
     }
     dl.with_clip(inner, |dl| {
-        let (legend_row, canvas) = inner.split_top(22.0);
+        let (legend_row, canvas) = inner.split_top(theme.scale_px(22.0));
         draw_cable_legend(
             dl,
             legend_row,

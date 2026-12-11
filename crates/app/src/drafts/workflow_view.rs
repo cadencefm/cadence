@@ -1,6 +1,6 @@
 //! Choice list builders, default naming, view projection, and shortcut tests for `WorkflowDraft`.
 use super::form::{
-    is_name, is_picker, parse_section_feel, parse_section_key, parse_section_tempo,
+    is_name, parse_section_feel, parse_section_key, parse_section_tempo,
     parse_section_time_signature, unique_name, DraftCandidate, DraftField, DraftFieldView,
     DraftView,
 };
@@ -1734,92 +1734,6 @@ impl WorkflowDraft {
                 })
             })
             .unwrap_or_default();
-        let esc_label = if !self.input.query.is_empty() {
-            "clear filter"
-        } else {
-            "cancel"
-        };
-        let hints = if self.input.searching {
-            vec![
-                ("type", "filter"),
-                ("↑/↓", "choose"),
-                ("Tab", "keep filter"),
-                ("Enter", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Shift+Tab", "back"),
-                ("Esc", "clear filter"),
-            ]
-        } else if self.field == DraftField::Sample {
-            vec![
-                ("↑/↓", "choose"),
-                ("/", "filter"),
-                ("b", "browse files"),
-                ("s", "blank sampler"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field == DraftField::Preset {
-            vec![
-                ("↑/↓", "preset"),
-                ("/", "filter"),
-                ("A", "audition"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if matches!(self.field, DraftField::RackRole | DraftField::EffectKind) {
-            vec![
-                ("shortcut", "choose"),
-                ("↑/↓", "select"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if is_picker(self.field) {
-            vec![
-                ("↑/↓", "choose"),
-                ("/", "filter"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field == DraftField::SampleFolder {
-            vec![
-                (
-                    "type",
-                    if self.input.replace_on_type {
-                        "replace folder path"
-                    } else {
-                        "edit folder path"
-                    },
-                ),
-                ("Ctrl+f", "browse folder"),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel draft"),
-            ]
-        } else {
-            vec![
-                (
-                    "type",
-                    if self.input.replace_on_type {
-                        "replace selected text"
-                    } else {
-                        "edit field"
-                    },
-                ),
-                ("Enter", "accept"),
-                ("Cmd/Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel draft"),
-            ]
-        };
         let candidates: Vec<DraftCandidate> = choices.into_iter().map(|c| c.view).collect();
         DraftView {
             title: self.kind.title().into(),
@@ -1855,7 +1769,6 @@ impl WorkflowDraft {
             preview,
             error: self.input.error.clone(),
             can_commit: true,
-            hints,
         }
     }
 

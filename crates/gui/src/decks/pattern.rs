@@ -16,8 +16,7 @@ use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::layout::{MaterialRackTab, TileId};
 use cadence_app::view::{
     midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
-    PatternDeckView, PatternPlayhead, PlaybackUse, TransformStageView, TransformUpstreamPreview,
-    UiModeKind, ValueUnit,
+    PatternDeckView, PatternPlayhead, PlaybackUse, TransformStageView, UiModeKind, ValueUnit,
 };
 use std::f32::consts::TAU;
 
@@ -226,11 +225,18 @@ pub fn draw_pattern_with_zoom_and_scroll(
         if view.empty {
             let prompt = inner.inset(12.0, 12.0);
             if !prompt.is_empty() {
-                let pill_h = theme.scale_px(22.0).clamp(20.0, prompt.h);
+                let pill_h = theme.scale_px(22.0).min(prompt.h);
                 let pill_w = theme.scale_px(110.0).min(prompt.w);
                 let pill = Rect::new(prompt.x, prompt.y, pill_w, pill_h);
                 let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
-                dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.1, 0.14);
+                dl.panel(
+                    pill,
+                    pbg,
+                    pbdr,
+                    theme.radii.pill,
+                    theme.stroke.hairline,
+                    theme.glow.active,
+                );
                 dl.text(
                     pill,
                     "+ New Material",
@@ -247,7 +253,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 if text_x < prompt.right() {
                     dl.text(
                         Rect::new(text_x, prompt.y, prompt.right() - text_x, pill_h),
-                        "No material selected  ·  Click + New Material or double-click a lane",
+                        "No material selected",
                         theme.font.body,
                         false,
                         theme.text.muted,
@@ -269,31 +275,17 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 draw_material_rack_mode_bar(dl, tab_bar, tile_id, mr, theme);
             }
 
-            // Lens-level bottom live monitor strips (`OUT` + pinned intermediate stages) stay pinned
-            // across both `Panel` and `Patchbay` whenever vertical space permits.
-            let mut monitor_area: Option<Rect> = None;
-            if !mr.monitors.is_empty() && content_area.h >= theme.scale_px(140.0) {
-                let row_h = theme.scale_px(24.0).clamp(20.0, 32.0);
-                let total_h = (mr.monitors.len() as f32 * row_h + theme.scale_px(4.0))
-                    .min(content_area.h * 0.28);
-                let (rest, mon) = content_area.split_bottom(total_h);
-                let (rest, _) = rest.split_bottom(theme.scale_px(3.0));
-                content_area = rest;
-                monitor_area = Some(mon);
-            }
+            content_area = draw_material_monitors(dl, content_area, tile_id, view, theme);
 
             if mr.tab == MaterialRackTab::Patchbay {
                 if let Some(pb) = &mr.patchbay {
                     draw_material_patchbay(dl, content_area, tile_id, pb, theme);
                 }
-                if let Some(mon) = monitor_area {
-                    draw_material_monitors(dl, mon, tile_id, &mr.monitors, theme);
-                }
                 return;
             }
 
             // ── `Panel` Stage Chain Strip (`[NOTES · Chord] → [FOLLOW · Pad] → [ARP · Sparkle · OUT]  [+ Stage]`)
-            let strip_h = theme.scale_px(28.0).clamp(24.0, 38.0);
+            let strip_h = theme.scale_px(28.0);
             if !mr.stages.is_empty() && content_area.h >= strip_h + theme.scale_px(64.0) {
                 let (strip_r, rest) = content_area.split_top(strip_h);
                 let (_, rest) = rest.split_top(theme.scale_px(3.0));
@@ -302,7 +294,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
             }
 
             // ── Inline Typed Side Inputs Strip (only when focused stage reads side streams)
-            let side_h = theme.scale_px(22.0).clamp(18.0, 28.0);
+            let side_h = theme.scale_px(22.0);
             if !mr.side_inputs.is_empty() && content_area.h >= side_h + theme.scale_px(64.0) {
                 let (side_r, rest) = content_area.split_top(side_h);
                 let (_, rest) = rest.split_top(theme.scale_px(3.0));
@@ -318,7 +310,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
             }
 
             // ── Collapsible `Trace step` Provenance Ribbon
-            let trace_h = theme.scale_px(24.0).clamp(20.0, 32.0);
+            let trace_h = theme.scale_px(24.0);
             if mr.trace_open
                 && !mr.trace_ribbon.is_empty()
                 && content_area.h >= trace_h + theme.scale_px(64.0)
@@ -335,28 +327,16 @@ pub fn draw_pattern_with_zoom_and_scroll(
                     theme,
                 );
             }
-
-            // Paint bottom pinned live monitors after reserving their exact rect.
-            if let Some(mon) = monitor_area {
-                draw_material_monitors(dl, mon, tile_id, &mr.monitors, theme);
-            }
+        } else {
+            content_area = draw_material_monitors(dl, content_area, tile_id, view, theme);
         }
 
-        // Transform Split View: Upstream Source mini-roll above + live rotary Transform controls below.
         let mut transform_controls_rect: Option<Rect> = None;
         if let Some(stage) = &view.transform_stage {
-            if content_area.h >= theme.scale_px(200.0) {
-                let up_h =
-                    (content_area.h * 0.23).clamp(theme.scale_px(58.0), theme.scale_px(96.0));
-                let (up_area, rest) = content_area.split_top(up_h);
-                let (_, rest) = rest.split_top(4.0);
-                content_area = rest;
-                draw_transform_upstream_strip(dl, up_area, stage, view, theme);
-            }
             if content_area.h >= theme.scale_px(156.0)
                 && (stage.is_apply || !stage.controls.is_empty())
             {
-                let ctrl_h = theme.scale_px(66.0).clamp(54.0, 88.0);
+                let ctrl_h = theme.scale_px(66.0);
                 let (rest, ctrl_area) = content_area.split_bottom(ctrl_h);
                 let (rest, _) = rest.split_bottom(4.0);
                 content_area = rest;
@@ -371,15 +351,14 @@ pub fn draw_pattern_with_zoom_and_scroll(
             dl.text(
                 Rect::new(cons_row.x, cons_row.y, 58.0, cons_row.h),
                 "DRIVES:",
-                theme.font.small - 0.5,
+                theme.font.caption,
                 true,
                 theme.accent.modulation,
                 TextAlign::Left,
             );
-            let hint_w = if cons_row.w >= 340.0 { 92.0 } else { 0.0 };
-            let chips_right = cons_row.right() - hint_w;
+            let chips_right = cons_row.right();
             let mut cx = cons_row.x + 60.0;
-            let cw = theme.char_width(theme.font.small - 0.5);
+            let cw = theme.char_width(theme.font.caption);
             let (cbg, cborder, cfg) = theme.pill_colors(theme.accent.modulation, false);
             for (idx, chip) in view.consumers.iter().enumerate() {
                 let max_w = (chips_right - cx - 4.0).min(216.0);
@@ -391,7 +370,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                         dl.text(
                             Rect::new(cx, cons_row.y, mw, cons_row.h),
                             more,
-                            theme.font.small - 1.0,
+                            theme.font.caption,
                             true,
                             theme.text.muted,
                             TextAlign::Left,
@@ -401,27 +380,24 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 }
                 let w = (chip.label.chars().count() as f32 * cw + 14.0).min(max_w);
                 let r = Rect::new(cx, cons_row.y + 2.0, w, cons_row.h - 4.0);
-                dl.panel(r, cbg, cborder, theme.radii.badge, 1.0, 0.08);
+                dl.panel(
+                    r,
+                    cbg,
+                    cborder,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
+                );
                 let max_c = ((r.w - 10.0) / cw).max(4.0) as usize;
                 dl.text(
                     r.inset(5.0, 0.0),
                     trim_label(&chip.label, max_c),
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     true,
                     cfg,
                     TextAlign::Left,
                 );
                 cx += w + 6.0;
-            }
-            if hint_w > 0.0 {
-                dl.text(
-                    Rect::new(chips_right, cons_row.y, hint_w, cons_row.h),
-                    "e jump/edit",
-                    theme.font.small - 1.0,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Right,
-                );
             }
         }
 
@@ -494,163 +470,6 @@ pub fn draw_pattern_with_zoom_and_scroll(
     });
 }
 
-fn draw_transform_upstream_strip(
-    dl: &mut DisplayList,
-    area: Rect,
-    stage: &TransformStageView,
-    view: &PatternDeckView,
-    theme: &Theme,
-) {
-    if area.is_empty() {
-        return;
-    }
-    dl.with_clip(area, |dl| {
-        let src_col = theme.track_color(stage.source_node_id as usize);
-        dl.panel(
-            area,
-            theme.surface.recessed,
-            theme.border.subtle,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        let inner = area.inset(6.0, 3.0);
-        let (hdr, plot) = inner.split_top(16.0);
-        let font = (theme.font.small - 1.0).max(8.5);
-        let cw = theme.char_width(font).max(1.0);
-
-        let jump_lbl = "↗ Open Source";
-        let jump_w = (jump_lbl.chars().count() as f32 * cw + 12.0).min(hdr.w * 0.45);
-        let lbl_w = (hdr.w - jump_w - 6.0).max(20.0);
-        let hdr_text = format!(
-            "UPSTREAM SOURCE · {} ({})",
-            stage.source_name, stage.source_kind_label
-        );
-        dl.text(
-            Rect::new(hdr.x, hdr.y, lbl_w, hdr.h),
-            trim_label(&hdr_text, (lbl_w / cw).max(6.0) as usize),
-            font,
-            true,
-            src_col,
-            TextAlign::Left,
-        );
-        let jump_r = Rect::new(hdr.right() - jump_w, hdr.y, jump_w, hdr.h - 1.0);
-        let (jbg, jbdr, jfg) = theme.pill_colors(src_col, false);
-        dl.panel(jump_r, jbg, jbdr, theme.radii.badge, 1.0, 0.0);
-        dl.text(jump_r, jump_lbl, font, true, jfg, TextAlign::Center);
-        dl.push_hit_rect(
-            jump_r,
-            HitTarget::Pattern(PatternHit::SourceChip {
-                node_id: stage.source_node_id,
-            }),
-        );
-
-        let raw_plot = plot.inset(0.0, 2.0);
-        if raw_plot.is_empty() {
-            return;
-        }
-        // Align step grid horizontally with the Notes pitch gutter directly below.
-        let align_gutter = match &view.content {
-            PatternContentView::Notes { zone_labels, .. } => {
-                notes_pitch_gutter_width(area.w, !zone_labels.is_empty(), theme)
-            }
-            _ => 0.0,
-        };
-        let gutter_inner = (align_gutter - 6.0).max(0.0);
-        let plot = if gutter_inner > 0.0 && raw_plot.w > gutter_inner + 40.0 {
-            let gutter_r = Rect::new(raw_plot.x, raw_plot.y, gutter_inner - 4.0, raw_plot.h);
-            dl.text(
-                gutter_r,
-                "IN",
-                font,
-                true,
-                theme.text.muted,
-                TextAlign::Center,
-            );
-            dl.fill(
-                Rect::new(raw_plot.x + gutter_inner - 1.0, raw_plot.y, 1.0, raw_plot.h),
-                theme.border.hairline,
-            );
-            Rect::new(
-                raw_plot.x + gutter_inner,
-                raw_plot.y,
-                raw_plot.w - gutter_inner,
-                raw_plot.h,
-            )
-        } else {
-            raw_plot
-        };
-        // Subtle beat grid lines aligned with the main roll below.
-        let steps = view.page_steps.max(1);
-        let step_w = plot.w / steps as f32;
-        for s in 0..steps {
-            let abs_s = view.page_start + s;
-            if view.steps_per_beat > 0 && abs_s.is_multiple_of(view.steps_per_beat) {
-                let gx = plot.x + s as f32 * step_w;
-                let is_bar = view.steps_per_bar > 0 && abs_s.is_multiple_of(view.steps_per_bar);
-                dl.fill(Rect::new(gx, plot.y, 1.0, plot.h), theme.grid_line(is_bar));
-            }
-        }
-
-        match &stage.upstream_preview {
-            TransformUpstreamPreview::Notes { notes, pitch_range } => {
-                let (lo, hi) = *pitch_range;
-                let span = f32::from(hi.saturating_sub(lo).max(1));
-                let note_h = (plot.h / (span + 1.0)).clamp(3.0, 8.0);
-                for &(step_rel, midi, gate) in notes {
-                    if step_rel >= steps {
-                        continue;
-                    }
-                    let nx = plot.x + step_rel as f32 * step_w + 1.0;
-                    let nw = (gate.clamp(0.25, steps as f32) * step_w - 2.0)
-                        .clamp(3.0, (plot.right() - nx).max(3.0));
-                    let t = (f32::from(midi.saturating_sub(lo)) / span).clamp(0.0, 1.0);
-                    let ny = plot.bottom() - note_h - t * (plot.h - note_h).max(0.0);
-                    dl.rounded_glow(
-                        Rect::new(nx, ny, nw, note_h),
-                        theme.glow_tint(src_col, 0.85),
-                        2.0,
-                        0.12,
-                    );
-                }
-            }
-            TransformUpstreamPreview::Rhythm { hits } if !hits.is_empty() => {
-                let sw = plot.w / hits.len() as f32;
-                for (i, &on) in hits.iter().enumerate() {
-                    let cell = Rect::new(
-                        plot.x + i as f32 * sw + 1.0,
-                        plot.y + 4.0,
-                        (sw - 2.0).max(2.0),
-                        (plot.h - 8.0).max(4.0),
-                    );
-                    if on {
-                        dl.rounded_glow(cell, src_col, 2.0, 0.18);
-                    } else {
-                        dl.rounded(cell, theme.dimmed(theme.border.hairline, 0.5), 2.0);
-                    }
-                }
-            }
-            TransformUpstreamPreview::Values { points } if points.len() >= 2 => {
-                let n = points.len();
-                let pts: Vec<(f32, f32)> = points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| {
-                        (
-                            plot.x + plot.w * (i as f32 / (n - 1) as f32),
-                            plot.bottom() - 2.0 - v * (plot.h - 4.0).max(1.0),
-                        )
-                    })
-                    .collect();
-                dl.polyline(&pts, 1.6, src_col, 0.18, Some((plot.bottom(), 0.14)));
-            }
-            _ => {}
-        }
-
-        draw_playheads(dl, plot, view, theme);
-    });
-}
-
 fn draw_transform_controls_bar(
     dl: &mut DisplayList,
     area: Rect,
@@ -661,18 +480,18 @@ fn draw_transform_controls_bar(
     if area.is_empty() {
         return;
     }
-    dl.with_clip(area, |dl| {
+    dl.with_lens_geometry(area, theme, |dl, area, theme| {
         dl.panel(
             area,
             theme.surface.recessed,
             theme.border.subtle,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         let inner = area.inset(8.0, 5.0);
-        let font = (theme.font.small - 0.5).max(9.0);
-        let micro_font = (theme.font.small - 1.5).max(8.5);
+        let font = theme.font.caption;
+        let micro_font = theme.font.micro;
         let cw = theme.char_width(font).max(1.0);
 
         let left_w = 122.0_f32.min((inner.w * 0.32).max(84.0));
@@ -699,7 +518,14 @@ fn draw_transform_controls_bar(
                 theme.accent.playhead
             };
             let (bg, bdr, fg) = theme.pill_colors(byp_col, !stage.bypassed);
-            dl.panel(byp_r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                byp_r,
+                bg,
+                bdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(
                 byp_r,
                 if stage.bypassed { "BYPASSED" } else { "ACTIVE" },
@@ -721,7 +547,14 @@ fn draw_transform_controls_bar(
             if btn_y + 16.0 <= left_r.bottom() + 1.0 {
                 let mode_r = Rect::new(left_r.x, btn_y, left_r.w.min(104.0), 17.0);
                 let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
-                dl.panel(mode_r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                dl.panel(
+                    mode_r,
+                    bg,
+                    bdr,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
                 dl.text(
                     mode_r,
                     trim_label(
@@ -750,7 +583,7 @@ fn draw_transform_controls_bar(
                 dl.text(
                     Rect::new(dials_x, inner.y, dials_w, inner.h),
                     if stage.is_apply {
-                        "Pure structural transform · click Active to A/B bypass"
+                        "Structural transform"
                     } else {
                         "Edit notes on roll above to author sparse Δ overrides"
                     },
@@ -787,14 +620,10 @@ fn draw_transform_controls_bar(
             dl.panel(
                 card,
                 theme.surface.elevated,
-                if ctrl.controlled {
-                    theme.subtle_border(dial_col)
-                } else {
-                    theme.border.hairline
-                },
+                theme.border.hairline,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             dl.text(
                 Rect::new(card.x + 3.0, card.y + 2.0, card.w - 6.0, 12.0),
@@ -865,7 +694,12 @@ fn playhead_color(kind: PlaybackUse, theme: &Theme) -> Color {
     }
 }
 
-fn draw_playheads(dl: &mut DisplayList, grid: Rect, view: &PatternDeckView, theme: &Theme) {
+pub(super) fn draw_playheads(
+    dl: &mut DisplayList,
+    grid: Rect,
+    view: &PatternDeckView,
+    theme: &Theme,
+) {
     let start = view.page_start as f64;
     let count = view.page_steps.max(1) as f64;
     for ph in &view.playheads {
@@ -914,8 +748,8 @@ fn draw_pattern_sub_header(
         theme.surface.recessed,
         theme.border.subtle,
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     let text_w = (bar_rect.w - spec.pill_w - 18.0).max(20.0);
     let max_c = (text_w / theme.char_width(theme.font.small)).max(8.0) as usize;
@@ -938,11 +772,18 @@ fn draw_pattern_sub_header(
         bar_rect.h - 4.0,
     );
     let (pbg, pborder, pfg) = theme.pill_colors(spec.pill_color, false);
-    dl.panel(pill_r, pbg, pborder, theme.radii.badge, 1.0, 0.0);
+    dl.panel(
+        pill_r,
+        pbg,
+        pborder,
+        theme.radii.badge,
+        theme.stroke.hairline,
+        theme.glow.none,
+    );
     dl.text(
         pill_r,
         spec.pill_label,
-        theme.font.small - 1.5,
+        theme.font.micro,
         true,
         pfg,
         TextAlign::Center,
@@ -997,7 +838,7 @@ fn draw_notes_roll(
     let has_zones = !zone_labels.is_empty();
     let gutter_w = notes_pitch_gutter_width(area.w, has_zones, theme);
     let voice_bar_h = if area.h >= 120.0 {
-        theme.scale_px(22.0).clamp(18.0, 30.0)
+        theme.scale_px(22.0)
     } else {
         0.0
     };
@@ -1044,8 +885,8 @@ fn draw_notes_roll(
             theme.surface.recessed,
             theme.border.hairline,
             theme.radii.badge,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
 
         let py = bar_rect.y + 2.0;
@@ -1056,12 +897,16 @@ fn draw_notes_roll(
 
         // Rightmost pill: `[Bloom]` toggle (when editable) or semantic state badge (`BYPASSED`/`DERIVED`).
         if step_editable && !has_zones {
-            let bloom_lbl = if view.edit_mode { "● Bloom" } else { "Bloom" };
+            let bloom_lbl = if view.phrase_bloom_active {
+                "● Bloom"
+            } else {
+                "Bloom"
+            };
             let bw = (bloom_lbl.chars().count() as f32 * pcw + theme.scale_px(14.0))
                 .max(theme.scale_px(54.0));
             rx -= bw;
             let br = Rect::new(rx, py, bw, ph);
-            let (bg, bdr, fg) = if view.edit_mode {
+            let (bg, bdr, fg) = if view.phrase_bloom_active {
                 let (pbg, _, pfg) = theme.pill_colors(theme.accent.edit, true);
                 (pbg, theme.focus_ring(theme.accent.edit), pfg)
             } else {
@@ -1076,10 +921,21 @@ fn draw_notes_roll(
                 bg,
                 bdr,
                 theme.radii.badge,
-                1.0,
-                if view.edit_mode { 0.14 } else { 0.0 },
+                theme.stroke.hairline,
+                if view.phrase_bloom_active {
+                    theme.glow.active
+                } else {
+                    theme.glow.none
+                },
             );
-            dl.text(br, bloom_lbl, pfont, view.edit_mode, fg, TextAlign::Center);
+            dl.text(
+                br,
+                bloom_lbl,
+                pfont,
+                view.phrase_bloom_active,
+                fg,
+                TextAlign::Center,
+            );
             dl.push_hit_rect(br, HitTarget::Pattern(PatternHit::ComposeToggle));
             rx -= 5.0;
         } else if view.bypassed || !step_editable {
@@ -1093,7 +949,14 @@ fn draw_notes_roll(
             rx -= tw;
             let tr = Rect::new(rx, py, tw, ph);
             let (bg, bdr, fg) = theme.pill_colors(tag_col, false);
-            dl.panel(tr, bg, bdr, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                tr,
+                bg,
+                bdr,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(tr, tag_lbl, pfont, true, fg, TextAlign::Center);
             rx -= 5.0;
         }
@@ -1119,7 +982,14 @@ fn draw_notes_roll(
                     theme.text.muted,
                 )
             };
-            dl.panel(gr, gbg, gborder, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                gr,
+                gbg,
+                gborder,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(gr, g_lbl, pfont, ghosts_visible, gfg, TextAlign::Center);
             dl.push_hit_rect(gr, HitTarget::Pattern(PatternHit::GhostsToggle));
             rx -= 6.0;
@@ -1164,7 +1034,7 @@ fn draw_notes_roll(
     );
     dl.with_clip(hdr_clip, |dl| {
         if has_zones {
-            let hdr_font = theme.font.small - 1.0;
+            let hdr_font = theme.font.caption;
             let hdr_rect = Rect::new(
                 step_hdr.x + 4.0,
                 step_hdr.y,
@@ -1181,7 +1051,7 @@ fn draw_notes_roll(
                 TextAlign::Left,
             );
         } else {
-            let hdr_font = theme.font.small - 1.5;
+            let hdr_font = theme.font.micro;
             let hdr_rect = Rect::new(
                 step_hdr.x + 2.0,
                 step_hdr.y,
@@ -1204,7 +1074,7 @@ fn draw_notes_roll(
             );
         }
     });
-    let active_cur_col = if view.edit_mode {
+    let active_cur_col = if view.phrase_bloom_active {
         theme.accent.edit
     } else {
         theme.accent.focus
@@ -1225,7 +1095,7 @@ fn draw_notes_roll(
             dl.text(
                 Rect::new(sx, step_hdr.y, step_w.max(22.0), step_hdr.h),
                 format!("{:02}", st.step_index + 1),
-                theme.font.small - 1.0,
+                theme.font.caption,
                 st.selected || is_bar || is_beat,
                 if st.selected {
                     active_cur_col
@@ -1245,7 +1115,10 @@ fn draw_notes_roll(
 
     // Optional compact sparse event / Variation delta badge strip (`×N`, `?P%`, `rK`, `Δ`).
     if badge_strip_h >= 12.0 {
-        dl.fill(badge_strip, theme.dimmed(theme.surface.recessed, 0.82));
+        dl.fill(
+            badge_strip,
+            theme.dimmed(theme.surface.recessed, theme.opacity.strong),
+        );
         dl.fill(
             Rect::new(
                 badge_strip.x,
@@ -1253,7 +1126,7 @@ fn draw_notes_roll(
                 badge_strip.w,
                 1.0,
             ),
-            theme.dimmed(theme.border.subtle, 0.75),
+            theme.dimmed(theme.border.subtle, theme.opacity.prominent),
         );
         let badge_gutter = Rect::new(
             badge_strip.x + 2.0,
@@ -1270,7 +1143,7 @@ fn draw_notes_roll(
         } else {
             "EVENTS"
         };
-        let bfont = (theme.font.small - 2.0).max(8.5);
+        let bfont = theme.font.micro;
         let max_g = (badge_gutter.w / theme.char_width(bfont)).floor().max(2.0) as usize;
         dl.text(
             badge_gutter,
@@ -1336,7 +1209,11 @@ fn draw_notes_roll(
                         pborder,
                         theme.radii.badge,
                         0.8,
-                        if st.selected { 0.16 } else { 0.0 },
+                        if st.selected {
+                            theme.glow.active
+                        } else {
+                            theme.glow.none
+                        },
                     );
                     let max_c = ((pr.w - 4.0) / bcw).floor().max(1.0) as usize;
                     dl.text(
@@ -1405,7 +1282,7 @@ fn draw_notes_roll(
             dl.fill(Rect::new(grid.x, y, grid.w, row_h), bg);
             dl.fill(
                 Rect::new(grid.x, y + row_h - 1.0, grid.w, 1.0),
-                theme.dimmed(theme.grid_line(false), 0.60),
+                theme.dimmed(theme.grid_line(false), theme.opacity.secondary),
             );
         }
     });
@@ -1428,7 +1305,7 @@ fn draw_notes_roll(
             if has_zones {
                 if let Some(zone_name) = PatternContentView::zone_label_for(zone_labels, midi) {
                     if row_h >= 8.0 {
-                        let font_sz = (theme.font.small - 1.0).min(row_h * 0.85).max(8.5);
+                        let font_sz = theme.font.caption.min(row_h * 0.85).max(theme.font.nano);
                         let lbl_rect = Rect::new(
                             roll_body.x + 2.0,
                             y,
@@ -1466,7 +1343,7 @@ fn draw_notes_roll(
                             row_h.max(13.0),
                         ),
                         midi_note_str_in_key(midi, view.prefers_flats),
-                        (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
+                        theme.font.caption.min(row_h * 0.85).max(theme.font.nano),
                         false,
                         theme.text.muted,
                         TextAlign::Right,
@@ -1476,7 +1353,7 @@ fn draw_notes_roll(
                 dl.text(
                     Rect::new(roll_body.x + 2.0, y, gutter_w - 6.0, row_h.max(13.0)),
                     midi_note_str_in_key(midi, view.prefers_flats),
-                    (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
+                    theme.font.caption.min(row_h * 0.85).max(theme.font.nano),
                     pc == view.root_pc,
                     if pc == view.root_pc {
                         theme.accent.focus
@@ -1548,7 +1425,7 @@ fn draw_notes_roll(
         // 1. Pitched sibling-lane ghost capsules softly behind foreground notes.
         if ghosts_visible && !has_zones {
             let ghost_fill = theme.translucent_tint(theme.badges.pointer, 0.30);
-            let ghost_border = theme.dimmed(theme.badges.pointer, 0.42);
+            let ghost_border = theme.dimmed(theme.badges.pointer, theme.opacity.muted);
             for gs in ghost_notes {
                 if gs.midi < lo || gs.midi > hi {
                     continue;
@@ -1595,14 +1472,15 @@ fn draw_notes_roll(
                     );
                     dl.quad(
                         Rect::new(sx + 2.0, top_y + 1.0, 2.5, bot_y - top_y - 2.0),
-                        QuadStyle::solid(theme.dimmed(pillar_col, 0.58)).with_radius(1.2),
+                        QuadStyle::solid(theme.dimmed(pillar_col, theme.opacity.secondary))
+                            .with_radius(1.2),
                     );
                 }
                 let lead_y = pitch_layout.y_for_midi(top_midi) + row_h * 0.5;
                 let gate_w = (step_w * st.gate.max(0.25) - 2.0).max(5.0);
                 active_heads.push((sx + 1.0, gate_w, lead_y));
             }
-            let spline_col = theme.dimmed(accent, 0.34);
+            let spline_col = theme.dimmed(accent, theme.opacity.ghost);
             for pair in active_heads.windows(2) {
                 let (x0_start, w0, y0) = pair[0];
                 let (x1, _, y1) = pair[1];
@@ -1618,7 +1496,7 @@ fn draw_notes_roll(
                         eval_cubic_bezier([x0, y0], [mx, y0], [mx, y1], [x1 + 1.5, y1], t);
                     pts.push((bx, by));
                 }
-                dl.polyline(&pts, 1.2, spline_col, 0.0, None);
+                dl.polyline(&pts, 1.2, spline_col, theme.glow.none, None);
             }
         }
 
@@ -1661,37 +1539,42 @@ fn draw_notes_roll(
                     let (mut fill_top, mut fill_bot, hit_border_col, label_col) =
                         theme.note_bar_colors(base_col, ev.velocity, hit, sibling_on_cursor);
                     if is_inherited && !hit {
-                        fill_top = theme.dimmed(fill_top, 0.78);
-                        fill_bot = theme.dimmed(fill_bot, 0.78);
+                        fill_top = theme.dimmed(fill_top, theme.opacity.prominent);
+                        fill_bot = theme.dimmed(fill_bot, theme.opacity.prominent);
                     }
                     let multi_sel = view
                         .selected_notes
                         .binary_search(&(ev.step_index, ev.midi))
                         .is_ok();
-                    let (border_col, border_w, glow) = if ev.focused_voice && view.edit_mode {
-                        (
-                            theme.focus_ring(theme.accent.edit),
-                            2.0,
-                            theme.glow.edit_border.max(0.32),
-                        )
-                    } else if ev.focused_voice || multi_sel {
-                        (
-                            theme.focus_ring(theme.accent.focus),
-                            2.0,
-                            theme.glow.focus_border.max(0.30),
-                        )
-                    } else if sibling_on_cursor {
-                        (theme.dimmed(theme.accent.warning_key, 0.55), 1.0, 0.0)
-                    } else if hit {
-                        (hit_border_col, 1.0, theme.glow.active_note)
-                    } else {
-                        (base_col, 0.8, 0.0)
-                    };
+                    let (border_col, border_w, glow) =
+                        if ev.focused_voice && view.phrase_bloom_active {
+                            (
+                                theme.focus_ring(theme.accent.edit),
+                                2.0,
+                                theme.glow.edit_border.max(0.32),
+                            )
+                        } else if ev.focused_voice || multi_sel {
+                            (
+                                theme.focus_ring(theme.accent.focus),
+                                2.0,
+                                theme.glow.focus_border.max(0.30),
+                            )
+                        } else if sibling_on_cursor {
+                            (
+                                theme.dimmed(theme.accent.warning_key, theme.opacity.secondary),
+                                1.0,
+                                0.0,
+                            )
+                        } else if hit {
+                            (hit_border_col, 1.0, theme.glow.active_note)
+                        } else {
+                            (base_col, 0.8, 0.0)
+                        };
                     if hit && theme.glow.active_note > 0.0 {
                         dl.quad_full(
                             nr.expand(3.0),
                             QuadStyle::radial_glow(
-                                theme.dimmed(base_col, 0.38),
+                                theme.dimmed(base_col, theme.opacity.ghost),
                                 nr.h * 0.75,
                                 theme.glow.active_note * 0.55,
                             ),
@@ -1722,7 +1605,7 @@ fn draw_notes_roll(
                         let dy = nr.y + nr.h * 0.5;
                         dl.rounded(
                             Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
-                            theme.dimmed(theme.text.primary, 0.86),
+                            theme.dimmed(theme.text.primary, theme.opacity.strong),
                             dot_r,
                         );
                     }
@@ -1730,7 +1613,7 @@ fn draw_notes_roll(
                         dl.text(
                             nr.inset(3.0, 0.0),
                             &ev.note_name,
-                            theme.font.small - 1.5,
+                            theme.font.micro,
                             true,
                             label_col,
                             TextAlign::Left,
@@ -1739,9 +1622,7 @@ fn draw_notes_roll(
                     if ev.focused_voice {
                         compose_anchor_pt = Some(compose_note_anchor(nr, grid, step_w));
                     }
-                    let voice = step_meta
-                        .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
-                        .unwrap_or(0);
+                    let voice = ev.voice;
                     dl.push_hit_rect(
                         nr,
                         HitTarget::Pattern(PatternHit::NoteBar {
@@ -1796,14 +1677,15 @@ fn draw_notes_roll(
                         let (mut fill_top, mut fill_bot, hit_border_col, label_col) =
                             theme.note_bar_colors(base_col, v.velocity, hit, sibling_on_cursor);
                         if st.inherited && !st.selected && !hit {
-                            fill_top = theme.dimmed(fill_top, 0.78);
-                            fill_bot = theme.dimmed(fill_bot, 0.78);
+                            fill_top = theme.dimmed(fill_top, theme.opacity.prominent);
+                            fill_bot = theme.dimmed(fill_bot, theme.opacity.prominent);
                         }
                         let multi_sel = view
                             .selected_notes
                             .binary_search(&(st.step_index, v.midi))
                             .is_ok();
-                        let (border_col, border_w, glow) = if v.selected && view.edit_mode {
+                        let (border_col, border_w, glow) = if v.selected && view.phrase_bloom_active
+                        {
                             (
                                 theme.focus_ring(theme.accent.edit),
                                 2.0,
@@ -1816,7 +1698,7 @@ fn draw_notes_roll(
                                 theme.glow.focus_border.max(0.28),
                             )
                         } else if sibling_on_cursor {
-                            (theme.dimmed(base_col, 0.75), 1.0, 0.0)
+                            (theme.dimmed(base_col, theme.opacity.prominent), 1.0, 0.0)
                         } else if hit {
                             (hit_border_col, 1.0, theme.glow.active_note)
                         } else {
@@ -1826,7 +1708,7 @@ fn draw_notes_roll(
                             dl.quad_full(
                                 nr.expand(3.0),
                                 QuadStyle::radial_glow(
-                                    theme.dimmed(base_col, 0.38),
+                                    theme.dimmed(base_col, theme.opacity.ghost),
                                     nr.h * 0.75,
                                     theme.glow.active_note * 0.55,
                                 ),
@@ -1857,7 +1739,7 @@ fn draw_notes_roll(
                             let dy = nr.y + nr.h * 0.5;
                             dl.rounded(
                                 Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
-                                theme.dimmed(theme.text.primary, 0.86),
+                                theme.dimmed(theme.text.primary, theme.opacity.strong),
                                 dot_r,
                             );
                         }
@@ -1870,7 +1752,7 @@ fn draw_notes_roll(
                             dl.text(
                                 nr.inset(3.0, 0.0),
                                 lbl,
-                                theme.font.small - 1.5,
+                                theme.font.micro,
                                 v.selected || v.is_root,
                                 label_col,
                                 TextAlign::Left,
@@ -1933,7 +1815,7 @@ fn draw_notes_roll(
         dl.text(
             Rect::new(vel_area.x + 4.0, vgrid.y, gutter_w - 8.0, vgrid.h),
             "VEL",
-            theme.font.small - 1.0,
+            theme.font.caption,
             true,
             theme.text.muted,
             TextAlign::Right,
@@ -1941,9 +1823,9 @@ fn draw_notes_roll(
         dl.with_clip(vgrid, |dl| {
             for frac in [0.25_f32, 0.50, 0.75] {
                 let ref_col = if (frac - 0.50).abs() < 0.01 {
-                    theme.dimmed(theme.grid_line(false), 0.72)
+                    theme.dimmed(theme.grid_line(false), theme.opacity.prominent)
                 } else {
-                    theme.dimmed(theme.grid_line(false), 0.40)
+                    theme.dimmed(theme.grid_line(false), theme.opacity.muted)
                 };
                 dl.fill(
                     Rect::new(vgrid.x, vgrid.y + vgrid.h * frac, vgrid.w, 1.0),
@@ -1955,7 +1837,7 @@ fn draw_notes_roll(
                     let gx = vgrid.x + i as f32 * step_w;
                     dl.fill(
                         Rect::new(gx, vgrid.y, 1.0, vgrid.h),
-                        theme.dimmed(theme.grid_line(true), 0.55),
+                        theme.dimmed(theme.grid_line(true), theme.opacity.secondary),
                     );
                 }
             }
@@ -1970,7 +1852,7 @@ fn draw_notes_roll(
                         if focused {
                             col
                         } else {
-                            theme.dimmed(col, 0.78)
+                            theme.dimmed(col, theme.opacity.prominent)
                         },
                         1.0,
                     );
@@ -1978,7 +1860,14 @@ fn draw_notes_roll(
                     dl.quad(
                         Rect::new(cx - glow_r, head_y - glow_r, glow_r * 2.0, glow_r * 2.0),
                         QuadStyle::radial_glow(
-                            theme.dimmed(col, if focused { 0.36 } else { 0.18 }),
+                            theme.dimmed(
+                                col,
+                                if focused {
+                                    theme.opacity.ghost
+                                } else {
+                                    theme.opacity.trace
+                                },
+                            ),
                             glow_r,
                             0.0,
                         ),
@@ -1993,7 +1882,7 @@ fn draw_notes_roll(
                                 } else {
                                     theme.lit_accent(col, 0.25)
                                 },
-                                1.1,
+                                theme.stroke.hairline,
                             )
                             .with_emissive(glow),
                     );
@@ -2016,7 +1905,10 @@ fn draw_notes_roll(
                             theme.glow.active_note * 0.85,
                         )
                     } else if ev.selected {
-                        (theme.dimmed(theme.accent.warning_key, 0.72), 0.14)
+                        (
+                            theme.dimmed(theme.accent.warning_key, theme.opacity.prominent),
+                            0.14,
+                        )
                     } else if ev.offset > 0.001 {
                         (theme.substep_note_accent(accent), 0.10)
                     } else {
@@ -2090,7 +1982,6 @@ struct PhraseComposeHaloGeometry {
     ring_ry: f32,
     dur_rect: Rect,
     petal_rects: Vec<Rect>,
-    top_lines: Vec<String>,
 }
 
 /// Anchor the `Phrase Bloom` continuation halo near the focused note's write-tail (where the
@@ -2116,24 +2007,26 @@ fn compute_phrase_compose_halo_geometry(
     note_head: [f32; 2],
     theme: &Theme,
 ) -> PhraseComposeHaloGeometry {
-    let safe_roll = pitch_grid.inset(4.0, 4.0);
-    let ph = 26.0_f32
-        .min((pitch_grid.h * 0.20).max(20.0))
-        .min((safe_roll.h * 0.24).max(18.0));
-    let top_fz = (theme.font.small - 1.0).max(8.5);
-    let sub_fz = (theme.font.small - 2.5).max(7.5);
+    let safe_roll = pitch_grid.inset(theme.space.xs, theme.space.xs);
+    let ph = (theme.line_height(theme.font.caption)
+        + theme.line_height(theme.font.nano)
+        + theme.space.xs)
+        .min((safe_roll.h * 0.22).max(theme.space.pill_h));
+    let top_fz = theme.font.caption;
+    let sub_fz = theme.font.nano;
     let top_cw = theme.char_width(top_fz);
     let sub_cw = theme.char_width(sub_fz);
 
-    let ring_ry = 86.0_f32
-        .min((safe_roll.h - ph - 8.0).max(40.0) * 0.48)
-        .max(38.0);
-    let ring_rx = (ring_ry * 1.75 + 28.0)
-        .min((safe_roll.w * 0.30).max(88.0))
-        .max(ring_ry + 18.0);
+    let ring_ry = theme
+        .scale_px(86.)
+        .min((safe_roll.h - ph - theme.space.sm).max(0.0) * 0.48)
+        .max(theme.space.pill_h);
+    let ring_rx = (ring_ry * 1.75 + theme.scale_px(28.))
+        .min((safe_roll.w * 0.30).max(theme.scale_px(88.)))
+        .max(ring_ry + theme.space.lg);
 
-    let pad_x = (ring_rx + 78.0).min(safe_roll.w * 0.48);
-    let pad_y = (ring_ry + ph * 0.55 + 4.0).min(safe_roll.h * 0.48);
+    let pad_x = (ring_rx + theme.scale_px(78.)).min(safe_roll.w * 0.48);
+    let pad_y = (ring_ry + ph * 0.55 + theme.space.xs).min(safe_roll.h * 0.48);
     let rcx = note_head[0].clamp(
         (safe_roll.x + pad_x).min(safe_roll.center()[0]),
         (safe_roll.right() - pad_x).max(safe_roll.center()[0]),
@@ -2144,19 +2037,19 @@ fn compute_phrase_compose_halo_geometry(
     );
 
     let dur_txt = &comp.dur_label;
-    let dur_font = (theme.font.small - 2.0).max(8.5);
-    let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + 12.0).max(34.0);
-    let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - 8.5, dur_w, 17.0);
+    let dur_font = theme.font.micro;
+    let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + theme.space.md)
+        .max(theme.scale_px(34.0));
+    let dur_h = theme.space.pill_h.min(ph);
+    let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - dur_h * 0.5, dur_w, dur_h);
 
     let mut rects: Vec<Rect> = Vec::with_capacity(comp.petals.len());
-    let mut top_lines: Vec<String> = Vec::with_capacity(comp.petals.len());
-    let max_pw = (safe_roll.w * 0.22).clamp(72.0, 104.0);
+    let max_pw = (safe_roll.w * 0.25).clamp(theme.scale_px(64.), theme.scale_px(124.));
 
     for petal in &comp.petals {
-        let top_txt = format!("[{}] {}", petal.key, petal.preview_label);
-        let w_top = top_txt.chars().count() as f32 * top_cw;
+        let w_top = petal.preview_label.chars().count() as f32 * top_cw;
         let w_sub = petal.label.chars().count() as f32 * sub_cw;
-        let pw = (w_top.max(w_sub) + 12.0).clamp(66.0, max_pw);
+        let pw = (w_top.max(w_sub) + theme.space.lg).clamp(theme.scale_px(60.0), max_pw);
         let rad = petal.angle_deg.to_radians();
         let cos_a = rad.cos();
         let sin_a = rad.sin();
@@ -2172,12 +2065,16 @@ fn compute_phrase_compose_halo_geometry(
         let px = raw_x.clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
         let py = (ay - ph * 0.5).clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
         rects.push(Rect::new(px, py, pw, ph));
-        top_lines.push(top_txt);
     }
 
-    let head_clear = Rect::new(note_head[0] - 14.0, note_head[1] - 8.0, 28.0, 16.0);
-    let center_clear = dur_rect.expand(4.0);
-    let gap = 3.0_f32;
+    let head_clear = Rect::new(
+        note_head[0] - theme.scale_px(14.),
+        note_head[1] - theme.space.sm,
+        theme.scale_px(28.),
+        theme.space.sm * 2.,
+    );
+    let center_clear = dur_rect.expand(theme.space.xs);
+    let gap = theme.scale_px(3.);
 
     for _ in 0..14 {
         for i in 0..rects.len() {
@@ -2193,7 +2090,7 @@ fn compute_phrase_compose_halo_geometry(
                             1.0
                         };
                         let pw = rects[i].w;
-                        rects[i].x = (rects[i].x + sign * (inter.w + 3.0))
+                        rects[i].x = (rects[i].x + sign * (inter.w + gap))
                             .clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
                     } else {
                         let sign = if rects[i].center()[1] < avoid.center()[1] {
@@ -2201,7 +2098,7 @@ fn compute_phrase_compose_halo_geometry(
                         } else {
                             1.0
                         };
-                        rects[i].y = (rects[i].y + sign * (inter.h + 3.0))
+                        rects[i].y = (rects[i].y + sign * (inter.h + gap))
                             .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
                     }
                 }
@@ -2257,7 +2154,6 @@ fn compute_phrase_compose_halo_geometry(
         ring_ry,
         dur_rect,
         petal_rects: rects,
-        top_lines,
     }
 }
 
@@ -2276,19 +2172,13 @@ fn draw_phrase_compose_halo(
     let rcy = geom.rcy;
 
     dl.with_clip(pitch_grid, |dl| {
-        let aura_r = geom.ring_rx.max(geom.ring_ry) * 1.05;
-        dl.quad(
-            Rect::new(rcx - aura_r, rcy - aura_r, aura_r * 2.0, aura_r * 2.0),
-            QuadStyle::radial_glow(theme.dimmed(theme.accent.edit, 0.10), aura_r, 0.0),
-        );
-
         if (rcx - note_head[0]).hypot(rcy - note_head[1]) > 6.0 {
             draw_dashed_segment(
                 dl,
                 note_head,
                 [rcx, rcy],
                 1.2,
-                theme.dimmed(theme.accent.edit, 0.68),
+                theme.dimmed(theme.accent.edit, theme.opacity.subdued),
                 4.0,
                 3.5,
                 0.0,
@@ -2298,7 +2188,7 @@ fn draw_phrase_compose_halo(
         let dash_count = 36usize;
         let dash_step = TAU / dash_count as f32;
         let dash_arc = dash_step * 0.45;
-        let orbit_col = theme.dimmed(theme.accent.edit, 0.42);
+        let (orbit_col, _) = theme.radial_orbit_ring(true);
         for i in 0..dash_count {
             let a0 = i as f32 * dash_step;
             let a1 = a0 + dash_arc;
@@ -2315,17 +2205,24 @@ fn draw_phrase_compose_halo(
                 ],
                 1.1,
                 orbit_col,
-                0.0,
+                theme.glow.none,
                 None,
             );
         }
 
         // Center duration badge pill (`1/16`, `1/12T`, `3/16.`).
         let dur_txt = &comp.dur_label;
-        let dur_font = (theme.font.small - 2.0).max(8.5);
+        let dur_font = theme.font.micro;
         let dur_rect = geom.dur_rect;
         let (dbg, dborder, dfg) = theme.pill_colors(theme.accent.edit, true);
-        dl.panel(dur_rect, dbg, dborder, 8.5, 1.0, 0.12);
+        dl.panel(
+            dur_rect,
+            dbg,
+            dborder,
+            dur_rect.h * 0.5,
+            theme.stroke.hairline,
+            theme.glow.subtle,
+        );
         dl.text(
             dur_rect,
             dur_txt.as_str(),
@@ -2335,11 +2232,10 @@ fn draw_phrase_compose_halo(
             TextAlign::Center,
         );
 
-        let top_fz = (theme.font.small - 1.0).max(8.5);
-        let sub_fz = (theme.font.small - 2.5).max(7.5);
+        let top_fz = theme.font.caption;
+        let sub_fz = theme.font.nano;
         let rects = &geom.petal_rects;
-        let ph = rects.first().map_or(24.0, |r| r.h);
-        let top_lines = &geom.top_lines;
+        let ph = rects.first().map_or(theme.space.row_h, |r| r.h);
         let colors: Vec<Color> = comp
             .petals
             .iter()
@@ -2364,51 +2260,64 @@ fn draw_phrase_compose_halo(
                 dl.polyline(
                     &[(rcx + ux * 18.0, rcy + uy * 18.0), (pcx, pcy)],
                     0.95,
-                    theme.dimmed(colors[idx], 0.24),
-                    0.0,
+                    theme.dimmed(colors[idx], theme.opacity.faint),
+                    theme.glow.none,
                     None,
                 );
             }
         }
 
-        let top_h = (ph * 0.52).max(12.0);
-        let sub_h = (ph - top_h - 1.0).max(9.0);
-        for (idx, ((petal, pr), top_txt)) in comp
-            .petals
-            .iter()
-            .zip(rects.iter())
-            .zip(top_lines.iter())
-            .enumerate()
-        {
+        let top_h = ph * 0.52;
+        for (idx, (petal, pr)) in comp.petals.iter().zip(rects.iter()).enumerate() {
             let pcol = colors[idx];
-            // Quiet neutral frosted capsule with semantic accent signaled via subtle dot + subtitle.
+            let (top, bottom, border, text) = theme.radial_petal_surface(pcol, false, false);
             dl.quad_full(
                 *pr,
-                QuadStyle::gradient(theme.surface.overlay, theme.surface.recessed)
-                    .with_radius(8.5)
-                    .with_border(theme.border.hairline, 1.0),
+                QuadStyle::gradient(top, bottom)
+                    .with_radius(theme.space.sm)
+                    .with_border(border, theme.stroke.hairline),
             );
-            dl.rounded(
-                Rect::new(pr.x + 5.0, pr.y + (pr.h - 4.0) * 0.5, 4.0, 4.0),
-                pcol,
-                2.0,
+            let rail = Rect::new(
+                pr.x + theme.space.xs,
+                pr.y + theme.space.xs,
+                3.,
+                (pr.h - theme.space.sm).max(1.),
             );
+            dl.rounded(rail, theme.radial_petal_rail(pcol, false, false), 1.5);
+            let body = pr
+                .split_left(theme.space.sm + 2.)
+                .1
+                .split_right(theme.space.xs)
+                .0;
+            let (headline, detail) = body.split_top(top_h);
+            // Chord names repeat across octaves. Preserve the action and its
+            // direction when the compact layout cannot fit a second line.
+            let one_line = ph < theme.line_height(top_fz) + theme.line_height(sub_fz)
+                || petal.label == petal.preview_label;
+            let top_txt = if one_line {
+                petal.label
+            } else {
+                &petal.preview_label
+            };
+            let label = if one_line { body } else { headline };
             dl.text(
-                Rect::new(pr.x + 11.0, pr.y + 1.5, (pr.w - 15.0).max(8.0), top_h),
-                top_txt,
+                label,
+                trim_label(top_txt, theme.fit_chars(label.w, top_fz)),
                 top_fz,
                 true,
-                theme.text.primary,
+                text,
                 TextAlign::Center,
             );
-            dl.text(
-                Rect::new(pr.x + 11.0, pr.y + top_h, (pr.w - 15.0).max(8.0), sub_h),
-                petal.label,
-                sub_fz,
-                false,
-                theme.dimmed(pcol, 0.90),
-                TextAlign::Center,
-            );
+            if !one_line {
+                dl.text(
+                    detail,
+                    trim_label(petal.label, theme.fit_chars(detail.w, sub_fz)),
+                    sub_fz,
+                    false,
+                    theme.muted_accent(pcol),
+                    TextAlign::Center,
+                );
+            }
             dl.push_hit_rect(*pr, HitTarget::Pattern(PatternHit::ComposePetal(idx)));
         }
     });
@@ -2426,7 +2335,7 @@ fn draw_tuplet_split_prompt_bar(dl: &mut DisplayList, pitch_grid: Rect, theme: &
         (None, "Esc", "Cancel"),
     ];
     let prefix = "Split into Tuplet:";
-    let fz = (theme.font.small - 0.5).max(9.5);
+    let fz = theme.font.caption;
     let cw = theme.char_width(fz);
     let pref_w = prefix.chars().count() as f32 * cw + 6.0;
     let mut content_w = 24.0 + pref_w + 6.0;
@@ -2446,7 +2355,7 @@ fn draw_tuplet_split_prompt_bar(dl: &mut DisplayList, pitch_grid: Rect, theme: &
             bar_rect,
             QuadStyle::gradient(theme.surface.overlay, theme.surface.recessed)
                 .with_radius(bar_h * 0.5)
-                .with_border(theme.accent.edit, 1.4)
+                .with_border(theme.accent.edit, theme.stroke.focus)
                 .with_emissive(theme.glow.edit_border * 0.45),
         );
         dl.push_hit_rect(bar_rect, HitTarget::Pattern(PatternHit::TupletBackdrop));
@@ -2476,7 +2385,14 @@ fn draw_tuplet_split_prompt_bar(dl: &mut DisplayList, pitch_grid: Rect, theme: &
             }
             let tag_r = Rect::new(cx, bar_rect.y + 5.0, kw, bar_rect.h - 10.0);
             let (tbg, tborder, tfg) = theme.pill_colors(kcol, !is_cancel);
-            dl.panel(tag_r, tbg, tborder, theme.radii.badge, 1.0, 0.0);
+            dl.panel(
+                tag_r,
+                tbg,
+                tborder,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
             dl.text(tag_r, key_lbl, fz - 1.0, true, tfg, TextAlign::Center);
             dl.text(
                 Rect::new(cx + kw + 3.0, bar_rect.y, dw, bar_rect.h),
@@ -2654,15 +2570,8 @@ fn draw_rhythm_pads(
         let step_active = steps.iter().find(|s| s.selected).is_some_and(|s| s.active);
         let state_lbl = if step_active { "Hit" } else { "Rest" };
         let is_literal_rhythm = view.editable_literal;
-        let cue = if is_literal_rhythm {
-            "Click / X toggle hit · R edit"
-        } else if !view.sources.is_empty() {
-            "Click source to open · Q → Freeze"
-        } else {
-            "R edit · Q → Freeze"
-        };
         let readout = format!(
-            "STEP {:02}/{:02}  ·  {state_lbl}  ·  {cue}",
+            "STEP {:02}/{:02}  ·  {state_lbl}",
             view.cursor + 1,
             view.period
         );
@@ -2720,7 +2629,7 @@ fn draw_rhythm_pads(
             let base = if hit {
                 theme.lit_accent(accent, 0.26)
             } else {
-                theme.dimmed(accent, 0.84)
+                theme.dimmed(accent, theme.opacity.strong)
             };
             (
                 theme.lit_accent(base, 0.16),
@@ -2750,7 +2659,7 @@ fn draw_rhythm_pads(
             dl.quad_full(
                 r.expand(4.0),
                 QuadStyle::radial_glow(
-                    theme.dimmed(accent, 0.40),
+                    theme.dimmed(accent, theme.opacity.muted),
                     theme.radii.pill + 4.0,
                     theme.glow.active_note * 0.65,
                 ),
@@ -2760,7 +2669,14 @@ fn draw_rhythm_pads(
             r,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(theme.radii.pill)
-                .with_border(border, if pad_sel { 2.0 } else { 1.0 })
+                .with_border(
+                    border,
+                    if pad_sel {
+                        theme.stroke.accent
+                    } else {
+                        theme.stroke.hairline
+                    },
+                )
                 .with_emissive(glow),
         );
         if st.active {
@@ -2775,7 +2691,7 @@ fn draw_rhythm_pads(
         dl.text(
             Rect::new(r.x, r.bottom() + 4.0, r.w, 16.0),
             format!("{:02}", st.step_index + 1),
-            theme.font.small - 1.0,
+            theme.font.caption,
             st.selected || is_beat,
             if st.selected {
                 sel_col
@@ -2841,7 +2757,7 @@ fn draw_value_curve(
             };
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · Drag breakpoint · E exact · X del",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state})",
                     view.cursor + 1
                 ),
                 "VALUES",
@@ -2851,7 +2767,7 @@ fn draw_value_curve(
         } else if !view.sources.is_empty() {
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · Click source to open · Q → Freeze",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl}",
                     view.cursor + 1
                 ),
                 "DERIVED",
@@ -2861,7 +2777,7 @@ fn draw_value_curve(
         } else {
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · R edit · Q → Freeze",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl}",
                     view.cursor + 1
                 ),
                 "SEEDED",
@@ -2922,7 +2838,7 @@ fn draw_value_curve(
 
     // Left Y-axis reference ticks (`100%` / `50%` / `0%`, or degree extrema / midpoint).
     if y_axis_w > 0.0 {
-        let axis_font = (theme.font.small - 2.0).max(8.0);
+        let axis_font = theme.font.micro;
         let fmt_tick = |v: f32| -> String {
             if unit == ValueUnit::Degrees {
                 if v.abs() < 0.05 {
@@ -2968,7 +2884,7 @@ fn draw_value_curve(
             let step_w = inner_w / view.page_steps.max(1) as f32;
             let bar_steps = view.steps_per_bar.max(1);
             let beat_steps = view.steps_per_beat.max(1);
-            let ruler_font = (theme.font.small - 2.0).max(8.0);
+            let ruler_font = theme.font.micro;
             let min_lbl_w = theme.char_width(ruler_font) * 2.4 + 4.0;
             let stride = if step_w >= min_lbl_w {
                 1
@@ -2996,7 +2912,7 @@ fn draw_value_curve(
                 } else if is_beat {
                     theme.text.muted
                 } else {
-                    theme.dimmed(theme.text.muted, 0.72)
+                    theme.dimmed(theme.text.muted, theme.opacity.prominent)
                 };
                 dl.text(
                     Rect::new(
@@ -3019,7 +2935,7 @@ fn draw_value_curve(
         plot,
         QuadStyle::gradient(theme.surface.recessed, theme.surface.canvas)
             .with_radius(theme.radii.pill)
-            .with_border(theme.border.subtle, 1.0),
+            .with_border(theme.border.subtle, theme.stroke.hairline),
     );
 
     dl.with_clip(plot, |dl| {
@@ -3036,7 +2952,7 @@ fn draw_value_curve(
         // Subtle horizontal 50% midpoint graticule.
         dl.fill(
             Rect::new(plot.x, map_y(lo + span * 0.5), plot.w, 1.0),
-            theme.dimmed(theme.grid_line(false), 0.50),
+            theme.dimmed(theme.grid_line(false), theme.opacity.muted),
         );
 
         // Beat & bar vertical lines & zero line.
@@ -3074,8 +2990,8 @@ fn draw_value_curve(
                         theme.translucent_tint(theme.accent.focus, 0.14),
                         theme.subtle_border(theme.accent.focus),
                         2.0,
-                        1.0,
-                        0.04,
+                        theme.stroke.hairline,
+                        theme.glow.subtle,
                     );
                 }
             }
@@ -3086,9 +3002,9 @@ fn draw_value_curve(
             let cx = map_x((view.cursor - view.page_start) as f64);
             dl.rounded_glow(
                 Rect::new(cx, plot.y, 1.5, plot.h),
-                theme.dimmed(theme.accent.focus, 0.55),
+                theme.dimmed(theme.accent.focus, theme.opacity.secondary),
                 0.0,
-                0.0,
+                theme.glow.none,
             );
         }
 
@@ -3147,12 +3063,21 @@ fn draw_value_curve(
                     theme.glow.active_note * 0.8,
                 )
             } else {
-                (3.0, theme.dimmed(accent, 0.75), theme.border.subtle, 0.12)
+                (
+                    3.0,
+                    theme.dimmed(accent, theme.opacity.prominent),
+                    theme.border.subtle,
+                    0.12,
+                )
             };
             if is_cur || is_lit {
                 dl.quad_full(
                     Rect::new(px - rad * 2.0, py - rad * 2.0, rad * 4.0, rad * 4.0),
-                    QuadStyle::radial_glow(theme.dimmed(fill, 0.45), rad * 2.0, glow * 0.65),
+                    QuadStyle::radial_glow(
+                        theme.dimmed(fill, theme.opacity.muted),
+                        rad * 2.0,
+                        glow * 0.65,
+                    ),
                 );
             }
             // Faceted geometric diamond outline + crisp glowing core.
@@ -3203,7 +3128,7 @@ fn draw_value_curve(
                     dl.quad_full(
                         Rect::new(px - 8.0, py - 8.0, 16.0, 16.0),
                         QuadStyle::radial_glow(
-                            theme.dimmed(pcol, 0.50),
+                            theme.dimmed(pcol, theme.opacity.muted),
                             8.0,
                             theme.glow.playhead * 0.75,
                         ),
@@ -3213,7 +3138,7 @@ fn draw_value_curve(
                         theme.lit_accent(pcol, 0.30),
                         theme.text.primary,
                         3.0,
-                        1.0,
+                        theme.stroke.hairline,
                         theme.glow.playhead,
                     );
                 }
@@ -3275,7 +3200,7 @@ mod tests {
             page_start: 0,
             page_steps: 16,
             cursor: 0,
-            edit_mode: false,
+            phrase_bloom_active: false,
             selected_voice: 0,
             voice_readout: None,
             focused: true,
@@ -3381,7 +3306,7 @@ mod tests {
             .any(|t| t.text == "P" || t.text == "L" || t.text == "R"));
 
         let mut literal_edit = literal;
-        literal_edit.edit_mode = true;
+        literal_edit.phrase_bloom_active = true;
         let mut dl_edit = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(
             &mut dl_edit,
@@ -3528,11 +3453,7 @@ mod tests {
         let mut dl_r = DisplayList::new(960.0, 320.0, 1.0);
         draw_pattern(&mut dl_r, area, &literal_rhythm, UiModeKind::Normal, &theme);
         assert_eq!(dl_r.current_clip(), dl_r.viewport);
-        assert!(dl_r
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Click / X toggle hit · R edit")));
+        assert!(dl_r.base.texts.iter().any(|t| t.text == "RHYTHM"));
         assert!(!dl_r
             .base
             .texts
@@ -3549,11 +3470,7 @@ mod tests {
         let mut dl_e = DisplayList::new(960.0, 320.0, 1.0);
         draw_pattern(&mut dl_e, area, &euclid, UiModeKind::Normal, &theme);
         assert_eq!(dl_e.current_clip(), dl_e.viewport);
-        assert!(dl_e
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("R edit · Q → Freeze")));
+        assert!(dl_e.base.texts.iter().any(|t| t.text.contains("EUCLIDEAN")));
         assert!(!dl_e
             .base
             .texts
@@ -3562,7 +3479,7 @@ mod tests {
     }
 
     #[test]
-    fn values_sub_header_shows_edit_cue_for_literal_and_non_literal_cues_for_derived_and_seeded() {
+    fn values_sub_header_distinguishes_authored_derived_and_seeded_steps() {
         let theme = Theme::cadence_dark();
         let area = Rect::new(0.0, 0.0, 960.0, 320.0);
 
@@ -3580,7 +3497,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("(authored)") && t.text.contains("Drag breakpoint")));
+            .any(|t| t.text.contains("(authored)") && !t.text.contains("Drag breakpoint")));
         assert!(dl_lit.base.texts.iter().any(|t| t.text == "VALUES"));
 
         let mut derived_vals = base_pattern_view(
@@ -3604,7 +3521,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("Click source to open · Q → Freeze")));
+            .any(|t| t.text.contains("step ") && t.text.contains(" = ")));
         assert!(dl_drv.base.texts.iter().any(|t| t.text == "DERIVED"));
         assert!(!dl_drv
             .base
@@ -3626,7 +3543,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("R edit · Q → Freeze")));
+            .any(|t| t.text.contains("step ") && t.text.contains(" = ")));
         assert!(dl_seed.base.texts.iter().any(|t| t.text == "SEEDED"));
     }
 
@@ -3800,6 +3717,7 @@ mod tests {
 
         let make_ev = |step_rel: usize, offset: f32, midi: u8, gate: f32, focused_voice: bool| {
             SubStepNoteView {
+                voice: 0,
                 step_rel,
                 step_index: step_rel,
                 offset,
@@ -3952,7 +3870,7 @@ mod tests {
             zone_labels: Vec::new(),
         };
         let mut pat = base_pattern_view("Notes", "SHARED DEFINITION", true, false, content);
-        pat.edit_mode = true;
+        pat.phrase_bloom_active = true;
         pat.voice_readout = Some("Voice 1/4 · C4 · len 1.00 · vel 85%".into());
 
         let mut dl = DisplayList::new(960.0, 420.0, 1.0);
@@ -3984,7 +3902,7 @@ mod tests {
             .find_target(HitTarget::Pattern(PatternHit::ComposeToggle))
             .is_some());
 
-        // Verify all 9 `Phrase Bloom` petals and center duration badge separate without overlap
+        // Verify all `Phrase Bloom` petals and center duration badge separate without overlap
         // across left, center, and right edge anchors even on a compact 145px-tall split roll.
         let compact_roll = Rect::new(44.0, 64.0, 1180.0, 145.0);
         let petals: Vec<cadence_app::view::ComposePetalView> =
@@ -4012,36 +3930,44 @@ mod tests {
             dotted: false,
             petals,
         };
-        for anchor_x in [
-            compact_roll.x + 12.0,
-            compact_roll.center()[0],
-            compact_roll.right() - 12.0,
-        ] {
-            let geom = compute_phrase_compose_halo_geometry(
+        for scale in [0.85, 1.0, 1.5] {
+            let ui = crate::metrics::UiMetrics::for_family(
                 compact_roll,
-                &comp,
-                [anchor_x, compact_roll.center()[1]],
-                &theme,
+                scale,
+                crate::metrics::FontFamily::default(),
             );
-            for (i, r) in geom.petal_rects.iter().enumerate() {
-                assert!(
-                    r.x >= compact_roll.x
-                        && r.right() <= compact_roll.right()
-                        && r.y >= compact_roll.y
-                        && r.bottom() <= compact_roll.bottom(),
-                    "anchor_x={anchor_x} petal {i} escaped roll: {r:?}"
+            let theme = theme.with_font_tokens(ui.font);
+            for anchor_x in [
+                compact_roll.x + 12.0,
+                compact_roll.center()[0],
+                compact_roll.right() - 12.0,
+            ] {
+                let geom = compute_phrase_compose_halo_geometry(
+                    compact_roll,
+                    &comp,
+                    [anchor_x, compact_roll.center()[1]],
+                    &theme,
                 );
-                assert!(
+                for (i, r) in geom.petal_rects.iter().enumerate() {
+                    assert!(
+                        r.x >= compact_roll.x
+                            && r.right() <= compact_roll.right()
+                            && r.y >= compact_roll.y
+                            && r.bottom() <= compact_roll.bottom(),
+                        "anchor_x={anchor_x} petal {i} escaped roll: {r:?}"
+                    );
+                    assert!(
                     r.intersect(geom.dur_rect).is_empty(),
                     "anchor_x={anchor_x} petal {i} overlapped center duration badge: {r:?} vs {:?}",
                     geom.dur_rect
                 );
-                for (j, other) in geom.petal_rects.iter().enumerate().skip(i + 1) {
-                    let inter = r.intersect(*other);
-                    assert!(
-                        inter.w <= 0.5 || inter.h <= 0.5,
-                        "anchor_x={anchor_x} petals {i} & {j} overlap: {inter:?}"
-                    );
+                    for (j, other) in geom.petal_rects.iter().enumerate().skip(i + 1) {
+                        let inter = r.intersect(*other);
+                        assert!(
+                            inter.w <= 0.5 || inter.h <= 0.5,
+                            "anchor_x={anchor_x} petals {i} & {j} overlap: {inter:?}"
+                        );
+                    }
                 }
             }
         }

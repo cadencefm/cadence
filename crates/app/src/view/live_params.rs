@@ -416,24 +416,6 @@ impl App {
         kind
     }
 
-    /// Map a `ParamRef` (`Out`, `Send`, or `Effect`) onto its owning Sound Rack and
-    /// same-Rack [`cadence_core::mixer::RackModTarget`].
-    fn param_to_rack_mod_target(
-        &self,
-        address: ParamRef,
-    ) -> Option<(RackRef, cadence_core::mixer::RackModTarget)> {
-        use cadence_core::mixer::RackModTarget;
-        match address {
-            ParamRef::Out { rack, param } => Some((rack, RackModTarget::Out { param })),
-            ParamRef::Send { rack, target } => Some((rack, RackModTarget::Send { target })),
-            ParamRef::Effect { device, param } => {
-                let (owner, _) = self.effect(device)?;
-                Some((owner, RackModTarget::Effect { device, param }))
-            }
-            _ => None,
-        }
-    }
-
     /// Read the actual signed rack output during playback or audition. Stateful envelopes,
     /// retriggered LFOs and sample-and-hold values cannot be reconstructed from song time.
     /// With transport stopped, only the analytical LFO curve has a cursor preview.
@@ -467,7 +449,7 @@ impl App {
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
-        let (rack_ref, target) = self.param_to_rack_mod_target(address)?;
+        let (rack_ref, target) = self.rack_mod_target(address)?;
         let rack = self.project().rack_ref(rack_ref)?;
         rack.mod_links
             .iter()
@@ -491,7 +473,7 @@ impl App {
 
     /// Collect names of non-bypassed rack-level modulators (`Lfo` or `Env`) linked to `address`.
     fn rack_mod_source_labels(&self, address: ParamRef) -> Vec<String> {
-        let Some((rack_ref, target)) = self.param_to_rack_mod_target(address) else {
+        let Some((rack_ref, target)) = self.rack_mod_target(address) else {
             return Vec::new();
         };
         let Some(rack) = self.rack_ref(rack_ref) else {

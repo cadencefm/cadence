@@ -140,6 +140,17 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             0.20,
         );
         assert_ne!(px_edit_dark, px_edit_light);
+        for (percent, scale, theme) in [(85, 0.85, &dark), (150, 1.5, &light)] {
+            app.config_mut().ui_scale = scale;
+            render_checked(
+                gpu,
+                &format!("phrase-bloom-{percent}.png"),
+                &app.frame_view(&snap, STATUS),
+                theme,
+                0.20,
+            );
+        }
+        app.config_mut().ui_scale = fv_edit.chrome.ui_scale;
 
         app.press_keys(["c"]).unwrap();
         let fv_pat = app.frame_view(&snap, STATUS);
@@ -729,7 +740,21 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
         render_checked(gpu, "ov-25-settings-dark.png", &fv_set, &dark, 0.20);
         render_checked(gpu, "ov-26-settings-light.png", &fv_set, &light, 0.20);
+        for (percent, scale) in [(85, 0.85), (150, 1.5)] {
+            app.config_mut().ui_scale = scale;
+            let scaled = app.frame_view(&snap, STATUS);
+            for (label, theme) in [("dark", &dark), ("light", &light)] {
+                render_checked(
+                    gpu,
+                    &format!("settings-{label}-{percent}.png"),
+                    &scaled,
+                    theme,
+                    0.20,
+                );
+            }
+        }
 
+        app.config_mut().ui_scale = fv_set.chrome.ui_scale;
         app.settings_ui_mut().cursor = 15;
         app.press_keys([cadence_app::KeyStep::text("a/Users/studio/Samples/Pads")])
             .unwrap();
@@ -1418,10 +1443,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
 
         // 4. `Workflow` `DraftView` sheet (`NEW PLACED LANE`) with `Cmd/Ctrl+Enter commit`
         //    and clickable `[Commit]` / `[Cancel]` pills in the footer.
-        app.apply_pointer_op(cadence_app::PointerOp::OpenCreateMenu {
-            bank_material: false,
-        })
-        .unwrap();
+        app.press_keys(["Ctrl+n"]).unwrap();
         app.apply_pointer_op(cadence_app::PointerOp::SelectOverlayRow {
             row: 0,
             activate: true,

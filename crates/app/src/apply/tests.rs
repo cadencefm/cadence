@@ -644,7 +644,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
             .position(|&t| t == HelpTab::SoundFx)
             .unwrap()
     );
-    assert_eq!(app.help_ui.overlay_scroll, 2);
+    assert_eq!(app.overlays.card_scroll().unwrap(), 2);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
     assert!(app.song_properties_view().is_some());
