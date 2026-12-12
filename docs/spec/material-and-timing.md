@@ -175,4 +175,8 @@ One pure resolver shared by compilation and live UI projection resolves every au
 4. **Project Macro fan-out** (`min + (max - min) * x`, supporting inverted ranges; highest macro index wins on collision)
 5. **Written constant** (authored domain value)
 
+The parameter descriptor owns the unit, bounds, default, taper, text grammar, display and nudge increments. Transpose, dynamics and swing use the same musical units wherever they occur. The destination port determines the range and units of a cable amount.
+
+A hand edit continues an active ride, including a keyboard nudge or exact entry. Direct curves also take hand edits as rides except on output gain, where the fader edits trim. A pinned Macro accepts a manual ride while the pin remains intact. An explicit `SetMacro` command writes the authored value.
+
 **Multiplicative Rack `Out` Gain Rule:** Macro bindings and section pins targeting a Rack's `Out` gain drive fader trim directly (via the `+6 dB` console power taper), whereas direct `Modulation` (and live overrides on it) compiles to an independent multiplicative gain scale so fader trim, modulation curves, and sidechain ducks compose cleanly (`gain * scale * duck`).

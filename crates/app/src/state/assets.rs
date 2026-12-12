@@ -69,6 +69,7 @@ pub(crate) enum CatalogRefresh {
 /// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
     library: SampleLibrary,
+    sample_rows: crate::generation::Generation,
     presets: Presets,
     filter_grooves: FilterGrooveCatalog,
     samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
@@ -78,6 +79,10 @@ pub struct AssetCatalogs {
 }
 
 impl AssetCatalogs {
+    pub(super) fn sample_rows(&self) -> crate::generation::Generation {
+        self.sample_rows.clone()
+    }
+
     pub(crate) fn sample_paths(&self) -> HashMap<ModuleSampleKey, PathBuf> {
         self.samples
             .iter()
@@ -96,6 +101,7 @@ impl AssetCatalogs {
         let filter_grooves = io.load_filter_grooves(&presets.groove_roots(asset_base));
         Self {
             library,
+            sample_rows: Default::default(),
             presets,
             filter_grooves,
             samples: HashMap::new(),
@@ -131,6 +137,7 @@ impl AssetCatalogs {
         use CatalogRefresh::{Grooves, Project, Rescan, Settings};
         if matches!(reason, Project) {
             self.cancel_sample_selection();
+            self.sample_rows.invalidate();
             self.library
                 .rebase_with(asset_base, &crate::host_io::SampleFolders(io));
         }

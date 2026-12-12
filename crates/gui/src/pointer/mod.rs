@@ -22,6 +22,7 @@ use cadence_app::pointer::{
     BindingSource, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp, PatternNoteSource,
     PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp, WorkspaceOp,
 };
+use cadence_app::pointer::{OverlayStamp, SheetOp};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -42,6 +43,7 @@ mod binding;
 mod click;
 mod drag;
 mod geometry;
+mod lens_hit;
 mod marquee;
 mod motion;
 mod promote;
@@ -463,11 +465,56 @@ pub(super) enum MarqueeKind {
     Take,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum PressIdentity {
+    Overlay(OverlayStamp),
+    Lens(Option<lens_hit::LensHit>),
+}
+
+impl PressIdentity {
+    fn capture(tile: Option<TileId>, target: HitTarget, frame: &FrameView) -> Self {
+        if let (HitTarget::Overlay(_), Some(stamp)) = (target, &frame.overlay_stamp) {
+            return Self::Overlay(stamp.clone());
+        }
+        Self::Lens(lens_hit::LensHit::capture(tile, target, frame))
+    }
+
+    fn same_target(&self, other: &Self, target: HitTarget) -> bool {
+        match (self, other, target) {
+            (Self::Overlay(first), Self::Overlay(next), HitTarget::Overlay(OverlayHit::Row(_))) => {
+                first.same_rows(next)
+            }
+            _ => self == other,
+        }
+    }
+
+    fn matches(&self, tile: Option<TileId>, target: HitTarget, frame: &FrameView) -> bool {
+        !matches!(self, Self::Lens(Some(lens_hit::LensHit::Missing)))
+            && self.same_target(&Self::capture(tile, target, frame), target)
+    }
+}
+
+#[derive(Debug)]
+struct RecentClick {
+    time: Instant,
+    pos: [f32; 2],
+    target: HitTarget,
+    identity: PressIdentity,
+}
+
+impl RecentClick {
+    fn nearby(&self, now: Instant, [x, y]: [f32; 2], scale: f32) -> bool {
+        now.saturating_duration_since(self.time) <= DOUBLE_CLICK_MAX_DURATION
+            && (x - self.pos[0]).hypot(y - self.pos[1]) <= DOUBLE_CLICK_MAX_DIST_PX * scale
+    }
+}
+
 #[derive(Clone, Debug)]
 enum ActiveDrag {
     /// Left button is pressed and waiting to cross [`DRAG_START_SLOP_PX`] before promoting.
     Pending {
         target: HitTarget,
+        identity: PressIdentity,
         bounds: Rect,
         shape: HitShape,
         clip: Rect,
@@ -578,6 +625,7 @@ enum ActiveDrag {
     },
     /// Sample waveform / minimap cursor scrub.
     SampleCursorScrub {
+        source: cadence_app::pointer::LensSource,
         bounds: Rect,
         full_range: bool,
         last_frame: Option<usize>,
@@ -727,7 +775,7 @@ pub struct PointerController {
     right_ray: Option<RadialRayGesture>,
     wheel_accum: [f32; 2],
     last_wheel_at: Option<Instant>,
-    last_click: Option<(Instant, [f32; 2], HitTarget)>,
+    last_click: Option<RecentClick>,
     last_radial_request: Option<RadialRequest>,
     /// Tracks active radial `(title, depth)` so edge-clamped radials arm `radial_open_cursor`
     /// and never pre-highlight a shifted petal underneath the stationary cursor.
@@ -854,11 +902,31 @@ impl PointerController {
                 run(self, PointerEvent::ButtonUp { x, y, button, mods });
             }
             SyntheticPointerGesture::DoubleClick { x, y, button, mods } => {
-                run(self, PointerEvent::Move { x, y, mods });
-                for _ in 0..2 {
-                    run(self, PointerEvent::ButtonDown { x, y, button, mods });
-                    run(self, PointerEvent::ButtonUp { x, y, button, mods });
+                let click = SyntheticPointerGesture::Click { x, y, button, mods };
+                let mut result = self.apply_synthetic_gesture(click, app, frame, hits);
+                if let Some(scale) = hits.frame_scale() {
+                    // The first click can preview a different item, rearrange the
+                    // list, dismiss the overlay, or replace the whole workflow.
+                    let refreshed =
+                        app.frame_view(&AudioSnapshot::default(), &frame.chrome.audio_status);
+                    let same_sheet = match (&frame.overlay_stamp, &refreshed.overlay_stamp) {
+                        (Some(first), Some(next)) => first.same_rows(next),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same_sheet || !hits.overlay_matches(frame) {
+                        self.last_click = None;
+                        return result;
+                    }
+                    let viewport = hits.viewport();
+                    let theme = Theme::from_id(refreshed.chrome.theme);
+                    let list =
+                        build_display_list(&refreshed, viewport.w, viewport.h, scale, &theme);
+                    result.merge(self.apply_synthetic_gesture(click, app, &refreshed, list.hits()));
+                } else {
+                    result.merge(self.apply_synthetic_gesture(click, app, frame, hits));
                 }
+                return result;
             }
             SyntheticPointerGesture::RightClick { x, y, mods } => {
                 run(self, PointerEvent::Move { x, y, mods });
@@ -1459,7 +1527,7 @@ impl PointerController {
                 )));
                 match button {
                     PointerButtonKind::Left => {
-                        self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
+                        self.handle_left_down(now, x, y, mods, hover_changed, app, frame, hits)
                     }
                     PointerButtonKind::Right => self.handle_right_down(x, y, app, frame, hits),
                     PointerButtonKind::Middle => {
@@ -1757,24 +1825,7 @@ pub fn dispatch_pointer_gesture_on_frame(
 ) -> PointerResult {
     let theme = Theme::from_id(frame.chrome.theme);
     let dl = build_display_list(frame, logical_width, logical_height, scale_factor, &theme);
-    if let SyntheticPointerGesture::DoubleClick { x, y, button, mods } = gesture {
-        let click = SyntheticPointerGesture::Click { x, y, button, mods };
-        let mut res = controller.apply_synthetic_gesture(click, app, frame, dl.hits());
-        let refreshed = app.frame_view(&AudioSnapshot::default(), &frame.chrome.audio_status);
-        let theme2 = Theme::from_id(refreshed.chrome.theme);
-        let dl2 = build_display_list(
-            &refreshed,
-            logical_width,
-            logical_height,
-            scale_factor,
-            &theme2,
-        );
-        let res2 = controller.apply_synthetic_gesture(click, app, &refreshed, dl2.hits());
-        res.merge(res2);
-        res
-    } else {
-        controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
-    }
+    controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
 }
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────

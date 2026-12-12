@@ -5,6 +5,7 @@ use super::*;
 pub enum SoundOp {
     SelectRackTab(RackTab),
     SelectRackModule(usize),
+    BrowseRackModule(usize),
     SelectRackZone(usize),
     ToggleRackModuleBypass {
         module_id: u16,
@@ -69,8 +70,11 @@ impl SoundOp {
                 app.set_rack_tab(tab);
                 Ok(Outcome::default())
             }
-            Self::SelectRackModule(slot) => {
+            Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
                 app.set_rack_panel_slot(slot);
+                if matches!(self, Self::BrowseRackModule(_)) {
+                    return app.browse_samples();
+                }
                 Ok(Outcome::default())
             }
             Self::SelectRackZone(index) | Self::SelectRackKitZone(index) => {

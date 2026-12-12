@@ -1175,38 +1175,49 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     //    `FileHub` row while search is active activates the row in 1 click.
     let default_bpm = cadence_core::material::Project::default().bpm.as_f64();
     app.press_keys(["Ctrl+i"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: 1,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(1)),
+    )
     .unwrap();
     app.press_keys(["Right", "Right", "Right"]).unwrap();
     assert!((app.project().bpm.as_f64() - default_bpm).abs() > 1.0);
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::ResetOverlayRow { row: 1 })
-        .unwrap();
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::ResetRow(1)),
+    )
+    .unwrap();
     assert!((app.project().bpm.as_f64() - default_bpm).abs() < 1e-3);
     app.press_keys(["Esc"]).unwrap();
 
     app.open_settings_view();
     // Adjust UI Scale row (index 2) upward, then Alt-reset it back to 100% (1.0).
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: 2,
-        activate: true,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::ActivateRow(2)),
+    )
     .unwrap();
     assert!((app.config().ui_scale - 1.0).abs() > 0.01);
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::ResetOverlayRow { row: 2 })
-        .unwrap();
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::ResetRow(2)),
+    )
+    .unwrap();
     assert!((app.config().ui_scale - 1.0).abs() < 1e-3);
     app.press_keys(["Esc"]).unwrap();
 
     // Open FileHub Save tab, enter `/` search mode, then 1-click row 0 -> clears search & activates row!
     app.open_file_hub(cadence_app::FileHubTab::Save);
     app.press_keys(["/"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: 0,
-        activate: true,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::ActivateRow(0)),
+    )
     .unwrap();
     let fv_hub = snap_view(&app);
     if let Some(OverlayView::FileHub(hv)) = fv_hub.overlay {

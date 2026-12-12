@@ -16,6 +16,4 @@ cadence-core.workspace = true
 cpal = { workspace = true, optional = true }
 hound.workspace = true
 midir = { workspace = true, optional = true }
-
-[dev-dependencies]
 tempfile.workspace = true

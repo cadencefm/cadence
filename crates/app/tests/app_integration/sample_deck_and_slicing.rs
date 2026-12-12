@@ -681,11 +681,11 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         .into_iter()
         .find_map(|o| o.recording_command);
     let req = match rec_cmd {
-        Some(RecordingHostCommand::Arm { request }) => *request,
+        Some(RecordingHostCommand::Arm { request }) => request,
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
     };
     assert_eq!(
-        req.target,
+        *req.target(),
         BounceTarget::ReplaceZone {
             rack: vocal_id,
             zone_id: app.voice_patch(vocal_id).unwrap().zones[0].id,

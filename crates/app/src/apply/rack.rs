@@ -212,7 +212,7 @@ impl App {
         let preset_name = preset.name;
         let has_samplers = preset.patch.has_samplers();
         let mut out = self.commit(
-            vec![Edit::UpdateRackVoice {
+            vec![Edit::ReplaceRackVoice {
                 id: rack_id,
                 voice: preset.patch,
             }],

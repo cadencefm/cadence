@@ -1685,7 +1685,7 @@ mod tests {
         io.insert_file(&req.output_path, std::fs::read(&req.output_path).unwrap());
         let mut patch = app.voice_patch(rack_id).unwrap().clone();
         let mut other = patch.zones[0].clone();
-        other.id = patch.next_zone_id();
+        other.id = app.doc.zone_ids(rack_id).unwrap().allocate().unwrap();
         other.name = "Other".into();
         patch.zones.insert(0, other.clone());
         app.commit(

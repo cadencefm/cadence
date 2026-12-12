@@ -50,7 +50,11 @@ impl App {
         }
         let before = self.capture_cursor_follow_snapshot();
         self.reset_active_overlay_scroll_for_key(key);
+        let workspace_key = self.overlays.is_empty();
         let res = self.evaluate_responder_stack(key, sustain_notes);
+        if workspace_key && !self.overlays.is_empty() {
+            self.overlays.begin_keyboard_session();
+        }
         self.sync_follow_after_cursor_change(&before);
         res
     }

@@ -7,6 +7,7 @@ impl PointerController {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_left_down(
         &mut self,
+        now: Instant,
         x: f32,
         y: f32,
         mods: PointerMods,
@@ -25,19 +26,44 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
 
+        let press_tile = resolve_tile_at(x, y, entry.target, frame, hits);
+        let identity = PressIdentity::capture(press_tile, entry.target, frame);
+        // A rapid second press can land on a replacement sheet or on an
+        // exposed deck. Consume it before it can move focus or arm a drag.
+        let changed = self.last_click.as_ref().is_some_and(|previous| {
+            if !previous.nearby(now, [x, y], frame.chrome.ui_scale) {
+                return false;
+            }
+            match (&previous.identity, &identity) {
+                (PressIdentity::Overlay(first), PressIdentity::Overlay(next)) => {
+                    first.same_keyboard_session(next)
+                        && (previous.target != entry.target
+                            || !previous.identity.same_target(&identity, entry.target))
+                }
+                (PressIdentity::Overlay(_), _) => true,
+                (PressIdentity::Lens(Some(_)), _) => {
+                    previous.target == entry.target && previous.identity != identity
+                }
+                _ => false,
+            }
+        });
+        if changed || !hits.overlay_matches(frame) {
+            self.last_click = None;
+            return self.idle_result(frame, true);
+        }
+
         // Focus the clicked deck before dispatching any deck-local controls.
         if !matches!(
             entry.target,
             HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_)
         ) {
-            if let Some(tile) = resolve_tile_at(x, y, entry.target, frame, hits) {
+            if let Some(tile) = press_tile {
                 if tile != frame.focused {
                     apply_op(app, WorkspaceOp::FocusTile(tile), &mut outcome, &mut redraw);
                 }
             }
         }
 
-        let press_tile = resolve_tile_at(x, y, entry.target, frame, hits);
         let draggable = binding::source_for_hit(entry.target, press_tile, frame).is_some()
             || match entry.target {
                 HitTarget::Pattern(PatternHit::PianoRollBody) => {
@@ -49,6 +75,7 @@ impl PointerController {
             || (mods.shift && is_marquee_selectable_target(entry.target));
         self.active_drag = Some(ActiveDrag::Pending {
             target: entry.target,
+            identity,
             bounds: entry.bounds,
             shape: entry.shape,
             clip: entry.clip,
@@ -81,6 +108,7 @@ impl PointerController {
         // Promote a pending draggable press once travel exceeds `DRAG_START_SLOP_PX`.
         if let Some(ActiveDrag::Pending {
             target,
+            ref identity,
             bounds,
             shape,
             clip,
@@ -95,6 +123,11 @@ impl PointerController {
             let dist = (x - origin[0]).hypot(y - origin[1]);
             if dist < DRAG_START_SLOP_PX * frame.chrome.ui_scale {
                 return self.idle_result(frame, false);
+            }
+            let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
+            if !identity.matches(tile, target, frame) {
+                self.cancel_active_drag(app);
+                return self.idle_result(frame, true);
             }
             // Select the row/entity before starting a stepped or continuous control drag.
             if let HitTarget::Rack(RackHit::ControlRow(row))
@@ -146,6 +179,13 @@ impl PointerController {
             } else {
                 // Target could not resolve a valid drag (e.g. non-parameter control row).
                 return self.idle_result(frame, false);
+            }
+        }
+
+        if let Some(ActiveDrag::SampleCursorScrub { source, .. }) = &self.active_drag {
+            if frame.lens_source(source.tile()).as_ref() != Some(source) {
+                self.cancel_active_drag(app);
+                return self.idle_result(frame, true);
             }
         }
 

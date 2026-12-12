@@ -373,15 +373,23 @@ pub(super) fn step_active_drag(
             }
         }
         ActiveDrag::SampleCursorScrub {
+            source,
             bounds,
             full_range,
             last_frame,
         } => {
-            if let Some(smp) = find_sample_view(frame) {
+            if let Some(smp) = find_sample_view_for_tile(frame, Some(source.tile())) {
                 let f = sample_frame_at_x(*bounds, pos[0], smp, *full_range);
                 if *last_frame != Some(f) {
                     *last_frame = Some(f);
-                    apply_op(app, SampleOp::SetSampleCursor { frame: f }, outcome, redraw);
+                    apply_op(
+                        app,
+                        source
+                            .clone()
+                            .sample(SampleOp::SetSampleCursor { frame: f }),
+                        outcome,
+                        redraw,
+                    );
                 }
             }
         }

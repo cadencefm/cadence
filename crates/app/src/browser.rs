@@ -71,6 +71,12 @@ pub(super) struct BrowserState {
     pub(crate) scroll_offset: Option<usize>,
     error: Option<String>,
 }
+impl BrowserState {
+    pub(crate) fn selection_changed(&mut self) {
+        self.error = None;
+        self.scroll_offset = None;
+    }
+}
 impl App {
     pub(crate) fn activate_browser_action(&mut self, action: BrowserAction) -> Result<Outcome> {
         match (self.overlays.top(), action) {
@@ -331,12 +337,11 @@ impl App {
         Ok(out)
     }
     fn change_sample_selection(&mut self, request: SampleRequest) -> Result<bool> {
-        let state = self.overlays.browser_mut().context("Browser missing")?;
+        self.overlays.browser().context("Browser missing")?;
         if !self.assets.request_sample(&self.io, request)? {
             return Ok(false);
         }
-        state.error = None;
-        state.scroll_offset = None;
+        self.overlays.sample_selection_changed();
         Ok(true)
     }
 
@@ -496,12 +501,12 @@ impl App {
                     cadence_core::rack::MAX_ZONES
                 );
                 let rack_name = rack_obj.name.clone();
-                let next_id = voice.next_zone_id();
+                let next_id = self.doc.zone_ids(id)?.allocate()?;
                 let free_midi = crate::zones::next_free_midi(voice);
                 let zname = crate::unique_name(
                     &entry.name,
                     voice.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 );
                 let is_pad_kit = voice.zones.iter().any(|z| z.low_midi == z.high_midi);
                 let mut zone = if is_pad_kit {

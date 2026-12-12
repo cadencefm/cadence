@@ -331,10 +331,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Sample Directories row");
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: sample_add_row,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(sample_add_row)),
+    )
     .unwrap();
     app.press_keys([cadence_app::KeyStep::text("agarbage")])
         .unwrap();
@@ -374,10 +375,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Preset Directories row");
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: preset_add_row,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(preset_add_row)),
+    )
     .unwrap();
     let preset_dir_str = preset_dir.display().to_string();
     app.press_keys(["a".into(), KeyStep::text(&preset_dir_str), "Enter".into()])
@@ -402,10 +404,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("configured sample_dir entry row");
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: sample_entry_row,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(sample_entry_row)),
+    )
     .unwrap();
     app.press_keys(["x"]).unwrap();
     assert!(app.config().sample_dirs.is_empty());
@@ -1021,10 +1024,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     // A live monitor toggle made outside Settings is reflected immediately.
     app.apply(Action::SetMonitor { visible: true }).unwrap();
     let monitor = find_settings_row(&app, "Output Monitor");
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: monitor,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(monitor)),
+    )
     .unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(!app.monitor_visible());
@@ -1033,10 +1037,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(!io.saved_config().unwrap().show_output_monitor);
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: find_settings_row(&app, "Default Tempo"),
-        activate: false,
-    })
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Tempo")),
+    ))
     .unwrap();
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
@@ -1051,10 +1054,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Key Root clamps strictly to 24..84 (C1..C6).
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: find_settings_row(&app, "Default Key"),
-        activate: false,
-    })
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Key")),
+    ))
     .unwrap();
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config().default_root_midi, 24);
@@ -1067,10 +1069,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Scale cycles cleanly in Settings and applies to `Project::empty_with_config`.
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: find_settings_row(&app, "Default Scale"),
-        activate: false,
-    })
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Scale")),
+    ))
     .unwrap();
     let orig_scale = app.config().default_scale.clone();
     app.press_keys(["Right"]).unwrap();

@@ -294,7 +294,7 @@ impl App {
             } => self.apply_set_exception(placement, step, events),
             Action::SetParam { address, value } => self.set_param(address, value),
             Action::SetRackPatch { rack, patch } => self.commit(
-                vec![Edit::UpdateRackVoice {
+                vec![Edit::ReplaceRackVoice {
                     id: rack,
                     voice: patch,
                 }],

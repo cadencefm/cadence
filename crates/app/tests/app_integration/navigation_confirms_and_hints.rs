@@ -788,10 +788,11 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         .iter()
         .position(|r| r.label == "Launch Quantize")
         .expect("Launch Quantize row");
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row: launch_row,
-        activate: false,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::SelectRow(launch_row)),
+    )
     .unwrap();
     let out_adj = app
         .handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))

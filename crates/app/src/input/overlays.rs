@@ -236,8 +236,12 @@ mod tests {
         assert_eq!(app.overlays.card_scroll(), Some(3));
         app.open_card_overlay(OverlayCard::Inspect, 0);
         assert_eq!(app.overlays.card_scroll(), Some(0));
-        app.apply_pointer_op(crate::pointer::OverlayOp::DismissOverlay)
-            .unwrap();
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(crate::pointer::SheetOp::Dismiss),
+        )
+        .unwrap();
         assert!(app.status().is_empty());
         assert!(app.overlays.card_scroll().is_none());
     }

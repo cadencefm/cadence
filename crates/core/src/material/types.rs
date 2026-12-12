@@ -776,7 +776,13 @@ pub enum Edit {
         output: Option<RackRef>,
         sends: Option<Vec<RackSend>>,
     },
+    /// Edit a voice in place. Surviving zone IDs keep their identity.
     UpdateRackVoice {
+        id: Id,
+        voice: RackPatch,
+    },
+    /// Instantiate another patch whose local IDs belong to a new set of zones.
+    ReplaceRackVoice {
         id: Id,
         voice: RackPatch,
     },

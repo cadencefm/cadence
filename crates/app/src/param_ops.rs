@@ -16,38 +16,7 @@ pub(crate) const MAX_STEP_GATE: f32 = cadence_core::music::MAX_GATE_STEPS;
 pub(crate) const FILTER_BANK_COUNT: usize = FILTER_ENV_PATTERN_COUNT;
 pub(crate) const FILTER_BANK_MAX_INDEX: u8 = (FILTER_BANK_COUNT - 1) as u8;
 
-/// Parse a finite millisecond duration (`120`, `120ms`, or `0.12s`).
-pub(crate) fn parse_ms(value: &str) -> Result<f32> {
-    let n = cadence_core::params::parse_ms(value)?;
-    ensure!(f32::is_finite(n), "Time must be finite");
-    Ok(n)
-}
-
-/// Parse a finite decimal or `%`-scaled scalar (`0.5`, `50%`, `-0.5`, `-50%`).
-pub(crate) fn parse_amount(raw: &str) -> Result<f32> {
-    let trimmed = raw.trim();
-    let value = if let Some(percent) = trimmed.strip_suffix('%') {
-        percent.trim().parse::<f32>()? / 100.0
-    } else {
-        trimmed.parse::<f32>()?
-    };
-    ensure!(value.is_finite(), "Value must be finite");
-    Ok(value)
-}
-
-/// Parse a normalized `0.0..=1.0` or `0%..=100%` value (used for velocities, amounts,
-/// sends, macro levels, and normalized modulation curves).
-pub(crate) fn parse_normalized(raw: &str) -> Result<f32> {
-    let value = parse_amount(raw)?;
-    ensure!(
-        (0.0..=1.0).contains(&value),
-        "Value must be within 0..1 or 0%..100%"
-    );
-    Ok(value)
-}
-
-/// Unified percentage/unit-decimal parser (`40`, `40%`, or `0.4` → `0.40`, re-exported from `cadence_core::params`).
-pub(crate) use cadence_core::params::parse_percent;
+pub(crate) use cadence_core::params::{parse_ms, parse_normalized, parse_percent};
 
 #[cfg(test)]
 use cadence_core::params::parse_pan;
@@ -281,9 +250,7 @@ impl App {
     /// Parse native text input for any [`ParamRef`], honoring unified pan, cable, `%`,
     /// note-name, and score-parameter forms.
     pub(crate) fn parse_param_native(&self, address: ParamRef, raw: &str) -> Result<f32> {
-        self.doc
-            .project()
-            .param_spec_or_fallback(address)
+        self.editable_param_spec(address)?
             .parse(raw, self.filter_grooves())
     }
 
@@ -350,7 +317,9 @@ impl App {
     pub(crate) fn param_value_input_meta(&self, address: ParamRef) -> (String, String, String) {
         let full_label = self.param_label(address);
         let badge = Self::param_badge(address).to_string();
-        let current = if let Some((rack_id, ip)) = address.as_voice() {
+        let current = if let Some(live) = self.session.performance().live_value(address) {
+            self.format_param_normalized_value(address, live)
+        } else if let Some((rack_id, ip)) = address.as_voice() {
             let frames = self.total_frames_for_voice_param(rack_id, ip);
             self.voice_patch(rack_id)
                 .and_then(|p| p.format_param(ip, frames))
@@ -358,17 +327,12 @@ impl App {
         } else {
             self.read_param_native(address)
                 .map(|v| self.format_param(address, v))
-                .unwrap_or_else(|| match address {
-                    ParamRef::Lane {
-                        slot: VoiceSlotParam::Feel,
-                        ..
+                .unwrap_or_else(|| {
+                    if address.is_clearable() {
+                        "Inherited".into()
+                    } else {
+                        "—".into()
                     }
-                    | ParamRef::Placement {
-                        slot: VoiceSlotParam::Feel,
-                        ..
-                    }
-                    | ParamRef::Section { .. } => "Inherited".into(),
-                    _ => "—".into(),
                 })
         };
         (full_label, badge, current)
@@ -423,6 +387,9 @@ impl App {
         norm: f32,
         key: Option<document::CoalesceKey>,
     ) -> Result<Outcome> {
+        if let ParamRef::Macro { index } = address {
+            return self.set_macro_normalized_with_key(index, norm, key);
+        }
         ensure!(norm.is_finite(), "Parameter value must be finite");
         if self.param_is_disabled_in_ui(address) {
             self.feedback
@@ -431,9 +398,7 @@ impl App {
         }
         let clamped = norm.clamp(0.0, 1.0);
         let (native, short_name, _) = self.resolve_param_normalized_display(address, clamped)?;
-        if self.driven_target(address).is_some()
-            || self.session.performance().live_value(address).is_some()
-        {
+        if self.driven_target(address).is_some() {
             return self.ride(address, &short_name, clamped);
         }
         let label = self.describe_param(address, native);
@@ -468,10 +433,8 @@ impl App {
         let (native_a, name_a, val_a) = self.resolve_param_normalized_display(addr_a, clamped_a)?;
         let (native_b, name_b, val_b) = self.resolve_param_normalized_display(addr_b, clamped_b)?;
 
-        let driven_a = self.driven_target(addr_a).is_some()
-            || self.session.performance().live_value(addr_a).is_some();
-        let driven_b = self.driven_target(addr_b).is_some()
-            || self.session.performance().live_value(addr_b).is_some();
+        let driven_a = self.driven_target(addr_a).is_some();
+        let driven_b = self.driven_target(addr_b).is_some();
 
         let mut rides = Vec::new();
         let mut edits = Vec::new();
@@ -512,33 +475,6 @@ impl App {
             }
         }
         Ok(out)
-    }
-
-    /// Single-point-of-truth normalized (`0.0..=1.0`) Project Macro (`M1..M8`) write across
-    /// pointer dials, keyboard/inline sculpt, and external controllers.
-    pub(crate) fn set_macro_normalized_with_key(
-        &mut self,
-        index: u8,
-        value: f32,
-        key: Option<document::CoalesceKey>,
-    ) -> Result<Outcome> {
-        ensure!(value.is_finite(), "Macro value must be finite");
-        ensure!(
-            usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
-            "Macro slot must be 1..={}",
-            cadence_core::material::MAX_PROJECT_MACROS
-        );
-        let clamped = value.clamp(0.0, 1.0);
-        let target = ParamRef::Macro { index };
-        if self.doc.project().is_driven(target)
-            || self.session.performance().live_value(target).is_some()
-        {
-            return self.set_macro_by_hand(index, clamped, true);
-        }
-        match key {
-            Some(k) => self.commit_macro_value_with_key(index, clamped, k, true),
-            None => self.commit_macro_value(index, clamped, false),
-        }
     }
 
     /// Nudge any `ParamRef` (all 12 variants) by one fine/coarse step and commit cleanly.
@@ -625,12 +561,16 @@ impl App {
             .normalize_param_native_with_frames(address, native, frames)
     }
 
-    /// Returns `Some(address)` when a direct modulation curve overwrites `address`'s written
-    /// constant, so hand gestures ride its live value instead of writing an unheard constant.
-    /// Direct `Out { Gain }` modulations multiply with the fader (`OutGainScale`)
-    /// rather than replacing it, so the fader trim remains directly editable.
+    /// Hand edits follow active rides and direct curves. Macro gestures also follow
+    /// section and instance pins. Gain curves leave the fader trim editable.
     pub(crate) fn driven_target(&self, address: ParamRef) -> Option<ParamRef> {
-        (!address.is_out_gain() && self.doc.project().driver(address).is_some()).then_some(address)
+        let riding = self.session.performance().live_value(address).is_some();
+        let project = self.doc.project();
+        let replaced = match address {
+            ParamRef::Macro { .. } => project.is_driven(address),
+            _ => !address.is_out_gain() && project.driver(address).is_some(),
+        };
+        (riding || replaced).then_some(address)
     }
 
     /// Reset any `ParamRef` back to its authoritative default value (`0` or `Alt+Click`).
@@ -961,6 +901,81 @@ mod tests {
         let dn0 = app.read_param_normalized(deg_addr).unwrap();
         let dn1 = app.param_native_nudge_normalized(deg_addr, dn0, 1, true);
         assert_eq!(NodeParam::DegreeOffset.denormalize(dn1), -7.0);
+    }
+
+    #[test]
+    fn keyboard_nudges_and_exact_entry_continue_a_live_ride_without_editing_the_song() {
+        let mut app = App::new_in_memory(Project::demo(), "live-entry.json".into()).unwrap();
+        let slot = VoiceSlotParam::Transpose;
+        let target = ParamRef::Lane {
+            lane: app.project().lanes[0].id,
+            slot,
+        };
+        let revision = app.revision();
+        let written = app.read_param_native(target);
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(slot.normalize(12.0)),
+        })
+        .unwrap();
+        app.nudge_control_target(ControlTarget::Param(target), 1, false, false)
+            .unwrap();
+        assert_eq!(
+            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            13.0
+        );
+        app.begin_param_value_input(target, String::new()).unwrap();
+        assert_eq!(app.value_input_view().unwrap().current_display, "+13 st");
+        app.press_keys([KeyStep::text("-5 st"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            -5.0
+        );
+        assert_eq!(app.read_param_native(target), written);
+        assert_eq!(app.revision(), revision);
+        app.reset_param_default(target).unwrap();
+        assert_eq!(app.session.performance().live_value(target), None);
+        assert_eq!(app.read_param_native(target), written);
+    }
+
+    #[test]
+    fn clear_is_advertised_once_and_only_where_accepted() {
+        let mut project = Project::demo();
+        project.feel = Some(0.2);
+        let mut app = App::new_in_memory(project, "feel.json".into()).unwrap();
+        let feel = ParamRef::Song {
+            slot: ConductorSlotParam::Feel,
+        };
+        assert!(app.project().param_spec(feel).unwrap().caps.clearable);
+        app.begin_param_value_input(feel, String::new()).unwrap();
+        assert_eq!(
+            app.value_input_view()
+                .unwrap()
+                .units_hint
+                .matches("clear")
+                .count(),
+            1
+        );
+        app.press_keys([KeyStep::text("clear"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!(app.project().feel.is_none());
+        let tempo = ParamRef::Song {
+            slot: ConductorSlotParam::Tempo,
+        };
+        app.begin_param_value_input(tempo, String::new()).unwrap();
+        assert!(!app.value_input_view().unwrap().units_hint.contains("clear"));
+        app.press_keys(["Esc"]).unwrap();
+        let pin = ScorePin::section(app.project().sections[0].id, feel);
+        app.begin_pin_value_input(pin).unwrap();
+        assert_eq!(
+            app.value_input_view()
+                .unwrap()
+                .units_hint
+                .matches("clear")
+                .count(),
+            1
+        );
     }
 
     #[test]

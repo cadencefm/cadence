@@ -103,8 +103,12 @@ mod tests {
             .visible_nodes()
             .iter()
             .any(|node| node.display_name().contains("Bass")));
-        app.apply_pointer_op(crate::pointer::OverlayOp::DismissOverlay)
-            .unwrap();
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(crate::pointer::SheetOp::Dismiss),
+        )
+        .unwrap();
         assert!(app.search_line().is_none());
         assert_eq!(app.query(), "motif");
         app.press_keys(["/", "b", "a", "s", "s", "Enter"]).unwrap();

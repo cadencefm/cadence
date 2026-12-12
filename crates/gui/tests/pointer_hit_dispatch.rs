@@ -5,6 +5,9 @@
 //! logical screen coordinates directly from the co-emitted `HitMap` (`dl.hits().find_target`),
 //! and drives `PointerController::apply_synthetic_gesture` against that exact hit map.
 
+#[path = "pointer_hit_dispatch/lens_sources.rs"]
+mod lens_sources;
+
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{
@@ -1678,8 +1681,7 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
     }
 }
 
-fn exercise_sample_gestures(scale: f32) {
-    let tmp = TempDirGuard::new("sample-dispatch");
+fn sample_app(tmp: &TempDirGuard) -> App {
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let save_path = root.join("project.json");
     let wav_path = root.join("samples/loop.wav");
@@ -1716,6 +1718,12 @@ fn exercise_sample_gestures(scale: f32) {
     app.open_deck(cadence_app::layout::DeckKind::Sample)
         .unwrap();
     app.set_zoomed(true);
+    app
+}
+
+fn exercise_sample_gestures(scale: f32) {
+    let tmp = TempDirGuard::new("sample-dispatch");
+    let mut app = sample_app(&tmp);
     let mut ctrl = PointerController::new();
 
     // 1. Waveform canvas click moves sample cursor.
@@ -2053,8 +2061,12 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
     );
 
     // Dismiss FileHub, make project dirty, open Confirm Quit dialog, test Cancel (1) & Confirm (0).
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::DismissOverlay)
-        .unwrap();
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::Dismiss),
+    )
+    .unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetTempo { bpm: 132.0 },
     })

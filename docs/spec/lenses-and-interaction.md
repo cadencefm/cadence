@@ -92,6 +92,10 @@ Opening Material Rack from a Score placement restores the clicked song step, vis
 
 #### Binding and release
 
+A click on a graph, rack or sample captures its tile and subject at press. Cancel an indexed action if the displayed topology or row identity changes. A sample scrub follows its original zone, sampler and decoded audio through the drag. Replacing the audio with another buffer of equal length ends the gesture.
+
+A sheet click belongs to one open sheet and one mapping of rows to items. A filter change, a reorder or a replacement sheet cancels pending activation even when labels and row counts match. Previewing the selected item may keep a valid double-click alive. A Load button acts only on the selection it displayed. Opening another workflow from the keyboard starts a new click sequence.
+
 The initiating chip, module or Macro handle owns the source identity. The destination comes from the release coordinates in the current frame. A hover highlight is a preview. Dropping over a blank area, a covering overlay or an incompatible control has no musical effect. A successful drop is one undoable change.
 
 | Source | Destination | Authored change |

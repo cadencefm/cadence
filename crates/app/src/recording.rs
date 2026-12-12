@@ -6,7 +6,7 @@
 //! capture ring and writes an atomic 24-bit stereo WAV with latency compensation, and
 //! `App::complete_recording` lands the WAV cleanly into a `Sampler` Rack + arranged
 //! `Placement` or target `RackZone` via the shared `land_recorded_sample` pipeline.
-use crate::bounce::{BounceTarget, SampleLandingSpec};
+use crate::bounce::{BounceTarget, SampleDestination, SampleLandingSpec};
 use crate::*;
 use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec, CapturePhase};
 
@@ -35,7 +35,9 @@ cadence_core::define_choice_enum! {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordingRequest {
     pub mode: RecordingMode,
-    pub target: BounceTarget,
+    destination: SampleDestination,
+    /// This request cued a stopped transport for a synchronized punch-in.
+    starts_transport: bool,
     /// When `true` and `target == NewSampler`, also create a trigger `Part` and arranged
     /// `Placement` at `punch_in_song_step`.
     pub place_in_arrange: bool,
@@ -59,10 +61,16 @@ pub struct RecordingRequest {
     pub arm_spec: CaptureArmSpec,
 }
 
+impl RecordingRequest {
+    pub fn target(&self) -> &BounceTarget {
+        self.destination.target()
+    }
+}
+
 /// Command emitted on `Outcome::recording_command` for the host recorder + engine.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordingHostCommand {
-    Arm { request: Box<RecordingRequest> },
+    Arm { request: Arc<RecordingRequest> },
     Stop,
     Cancel,
 }
@@ -70,7 +78,7 @@ pub enum RecordingHostCommand {
 /// Completed 24-bit WAV recording handed back to `App::complete_recording` by the host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompletedRecording {
-    pub request: RecordingRequest,
+    pub request: Arc<RecordingRequest>,
     pub frames: u64,
     pub sample_rate: u32,
     pub duration_sec: f64,
@@ -96,7 +104,7 @@ pub struct StartRecordingOpts {
 #[derive(Clone, Debug, Default)]
 pub struct RecordingState {
     pub phase: CapturePhase,
-    pub active_request: Option<RecordingRequest>,
+    pub active_request: Option<Arc<RecordingRequest>>,
     pub captured_frames: u64,
     pub dropped_frames: u64,
     pub input_sample_rate: u32,
@@ -106,6 +114,13 @@ pub struct RecordingState {
 }
 
 impl RecordingState {
+    /// Re-arming can produce identical settings and the same unused path.
+    pub fn owns(&self, request: &Arc<RecordingRequest>) -> bool {
+        self.active_request
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, request))
+    }
+
     pub fn is_active(&self) -> bool {
         self.phase != CapturePhase::Idle || self.active_request.is_some()
     }
@@ -211,6 +226,10 @@ impl App {
             matches!(target, BounceTarget::NewSampler) && mode != RecordingMode::Free
         });
 
+        let destination = SampleDestination::bind(target, &self.doc)?;
+        let (relative_path, output_path) =
+            self.unique_sample_paths("samples/recordings", &file_slug_base, "rec")?;
+        let starts_transport = mode != RecordingMode::Free && !self.session.performance().playing;
         let mut out = Outcome::default();
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
             RecordingMode::Free => {
@@ -312,9 +331,6 @@ impl App {
             }
         };
 
-        let (relative_path, output_path) =
-            self.unique_sample_paths("samples/recordings", &file_slug_base, "rec");
-
         let inv = &self.capture.devices().inventory;
         let in_sr = inv
             .active_input_sample_rate
@@ -343,7 +359,8 @@ impl App {
         };
         let request = RecordingRequest {
             mode,
-            target,
+            destination,
+            starts_transport,
             place_in_arrange,
             bars: opts.bars,
             rack_name: rack_name.clone(),
@@ -439,9 +456,8 @@ impl App {
     /// `SampleLibrary`, load into `SampleBank`, land into a `Sampler` Rack (+ optional
     /// arranged `Placement`) or target `RackZone` in ONE atomic undoable commit.
     pub fn complete_recording(&mut self, completed: CompletedRecording) -> Result<Outcome> {
-        self.capture.reset_recording();
-
         let req = &completed.request;
+        self.capture.complete_recording(req)?;
         let step_secs = self.doc.compiled().step_seconds().max(0.01);
         let recorded_steps = if let Some(end) = req.punch_out_abs_step {
             end.saturating_sub(req.punch_in_abs_step).max(1)
@@ -481,7 +497,7 @@ impl App {
         } else {
             format!(" · !{}", warnings.join(", "))
         };
-        let status_summary = match &req.target {
+        let status_summary = match req.target() {
             BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
                 "Recorded → {} ({}, {:.2}s · {peak_str}{warn_suffix})",
                 req.rack_name, req.relative_path, completed.duration_sec
@@ -492,11 +508,11 @@ impl App {
             ),
         };
 
-        let place_at = (req.place_in_arrange && matches!(req.target, BounceTarget::NewSampler))
+        let place_at = (req.place_in_arrange && matches!(req.target(), BounceTarget::NewSampler))
             .then_some(req.punch_in_song_step);
 
         self.land_recorded_sample(SampleLandingSpec {
-            target: req.target.clone(),
+            destination: req.destination.clone(),
             relative_path: req.relative_path.clone(),
             output_path: req.output_path.clone(),
             rack_name: req.rack_name.clone(),
@@ -505,6 +521,17 @@ impl App {
             place_in_arrange_at: place_at,
             status_summary,
         })
+    }
+
+    /// Roll back the transport start only when this arm requested it. An input
+    /// failure during ongoing playback must leave that performance running.
+    pub fn reject_recording_arm(&mut self, request: &Arc<RecordingRequest>, message: String) {
+        if self.recording().owns(request) {
+            if request.starts_transport {
+                self.session.set_playing(false);
+            }
+            self.fail_recording(message);
+        }
     }
 
     /// Clear active recording state and report an actionable status if the host fails

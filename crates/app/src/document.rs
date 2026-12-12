@@ -1,5 +1,8 @@
 //! Loading, saving, committing edits and undo history.
 use super::*;
+mod identity;
+pub(crate) use identity::ZoneIdentity;
+use identity::{Identities, Retirement, ZoneHistory};
 
 pub fn load_document_with_io(io: &dyn HostIo, path: &Path) -> Result<(Project, LiveFlags)> {
     let (project, flags) = io.load_document(path)?;
@@ -47,6 +50,8 @@ pub(super) struct History {
     /// Saved only to restore the previous document's flags across a New/Open boundary;
     /// same-document undo and redo never touch live flags.
     boundary_flags: LiveFlags,
+    zone_history: ZoneHistory,
+    retired: Vec<Retirement>,
     asset_base: PathBuf,
     save_path: PathBuf,
     untitled: bool,
@@ -159,6 +164,7 @@ pub struct Document {
     /// Distinguishes documents across New and Open; undo can cross them.
     identity: u64,
     identity_high_water: u64,
+    identities: Identities,
     /// The highest object ID ever used, so new objects never reuse one.
     high_water: Id,
     undo: Vec<History>,
@@ -197,6 +203,7 @@ impl PreparedFlags {
 }
 
 struct PreparedEdit {
+    retired: Vec<Retirement>,
     project: Project,
     compiled: ScoreWindow,
 }
@@ -213,6 +220,7 @@ impl Document {
         let compiled = project.compile_with_grooves(&flags, &[], filter_grooves_bank)?;
         Ok(Self {
             high_water: project.max_id(),
+            identities: Identities::new(&project),
             saved: project.clone(),
             saved_flags: flags.clone(),
             saved_asset_base: asset_base.clone(),
@@ -389,6 +397,7 @@ impl Document {
             next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
         };
         Ok(PreparedEdit {
+            retired: Retirement::for_edits(&self.project, edits),
             project: next,
             compiled,
         })
@@ -434,7 +443,7 @@ impl Document {
                 && self.redo.is_empty()
         });
         if !reuse {
-            self.push_undo_with_selection(Some(selection));
+            self.push_undo(Some(selection));
         }
         self.install(prepared, gesture.map(|(key, _)| key));
     }
@@ -453,10 +462,23 @@ impl Document {
         Ok((self.prepare(&edits)?, edits, next))
     }
 
+    /// A batch may remove a destination and put an identical one back.
+    /// End the lifetime without creating an empty undo step.
+    fn accept_unchanged(&mut self, prepared: PreparedEdit) {
+        if !prepared.retired.is_empty() {
+            self.identities.observe(&self.project, &prepared.retired);
+        }
+    }
+
     fn install(&mut self, prepared: PreparedEdit, gesture: Option<CoalesceKey>) {
         self.coalesce_key = gesture;
         self.revision += 1;
         self.high_water = self.high_water.max(prepared.project.max_id());
+        self.identities
+            .observe(&prepared.project, &prepared.retired);
+        if let Some(entry) = self.undo.last_mut() {
+            entry.retired.extend(prepared.retired);
+        }
         prepared.project.prune_flags(&mut self.flags);
         self.project = prepared.project;
         self.compiled = prepared.compiled;
@@ -555,10 +577,7 @@ impl Document {
         Ok(())
     }
     /// Snapshot the current project as an undo entry and clear redo.
-    fn push_undo(&mut self) {
-        self.push_undo_with_selection(None);
-    }
-    fn push_undo_with_selection(&mut self, selection: Option<Selection>) {
+    fn push_undo(&mut self, selection: Option<Selection>) {
         if self.undo.len() >= HISTORY_LIMIT {
             self.undo.remove(0);
         }
@@ -598,13 +617,19 @@ impl Document {
         }
         .context("History entry missing")?;
         self.coalesce_key = None;
-        let current = self.snapshot(Some(current_selection));
+        let mut current = self.snapshot(Some(current_selection));
+        if entry.identity != self.identity {
+            self.identities.history = entry.zone_history;
+        }
+        self.identities.observe(&entry.project, &entry.retired);
+        current.retired = entry.retired;
         match step {
             HistoryStep::Undo => self.redo.push(current),
             HistoryStep::Redo => self.undo.push(current),
         }
         let restored_selection = entry.selection;
         self.high_water = self.high_water.max(entry.project.max_id());
+
         self.project = entry.project;
         self.install_flags(prepared);
         self.asset_base = entry.asset_base;
@@ -622,11 +647,15 @@ impl Document {
         Ok(PreparedFlags { flags, compiled })
     }
 
-    fn install_snapshot(&mut self, project: Project, prepared: PreparedFlags) {
-        self.push_undo();
+    fn install_snapshot(&mut self, project: Project, prepared: PreparedFlags, identity: u64) {
+        self.push_undo(None);
+        if identity != self.identity {
+            self.identities.history = ZoneHistory::default();
+        }
         self.flags = prepared.flags;
         self.install(
             PreparedEdit {
+                retired: vec![Retirement::Snapshot],
                 project,
                 compiled: prepared.compiled,
             },
@@ -649,7 +678,7 @@ impl Document {
         path: PathBuf,
         is_new: bool,
     ) {
-        self.install_snapshot(project, prepared);
+        self.install_snapshot(project, prepared, identity);
         self.asset_base = base;
         self.save_path = path;
         self.untitled = is_new;
@@ -678,6 +707,8 @@ impl Document {
         History {
             project: self.project.clone(),
             boundary_flags: self.flags.clone(),
+            zone_history: self.identities.history.clone(),
+            retired: Vec::new(),
             asset_base: self.asset_base.clone(),
             save_path: self.save_path.clone(),
             untitled: self.untitled,
@@ -1579,6 +1610,7 @@ impl App {
             if !rides.is_empty() {
                 out.changed |= self.session.apply_rides(&self.doc, rides)?;
             }
+            self.doc.accept_unchanged(prepared);
             if suspend {
                 self.suspend_follow();
             }
@@ -1760,7 +1792,8 @@ impl App {
             .prepare_recovery(&self.doc, &project, prepared.flags())?;
         self.workspace
             .rebind_materials(self.doc.project(), &project);
-        self.doc.install_snapshot(project, prepared);
+        self.doc
+            .install_snapshot(project, prepared, self.doc.identity());
         self.session.publish(live);
         self.session.end_growth();
         self.session.clear_staging();

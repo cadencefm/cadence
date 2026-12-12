@@ -1,4 +1,5 @@
 mod list_tiles;
+mod sheet_gestures;
 
 use super::*;
 use cadence_app::view::RackTab;
@@ -923,13 +924,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
     app.open_help_view(None, 0);
     let help_frame = snapshot_frame(&app);
     assert!(help_frame.overlay.is_some());
-    let mut ov_hits = HitMap::default();
-    ov_hits.push(
-        HitLayer::Overlay,
-        HitShape::Rect(full),
-        full,
-        HitTarget::Overlay(OverlayHit::Backdrop),
-    );
+    let help = build_display_list(&help_frame, full.w, full.h, 1.0, &Theme::cadence_dark());
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
             x: 12.0,
@@ -939,7 +934,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
         },
         &mut app,
         &help_frame,
-        &ov_hits,
+        help.hits(),
     );
     assert!(snapshot_frame(&app).overlay.is_none());
 }

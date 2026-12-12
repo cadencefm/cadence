@@ -267,10 +267,8 @@ impl App {
         match preview_res {
             Ok(()) => {
                 self.refresh_audio()?;
-                if let Some(gb) = self.overlays.groove_browser_mut() {
-                    gb.session
-                        .record_preview(is_original, chosen.as_ref().map(|(_, name)| name.clone()));
-                }
+                self.overlays
+                    .record_preview(is_original, chosen.as_ref().map(|(_, name)| name.clone()));
                 if let Some((_, name)) = chosen {
                     self.feedback.show(format!("Previewing groove '{name}'"));
                 }
@@ -281,9 +279,7 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("{err:#}");
-                if let Some(gb) = self.overlays.groove_browser_mut() {
-                    gb.session.record_error(msg.clone());
-                }
+                self.overlays.record_preview_error(msg.clone());
                 self.feedback
                     .show(format!("Groove preview unavailable: {msg}"));
                 Ok(Outcome::default())

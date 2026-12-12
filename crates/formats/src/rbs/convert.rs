@@ -504,7 +504,7 @@ impl RbsSong {
             let voice_patch = match c {
                 0 => rack_patch_for_303(&init_303[0], self.vintage, presets, &mut notices),
                 1 => rack_patch_for_303(&init_303[1], self.vintage, presets, &mut notices),
-                2 => tr808_kit_from_params(init_808, sel_modes_808, presets, &mut notices),
+                2 => tr808_kit_from_params(init_808, sel_modes_808, presets, &mut notices)?,
                 _ => tr909_kit_from_params(init_909, presets, &mut notices),
             };
             let mut rack = Rack::voice(rack_ids[c], rack_names[c], voice_patch);

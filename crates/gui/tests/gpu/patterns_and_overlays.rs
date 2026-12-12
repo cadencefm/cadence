@@ -751,10 +751,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         .unwrap();
         app.set_config_persist_on_change(false);
         app.open_settings_view();
-        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-            row: 2,
-            activate: false,
-        })
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(cadence_app::pointer::SheetOp::SelectRow(2)),
+        )
         .unwrap();
         let fv_set = app.frame_view(&snap, STATUS);
         assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
@@ -787,10 +788,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-            row: 15,
-            activate: false,
-        })
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(cadence_app::pointer::SheetOp::SelectRow(15)),
+        )
         .unwrap();
         app.press_keys([cadence_app::KeyStep::text("a/Users/studio/Samples/Pads")])
             .unwrap();
@@ -1486,10 +1488,11 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         // 4. `Workflow` `DraftView` sheet (`NEW PLACED LANE`) with `Cmd/Ctrl+Enter commit`
         //    and clickable `[Commit]` / `[Cancel]` pills in the footer.
         app.press_keys(["Ctrl+n"]).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-            row: 0,
-            activate: true,
-        })
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(cadence_app::pointer::SheetOp::ActivateRow(0)),
+        )
         .unwrap();
         let fv_auth = app.frame_view(&snap, STATUS);
         let px_auth = render_checked(

@@ -7,6 +7,7 @@ use crate::{
 use cadence_core::runtime::{
     AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory, CapturePhase,
 };
+use std::sync::Arc;
 
 const OUTPUT_FAILURE: &str =
     "Audio stream error — open Devices · Audio to restart or switch output";
@@ -148,10 +149,21 @@ impl CaptureSession {
         } else {
             CapturePhase::Recording
         };
-        self.recording.active_request = Some(request.clone());
-        RecordingHostCommand::Arm {
-            request: Box::new(request),
-        }
+        let request = Arc::new(request);
+        self.recording.active_request = Some(Arc::clone(&request));
+        RecordingHostCommand::Arm { request }
+    }
+
+    pub(crate) fn complete_recording(
+        &mut self,
+        request: &Arc<RecordingRequest>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.recording.owns(request),
+            "Recording is no longer active"
+        );
+        self.reset_recording();
+        Ok(())
     }
 
     pub(crate) fn finish_recording(&mut self) -> RecordingHostCommand {

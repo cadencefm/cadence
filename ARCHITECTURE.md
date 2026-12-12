@@ -157,6 +157,14 @@ Each operation has one decision point. The input layer identifies the gesture an
 - Name a single operation for each musical action. A pointer gesture, radial command, MIDI binding, palette entry and host action that promise the same result converge before validation, identity allocation and history. Distinct intentions such as a globally addressed host edit and a visit-local editor gesture carry explicit scope.
 - The document checks references and resolves inherited edits. The live session prepares its matching playback window before publication. History advances only after both preparations succeed. The take records accepted changes at their audible boundary. One accepted gesture produces one history entry, including generated identities, rewiring and linked controls. Rejection leaves the original graph and history intact. Derived projections and controller selection never become a second persistence model.
 
+#### Identity across deferred work
+
+An authored ID locates an object within its owner. A delayed operation must also establish that the same owner and object have been present continuously. Names, list positions and matching field values cannot establish continuity. The owner supplies an opaque handle when accepting the intent and checks it again before applying the result. These handles stay in memory.
+
+- The document allocates zone numbers within each rack. Undo restores the musical content and preserves the allocation high-water mark. Reordering and renaming preserve an existing zone. Removing it, instantiating a different patch or crossing a document boundary ends its lifetime. Undo cannot reactivate a pending request.
+- Capture accepts a completion only for the exact request it armed. The shared sample destination resolves against the authored document after ending any temporary audition. If the target has expired, preserve the written WAV and report its path. Leave the project, sample catalog and history untouched.
+- A lens owns the context behind its projected controls. A sheet owns its mapping from rows to actions. A delayed click must identify the original context and the intended item through release and activation. See [pointer gestures](docs/spec/lenses-and-interaction.md#binding-and-release).
+
 #### Publishing edits and performance changes
 
 An authored revision and the performance heard at a transport step can differ intentionally. A quantized song edit belongs to the document immediately and reaches the performance at its musical boundary. The live window must already include that transition before the document accepts the edit.

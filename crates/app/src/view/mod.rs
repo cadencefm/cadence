@@ -290,6 +290,7 @@ pub struct FrameView {
     pub jam_hud: Option<JamHudView>,
     pub lane_layer: Option<LaneLayerView>,
     pub overlay: Option<OverlayView>,
+    pub overlay_stamp: Option<crate::pointer::OverlayStamp>,
 }
 
 /// Live floating Jam keyboard HUD drawer (rendered only while in Jam mode).
@@ -395,6 +396,7 @@ pub struct ChromeView {
 /// One visible tiled lens placed in the BSP workspace layout.
 #[derive(Clone, Debug)]
 pub struct DeckSlot {
+    pub(crate) lens_source: Option<crate::pointer::LensSource>,
     pub id: TileId,
     pub kind: DeckKind,
     pub pinned: bool,
@@ -549,6 +551,7 @@ impl App {
             let pattern_pitch_scroll = tile.deck.state.pattern_pitch_scroll;
             let tile_rack_ui = &tile.deck.state.rack;
             decks.push(DeckSlot {
+                lens_source: crate::pointer::LensSource::project(self, tile.id, &view),
                 id: tile.id,
                 kind: tile.deck.kind,
                 pinned: tile.pinned,
@@ -623,6 +626,7 @@ impl App {
             jam_hud,
             lane_layer,
             overlay,
+            overlay_stamp: self.overlay_stamp(),
         }
     }
 

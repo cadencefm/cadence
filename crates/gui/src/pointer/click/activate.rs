@@ -162,17 +162,10 @@ impl Click<'_> {
                     }
                 }
             }
-            HitTarget::Rack(RackHit::PatchbayNode { col, row, .. }) => {
-                apply_op(
-                    app,
-                    SoundOp::SelectPatchbayNode {
-                        col,
-                        row,
-                        open: true,
-                    },
-                    outcome,
-                    redraw,
-                );
+            HitTarget::Rack(RackHit::PatchbayNode { .. }) => {
+                if let Some(op) = self.sound_pick(true) {
+                    apply_op(app, op, outcome, redraw);
+                }
                 return true;
             }
             HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
@@ -407,30 +400,10 @@ impl Click<'_> {
                 );
                 return true;
             }
-            HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
-                apply_op(
-                    app,
-                    GraphOp::SelectGraphNode {
-                        col,
-                        row,
-                        open: true,
-                    },
-                    outcome,
-                    redraw,
-                );
-                return true;
-            }
-            HitTarget::Graph(GraphHit::CompNode { col, row }) => {
-                apply_op(
-                    app,
-                    GraphOp::SelectCompositionNode {
-                        col,
-                        row,
-                        open: true,
-                    },
-                    outcome,
-                    redraw,
-                );
+            HitTarget::Graph(GraphHit::SignalNode { .. } | GraphHit::CompNode { .. }) => {
+                if let Some(op) = self.graph_pick(true) {
+                    apply_op(app, op, outcome, redraw);
+                }
                 return true;
             }
             _ => {}

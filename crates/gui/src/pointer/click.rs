@@ -45,6 +45,7 @@ impl PointerController {
         match drag {
             ActiveDrag::Pending {
                 target,
+                identity,
                 bounds,
                 origin,
                 ..
@@ -52,6 +53,15 @@ impl PointerController {
                 // Fire click only when release stays over the pressed target (or within drag slop).
                 let dist = (x - origin[0]).hypot(y - origin[1]);
                 let release_hit = hits.hit_test(x, y).map(|e| e.target);
+                let tile = resolve_tile_at(x, y, target, frame, hits);
+                if !hits.overlay_matches(frame)
+                    || !identity.matches(tile, target, frame)
+                    || (matches!(identity, PressIdentity::Overlay(_))
+                        && release_hit != Some(target))
+                {
+                    self.last_click = None;
+                    return self.idle_result(frame, true);
+                }
                 if release_hit == Some(target) || dist <= DRAG_START_SLOP_PX {
                     if matches!(target, HitTarget::Radial(RadialHit::Backdrop)) {
                         // Sibling re-anchoring: single left-click on an uncovered sibling entity
@@ -116,9 +126,9 @@ impl PointerController {
                             now,
                             [x, y],
                             target,
+                            identity,
                             frame.chrome.ui_scale,
                         );
-                        let tile = resolve_tile_at(x, y, target, frame, hits);
                         Click {
                             target,
                             bounds,
@@ -376,7 +386,9 @@ impl PointerController {
 
         let (effective_target, effective_bounds) = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
-                apply_op(app, OverlayOp::DismissOverlay, &mut outcome, &mut redraw);
+                if hits.overlay_matches(frame) {
+                    act_on_sheet(frame, SheetOp::Dismiss, app, &mut outcome, &mut redraw);
+                }
                 self.last_radial_request = None;
                 return PointerResult {
                     outcome,
@@ -504,7 +516,9 @@ impl PointerController {
     ) -> Option<RadialRequest> {
         let entry = hits.hit_test(x, y).copied()?;
         if matches!(entry.target, HitTarget::Overlay(_) | HitTarget::Radial(_)) {
-            apply_op(app, OverlayOp::DismissOverlay, outcome, redraw);
+            if hits.overlay_matches(frame) {
+                act_on_sheet(frame, SheetOp::Dismiss, app, outcome, redraw);
+            }
             self.last_radial_request = None;
             return None;
         }
@@ -825,26 +839,27 @@ impl PointerController {
         }
     }
 
-    pub(super) fn consume_or_record_click(
+    fn consume_or_record_click(
         &mut self,
         now: Instant,
         pos: [f32; 2],
         target: HitTarget,
+        identity: PressIdentity,
         scale: f32,
     ) -> bool {
-        if let Some((prev_time, prev_pos, prev_target)) = self.last_click {
-            let elapsed = now.saturating_duration_since(prev_time);
-            let dist = (pos[0] - prev_pos[0]).hypot(pos[1] - prev_pos[1]);
-            if prev_target == target
-                && elapsed <= DOUBLE_CLICK_MAX_DURATION
-                && dist <= DOUBLE_CLICK_MAX_DIST_PX * scale
-            {
-                // Consume the double-click so a rapid third click starts a fresh sequence.
-                self.last_click = None;
-                return true;
-            }
+        if self.last_click.take().is_some_and(|prev| {
+            prev.target == target
+                && prev.identity.same_target(&identity, target)
+                && prev.nearby(now, pos, scale)
+        }) {
+            return true;
         }
-        self.last_click = Some((now, pos, target));
+        self.last_click = Some(RecentClick {
+            time: now,
+            pos,
+            target,
+            identity,
+        });
         false
     }
 }
@@ -1025,55 +1040,26 @@ impl Click<'_> {
                 }
                 OrbitHit::PhaseHandle { .. } => {}
             },
-            HitTarget::Overlay(h) => match h {
-                OverlayHit::Backdrop => {
-                    apply_op(app, OverlayOp::DismissOverlay, outcome, redraw);
-                }
-                OverlayHit::Tab(tab) => {
-                    apply_op(app, OverlayOp::SelectOverlayTab(tab), outcome, redraw);
-                }
-                OverlayHit::Row(row) => {
-                    let single_click_action = overlay_row_is_single_click_action(frame, row);
-                    apply_op(
-                        app,
-                        OverlayOp::SelectOverlayRow {
-                            row,
-                            activate: is_double_click || single_click_action,
-                        },
-                        outcome,
-                        redraw,
-                    );
-                }
-                OverlayHit::FieldRow(field_index) => {
-                    apply_op(
-                        app,
-                        OverlayOp::SelectOverlayFieldRow { field_index },
-                        outcome,
-                        redraw,
-                    );
-                }
-                OverlayHit::JamKey(key) => {
-                    apply_op(app, PerformanceOp::JamKey(key), outcome, redraw)
-                }
-                OverlayHit::LaunchPart(slot) => {
-                    apply_op(app, PerformanceOp::LaunchPart(slot), outcome, redraw)
-                }
-                OverlayHit::BrowserAction(action) => {
-                    apply_op(app, OverlayOp::BrowserAction(action), outcome, redraw);
-                }
-                OverlayHit::ActionButton(index) => {
-                    apply_op(
-                        app,
-                        OverlayOp::ActivateOverlayButton { index },
-                        outcome,
-                        redraw,
-                    );
-                }
-                OverlayHit::Search => {
-                    apply_op(app, OverlayOp::FocusOverlaySearch, outcome, redraw);
-                }
-                OverlayHit::Card => {}
-            },
+            HitTarget::Overlay(h) => {
+                let action = match h {
+                    OverlayHit::Backdrop => SheetOp::Dismiss,
+                    OverlayHit::Tab(tab) => SheetOp::SelectTab(tab),
+                    OverlayHit::Row(row) if is_double_click => SheetOp::ActivateRow(row),
+                    OverlayHit::Row(row) => SheetOp::ClickRow(row),
+                    OverlayHit::FieldRow(field_index) => SheetOp::SelectField(field_index),
+                    OverlayHit::JamKey(key) => {
+                        return apply_op(app, PerformanceOp::JamKey(key), outcome, redraw)
+                    }
+                    OverlayHit::LaunchPart(slot) => {
+                        return apply_op(app, PerformanceOp::LaunchPart(slot), outcome, redraw)
+                    }
+                    OverlayHit::BrowserAction(action) => SheetOp::BrowserAction(action),
+                    OverlayHit::ActionButton(index) => SheetOp::ActivateButton(index),
+                    OverlayHit::Search => SheetOp::FocusSearch,
+                    OverlayHit::Card => return,
+                };
+                act_on_sheet(frame, action, app, outcome, redraw);
+            }
             HitTarget::Radial(h) => match h {
                 RadialHit::Backdrop | RadialHit::CenterCancel => {
                     apply_op(app, OverlayOp::CloseRadial, outcome, redraw);
@@ -1123,23 +1109,14 @@ impl Click<'_> {
         }
     }
 }
-pub(super) fn overlay_row_is_single_click_action(frame: &FrameView, row: usize) -> bool {
-    match frame.overlay.as_ref() {
-        Some(
-            OverlayView::Confirm { .. }
-            | OverlayView::Settings(_)
-            | OverlayView::SongProperties(_)
-            | OverlayView::Palette(_)
-            | OverlayView::Picker(_)
-            | OverlayView::Authoring(_)
-            | OverlayView::EventInspection(_),
-        ) => true,
-        Some(OverlayView::FileHub(hub)) => {
-            matches!(
-                hub.active_tab,
-                cadence_app::FileHubTab::Save | cadence_app::FileHubTab::Export
-            ) || hub.rows.get(row).is_some_and(|r| r.is_action)
-        }
-        _ => false,
+fn act_on_sheet(
+    frame: &FrameView,
+    action: SheetOp,
+    app: &mut App,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) {
+    if let Some(stamp) = &frame.overlay_stamp {
+        apply_op(app, stamp.respond(action), outcome, redraw);
     }
 }

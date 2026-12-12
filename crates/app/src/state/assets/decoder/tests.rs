@@ -187,3 +187,23 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
     assert!(!app.has_pending_or_active_audition());
     assert!(!app.dirty());
 }
+
+#[test]
+fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
+    use crate::pointer::SheetOp;
+    let (_folder, mut app) = fixture();
+    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    settle(&mut app);
+    let hit = app
+        .overlay_stamp()
+        .unwrap()
+        .respond(SheetOp::ActivateRow(0));
+    app.press_keys(["/", "t"]).unwrap();
+    let view = app.browser_view().unwrap();
+    assert_eq!(view.query, "t");
+    assert_eq!(view.filtered, 1);
+    app.apply_pointer_op(hit).unwrap();
+    assert!(app.is_sample_browser());
+    assert!(!app.browser_accept_pending());
+    assert!(app.project().racks.is_empty());
+}

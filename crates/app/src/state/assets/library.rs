@@ -35,6 +35,7 @@ impl AssetCatalogs {
             .library
             .selected_entry()
             .map(|entry| entry.path.clone());
+        self.sample_rows.invalidate();
         update(&mut self.library);
         let row = path.and_then(|path| {
             self.library
@@ -52,6 +53,7 @@ impl AssetCatalogs {
         config: &cadence_core::config::UserConfig,
     ) {
         self.cancel_sample_selection();
+        self.sample_rows.invalidate();
         self.library = io.discover_samples(&[], Some(project), config);
     }
 
@@ -90,6 +92,7 @@ impl AssetCatalogs {
             "Cannot register audio file {}",
             path.display()
         );
+        self.sample_rows.invalidate();
         self.load_sample(io, locator, false)
     }
 

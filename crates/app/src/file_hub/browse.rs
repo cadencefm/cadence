@@ -619,13 +619,15 @@ impl App {
         self.warm_file_hub_preview(hub);
     }
 
-    pub(crate) fn warm_file_hub_preview(&self, hub: &mut FileHubState) {
-        if let Some(entry) = hub.entries.get(hub.cursor) {
-            let preview = self.preview_file_hub_entry(entry);
-            hub.preview_cache
-                .entry(entry.path.clone())
-                .or_insert(preview);
-        }
+    pub(super) fn warm_file_hub_preview(&self, hub: &mut FileHubState) {
+        hub.cache_preview(self.file_row_preview(hub, hub.cursor));
+    }
+
+    pub(crate) fn file_row_preview(&self, hub: &FileHubState, row: usize) -> Option<String> {
+        hub.entries
+            .get(row)
+            .filter(|entry| hub.tab.is_list_tab() && !hub.preview_cache.contains_key(&entry.path))
+            .map(|entry| self.preview_file_hub_entry(entry))
     }
 
     fn preview_file_hub_entry(&self, entry: &FileHubEntry) -> String {

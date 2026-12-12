@@ -440,9 +440,6 @@ pub(super) fn find_rack_view_for_tile(
     })
 }
 
-pub(super) fn find_sample_view(frame: &FrameView) -> Option<&SampleDeckView> {
-    find_sample_view_for_tile(frame, None)
-}
 pub(super) fn find_sample_view_for_tile(
     frame: &FrameView,
     tile: Option<TileId>,

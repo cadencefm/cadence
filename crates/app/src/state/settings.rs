@@ -151,6 +151,7 @@ impl super::OverlayStack {
         if !matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
             return None;
         }
+        self.rows.invalidate();
         self.settings.select(config, row)
     }
 
@@ -162,6 +163,7 @@ impl super::OverlayStack {
         if !matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
             return SettingsAction::Handled;
         }
+        self.rows.invalidate();
         self.settings.handle_key(config, key)
     }
 

@@ -477,14 +477,19 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let (title, subtitle, current_display) = self.param_value_input_meta(address);
-        let units_hint = self.param_units_hint(address);
+        let hint = self.param_units_hint(address);
+        let units_hint = if address.is_clearable() {
+            format!("{hint} · or 'clear'")
+        } else {
+            hint.to_owned()
+        };
         let status = format!("Exact {title} ({units_hint})");
         self.open_value_input_state(
             ValueInputTarget::Param { address },
             ValueInputPrompt {
                 title,
                 subtitle,
-                units_hint: units_hint.into(),
+                units_hint,
                 current_display,
             },
             initial,
@@ -804,9 +809,9 @@ impl App {
             return Ok(Outcome::default());
         };
         let units_hint = match field {
-            NoteSculptField::Velocity => "0%..100% or 0.0..1.0 (e.g. 80%, 0.8)",
-            NoteSculptField::Gate => "16th-note steps 0.05..64 (e.g. 0.75, 1.5, 4)",
-            NoteSculptField::Probability => "0%..100% or 0..1 (e.g. 75%, 0.5)",
+            NoteSculptField::Velocity => NodeParam::NotesVel.units_hint(),
+            NoteSculptField::Gate => NodeParam::NotesGate.units_hint(),
+            NoteSculptField::Probability => NodeParam::ChanceProb.units_hint(),
         };
         let title = field.label().to_string();
         let status = format!("Exact {title} ({units_hint})");
@@ -1018,12 +1023,7 @@ impl App {
         let default_amount = cadence_core::rack::cable_default_amount(to_kind, to_port);
         let default_display =
             cadence_core::rack::format_cable_amount(to_kind, to_port, default_amount);
-        let units_hint = match to_port {
-            InPort::PitchCv => "semitones (e.g. +12st, -24st)",
-            InPort::In => "level (0..2 or 0%..200%)",
-            InPort::Cv => "attenuverter (-200%..+200% or octaves)",
-            InPort::FmIn | InPort::PwCv | InPort::TrigIn => "depth (-100%..+100%)",
-        };
+        let units_hint = cadence_core::rack::cable_units_hint(to_kind, to_port);
         let title = format!("Patch {from_name} → {to_name}.{}", to_port.slug());
         let subtitle = format!("PATCHBAY CABLE · {}", rack_obj.name);
         self.open_value_input_state(
@@ -1333,20 +1333,7 @@ impl App {
                 if trimmed.is_empty() {
                     return keep(Some("Kept current value".into()));
                 }
-                if is_clear_keyword(trimmed)
-                    && matches!(
-                        address,
-                        ParamRef::Placement { .. }
-                            | ParamRef::Lane {
-                                slot: VoiceSlotParam::Feel,
-                                ..
-                            }
-                            | ParamRef::Section { .. }
-                            | ParamRef::Song {
-                                slot: ConductorSlotParam::Feel,
-                            }
-                    )
-                {
+                if is_clear_keyword(trimmed) && address.is_clearable() {
                     return Ok(ParsedValueInput {
                         preview: Some("Reset to inherited/default".into()),
                         op: ParsedValueOp::ResetParam(*address),
@@ -2307,6 +2294,37 @@ pub(super) fn plan_value_mode(
 mod tests {
     use super::*;
     use cadence_core::material::{Item, Placement, Section, SectionInstance};
+
+    #[test]
+    fn patching_and_editing_a_cable_share_destination_specific_units() {
+        let mut project = Project::empty();
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            1,
+            "Synth",
+            RackPatch::default_synth(),
+        ));
+        let mut app = App::new_in_memory(project, "cable-input.json".into()).unwrap();
+        let address = ParamRef::Cable {
+            rack: 1,
+            zone: 1,
+            cable: 5,
+        };
+        let hint = app.param_units_hint(address);
+        assert!(hint.contains("octaves") && hint.contains("-6..+6"));
+        app.begin_rack_cable_amount_input(1, 1, 4, 2, InPort::Cv)
+            .unwrap();
+        assert_eq!(app.value_input_view().unwrap().units_hint, hint);
+        app.press_keys(["Esc"]).unwrap();
+        app.begin_rack_cable_amount_input(1, 1, 4, 1, InPort::PwCv)
+            .unwrap();
+        assert!(app
+            .value_input_view()
+            .unwrap()
+            .units_hint
+            .contains("-45%..+45%"));
+        app.press_keys([KeyStep::text("50%")]).unwrap();
+        assert!(app.value_input_view().unwrap().error.is_some());
+    }
 
     #[test]
     fn percent_value_input_targets_accept_bare_percent_and_prompt_uniformly() {

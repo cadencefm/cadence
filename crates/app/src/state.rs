@@ -2,6 +2,9 @@
 mod assets;
 pub use assets::AssetCatalogs;
 pub(crate) use assets::{CatalogRefresh, SampleIntent, SampleRequest, ZoneSamples};
+mod overlay_identity;
+use crate::generation::Generation;
+pub use overlay_identity::OverlayStamp;
 mod help;
 mod settings;
 pub(crate) use help::HelpAction;
@@ -109,6 +112,8 @@ impl ActiveOverlay {
 #[derive(Default)]
 pub(crate) struct OverlayStack {
     stack: Vec<ActiveOverlay>,
+    rows: Generation,
+    keyboard_session: Generation,
     pending_confirm: Option<ConfirmAction>,
     settings: SettingsUiState,
     help: HelpUiState,
@@ -126,6 +131,9 @@ macro_rules! boxed_overlay {
         }
 
         pub(crate) fn $get_mut(&mut self) -> Option<&mut $state> {
+            if !matches!(self.top(), Some(ActiveOverlay::$variant(_))) {
+                return None;
+            }
             match self.top_mut()? {
                 ActiveOverlay::$variant(value) => Some(value),
                 _ => None,
@@ -133,10 +141,7 @@ macro_rules! boxed_overlay {
         }
 
         pub(crate) fn $take(&mut self) -> Option<Box<$state>> {
-            match self
-                .stack
-                .pop_if(|top| matches!(top, ActiveOverlay::$variant(_)))?
-            {
+            match self.pop_if(|top| matches!(top, ActiveOverlay::$variant(_)))? {
                 ActiveOverlay::$variant(value) => Some(value),
                 _ => None,
             }
@@ -211,18 +216,15 @@ impl OverlayStack {
     }
 
     pub(crate) fn close_properties(&mut self) {
-        self.stack
-            .pop_if(|sheet| matches!(sheet, ActiveOverlay::Properties(_)));
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::Properties(_)));
     }
 
     pub(crate) fn close_song_properties(&mut self) {
-        self.stack
-            .pop_if(|sheet| matches!(sheet, ActiveOverlay::SongProperties(_)));
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::SongProperties(_)));
     }
 
     pub(crate) fn close_inspection(&mut self) {
-        self.stack
-            .pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
     }
 
     pub(crate) fn close_file_hub(&mut self) {
@@ -318,16 +320,32 @@ impl OverlayStack {
 
     #[inline]
     fn top_mut(&mut self) -> Option<&mut ActiveOverlay> {
+        self.rows.invalidate();
         self.stack.last_mut()
     }
 
     #[inline]
+    fn push(&mut self, overlay: ActiveOverlay) {
+        self.rows.invalidate();
+        self.stack.push(overlay);
+    }
+
     fn pop(&mut self) -> Option<ActiveOverlay> {
+        self.rows.invalidate();
         self.stack.pop()
+    }
+
+    fn pop_if(&mut self, predicate: impl FnOnce(&ActiveOverlay) -> bool) -> Option<ActiveOverlay> {
+        if predicate(self.top()?) {
+            self.pop()
+        } else {
+            None
+        }
     }
 
     #[inline]
     pub(crate) fn clear(&mut self) {
+        self.rows.invalidate();
         self.stack.clear();
         self.clear_pending_confirm();
         self.settings.clear_editing();
@@ -339,19 +357,19 @@ impl OverlayStack {
             self.top(),
             Some(ActiveOverlay::Radial(_) | ActiveOverlay::Palette(_))
         ) {
-            self.stack.pop();
+            self.pop();
         }
     }
 
     /// Push a confirmation dialog on top of any active sheet (replacing an existing top `Confirm`).
     pub(crate) fn open_confirm(&mut self, action: ConfirmAction) {
         if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
-            self.stack.pop();
+            self.pop();
         }
         if let Some(ActiveOverlay::Confirm(cur)) = self.top_mut() {
             *cur = action;
         } else {
-            self.stack.push(ActiveOverlay::Confirm(action));
+            self.push(ActiveOverlay::Confirm(action));
         }
     }
 
@@ -361,22 +379,21 @@ impl OverlayStack {
         if let Some(ActiveOverlay::ValueInput(cur)) = self.top_mut() {
             *cur = state;
         } else {
-            self.stack.push(ActiveOverlay::ValueInput(state));
+            self.push(ActiveOverlay::ValueInput(state));
         }
     }
 
     /// Open or re-anchor a Capsule Radial (`;`, `Right-Click`, `g`, `t`, `z`, `v`, `Stage`, `Interpolation`).
     pub(crate) fn open_radial(&mut self, radial_overlay: radial::RadialMenuState) {
         if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
-            self.stack.pop();
+            self.pop();
         }
-        self.stack
-            .push(ActiveOverlay::Radial(Box::new(radial_overlay)));
+        self.push(ActiveOverlay::Radial(Box::new(radial_overlay)));
     }
 
     pub(crate) fn close_radial(&mut self) {
         if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
-            self.stack.pop();
+            self.pop();
         }
     }
 
@@ -386,7 +403,7 @@ impl OverlayStack {
         if let Some(ActiveOverlay::Picker(cur)) = self.top_mut() {
             *cur = p;
         } else {
-            self.stack.push(ActiveOverlay::Picker(p));
+            self.push(ActiveOverlay::Picker(p));
         }
     }
 
@@ -394,7 +411,7 @@ impl OverlayStack {
     pub(crate) fn open_browser(&mut self, state: Box<browser::BrowserState>) {
         self.pop_transient_menus();
         if self.workflow().is_some() {
-            self.stack.push(ActiveOverlay::Browser(state));
+            self.push(ActiveOverlay::Browser(state));
         } else {
             self.open_sheet(ActiveOverlay::Browser(state));
         }
@@ -407,12 +424,13 @@ impl OverlayStack {
     /// Retain any live project preview as a parent frame. Replacing its UI
     /// without restoring its project would silently accept a temporary patch.
     pub(crate) fn clear_sheets(&mut self) {
+        self.rows.invalidate();
         self.stack.retain(ActiveOverlay::has_project_preview);
     }
 
     pub(crate) fn open_sheet(&mut self, sheet: ActiveOverlay) {
         self.clear_sheets();
-        self.stack.push(sheet);
+        self.push(sheet);
     }
 
     pub(crate) fn is_preview_browser(&self) -> bool {
@@ -424,6 +442,7 @@ impl OverlayStack {
             .stack
             .iter()
             .rposition(ActiveOverlay::has_project_preview)?;
+        self.rows.invalidate();
         Some(self.stack.remove(index))
     }
 
@@ -453,7 +472,7 @@ impl OverlayStack {
 
     pub(crate) fn take_confirm(&mut self) -> Option<ConfirmAction> {
         if matches!(self.top(), Some(ActiveOverlay::Confirm(_))) {
-            match self.stack.pop() {
+            match self.pop() {
                 Some(ActiveOverlay::Confirm(c)) => Some(c),
                 _ => unreachable!(),
             }
@@ -528,6 +547,7 @@ impl OverlayStack {
     }
 
     pub(crate) fn finish_file_hub(&mut self, dispatch: file_hub::FileHubDispatch) {
+        self.rows.invalidate();
         dispatch.restore(self.stack.iter_mut().filter_map(|frame| match frame {
             ActiveOverlay::FileHub(hub) => Some(hub.as_mut()),
             _ => None,
@@ -556,10 +576,7 @@ impl OverlayStack {
     }
 
     pub(crate) fn take_search(&mut self) -> Option<(crate::input::MaterialQuery, Navigation)> {
-        match self
-            .stack
-            .pop_if(|top| matches!(top, ActiveOverlay::Search { .. }))?
-        {
+        match self.pop_if(|top| matches!(top, ActiveOverlay::Search { .. }))? {
             ActiveOverlay::Search { query, origin } => Some((query, origin)),
             _ => None,
         }

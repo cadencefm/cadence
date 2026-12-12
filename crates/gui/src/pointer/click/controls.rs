@@ -16,16 +16,19 @@ impl Click<'_> {
             ..
         } = self;
         match h {
-            SampleHit::WaveformCanvas => {
-                if let Some(smp) = find_sample_view_for_tile(frame, tile) {
-                    let f = sample_frame_at_x(bounds, pos[0], smp, false);
-                    apply_op(app, SampleOp::SetSampleCursor { frame: f }, outcome, redraw);
-                }
-            }
-            SampleHit::MinimapCanvas => {
-                if let Some(smp) = find_sample_view_for_tile(frame, tile) {
-                    let f = sample_frame_at_x(bounds, pos[0], smp, true);
-                    apply_op(app, SampleOp::SetSampleCursor { frame: f }, outcome, redraw);
+            SampleHit::WaveformCanvas | SampleHit::MinimapCanvas => {
+                if let (Some(source), Some(smp)) = (
+                    tile.and_then(|id| frame.lens_source(id)),
+                    find_sample_view_for_tile(frame, tile),
+                ) {
+                    let frame =
+                        sample_frame_at_x(bounds, pos[0], smp, h == SampleHit::MinimapCanvas);
+                    apply_op(
+                        app,
+                        source.sample(SampleOp::SetSampleCursor { frame }),
+                        outcome,
+                        redraw,
+                    );
                 }
             }
             SampleHit::ToolbarField(idx) => {
@@ -85,7 +88,14 @@ impl Click<'_> {
                 apply_op(app, SoundOp::ToggleRackKitGrid, outcome, redraw);
             }
             RackHit::KitZoneCard(idx) => {
-                apply_op(app, SoundOp::SelectRackKitZone(idx), outcome, redraw);
+                if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
+                    apply_op(
+                        app,
+                        source.sound(SoundOp::SelectRackKitZone(idx)),
+                        outcome,
+                        redraw,
+                    );
+                }
             }
             RackHit::ChainOverview => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
@@ -254,16 +264,24 @@ impl Click<'_> {
                 }
             }
             RackHit::OpenSampleDeck { module_id } => {
-                apply_op(
-                    app,
-                    SoundOp::OpenRackSampleDeck { module_id },
-                    outcome,
-                    redraw,
-                );
+                if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
+                    apply_op(
+                        app,
+                        source.sound(SoundOp::OpenRackSampleDeck { module_id }),
+                        outcome,
+                        redraw,
+                    );
+                }
             }
             RackHit::BrowseModule(slot) => {
-                apply_op(app, SoundOp::SelectRackModule(slot), outcome, redraw);
-                apply_op(app, SampleOp::BrowseSamples, outcome, redraw);
+                if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
+                    apply_op(
+                        app,
+                        source.sound(SoundOp::BrowseRackModule(slot)),
+                        outcome,
+                        redraw,
+                    );
+                }
             }
             RackHit::ScrollQuickStrip { target_first } => {
                 apply_op(
@@ -327,8 +345,8 @@ impl Click<'_> {
                 );
                 true
             }
-            HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
-                apply_op(app, SoundOp::SelectRackCable(cable_id), outcome, redraw);
+            HitTarget::Rack(RackHit::PatchbayCable { .. }) => {
+                let _ = self.select(app, outcome, redraw);
                 if let Some(address) = primary_param_for_hit_for_tile(target, tile, frame) {
                     apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
                 }
@@ -485,7 +503,7 @@ impl Click<'_> {
                     Some(OverlayView::SongProperties(_) | OverlayView::Settings(_))
                 );
                 if can_reset {
-                    apply_op(app, OverlayOp::ResetOverlayRow { row }, outcome, redraw);
+                    act_on_sheet(frame, SheetOp::ResetRow(row), app, outcome, redraw);
                     true
                 } else {
                     false

@@ -857,7 +857,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
 
     // Overlays: Help tabs + scroll + dismiss, Settings row select + dismiss
     app.open_help_view(None, 0);
-    app.apply_pointer_op(OverlayOp::SelectOverlayTab(2))
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(app.build_help_view().active_tab, 2);
     app.apply_pointer_op(ViewportOp::ScrollDeck {
@@ -867,75 +867,83 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     })
     .unwrap();
     assert!(app.overlays.card_scroll().unwrap() > 0);
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert!(!app.show_help());
 
     app.open_settings_view();
-    app.apply_pointer_op(OverlayOp::SelectOverlayRow {
-        row: 4,
-        activate: false,
-    })
-    .unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(4)))
+        .unwrap();
     assert_eq!(app.overlays.settings().cursor(), 4);
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert!(!app.show_settings());
 
     // FileHub tabs, Native Finder ActionButton(0), & dismiss
     app.open_file_hub(FileHubTab::Quick);
     let dlg_out = app
-        .apply_pointer_op(OverlayOp::ActivateOverlayButton { index: 0 })
+        .apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(SheetOp::ActivateButton(0)),
+        )
         .unwrap();
     assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
-    app.apply_pointer_op(OverlayOp::SelectOverlayTab(2))
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(
         app.overlays.file_hub().map(|h| h.tab),
         Some(FileHubTab::Save)
     );
-    app.apply_pointer_op(OverlayOp::SelectOverlayRow {
-        row: 1,
-        activate: false,
-    })
-    .unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(1)))
+        .unwrap();
     assert_eq!(app.overlays.file_hub().map(|h| h.cursor), Some(1));
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert!(app.overlays.file_hub().is_none());
 
     // PresetBrowser category tabs & dismiss
     let rack0 = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack0)).unwrap();
     app.open_preset_browser_view().unwrap();
-    app.apply_pointer_op(OverlayOp::SelectOverlayTab(1))
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(1)))
         .unwrap();
     assert_eq!(
         app.preset_browser_view().map(|v| v.active_category),
         Some("Synth")
     );
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert!(app.preset_browser_view().is_none());
 
     // Confirm dialog ActionButton(1) cancels and ActionButton(0) confirms
     app.overlays.open_confirm(ConfirmAction::Quit);
     let cancel_out = app
-        .apply_pointer_op(OverlayOp::ActivateOverlayButton { index: 1 })
+        .apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(SheetOp::ActivateButton(1)),
+        )
         .unwrap();
     assert!(!cancel_out.quit);
     assert!(!app.in_confirm_mode());
     app.overlays.open_confirm(ConfirmAction::Quit);
     let confirm_out = app
-        .apply_pointer_op(OverlayOp::ActivateOverlayButton { index: 0 })
+        .apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(SheetOp::ActivateButton(0)),
+        )
         .unwrap();
     assert!(confirm_out.quit);
     assert!(!app.in_confirm_mode());
 
     // Palette row selection + dismiss
     app.open_palette_view("mix");
-    app.apply_pointer_op(OverlayOp::SelectOverlayRow {
-        row: 0,
-        activate: false,
-    })
-    .unwrap();
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(0)))
+        .unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert!(app.command_line().is_none());
 
     // ScrollDeck on Arrange, Mixer, Graph pans viewports strictly without mutating selection!
@@ -1111,7 +1119,8 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     .unwrap();
     app.press_keys(["="]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
-    app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+        .unwrap();
     assert_eq!(app.mode_name(), "RADIAL");
 
     // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.

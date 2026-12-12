@@ -241,16 +241,14 @@ impl DragStart<'_> {
                     accum_px: 0.0,
                 })
             }
-            HitTarget::Sample(SampleHit::WaveformCanvas) => Some(ActiveDrag::SampleCursorScrub {
-                bounds,
-                full_range: false,
-                last_frame: None,
-            }),
-            HitTarget::Sample(SampleHit::MinimapCanvas) => Some(ActiveDrag::SampleCursorScrub {
-                bounds,
-                full_range: true,
-                last_frame: None,
-            }),
+            HitTarget::Sample(canvas @ (SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)) => {
+                Some(ActiveDrag::SampleCursorScrub {
+                    source: frame.lens_source(tile?)?,
+                    bounds,
+                    full_range: canvas == SampleHit::MinimapCanvas,
+                    last_frame: None,
+                })
+            }
             HitTarget::Sample(
                 kind_hit @ (SampleHit::CropStart
                 | SampleHit::CropEnd

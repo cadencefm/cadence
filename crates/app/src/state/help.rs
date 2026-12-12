@@ -101,11 +101,13 @@ impl OverlayStack {
     }
 
     pub(crate) fn begin_help_search(&mut self) {
+        self.rows.invalidate();
         self.help.filter.begin_search(&self.help.query);
         self.scroll_card_to(0);
     }
 
     pub(crate) fn select_help_tab(&mut self, index: usize) {
+        self.rows.invalidate();
         self.help.tab = index.min(HelpTab::ALL.len() - 1);
         self.scroll_card_to(0);
     }

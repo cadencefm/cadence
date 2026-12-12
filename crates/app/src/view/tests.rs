@@ -3317,7 +3317,18 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
         peaks: vec![(-0.1, 0.1); 64].into_boxed_slice(),
         meta: SampleMetadata::default(),
     });
+    let source = fv1.lens_source(fv1.focused).unwrap();
     app.assets.install_decoded(key, sample_v2);
+    let cursor = app.sample_ui().cursor_frame();
+    app.apply_pointer_op(
+        source.sample(crate::pointer::SampleOp::SetSampleCursor { frame: frames / 2 }),
+    )
+    .unwrap();
+    assert_eq!(
+        app.sample_ui().cursor_frame(),
+        cursor,
+        "a pending seek cannot scrub replacement audio"
+    );
     let fv2 = app.frame_view(&snap, "silent");
     let sv2 = fv2
         .decks

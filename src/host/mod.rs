@@ -260,6 +260,7 @@ pub fn execute_bounce_request(
     )?;
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
     app.complete_bounce(bounce, duration_sec)
+        .map_err(|err| anyhow!("{err:#} · WAV saved at {}", bounce.output_path.display()))
 }
 
 /// Host-mode hooks plugged into the single authoritative [`apply_outcome_with_hooks`] dispatcher.
@@ -410,15 +411,24 @@ fn sync_audio_runtime(
     engine.set_rack_activity_watch(app.active_patchbay_target());
     // Arm audio capture BEFORE dispatching TransportIntent::Play so step 0 is never missed
     // when starting transport from a stopped state.
-    if let Some(cmd @ RecordingHostCommand::Arm { .. }) = &out.recording_command {
-        if first_error.is_none() {
+    let mut rejected_arm = false;
+    if let Some(cmd @ RecordingHostCommand::Arm { request }) = &out.recording_command {
+        if !app.recording().owns(request) {
+            record_err(&mut first_error, anyhow!("Recording request expired"));
+        } else if first_error.is_none() {
             if let Err(err) = hooks.handle_recording(engine, cmd) {
-                app.fail_recording(format!("{err:#}"));
                 record_err(&mut first_error, err);
             }
         }
+        if let Some(err) = &first_error {
+            app.reject_recording_arm(request, format!("{err:#}"));
+            rejected_arm = true;
+        }
     }
     for &intent in &out.transport {
+        if rejected_arm && matches!(intent, TransportIntent::Play { playing: true }) {
+            continue;
+        }
         if matches!(intent, TransportIntent::Reset { .. }) {
             if !engine.transport(intent) {
                 engine.panic_silence();
@@ -528,6 +538,10 @@ fn apply_outcome_inner(
         if let Err(err) = sync_audio_runtime(app, engine, out, hooks) {
             record_err(err);
         }
+    } else if let Some(RecordingHostCommand::Arm { request }) = &out.recording_command {
+        let error = anyhow!("Audio recording requires an audio runtime");
+        app.reject_recording_arm(request, error.to_string());
+        record_err(error);
     }
 
     let released = hooks.handle_midi(app, out);
@@ -776,9 +790,8 @@ mod tests {
 
     #[test]
     fn headless_hooks_reject_recording_arm_and_sync_runs_cleanup_after_error() {
-        use cadence_app::{AuditionCommand, RackNoteOff, RecordingMode, RecordingRequest};
+        use cadence_app::{Action, AuditionCommand, RackNoteOff, RecordingMode};
         use cadence_core::material::Project;
-        use cadence_core::runtime::CaptureArmSpec;
         use cadence_engine::audio::AudioRuntime;
         use std::path::PathBuf;
 
@@ -793,28 +806,26 @@ mod tests {
 
         // 1. HeadlessOutcomeHooks rejects RecordingHostCommand::Arm cleanly (never overflowing capture ring).
         let mut hooks = HeadlessOutcomeHooks;
-        let arm_cmd = RecordingHostCommand::Arm {
-            request: Box::new(RecordingRequest {
-                mode: RecordingMode::Free,
-                arm_spec: CaptureArmSpec {
-                    quantized: false,
-                    punch_in_step: 0,
-                    punch_out_step: None,
-                    tail_frames: 0,
-                },
-                target: cadence_app::BounceTarget::NewSampler,
-                place_in_arrange: false,
+        app.apply(Action::ConfigureAudioInput {
+            device: Some(Some("Virtual Input".into())),
+            mode: None,
+            latency_ms: None,
+            monitor: None,
+        })
+        .unwrap();
+        let arm = app
+            .apply(Action::StartAudioRecord {
+                mode: Some(RecordingMode::Quantized),
+                target: Some(cadence_app::BounceTarget::NewSampler),
+                place_in_arrange: Some(false),
                 bars: None,
-                rack_name: "Rec".into(),
-                relative_path: "./samples/rec.wav".into(),
-                output_path: PathBuf::from("/tmp/rec.wav"),
-                punch_in_abs_step: 0,
-                punch_in_song_step: 0,
-                punch_out_abs_step: None,
-                latency_trim_ms: 0.0,
-            }),
-        };
-        assert!(hooks.handle_recording(&mut rt, &arm_cmd).is_err());
+                name: None,
+            })
+            .unwrap();
+        assert!(app.live().playing);
+        assert!(sync_audio_runtime(&mut app, &mut rt, &arm, &mut hooks).is_err());
+        assert!(!app.recording().is_active());
+        assert!(!app.live().playing);
 
         // 2. sync_audio_runtime executes StopAudition, live_notes_off, and Recording Stop even
         //    when an earlier audio_input_reconfigure error occurs!
@@ -856,6 +867,22 @@ mod tests {
             spy.stopped,
             "RecordingHostCommand::Stop must still execute after an earlier sync error"
         );
+        // A failed device switch prevents arming before the host recorder is called.
+        let mut request = app.apply(Action::ToggleAudioRecord).unwrap();
+        request.audio_reconfigure = out.audio_reconfigure;
+        assert!(app.recording().is_active());
+        assert!(sync_audio_runtime(&mut app, &mut rt, &request, &mut spy).is_err());
+        assert!(!app.recording().is_active());
+        assert!(!app.live().playing);
+
+        // An old outcome cannot disarm an identical new request.
+        let current = app.apply(Action::ToggleAudioRecord).unwrap();
+        assert!(sync_audio_runtime(&mut app, &mut rt, &arm, &mut hooks).is_err());
+        assert!(app.recording().is_active());
+        assert!(app.live().playing);
+        assert!(apply_outcome(&mut app, None, &current).is_err());
+        assert!(!app.recording().is_active());
+        assert!(!app.live().playing);
         rt.shutdown();
     }
 

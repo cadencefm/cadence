@@ -245,7 +245,40 @@ pub(crate) struct FileHubState {
     pub preview_cache: HashMap<PathBuf, String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HubRow {
+    Command,
+    Preview,
+}
+
 impl FileHubState {
+    pub(crate) fn select_row(&mut self, row: usize, preview: Option<String>) -> Option<HubRow> {
+        if row >= self.row_count() {
+            return None;
+        }
+        if self.cursor != row {
+            self.editing_field = None;
+        }
+        self.input.finish_search();
+        self.cursor = row;
+        self.cache_preview(preview);
+        Some(
+            if self.tab.is_list_tab() && self.entries.get(row)?.kind != FileEntryKind::NewProject {
+                HubRow::Preview
+            } else {
+                HubRow::Command
+            },
+        )
+    }
+
+    fn cache_preview(&mut self, preview: Option<String>) {
+        if let Some((entry, preview)) = self.entries.get(self.cursor).zip(preview) {
+            self.preview_cache
+                .entry(entry.path.clone())
+                .or_insert(preview);
+        }
+    }
+
     fn begin_dispatch(&mut self) -> Option<FileHubDispatch> {
         if self.pending.is_some() {
             return None;

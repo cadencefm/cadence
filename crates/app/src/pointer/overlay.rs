@@ -8,23 +8,7 @@ pub enum OverlayOp {
     FileHub,
     Palette,
     Help,
-    DismissOverlay,
-    BrowserAction(crate::BrowserAction),
-    SelectOverlayRow {
-        row: usize,
-        activate: bool,
-    },
-    SelectOverlayFieldRow {
-        field_index: usize,
-    },
-    ResetOverlayRow {
-        row: usize,
-    },
-    SelectOverlayTab(usize),
-    ActivateOverlayButton {
-        index: usize,
-    },
-    FocusOverlaySearch,
+    Sheet(OverlayStamp, SheetOp),
     OpenRadial {
         target: RadialTarget,
         anchor_x: f32,
@@ -45,6 +29,27 @@ pub enum OverlayOp {
     },
     PopRadial,
     CloseRadial,
+}
+
+/// Sheet actions require the projection from which the hit originated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SheetOp {
+    Dismiss,
+    BrowserAction(crate::BrowserAction),
+    SelectRow(usize),
+    ClickRow(usize),
+    ActivateRow(usize),
+    SelectField(usize),
+    ResetRow(usize),
+    SelectTab(usize),
+    ActivateButton(usize),
+    FocusSearch,
+}
+
+impl OverlayStamp {
+    pub fn respond(&self, action: SheetOp) -> OverlayOp {
+        OverlayOp::Sheet(self.clone(), action)
+    }
 }
 
 impl OverlayOp {
@@ -70,21 +75,12 @@ impl OverlayOp {
                 app.open_help_view(None, 0);
                 Ok(Outcome::default())
             }
-            Self::DismissOverlay => app.dismiss_active_overlay(),
-            Self::BrowserAction(action) => app.activate_browser_action(action),
-            Self::SelectOverlayRow { row, activate } => {
-                Self::select_overlay_row(app, row, activate)
-            }
-            Self::SelectOverlayFieldRow { field_index } => {
-                if let Some(sheet) = app.overlays.properties_mut() {
-                    sheet.select_field(app.doc.project(), field_index);
+            Self::Sheet(stamp, action) => {
+                if app.overlay_stamp().as_ref() != Some(&stamp) {
+                    return Ok(Outcome::default());
                 }
-                Ok(Outcome::default())
+                action.dispatch(app)
             }
-            Self::ResetOverlayRow { row } => Self::reset_overlay_row(app, row),
-            Self::SelectOverlayTab(tab) => Self::select_overlay_tab(app, tab),
-            Self::ActivateOverlayButton { index } => Self::activate_overlay_button(app, index),
-            Self::FocusOverlaySearch => Self::focus_overlay_search(app),
             Self::OpenRadial {
                 target,
                 anchor_x,
@@ -120,7 +116,39 @@ impl OverlayOp {
             }
         }
     }
-    fn select_overlay_row(app: &mut App, row: usize, activate: bool) -> Result<Outcome> {
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowIntent {
+    Select,
+    Click,
+    Activate,
+}
+
+impl SheetOp {
+    fn dispatch(self, app: &mut App) -> Result<Outcome> {
+        match self {
+            Self::Dismiss => app.dismiss_active_overlay(),
+            Self::BrowserAction(action) => app.activate_browser_action(action),
+            Self::SelectRow(row) => Self::select_overlay_row(app, row, RowIntent::Select),
+            Self::ClickRow(row) => Self::select_overlay_row(app, row, RowIntent::Click),
+            Self::ActivateRow(row) => Self::select_overlay_row(app, row, RowIntent::Activate),
+            Self::SelectField(field_index) => {
+                if let Some(sheet) = app.overlays.properties_mut() {
+                    sheet.select_field(app.doc.project(), field_index);
+                }
+                Ok(Outcome::default())
+            }
+            Self::ResetRow(row) => Self::reset_overlay_row(app, row),
+            Self::SelectTab(tab) => Self::select_overlay_tab(app, tab),
+            Self::ActivateButton(index) => Self::activate_overlay_button(app, index),
+            Self::FocusSearch => Self::focus_overlay_search(app),
+        }
+    }
+
+    fn select_overlay_row(app: &mut App, row: usize, intent: RowIntent) -> Result<Outcome> {
+        let activate = intent != RowIntent::Select;
+        let accept_preview = intent == RowIntent::Activate;
         let Some(top) = app.overlays.top() else {
             return Ok(Outcome::default());
         };
@@ -153,30 +181,22 @@ impl OverlayOp {
                     Ok(Outcome::default())
                 }
             }
-            ActiveOverlay::Browser(_) => app.select_browser_row(row, activate),
+            ActiveOverlay::Browser(_) => app.select_browser_row(row, accept_preview),
             ActiveOverlay::PresetBrowser(_) => {
-                if !app
-                    .overlays
-                    .preset_browser_mut()
-                    .is_some_and(|browser| browser.list.select_row(row, browser.visible_count()))
-                {
+                if !app.overlays.select_preview_row(row) {
                     return Ok(Outcome::default());
                 }
-                if activate {
+                if accept_preview {
                     app.commit_preset_browser()
                 } else {
                     app.apply_preset_browser_preview()
                 }
             }
             ActiveOverlay::GrooveBrowser(_) => {
-                if !app
-                    .overlays
-                    .groove_browser_mut()
-                    .is_some_and(|browser| browser.list.select_row(row, browser.visible_count()))
-                {
+                if !app.overlays.select_preview_row(row) {
                     return Ok(Outcome::default());
                 }
-                if activate {
+                if accept_preview {
                     app.commit_groove_browser()
                 } else {
                     app.apply_groove_browser_preview()
@@ -206,22 +226,15 @@ impl OverlayOp {
                 }
             }
             ActiveOverlay::FileHub(current) => {
-                if row >= current.row_count() {
+                let preview = app.file_row_preview(current, row);
+                let Some(selected) = app.overlays.select_file_hub_row(row, preview) else {
                     return Ok(Outcome::default());
-                }
-                if let Some(mut hub) = app.overlays.take_file_hub() {
-                    if hub.cursor != row {
-                        hub.editing_field = None;
-                    }
-                    hub.input.finish_search();
-                    hub.cursor = row;
-                    if hub.tab.is_list_tab() {
-                        app.warm_file_hub_preview(&mut hub);
-                    }
-                    app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
-                }
-                if activate {
-                    app.handle_file_hub(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                };
+                if accept_preview || (activate && selected == crate::file_hub::HubRow::Command) {
+                    app.handle_file_hub(KeyEvent::new(
+                        crate::commands::dialog::ACCEPT,
+                        KeyModifiers::NONE,
+                    ))
                 } else {
                     Ok(Outcome::default())
                 }
@@ -248,7 +261,10 @@ impl OverlayOp {
                     .properties_mut()
                     .is_some_and(|sheet| sheet.select_candidate(app.doc.project(), row));
                 if selected && activate {
-                    app.handle_property_sheet(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                    app.handle_property_sheet(KeyEvent::new(
+                        crate::commands::dialog::ACCEPT,
+                        KeyModifiers::NONE,
+                    ))
                 } else {
                     Ok(Outcome::default())
                 }
@@ -449,9 +465,9 @@ mod tests {
     fn reject_row(app: &mut App, row: usize) {
         let revision = app.revision();
         let mode = app.mode_name();
-        for activate in [false, true] {
+        for op in [SheetOp::SelectRow(row), SheetOp::ActivateRow(row)] {
             let outcome = app
-                .apply_pointer_op(OverlayOp::SelectOverlayRow { row, activate })
+                .apply_pointer_op(app.overlay_stamp().unwrap().respond(op))
                 .unwrap();
             assert!(!outcome.changed && !outcome.quit);
             assert!(outcome.export.is_none() && outcome.file_dialog.is_none());
@@ -468,7 +484,8 @@ mod tests {
         assert!(!palette.items.is_empty());
         reject_row(&mut app, palette.items.len());
         assert_eq!(app.palette_view().unwrap().cursor, palette.cursor);
-        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
 
         let rack = app.project().voice_racks().next().unwrap().id;
         app.open_rack_add_module_picker(rack).unwrap();
@@ -488,11 +505,8 @@ mod tests {
         assert!(before + 1 < count);
         reject_row(&mut app, count);
         assert_eq!(app.overlays.file_hub().unwrap().cursor, before);
-        app.apply_pointer_op(OverlayOp::SelectOverlayRow {
-            row: 1,
-            activate: false,
-        })
-        .unwrap();
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(1)))
+            .unwrap();
         assert_eq!(app.overlays.file_hub().unwrap().cursor, 1);
     }
 
@@ -504,13 +518,18 @@ mod tests {
         app.open_preset_browser_view().unwrap();
         let presets = app.preset_browser_view().unwrap();
         reject_row(&mut app, presets.items.len());
-        app.apply_pointer_op(OverlayOp::SelectOverlayTab(presets.categories.len()))
-            .unwrap();
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(SheetOp::SelectTab(presets.categories.len())),
+        )
+        .unwrap();
         let after = app.preset_browser_view().unwrap();
         assert_eq!(after.active_category, presets.active_category);
         assert_eq!(after.live_preview_name, presets.live_preview_name);
         assert_eq!(after.cursor, presets.cursor);
-        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
 
         app.apply(Action::AddEffect {
             rack: RackRef::Rack(rack),
@@ -524,7 +543,8 @@ mod tests {
         let after = app.groove_browser_view().unwrap();
         assert_eq!(after.cursor, grooves.cursor);
         assert_eq!(after.live_preview_name, grooves.live_preview_name);
-        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
 
         app.browse_samples().unwrap();
         let count = app.assets.filtered_sample_count();
@@ -541,19 +561,168 @@ mod tests {
         app.open_song_properties_view(SongPropRow::Tempo, false);
         let before = app.overlays.song_props().unwrap().cursor;
         reject_row(&mut app, SongPropRow::ALL.len());
-        app.apply_pointer_op(OverlayOp::ResetOverlayRow {
-            row: SongPropRow::ALL.len(),
-        })
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(SheetOp::ResetRow(SongPropRow::ALL.len())),
+        )
         .unwrap();
         assert_eq!(app.overlays.song_props().unwrap().cursor, before);
-        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
         app.overlays.open_confirm(ConfirmAction::Quit);
         for index in [2, usize::MAX] {
             let result = app
-                .apply_pointer_op(OverlayOp::ActivateOverlayButton { index })
+                .apply_pointer_op(
+                    app.overlay_stamp()
+                        .unwrap()
+                        .respond(SheetOp::ActivateButton(index)),
+                )
                 .unwrap();
             assert!(!result.quit && result.file_dialog.is_none());
             assert!(app.in_confirm_mode());
         }
+    }
+
+    #[test]
+    fn a_confirmation_cannot_authorize_an_identical_replacement() {
+        let mut app = demo();
+        app.overlays.open_confirm(ConfirmAction::Quit);
+        let accept = app
+            .overlay_stamp()
+            .unwrap()
+            .respond(SheetOp::ActivateButton(0));
+        app.overlays.open_confirm(ConfirmAction::Quit);
+        assert!(!app.apply_pointer_op(accept).unwrap().quit);
+        assert!(app.in_confirm_mode());
+    }
+
+    #[test]
+    fn palette_and_picker_only_dispatch_the_projection_that_received_the_click() {
+        let mut app = demo();
+        app.open_palette_view("");
+        let hit = app.overlay_stamp().unwrap().respond(SheetOp::ClickRow(0));
+        app.press_keys(["m", "i", "x"]).unwrap();
+        let visible = app.palette_view().unwrap();
+        assert!(!visible.items.is_empty());
+        let revision = app.revision();
+        app.apply_pointer_op(hit).unwrap();
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.palette_view().unwrap().cursor, visible.cursor);
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
+
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.open_rack_add_module_picker(rack).unwrap();
+        let first = app.picker_view().unwrap();
+        let hit = app.overlay_stamp().unwrap().respond(SheetOp::ClickRow(0));
+        app.open_rack_add_module_picker(rack).unwrap();
+        assert_eq!(app.picker_view().unwrap().items, first.items);
+        app.apply_pointer_op(hit).unwrap();
+        assert_eq!(app.picker_view().unwrap().items, first.items);
+        assert_eq!(app.revision(), revision);
+    }
+
+    #[test]
+    fn identical_file_labels_do_not_authorize_a_reordered_path() {
+        let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
+        let paths = ["/virtual/left/song.json", "/virtual/right/song.json"];
+        for path in paths {
+            io.insert_document(path, Project::empty(), LiveFlags::default());
+        }
+        let mut app =
+            App::new_with_host_io(Project::demo(), "/virtual/current.json".into(), io).unwrap();
+        app.open_file_hub(FileHubTab::Browse);
+        let hub = app.overlays.file_hub_mut().unwrap();
+        hub.entries = paths
+            .map(|path| crate::file_hub::FileHubEntry {
+                section: "PROJECT",
+                kind: crate::FileEntryKind::Project,
+                label: "song.json".into(),
+                detail: String::new(),
+                path: path.into(),
+                preset_id: None,
+            })
+            .into();
+        hub.cursor = 1;
+        let first = app.overlay_stamp().unwrap();
+        app.apply_pointer_op(first.respond(SheetOp::ClickRow(0)))
+            .unwrap();
+        assert_eq!(app.overlays.file_hub().unwrap().cursor, 0);
+        let selected = app.overlay_stamp().unwrap();
+        assert!(first.same_rows(&selected));
+        let hub = app.overlays.file_hub_mut().unwrap();
+        hub.entries.swap(0, 1);
+        let result = app
+            .apply_pointer_op(selected.respond(SheetOp::ActivateRow(0)))
+            .unwrap();
+        assert!(!result.changed && result.file_dialog.is_none());
+        let hub = app.overlays.file_hub().unwrap();
+        assert_eq!(hub.cursor, 0);
+        assert_eq!(hub.entries[hub.cursor].path, std::path::Path::new(paths[1]));
+        assert!(!app.project().nodes.is_empty());
+        let current = app.overlay_stamp().unwrap();
+        app.apply_pointer_op(current.respond(SheetOp::ActivateRow(0)))
+            .unwrap();
+        assert!(app.project().nodes.is_empty());
+        assert!(app.overlays.file_hub().is_none());
+    }
+
+    #[test]
+    fn preview_load_belongs_to_the_displayed_selection_and_activation_to_the_ordered_list() {
+        let mut app = demo();
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.open_preset_browser_view().unwrap();
+        let revision = app.revision();
+        let first = app.overlay_stamp().unwrap();
+        let other = usize::from(app.preset_browser_view().unwrap().cursor == 0);
+        app.apply_pointer_op(first.respond(SheetOp::ClickRow(other)))
+            .unwrap();
+        let selected = app.overlay_stamp().unwrap();
+        assert!(first.same_rows(&selected));
+        app.apply_pointer_op(first.respond(SheetOp::BrowserAction(crate::BrowserAction::Load)))
+            .unwrap();
+        assert_eq!(app.preset_browser_view().unwrap().cursor, other);
+        app.overlays
+            .preset_browser_mut()
+            .unwrap()
+            .list
+            .entries
+            .swap(0, 1);
+        app.apply_pointer_op(selected.respond(SheetOp::ActivateRow(other)))
+            .unwrap();
+        assert!(app.preset_browser_view().is_some());
+        assert_eq!(app.revision(), revision);
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+            .unwrap();
+
+        app.apply(Action::AddEffect {
+            rack: RackRef::Rack(rack),
+            kind: "filter".into(),
+        })
+        .unwrap();
+        let device = app.rack(rack).unwrap().chain.last().unwrap().id;
+        use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+        app.set_filter_grooves(
+            FilterGrooveCatalog::from_grooves(vec![
+                FilterEnvPreset::neutral(0),
+                FilterEnvPreset::neutral(1),
+            ])
+            .unwrap(),
+        );
+        app.open_groove_browser_view(device).unwrap();
+        let revision = app.revision();
+        let selected = app.overlay_stamp().unwrap();
+        app.overlays
+            .groove_browser_mut()
+            .unwrap()
+            .list
+            .entries
+            .swap(0, 1);
+        app.apply_pointer_op(selected.respond(SheetOp::ActivateRow(0)))
+            .unwrap();
+        assert!(app.groove_browser_view().is_some());
+        assert_eq!(app.revision(), revision);
     }
 }

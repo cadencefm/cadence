@@ -911,7 +911,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
         .unwrap();
     let req = out.bounce.expect("BounceRequest emitted");
     assert!(matches!(
-        req.target,
+        *req.target(),
         BounceTarget::ReplaceZone {
             rack,
             zone_id,
@@ -1018,7 +1018,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
         .find_map(|o| o.bounce)
         .expect("t r d + Enter from focused multi-zone Rack emits bounce");
     assert!(matches!(
-        req3.target,
+        *req3.target(),
         BounceTarget::ReplaceZone {
             rack,
             zone_id,
@@ -1079,7 +1079,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         }
     );
     assert!(matches!(
-        req.target,
+        *req.target(),
         BounceTarget::ReplaceZone { rack, zone_id, .. } if rack == rack_id && zone_id==app.voice_patch(rack_id).unwrap().zones[0].id
     ));
 
@@ -1100,7 +1100,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         .expect("Customized Bounce dialog must emit BounceRequest");
     assert!(custom_req.create_lane);
     assert!(matches!(
-        custom_req.target,
+        *custom_req.target(),
         BounceTarget::NewZone {
             rack,
             midi: 72,

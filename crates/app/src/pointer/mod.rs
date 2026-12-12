@@ -158,9 +158,13 @@ pub enum PatternNoteSource {
 mod control;
 mod drag;
 mod graph;
+mod lens;
+pub use lens::LensSource;
 mod material;
 mod mixer;
 mod overlay;
+pub use crate::state::OverlayStamp;
+pub use overlay::SheetOp;
 mod performance;
 mod sample;
 mod score;
@@ -200,6 +204,7 @@ pointer_operations! {
     control: Control(ControlOp),
     drag: Drag(DragOp),
     graph: Graph(GraphOp),
+    lens: Lens(LensOp),
     material: Material(MaterialOp),
     mixer: Mixer(MixerOp),
     overlay: Overlay(OverlayOp),

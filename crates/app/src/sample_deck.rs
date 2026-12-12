@@ -1257,7 +1257,7 @@ impl App {
         let mut id_cursor = 0usize;
 
         let (target_rack_id, rack_display_name) = if replace_existing {
-            edits.push(Edit::UpdateRackVoice {
+            edits.push(Edit::ReplaceRackVoice {
                 id: rack_id,
                 voice: kit_patch,
             });
@@ -1678,7 +1678,7 @@ impl App {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&sample.name);
         let (rel_path, abs_path) =
-            self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix);
+            self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
         self.io
             .write_atomic(&abs_path, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;

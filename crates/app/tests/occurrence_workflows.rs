@@ -921,10 +921,11 @@ fn reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_sta
         .iter()
         .position(|(label, ..)| label == "Open gate")
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-        row,
-        activate: true,
-    })
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(cadence_app::pointer::SheetOp::ActivateRow(row)),
+    )
     .unwrap();
     let [(target, replacement)] = app.project().instances[1].node_overrides.as_slice() else {
         panic!("expected a visit override for the mask")

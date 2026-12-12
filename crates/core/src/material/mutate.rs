@@ -232,6 +232,7 @@ impl Project {
                 Edit::PutNode { .. }
                     | Edit::RemoveNode { .. }
                     | Edit::UpdateRackVoice { .. }
+                    | Edit::ReplaceRackVoice { .. }
                     | Edit::RemoveRackZone { .. }
                     | Edit::RemoveRackModule { .. }
                     | Edit::DisconnectCable { .. }
@@ -665,7 +666,7 @@ impl Project {
                     });
                 }
             }
-            Edit::UpdateRackVoice { id, voice } => {
+            Edit::UpdateRackVoice { id, voice } | Edit::ReplaceRackVoice { id, voice } => {
                 let (_, patch) = self.require_voice_patch_mut(*id)?;
                 *patch = voice.clone();
                 self.prune_stale_voice_refs(*id);

@@ -867,6 +867,8 @@ impl HitEntry {
 #[derive(Clone, Debug, Default)]
 pub struct HitMap {
     viewport: Rect,
+    overlay_stamp: Option<cadence_app::pointer::OverlayStamp>,
+    frame_scale: Option<f32>,
     entries: Vec<HitEntry>,
 }
 
@@ -875,6 +877,8 @@ impl HitMap {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             viewport: Rect::ZERO,
+            overlay_stamp: None,
+            frame_scale: None,
             entries: Vec::with_capacity(cap),
         }
     }
@@ -895,9 +899,24 @@ impl HitMap {
     #[inline]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.overlay_stamp = None;
+        self.frame_scale = None;
     }
 
     #[inline]
+    pub(crate) fn record_frame(&mut self, frame: &cadence_app::view::FrameView, scale: f32) {
+        self.overlay_stamp = frame.overlay_stamp.clone();
+        self.frame_scale = Some(scale);
+    }
+
+    pub(crate) fn frame_scale(&self) -> Option<f32> {
+        self.frame_scale
+    }
+
+    pub(crate) fn overlay_matches(&self, frame: &cadence_app::view::FrameView) -> bool {
+        self.overlay_stamp == frame.overlay_stamp
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

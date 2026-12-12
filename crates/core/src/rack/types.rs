@@ -471,6 +471,7 @@ pub struct RackZone {
 }
 
 impl RackZone {
+    pub const MAX_NAME_CHARS: usize = 32;
     pub const MIN_GAIN_DB: f32 = -36.0;
     pub const MAX_GAIN_DB: f32 = 12.0;
     pub const MIN_PAN: f32 = -1.0;
@@ -533,7 +534,7 @@ impl RackZone {
         let clean_name: String = if trimmed.is_empty() {
             "Zone".into()
         } else {
-            trimmed.chars().take(32).collect()
+            trimmed.chars().take(Self::MAX_NAME_CHARS).collect()
         };
         let mut zone = Self::blank_sample(id, clean_name);
         zone.low_midi = root;
@@ -742,9 +743,29 @@ impl RackZone {
         None
     }
 
+    pub fn validate_name(name: &str) -> Result<()> {
+        crate::params::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
+    }
+
+    pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
+        ensure!(
+            low <= high && high <= 127 && root.is_none_or(|note| note <= 127),
+            "Zone MIDI range must satisfy 0 <= low <= high <= 127"
+        );
+        Ok(())
+    }
+
+    pub fn validate_velocity_bounds(low: f32, high: f32) -> Result<()> {
+        ensure!(
+            (0.0..=1.0).contains(&low) && (low..=1.0).contains(&high),
+            "Zone velocity range must satisfy 0 <= low <= high <= 1"
+        );
+        Ok(())
+    }
+
     pub fn set_name(&mut self, name: impl AsRef<str>) -> Result<()> {
         let trimmed = name.as_ref().trim();
-        crate::params::validate_entity_name(trimmed, 32, "Zone")?;
+        Self::validate_name(trimmed)?;
         self.name = trimmed.to_string();
         Ok(())
     }
@@ -856,21 +877,11 @@ impl RackZone {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Zone ID must be nonzero");
-        crate::params::validate_entity_name(&self.name, 32, "Zone")?;
-        ensure!(
-            self.low_midi <= self.high_midi && self.high_midi <= 127 && self.root_midi <= 127,
-            "Zone '{}' MIDI range must satisfy 0 <= low <= high <= 127",
-            self.name
-        );
-        ensure!(
-            self.low_vel.is_finite()
-                && self.high_vel.is_finite()
-                && self.low_vel >= 0.0
-                && self.high_vel <= 1.0
-                && self.low_vel <= self.high_vel,
-            "Zone '{}' velocity range must satisfy 0 <= low_vel <= high_vel <= 1",
-            self.name
-        );
+        Self::validate_name(&self.name)?;
+        Self::validate_midi_bounds(self.low_midi, self.high_midi, Some(self.root_midi))
+            .with_context(|| format!("Invalid note range for zone '{}'", self.name))?;
+        Self::validate_velocity_bounds(self.low_vel, self.high_vel)
+            .with_context(|| format!("Invalid velocity range for zone '{}'", self.name))?;
         ensure!(
             self.gain_db.is_finite()
                 && (Self::MIN_GAIN_DB..=Self::MAX_GAIN_DB).contains(&self.gain_db),
@@ -1019,6 +1030,29 @@ impl Default for RackPatch {
     }
 }
 
+/// Rack-local allocation cursor. A transaction can reserve several IDs before
+/// publishing a patch. Observing a smaller patch never makes old IDs available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZoneIds {
+    high_water: u16,
+}
+
+impl ZoneIds {
+    pub fn observe(&mut self, patch: &RackPatch) {
+        for zone in &patch.zones {
+            self.high_water = self.high_water.max(zone.id);
+        }
+    }
+
+    pub fn allocate(&mut self) -> Result<u16> {
+        self.high_water = self
+            .high_water
+            .checked_add(1)
+            .context("Zone identity space exhausted")?;
+        Ok(self.high_water)
+    }
+}
+
 impl RackPatch {
     /// Single-point-of-truth iterator yielding every `Sampler` module across every zone
     /// as `(zone_id, &RackZone, module_id, &SamplerModule)`.
@@ -1099,15 +1133,6 @@ impl RackPatch {
         } else {
             !zone.muted
         }
-    }
-
-    pub fn next_zone_id(&self) -> u16 {
-        let max = self.zones.iter().map(|z| z.id).max().unwrap_or(0);
-        max.checked_add(1).unwrap_or_else(|| {
-            (1..=u16::MAX)
-                .find(|&id| self.zone(id).is_none())
-                .unwrap_or(u16::MAX)
-        })
     }
 
     pub fn clamp_zone_index(&self, index: usize) -> usize {

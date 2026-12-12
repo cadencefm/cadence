@@ -175,6 +175,7 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         Edit::CreateRack { .. }
         | Edit::UpdateRackMeta { .. }
         | Edit::UpdateRackVoice { .. }
+        | Edit::ReplaceRackVoice { .. }
         | Edit::AddRackZone { .. }
         | Edit::RemoveRackZone { .. }
         | Edit::ReorderRackZone { .. }

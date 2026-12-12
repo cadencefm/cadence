@@ -3,87 +3,78 @@
 use super::*;
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 
+/// Explicit song edits always write the constant. A hand gesture may ride a driver.
+enum MacroEdit {
+    Written,
+    ByHand(Option<document::CoalesceKey>),
+}
+
 impl App {
     pub(super) fn apply_set_macro(&mut self, index: u8, value: f32) -> Result<Outcome> {
-        self.commit_macro_value(index, value, false)
+        self.edit_macro(index, value, MacroEdit::Written)
     }
 
-    pub(super) fn commit_macro_value(
-        &mut self,
-        index: u8,
-        value: f32,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        self.commit_macro_value_with_key(
-            index,
-            value,
-            document::CoalesceKey::Macro(index),
-            coalesce,
-        )
-    }
-
-    pub(crate) fn commit_macro_value_with_key(
-        &mut self,
-        index: u8,
-        value: f32,
-        key: document::CoalesceKey,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        ensure!(
-            usize::from(index) < MAX_PROJECT_MACROS,
-            "Macro slot must be 1..={MAX_PROJECT_MACROS}"
-        );
-        ensure!(
-            value.is_finite() && (0.0..=1.0).contains(&value),
-            "Macro value must be within 0.0..=1.0 (or 0%..=100%)"
-        );
-        let name = self
-            .doc
-            .project()
-            .macro_control(index)
-            .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
-        // The written value of a macro that a curve drives is not what is heard: say so.
-        let slot = usize::from(index) + 1;
-        let label = match self.driven_now(ParamRef::Macro { index }) {
-            Some(driven) => format!(
-                "M{slot} {name} written as {:.0}% · {} plays over it (e rides it live)",
-                value * 100.0,
-                driven.curve,
-            ),
-            None => format!("M{slot} {name} → {:.0}%", value * 100.0),
-        };
-        self.commit_coalesced(
-            vec![Edit::SetMacroValue { index, value }],
-            label,
-            key,
-            coalesce,
-        )
-    }
-
-    /// Set a macro by hand, from its dial, its value field or a knob: a macro that a
-    /// curve/section drives (or already has a live value) is ridden with a live value,
-    /// and any other has its value edited.
     pub(crate) fn set_macro_by_hand(
         &mut self,
         index: u8,
         value: f32,
         coalesce: bool,
     ) -> Result<Outcome> {
+        let key = coalesce.then_some(document::CoalesceKey::Macro(index));
+        self.set_macro_normalized_with_key(index, value, key)
+    }
+
+    pub(crate) fn set_macro_normalized_with_key(
+        &mut self,
+        index: u8,
+        value: f32,
+        key: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        self.edit_macro(index, value, MacroEdit::ByHand(key))
+    }
+
+    fn edit_macro(&mut self, index: u8, value: f32, intent: MacroEdit) -> Result<Outcome> {
+        ensure!(
+            usize::from(index) < MAX_PROJECT_MACROS,
+            "Macro slot must be 1..={MAX_PROJECT_MACROS}"
+        );
+        ensure!(value.is_finite(), "Macro value must be finite");
         let target = ParamRef::Macro { index };
-        if !self.doc.project().is_driven(target)
-            && self.session.performance().live_value(target).is_none()
-        {
-            return self.commit_macro_value(index, value, coalesce);
-        }
         let name = self
             .doc
             .project()
             .macro_control(index)
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
-        self.ride(
-            target,
-            &format!("M{} {name}", usize::from(index) + 1),
-            value,
+        let title = format!("M{} {name}", usize::from(index) + 1);
+        let (value, key) = match intent {
+            MacroEdit::Written => {
+                ensure!(
+                    (0.0..=1.0).contains(&value),
+                    "Macro value must be within 0.0..=1.0 (or 0%..=100%)"
+                );
+                (value, None)
+            }
+            MacroEdit::ByHand(key) => {
+                let value = value.clamp(0.0, 1.0);
+                if self.driven_target(target).is_some() {
+                    return self.ride(target, &title, value);
+                }
+                (value, key)
+            }
+        };
+        let label = match self.driven_now(target) {
+            Some(driven) => format!(
+                "{title} written as {:.0}% · {} plays over it",
+                value * 100.0,
+                driven.curve,
+            ),
+            None => format!("{title} → {:.0}%", value * 100.0),
+        };
+        self.commit_coalesced(
+            vec![Edit::SetMacroValue { index, value }],
+            label,
+            key.unwrap_or(document::CoalesceKey::Macro(index)),
+            key.is_some(),
         )
     }
 
@@ -443,5 +434,82 @@ impl App {
                 usize::from(index) + 1
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pointer::DragOp;
+
+    #[test]
+    fn pinned_macro_gestures_ride_while_explicit_song_edits_write_the_base() {
+        let mut app = App::new_in_memory(Project::demo(), "pinned-macro.json".into()).unwrap();
+        let target = ParamRef::Macro { index: 0 };
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.15,
+        })
+        .unwrap();
+        app.apply(Action::SetSectionValue {
+            section: app.project().sections[0].id,
+            address: target,
+            value: Some(0.4),
+        })
+        .unwrap();
+        assert!(app.project().driver(target).is_none());
+        let revision = app.revision();
+        app.apply_pointer_op(DragOp::SetMacroValue {
+            index: 0,
+            value: 0.7,
+        })
+        .unwrap();
+        assert_eq!(app.session.performance().live_value(target), Some(0.7));
+        app.apply(Action::LiveValue {
+            target,
+            value: None,
+        })
+        .unwrap();
+        app.set_param_normalized_with_key(target, 0.6, None)
+            .unwrap();
+        assert_eq!(app.session.performance().live_value(target), Some(0.6));
+        app.apply(Action::LiveValue {
+            target,
+            value: None,
+        })
+        .unwrap();
+        app.begin_macro_value_input(0, String::new()).unwrap();
+        app.press_keys([KeyStep::text("85%"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.session.performance().live_value(target), Some(0.85));
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.read_param_native(target), Some(0.15));
+
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.25,
+        })
+        .unwrap();
+        assert_eq!(app.read_param_native(target), Some(0.25));
+        assert_eq!(app.session.performance().live_value(target), Some(0.85));
+    }
+
+    #[test]
+    fn macro_dial_clamps_finite_gestures_and_rejects_nonfinite_input() {
+        let mut app = App::new_in_memory(Project::demo(), "dial.json".into()).unwrap();
+        let target = ParamRef::Macro { index: 0 };
+        assert!(app
+            .apply(Action::SetMacro {
+                index: 0,
+                value: 2.0
+            })
+            .is_err());
+        app.set_macro_normalized_with_key(0, 2.0, None).unwrap();
+        assert_eq!(app.read_param_native(target), Some(1.0));
+        let revision = app.revision();
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(app.set_macro_normalized_with_key(0, value, None).is_err());
+        }
+        assert_eq!(app.revision(), revision);
     }
 }

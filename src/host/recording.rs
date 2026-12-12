@@ -18,7 +18,7 @@ const LIVE_PEAK_BINS: usize = 512;
 const INITIAL_PEAK_FRAMES_PER_BIN: usize = 128;
 
 struct ActiveRecording {
-    request: RecordingRequest,
+    request: std::sync::Arc<RecordingRequest>,
     frames: Vec<[f32; 2]>,
     peak_tracker: LivePeakRecorder,
     dropped_frames: u64,
@@ -49,7 +49,7 @@ impl HostRecorder {
     ) -> Result<()> {
         match cmd {
             RecordingHostCommand::Arm { request } => {
-                let req = (**request).clone();
+                let req = std::sync::Arc::clone(request);
                 let tel = audio.input_telemetry();
                 let sr = if tel.sample_rate > 0 {
                     tel.sample_rate
@@ -105,6 +105,11 @@ impl HostRecorder {
         let Some(rec) = self.active.as_mut() else {
             return (false, None);
         };
+
+        if !app.recording().owns(&rec.request) {
+            self.active = None;
+            return (true, None);
+        }
 
         let snap = audio.snapshot();
         let inp = snap.input;
@@ -212,7 +217,7 @@ impl HostRecorder {
         ) {
             Ok(stats) => {
                 let completed = CompletedRecording {
-                    request: finished.request,
+                    request: finished.request.clone(),
                     frames: stats.frames,
                     sample_rate: stats.sample_rate,
                     duration_sec: stats.duration_sec,
@@ -229,7 +234,10 @@ impl HostRecorder {
                         (mutated, Some(follow_up))
                     }
                     Err(err) => {
-                        app.fail_recording(format!("{err:#}"));
+                        app.fail_recording(format!(
+                            "{err:#} · WAV saved at {}",
+                            finished.request.output_path.display()
+                        ));
                         (true, None)
                     }
                 }

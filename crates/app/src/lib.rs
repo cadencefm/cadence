@@ -54,6 +54,7 @@ mod editing;
 mod feedback;
 mod file_hub;
 mod follow;
+mod generation;
 mod groove_browser;
 mod hints;
 pub mod host_io;

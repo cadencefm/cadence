@@ -996,7 +996,7 @@ pub(super) fn tr808_kit_from_params(
     selector_modes: [Tr808SelectorMode; 5],
     catalog: &PresetCatalog,
     notices: &mut Vec<String>,
-) -> RackPatch {
+) -> anyhow::Result<RackPatch> {
     let mut kit = load_kit_preset_or_blank(catalog, "tr-808", "TR-808", notices);
     // Capture any built-in alt zones (`LC..=MA`) bundled inside `tr-808.json` before pruning
     // unused alt zones so static PrimaryOnly / AltOnly songs stay a clean 11-zone ReBirth layout.
@@ -1018,6 +1018,8 @@ pub(super) fn tr808_kit_from_params(
     }
     apply_drum_sd_pair_static(&mut kit, params, TR808_SD_PAIR);
 
+    let mut ids = cadence_core::rack::ZoneIds::default();
+    ids.observe(&kit);
     // Honor TR-808 Voice Selectors: params[11, 14, 17, 19, 21] (LT->LC, MT->MC, HT->HC, RS->CL, CP->MA).
     for (sel_idx, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
         let maybe_tune = sel
@@ -1056,7 +1058,7 @@ pub(super) fn tr808_kit_from_params(
                     sel.alt_midi,
                     notices,
                 );
-                alt_zone.id = kit.next_zone_id();
+                alt_zone.id = ids.allocate()?;
                 alt_zone.gain_db = gain_db;
                 alt_zone.pan = 0.0;
                 alt_zone.choke_group = None;
@@ -1070,7 +1072,7 @@ pub(super) fn tr808_kit_from_params(
 
     kit.prune_invalid_pins();
     calibrate_drum_kit_headroom(&mut kit);
-    kit
+    Ok(kit)
 }
 
 pub(super) fn tr909_kit_from_params(

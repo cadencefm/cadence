@@ -116,8 +116,9 @@ impl App {
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
         );
-        let zone_id = rack.next_zone_id();
-        let note = midi.unwrap_or_else(|| next_free_midi(&rack)).min(127);
+        let zone_id = self.doc.zone_ids(id)?.allocate()?;
+        let note = midi.unwrap_or_else(|| next_free_midi(&rack));
+        RackZone::validate_midi_bounds(note, note, None)?;
         let zone_name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -141,7 +142,7 @@ impl App {
             default_synth_pad_zone(zone_id, zone_name.clone(), note)
         };
         if let Some(explicit_midi) = midi {
-            if zone.low_midi == zone.high_midi && zone.root_midi != explicit_midi.min(127) {
+            if zone.low_midi == zone.high_midi && zone.root_midi != explicit_midi {
                 zone.set_midi_bounds(explicit_midi, explicit_midi, Some(explicit_midi));
             }
         }
@@ -184,7 +185,7 @@ impl App {
             let starter = RackPatch::default_synth_kit();
             if untouched_single_blank {
                 let out = self.commit(
-                    vec![Edit::UpdateRackVoice {
+                    vec![Edit::ReplaceRackVoice {
                         id: rack_id,
                         voice: starter,
                     }],
@@ -208,13 +209,13 @@ impl App {
                 .max(1);
             let first_new_idx = rack.zones.len();
             let mut edits = Vec::with_capacity(starter.zones.len());
+            let mut ids = self.doc.zone_ids(rack_id)?;
             for mut sz in starter.zones {
-                let zid = rack.next_zone_id();
-                sz.id = zid;
+                sz.id = ids.allocate()?;
                 sz.name = crate::unique_name(
                     &sz.name,
                     rack.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 );
                 let midi_taken = rack
                     .zones
@@ -243,7 +244,7 @@ impl App {
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
         );
-        let zone_id = rack.next_zone_id();
+        let zone_id = self.doc.zone_ids(rack_id)?.allocate()?;
         let next_num = rack.zones.len() + 1;
         let is_pad_kit = rack.zones.iter().any(|z| z.low_midi == z.high_midi);
         let (zone, kind_label) = match template {
@@ -251,7 +252,7 @@ impl App {
                 let name = crate::unique_name(
                     &format!("Zone {next_num}"),
                     rack.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 );
                 let mut z = RackZone::blank_sample(zone_id, name);
                 if is_pad_kit {
@@ -265,7 +266,7 @@ impl App {
                 let name = crate::unique_name(
                     &format!("Pad {next_num}"),
                     rack.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 );
                 (default_synth_pad_zone(zone_id, name, note), "Synth Pad")
             }
@@ -273,7 +274,7 @@ impl App {
                 let name = crate::unique_name(
                     &format!("Modular {next_num}"),
                     rack.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 );
                 let mut z = RackPatch::from_template(RackTemplate::Modular)
                     .zones
@@ -326,12 +327,12 @@ impl App {
             .into_iter()
             .next()
             .context("Preset has no zones")?;
-        let zone_id = rack.next_zone_id();
+        let zone_id = self.doc.zone_ids(rack_id)?.allocate()?;
         zone.id = zone_id;
         let zname = crate::unique_name(
             &compact_text(&preset_name, 28),
             rack.zones.iter().map(|z| z.name.as_str()),
-            Some(32),
+            Some(RackZone::MAX_NAME_CHARS),
         );
         zone.set_name(&zname)?;
         if rack.zones.iter().any(|z| z.low_midi == z.high_midi) {
@@ -378,7 +379,7 @@ impl App {
         );
         let cur = self.active_zone_index(id, &rack);
         let mut dup = rack.zones[cur].clone();
-        dup.id = rack.next_zone_id();
+        dup.id = self.doc.zone_ids(id)?.allocate()?;
         let new_name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -386,7 +387,7 @@ impl App {
                 crate::unique_name(
                     &format!("{} Copy", dup.name),
                     rack.zones.iter().map(|z| z.name.as_str()),
-                    Some(32),
+                    Some(RackZone::MAX_NAME_CHARS),
                 )
             });
         dup.set_name(&new_name)?;
@@ -512,7 +513,7 @@ impl App {
         voice.panel_pins.clear();
         voice.validate()?;
         let out = self.commit(
-            vec![Edit::UpdateRackVoice { id, voice }],
+            vec![Edit::ReplaceRackVoice { id, voice }],
             format!("Imported {zone_count} zones from {kit_name}"),
         )?;
         self.select_zone_index(id, 0, None);
@@ -548,10 +549,7 @@ impl App {
         high_midi: u8,
         root_midi: Option<u8>,
     ) -> Result<Outcome> {
-        ensure!(
-            low_midi <= high_midi && high_midi <= 127 && root_midi.is_none_or(|r| r <= 127),
-            "Zone MIDI range must satisfy 0 <= low <= high <= 127"
-        );
+        RackZone::validate_midi_bounds(low_midi, high_midi, root_midi)?;
         let id = self.resolve_voice_rack_id(rack_opt)?;
         let mut voice = self.clone_rack_patch(id)?;
         ensure!(!voice.zones.is_empty(), "Rack has no zones");
@@ -574,14 +572,7 @@ impl App {
         low_vel: f32,
         high_vel: f32,
     ) -> Result<Outcome> {
-        ensure!(
-            low_vel.is_finite()
-                && high_vel.is_finite()
-                && (0.0..=1.0).contains(&low_vel)
-                && (0.0..=1.0).contains(&high_vel)
-                && low_vel <= high_vel,
-            "Zone velocity range must satisfy 0 <= low <= high <= 1"
-        );
+        RackZone::validate_velocity_bounds(low_vel, high_vel)?;
         let id = self.resolve_voice_rack_id(rack_opt)?;
         let mut voice = self.clone_rack_patch(id)?;
         ensure!(!voice.zones.is_empty(), "Rack has no zones");

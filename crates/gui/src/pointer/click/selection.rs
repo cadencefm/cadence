@@ -62,6 +62,61 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
 }
 
 impl Click<'_> {
+    pub(super) fn graph_pick(self, open: bool) -> Option<cadence_app::pointer::LensOp> {
+        let op = match self.target {
+            HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
+                GraphOp::SelectGraphNode { col, row, open }
+            }
+            HitTarget::Graph(GraphHit::CompNode { col, row }) => {
+                GraphOp::SelectCompositionNode { col, row, open }
+            }
+            HitTarget::Graph(GraphHit::SignalCable(index)) => GraphOp::SelectSignalCable { index },
+            _ => return None,
+        };
+        Some(self.frame.lens_source(self.tile?)?.graph(op))
+    }
+
+    pub(super) fn sound_pick(self, open: bool) -> Option<cadence_app::pointer::LensOp> {
+        let HitTarget::Rack(hit) = self.target else {
+            return None;
+        };
+        let voice = || {
+            let rack = find_rack_view_for_tile(self.frame, self.tile)?;
+            let RackLensVisualView::Voice(voice) = &rack.visual else {
+                return None;
+            };
+            Some(voice)
+        };
+        let op = match hit {
+            RackHit::ModulePill(slot) => SoundOp::SelectRackModule(slot),
+            RackHit::ModuleBypass(module_id) => SoundOp::ToggleRackModuleBypass { module_id },
+            RackHit::ZonePill(idx) => SoundOp::SelectRackZone(idx),
+            RackHit::ZoneMute(zone_index) => SoundOp::ToggleRackZoneMuted { zone_index },
+            RackHit::ZoneSolo(zone_index) => SoundOp::ToggleRackZoneSolo { zone_index },
+            RackHit::ZoneBlock { zone_id } => {
+                SoundOp::SelectRackZone(voice()?.zones.iter().position(|z| z.id == zone_id)?)
+            }
+            RackHit::PatchbayNode { col, row, .. } => {
+                SoundOp::SelectPatchbayNode { col, row, open }
+            }
+            RackHit::PatchbayPort { module_id, .. } => {
+                let node = voice()?
+                    .patchbay
+                    .nodes
+                    .iter()
+                    .find(|n| n.module_id == module_id)?;
+                SoundOp::SelectPatchbayNode {
+                    col: node.col,
+                    row: node.row,
+                    open,
+                }
+            }
+            RackHit::PatchbayCable { cable_id } => SoundOp::SelectRackCable(cable_id),
+            _ => return None,
+        };
+        Some(self.frame.lens_source(self.tile?)?.sound(op))
+    }
+
     pub(super) fn select(self, app: &mut App, outcome: &mut Outcome, redraw: &mut bool) -> bool {
         let Self {
             target,
@@ -72,6 +127,10 @@ impl Click<'_> {
             frame,
             ..
         } = self;
+        if let Some(op) = self.graph_pick(false).or_else(|| self.sound_pick(false)) {
+            apply_op(app, op, outcome, redraw);
+            return true;
+        }
         match target {
             HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
                 apply_op(
@@ -212,92 +271,6 @@ impl Click<'_> {
                 }
                 true
             }
-            HitTarget::Rack(RackHit::ModulePill(slot)) => {
-                apply_op(app, SoundOp::SelectRackModule(slot), outcome, redraw);
-                true
-            }
-            HitTarget::Rack(RackHit::ModuleBypass(module_id)) => {
-                apply_op(
-                    app,
-                    SoundOp::ToggleRackModuleBypass { module_id },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Rack(RackHit::ZonePill(idx)) => {
-                apply_op(app, SoundOp::SelectRackZone(idx), outcome, redraw);
-                true
-            }
-            HitTarget::Rack(RackHit::ZoneMute(zone_index)) => {
-                apply_op(
-                    app,
-                    SoundOp::ToggleRackZoneMuted { zone_index },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Rack(RackHit::ZoneSolo(zone_index)) => {
-                apply_op(
-                    app,
-                    SoundOp::ToggleRackZoneSolo { zone_index },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Rack(RackHit::ZoneBlock { zone_id }) => {
-                if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    if let RackLensVisualView::Voice(rack) = &inst.visual {
-                        if let Some(idx) = rack.zones.iter().position(|z| z.id == zone_id) {
-                            apply_op(app, SoundOp::SelectRackZone(idx), outcome, redraw);
-                        }
-                    }
-                }
-                true
-            }
-            HitTarget::Rack(RackHit::PatchbayNode { col, row, .. }) => {
-                apply_op(
-                    app,
-                    SoundOp::SelectPatchbayNode {
-                        col,
-                        row,
-                        open: false,
-                    },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Rack(RackHit::PatchbayPort { module_id, .. }) => {
-                if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    if let RackLensVisualView::Voice(rack) = &inst.visual {
-                        if let Some(node) = rack
-                            .patchbay
-                            .nodes
-                            .iter()
-                            .find(|n| n.module_id == module_id)
-                        {
-                            apply_op(
-                                app,
-                                SoundOp::SelectPatchbayNode {
-                                    col: node.col,
-                                    row: node.row,
-                                    open: false,
-                                },
-                                outcome,
-                                redraw,
-                            );
-                        }
-                    }
-                }
-                true
-            }
-            HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
-                apply_op(app, SoundOp::SelectRackCable(cable_id), outcome, redraw);
-                true
-            }
             HitTarget::Rack(RackHit::ControlRow(row))
             | HitTarget::Effect(EffectHit::ControlRow(row)) => {
                 apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
@@ -340,36 +313,6 @@ impl Click<'_> {
                 apply_op(
                     app,
                     PerformanceOp::SelectBankMaterial { index, open: false },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
-                apply_op(
-                    app,
-                    GraphOp::SelectGraphNode {
-                        col,
-                        row,
-                        open: false,
-                    },
-                    outcome,
-                    redraw,
-                );
-                true
-            }
-            HitTarget::Graph(GraphHit::SignalCable(index)) => {
-                apply_op(app, GraphOp::SelectSignalCable { index }, outcome, redraw);
-                true
-            }
-            HitTarget::Graph(GraphHit::CompNode { col, row }) => {
-                apply_op(
-                    app,
-                    GraphOp::SelectCompositionNode {
-                        col,
-                        row,
-                        open: false,
-                    },
                     outcome,
                     redraw,
                 );

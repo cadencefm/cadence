@@ -1460,10 +1460,11 @@ fn main() {
         app.set_rack_tab(RackTab::Panel);
         app.set_zoomed(true);
         app.open_preset_browser_view().unwrap();
-        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
-            row: 1,
-            activate: false,
-        })
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(cadence_app::pointer::SheetOp::SelectRow(1)),
+        )
         .unwrap();
 
         let snap =

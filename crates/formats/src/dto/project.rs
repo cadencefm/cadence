@@ -1222,6 +1222,10 @@ pub enum EditDto {
         id: Id,
         voice: RackPatchDto,
     },
+    ReplaceRackVoice {
+        id: Id,
+        voice: RackPatchDto,
+    },
     AddRackZone {
         rack: Id,
         zone: RackZoneDto,
@@ -1547,6 +1551,10 @@ impl From<&Edit> for EditDto {
                 id: *id,
                 voice: voice.into(),
             },
+            Edit::ReplaceRackVoice { id, voice } => Self::ReplaceRackVoice {
+                id: *id,
+                voice: voice.into(),
+            },
             Edit::AddRackZone { rack, zone, index } => Self::AddRackZone {
                 rack: *rack,
                 zone: zone.into(),
@@ -1865,6 +1873,10 @@ impl TryFrom<EditDto> for Edit {
                 sends: sends.map(|list| list.into_iter().map(Into::into).collect()),
             },
             EditDto::UpdateRackVoice { id, voice } => Self::UpdateRackVoice {
+                id,
+                voice: voice.into(),
+            },
+            EditDto::ReplaceRackVoice { id, voice } => Self::ReplaceRackVoice {
                 id,
                 voice: voice.into(),
             },

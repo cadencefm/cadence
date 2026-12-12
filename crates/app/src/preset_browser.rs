@@ -476,9 +476,8 @@ impl App {
                 self.workspace
                     .preview_rack_patch(base.state.rack_ui, &target_patch);
                 self.refresh_audio()?;
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.session.record_preview(is_original, target_name.clone());
-                }
+                self.overlays
+                    .record_preview(is_original, target_name.clone());
                 if let Some(name) = target_name {
                     self.feedback.show(format!("Previewing '{name}'"));
                 }
@@ -494,9 +493,7 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("{err:#}");
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.session.record_error(msg.clone());
-                }
+                self.overlays.record_preview_error(msg.clone());
                 self.feedback.show(format!("Preview unavailable: {msg}"));
                 Ok(Outcome::default())
             }

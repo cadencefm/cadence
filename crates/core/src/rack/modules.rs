@@ -1369,51 +1369,102 @@ impl ModuleKind {
     }
 }
 
-/// Authoritative native attenuverter range `(min, max)` for a [`crate::rack::PatchCable`]
-/// terminating at `(target_kind, to_port)`.
+/// The destination sets a cable's physical units, symmetric depth limit and initial amount.
+#[derive(Clone, Copy)]
+struct CableDomain {
+    unit: Unit,
+    limit: f32,
+    default: f32,
+    /// Units per native value, fine increment and coarse increment.
+    steps: (f32, f32, f32),
+    hint: &'static str,
+}
+
+impl CableDomain {
+    const PERCENT_STEPS: (f32, f32, f32) = (100.0, 2.0, 10.0);
+    const LEVEL: Self = Self {
+        unit: Unit::Percent,
+        steps: Self::PERCENT_STEPS,
+        limit: 2.0,
+        default: 1.0,
+        hint: "level (-2..+2 or -200%..+200%)",
+    };
+
+    const fn depth(default: f32) -> Self {
+        Self {
+            unit: Unit::Percent,
+            steps: Self::PERCENT_STEPS,
+            limit: 1.0,
+            default,
+            hint: "depth (-1..+1 or -100%..+100%)",
+        }
+    }
+
+    const fn for_input(target: ModuleKindTag, port: InPort) -> Self {
+        match port {
+            InPort::In => Self::LEVEL,
+            InPort::PitchCv => Self {
+                unit: Unit::Semitones,
+                steps: (1.0, 1.0, 12.0),
+                limit: 48.0,
+                default: 12.0,
+                hint: "semitones (-48..+48, e.g. +12st)",
+            },
+            InPort::FmIn => Self::depth(0.35),
+            InPort::PwCv => Self {
+                unit: Unit::Percent,
+                steps: Self::PERCENT_STEPS,
+                limit: 0.45,
+                default: 0.20,
+                hint: "pulse width (-0.45..+0.45 or -45%..+45%)",
+            },
+            InPort::TrigIn => Self {
+                unit: Unit::Plain,
+                steps: (20.0, 1.0, 5.0),
+                limit: 2.0,
+                default: 1.0,
+                hint: "trigger depth (-2..+2)",
+            },
+            InPort::Cv => match target {
+                ModuleKindTag::Filter => Self {
+                    unit: Unit::Octaves,
+                    steps: (20.0, 1.0, 10.0),
+                    limit: 6.0,
+                    default: 2.0,
+                    hint: "octaves (-6..+6, e.g. +2oct)",
+                },
+                ModuleKindTag::Drive | ModuleKindTag::Out => Self::depth(0.5),
+                ModuleKindTag::Resonator => Self::depth(0.35),
+                ModuleKindTag::Vca
+                | ModuleKindTag::Vco
+                | ModuleKindTag::Sampler
+                | ModuleKindTag::Noise
+                | ModuleKindTag::Lfo
+                | ModuleKindTag::Env
+                | ModuleKindTag::LoFi => Self::LEVEL,
+            },
+        }
+    }
+}
+
 #[inline]
 pub const fn cable_amount_range(target_kind: ModuleKindTag, to_port: InPort) -> (f32, f32) {
-    match (target_kind, to_port) {
-        (_, InPort::In) => (-2.0, 2.0),
-        (_, InPort::PitchCv) => (-48.0, 48.0),
-        (_, InPort::FmIn) => (-1.0, 1.0),
-        (_, InPort::PwCv) => (-0.45, 0.45),
-        (_, InPort::TrigIn) => (-2.0, 2.0),
-        (ModuleKindTag::Filter, InPort::Cv) => (-6.0, 6.0),
-        (ModuleKindTag::Vca, InPort::Cv) => (-2.0, 2.0),
-        (ModuleKindTag::Drive | ModuleKindTag::Resonator | ModuleKindTag::Out, InPort::Cv) => {
-            (-1.0, 1.0)
-        }
-        _ => (-2.0, 2.0),
-    }
+    let limit = CableDomain::for_input(target_kind, to_port).limit;
+    (-limit, limit)
 }
 
-/// Physical unit for displaying and parsing a patch cable's attenuverter depth.
 #[inline]
 pub const fn cable_amount_unit(target_kind: ModuleKindTag, to_port: InPort) -> Unit {
-    match (target_kind, to_port) {
-        (_, InPort::PitchCv) => Unit::Semitones,
-        (ModuleKindTag::Filter, InPort::Cv) => Unit::Octaves,
-        (_, InPort::TrigIn) => Unit::Plain,
-        _ => Unit::Percent,
-    }
+    CableDomain::for_input(target_kind, to_port).unit
 }
 
-/// Sensible initial attenuverter depth when creating a new cable to `(target_kind, to_port)`.
 #[inline]
 pub const fn cable_default_amount(target_kind: ModuleKindTag, to_port: InPort) -> f32 {
-    match (target_kind, to_port) {
-        (_, InPort::In) => 1.0,
-        (_, InPort::PitchCv) => 12.0,
-        (_, InPort::FmIn) => 0.35,
-        (_, InPort::PwCv) => 0.20,
-        (_, InPort::TrigIn) => 1.0,
-        (ModuleKindTag::Filter, InPort::Cv) => 2.0,
-        (ModuleKindTag::Vca, InPort::Cv) => 1.0,
-        (ModuleKindTag::Drive | ModuleKindTag::Out, InPort::Cv) => 0.5,
-        (ModuleKindTag::Resonator, InPort::Cv) => 0.35,
-        _ => 1.0,
-    }
+    CableDomain::for_input(target_kind, to_port).default
+}
+
+pub const fn cable_units_hint(target_kind: ModuleKindTag, to_port: InPort) -> &'static str {
+    CableDomain::for_input(target_kind, to_port).hint
 }
 
 /// Compute the live telemetry signal magnitude carried by a patch cable given its
@@ -1465,15 +1516,6 @@ pub fn denormalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, nor
         0.5
     };
     (lo + n * (hi - lo)).clamp(lo, hi)
-}
-
-pub const fn cable_units_hint(to_port: InPort) -> &'static str {
-    match to_port {
-        InPort::PitchCv => "semitones (e.g. +12st, -24st, 0)",
-        InPort::In => "0..2 or 0%..200% (e.g. 1.0, 100%)",
-        InPort::Cv => "attenuverter (-200%..+200% or octaves)",
-        InPort::FmIn | InPort::PwCv | InPort::TrigIn => "depth (-100%..+100% or 0..1)",
-    }
 }
 
 pub fn format_cable_amount(target_kind: ModuleKindTag, to_port: InPort, amount: f32) -> String {
@@ -1533,27 +1575,15 @@ pub fn nudge_cable_amount(
     dir: i8,
     coarse: bool,
 ) -> f32 {
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    let d = f32::from(dir);
-    let next = match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => {
-            let step = if coarse { 12.0 } else { 1.0 };
-            current.round() + d * step
-        }
-        Unit::Octaves => {
-            let step_tw = if coarse { 10.0 } else { 1.0 };
-            ((current * 20.0).round() + d * step_tw) / 20.0
-        }
-        Unit::Percent => {
-            let step_pct = if coarse { 10.0 } else { 2.0 };
-            ((current * 100.0).round() + d * step_pct) / 100.0
-        }
-        _ => {
-            let step = if coarse { 0.25 } else { 0.05 };
-            ((current * 20.0).round() + d * step * 20.0) / 20.0
-        }
+    let domain = CableDomain::for_input(target_kind, to_port);
+    let (scale, fine, large) = domain.steps;
+    let current = if current.is_finite() {
+        current
+    } else {
+        domain.default
     };
-    let clamped = next.clamp(lo, hi);
+    let next = crate::params::nudge_quantized(current, dir, scale, fine, large, coarse);
+    let clamped = next.clamp(-domain.limit, domain.limit);
     if clamped.abs() < 1e-6 {
         0.0
     } else {

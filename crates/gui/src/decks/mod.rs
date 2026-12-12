@@ -67,6 +67,7 @@ pub fn populate_display_list_animated(
     theme: &Theme,
 ) -> Theme {
     dl.reset(logical_width, logical_height, scale_factor);
+    dl.hits.record_frame(frame, dl.scale);
     let viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
     let ui = UiMetrics::for_family(viewport, frame.chrome.ui_scale, frame.chrome.font_family);
     let active_theme = theme.with_font_tokens(ui.font);

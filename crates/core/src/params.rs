@@ -2,17 +2,13 @@
 //! (`NodeParam`, `VoiceSlotParam`, `ConductorSlotParam`), normalization (`0.0..=1.0`),
 //! Rack path & Control resolution, and value interpolation modes.
 
+mod score;
+
 use crate::dsp::math::LIN_FLOOR_F32;
-use crate::dsp::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_TEMPO_BPM, MIN_TEMPO_BPM};
+use crate::dsp::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB};
 use crate::filter_patterns::FilterGrooveCatalog;
-use crate::material::{
-    ARP_RATE, CHANCE_PROBABILITY, DEFAULT_PROJECT_BPM, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
-};
 use crate::mixer::{EffectParam, OutParam, OutStrip, RackModLink, RackRef};
-use crate::music::{
-    note_name, parse_root_midi, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS,
-};
+use crate::music::parse_root_midi;
 use crate::rack::{
     cable_amount_range, cable_default_amount, cable_units_hint, denormalize_cable_amount,
     format_cable_amount, format_compact_cable_amount, normalize_cable_amount, nudge_cable_amount,
@@ -785,228 +781,6 @@ crate::define_choice_enum! {
     }
 }
 
-impl NodeParam {
-    pub fn bounds(self) -> (f32, f32) {
-        match self {
-            Self::Transpose => (
-                f32::from(*TRANSPOSE_SEMITONES.start()),
-                f32::from(*TRANSPOSE_SEMITONES.end()),
-            ),
-            Self::Velocity => (*VELOCITY_SCALE.start(), *VELOCITY_SCALE.end()),
-            Self::SwingAmount => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
-            Self::RatchetCount => (
-                f32::from(*RATCHET_COUNT.start()),
-                f32::from(*RATCHET_COUNT.end()),
-            ),
-            Self::ShiftSteps => (*SHIFT_STEPS.start() as f32, *SHIFT_STEPS.end() as f32),
-            Self::ChanceProb => (*CHANCE_PROBABILITY.start(), *CHANCE_PROBABILITY.end()),
-            Self::ArpRate => (f32::from(*ARP_RATE.start()), f32::from(*ARP_RATE.end())),
-            Self::RangeLow | Self::RangeHigh => (0.0, 127.0),
-            Self::DegreeOffset => (
-                f32::from(*DEGREE_OFFSET.start()),
-                f32::from(*DEGREE_OFFSET.end()),
-            ),
-            Self::NotesVel => (0.0, 1.0),
-            Self::NotesGate => (MIN_GATE_STEPS, MAX_GATE_STEPS),
-        }
-    }
-
-    #[inline]
-    pub fn is_integer(self) -> bool {
-        matches!(
-            self,
-            Self::Transpose
-                | Self::RatchetCount
-                | Self::ShiftSteps
-                | Self::ArpRate
-                | Self::RangeLow
-                | Self::RangeHigh
-                | Self::DegreeOffset
-        )
-    }
-
-    pub const fn default_native(self) -> f32 {
-        match self {
-            Self::Transpose | Self::ShiftSteps | Self::DegreeOffset | Self::SwingAmount => 0.0,
-            Self::Velocity | Self::ChanceProb | Self::RatchetCount | Self::ArpRate => 1.0,
-            Self::RangeLow => 36.0,
-            Self::RangeHigh => 84.0,
-            Self::NotesVel => DEFAULT_VELOCITY,
-            Self::NotesGate => DEFAULT_GATE,
-        }
-    }
-
-    pub const fn units_hint(self) -> &'static str {
-        match self {
-            Self::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
-            Self::Velocity => "0..2 or 0%..200% (e.g. 80%, 1.2)",
-            Self::SwingAmount => "0..0.45 or 0%..45% (e.g. 18%)",
-            Self::RatchetCount => "1..8 (e.g. 2, ×4)",
-            Self::ShiftSteps => "steps (-64..+64, e.g. +1, -4)",
-            Self::ChanceProb => "0..1 or 0%..100% (e.g. 50%)",
-            Self::ArpRate => "1..4 (e.g. 1, ×2)",
-            Self::RangeLow | Self::RangeHigh => "MIDI 0–127 or note name (e.g. C3, F#4)",
-            Self::DegreeOffset => "scale degrees (-63..+63, e.g. -7, +2)",
-            Self::NotesVel => "0..1 or 0%..100% (e.g. 80%)",
-            Self::NotesGate => "16th-note steps (0.05..64, e.g. 0.75, 2)",
-        }
-    }
-
-    pub fn format_compact_dial(self, native: f32) -> String {
-        match self {
-            Self::Transpose => format_compact_semitones(native.round()),
-            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
-                format!("{:.0}%", native * 100.0)
-            }
-            Self::RatchetCount | Self::ArpRate => {
-                let (lo, hi) = self.bounds();
-                format!("×{}", native.round().clamp(lo, hi) as u8)
-            }
-            Self::ShiftSteps => format!("{:+}", native.round() as i32),
-            Self::RangeLow | Self::RangeHigh => note_name(native.round().clamp(0.0, 127.0) as u8),
-            Self::DegreeOffset => format!("{:+}d", native.round() as i32),
-            Self::NotesGate => format_compact_steps(native),
-        }
-    }
-
-    pub fn normalize(self, native: f32) -> f32 {
-        if !native.is_finite() {
-            return 0.0;
-        }
-        let (lo, hi) = self.bounds();
-        if self == Self::NotesGate {
-            log_to_norm(native, lo, hi)
-        } else {
-            ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
-        }
-    }
-
-    pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (lo, hi) = self.bounds();
-        if self == Self::NotesGate {
-            return norm_to_log(n, lo, hi);
-        }
-        let raw = lo + n * (hi - lo);
-        if self.is_integer() {
-            raw.round().clamp(lo, hi)
-        } else {
-            raw.clamp(lo, hi)
-        }
-    }
-
-    pub fn validate_native(self, value: f32) -> Result<()> {
-        let (lo, hi) = self.bounds();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "{} must be finite and within {lo}..={hi}",
-            self.label()
-        );
-        if self.is_integer() {
-            ensure!(
-                (value - value.round()).abs() < 1e-4,
-                "{} expects a whole value",
-                self.label()
-            );
-        }
-        Ok(())
-    }
-
-    pub fn format_native(self, native: f32) -> String {
-        match self {
-            Self::Transpose => format!("{:+} st", native.round() as i32),
-            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
-                format!("{:.0}%", native * 100.0)
-            }
-            Self::RatchetCount | Self::ArpRate => {
-                let (lo, hi) = self.bounds();
-                format!("×{}", native.round().clamp(lo, hi) as u8)
-            }
-            Self::ShiftSteps => format!("{:+}", native.round() as i32),
-            Self::RangeLow | Self::RangeHigh => {
-                let midi = native.round().clamp(0.0, 127.0) as u8;
-                format!("{} ({midi})", note_name(midi))
-            }
-            Self::DegreeOffset => format!("{:+} deg", native.round() as i32),
-            Self::NotesGate => {
-                if native >= 10.0 {
-                    format!("{native:.1} steps")
-                } else {
-                    format!("{native:.2} steps")
-                }
-            }
-        }
-    }
-
-    pub fn format_normalized(self, norm: f32) -> String {
-        self.format_native(self.denormalize(norm))
-    }
-
-    pub fn parse_native(self, raw: &str) -> Result<f32> {
-        let trimmed = raw.trim();
-        ensure!(
-            !trimmed.is_empty(),
-            "{} value cannot be empty",
-            self.label()
-        );
-        let lower = trimmed.to_ascii_lowercase();
-        let value = match self {
-            Self::Transpose => strip_any_suffix(&lower, &["semitones", "semi", "st"])
-                .parse::<f32>()
-                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
-            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
-                parse_percent_or_unit(trimmed)?
-            }
-            Self::RatchetCount | Self::ArpRate => trimmed
-                .trim_start_matches(['×', 'x', 'X'])
-                .trim()
-                .parse::<f32>()
-                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
-            Self::ShiftSteps => strip_any_suffix(&lower, &["steps", "step"])
-                .parse::<f32>()
-                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
-            Self::RangeLow | Self::RangeHigh => parse_midi_or_note(trimmed)?,
-            Self::DegreeOffset => strip_any_suffix(&lower, &["degrees", "degree", "deg"])
-                .parse::<f32>()
-                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
-            Self::NotesGate => strip_any_suffix(&lower, &["steps", "step", "stp"])
-                .parse::<f32>()
-                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
-        };
-        self.validate_native(value)?;
-        Ok(if self.is_integer() {
-            value.round()
-        } else {
-            value
-        })
-    }
-
-    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
-        let (lo, hi) = self.bounds();
-        let next = match self {
-            Self::Transpose => nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse),
-            Self::Velocity => nudge_quantized(current, dir, 100.0, 5.0, 20.0, coarse),
-            Self::SwingAmount => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
-            Self::RatchetCount => nudge_quantized(current, dir, 1.0, 1.0, 2.0, coarse),
-            Self::ShiftSteps => nudge_quantized(current, dir, 1.0, 1.0, 4.0, coarse),
-            Self::ChanceProb | Self::NotesVel => {
-                nudge_quantized(current, dir, 100.0, 5.0, 15.0, coarse)
-            }
-            Self::ArpRate => nudge_quantized(current, dir, 1.0, 1.0, 1.0, coarse),
-            Self::RangeLow | Self::RangeHigh => {
-                nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse)
-            }
-            Self::DegreeOffset => nudge_quantized(current, dir, 1.0, 1.0, 7.0, coarse),
-            Self::NotesGate => nudge_log(current, dir, 1.15, 1.5, coarse),
-        };
-        next.clamp(lo, hi)
-    }
-}
-
 crate::define_choice_enum! {
     /// Addressable voice-level context slots on a [`crate::material::Lane`] (or placement).
     pub enum VoiceSlotParam {
@@ -1016,266 +790,12 @@ crate::define_choice_enum! {
     }
 }
 
-impl VoiceSlotParam {
-    pub fn bounds(self) -> (f32, f32) {
-        match self {
-            Self::Transpose => (
-                f32::from(*TRANSPOSE_SEMITONES.start()),
-                f32::from(*TRANSPOSE_SEMITONES.end()),
-            ),
-            Self::Dynamics => (*VELOCITY_SCALE.start(), *VELOCITY_SCALE.end()),
-            Self::Feel => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
-        }
-    }
-
-    #[inline]
-    pub fn is_integer(self) -> bool {
-        matches!(self, Self::Transpose)
-    }
-
-    pub const fn default_native(self) -> f32 {
-        match self {
-            Self::Transpose => 0.0,
-            Self::Dynamics => 1.0,
-            Self::Feel => 0.0,
-        }
-    }
-
-    pub const fn units_hint(self, clearable: bool) -> &'static str {
-        match (self, clearable) {
-            (Self::Transpose, false) => "semitones (-96..+96, e.g. +12, -5st)",
-            (Self::Transpose, true) => "semitones (-96..+96, e.g. +12, -5st) · or 'clear'",
-            (Self::Dynamics, false) => "0..2 or 0%..200% (e.g. 80%, 1.2)",
-            (Self::Dynamics, true) => "0..2 or 0%..200% (e.g. 80%, 1.2) · or 'clear'",
-            (Self::Feel, false) => "0..0.45 or 0%..45% (e.g. 18%)",
-            (Self::Feel, true) => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
-        }
-    }
-
-    pub fn format_compact_dial(self, native: f32) -> String {
-        match self {
-            Self::Transpose => format_compact_semitones(native.round()),
-            Self::Dynamics | Self::Feel => format!("{:.0}%", native * 100.0),
-        }
-    }
-
-    pub fn normalize(self, native: f32) -> f32 {
-        if !native.is_finite() {
-            return 0.0;
-        }
-        let (lo, hi) = self.bounds();
-        ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
-    }
-
-    pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (lo, hi) = self.bounds();
-        let raw = lo + n * (hi - lo);
-        if self.is_integer() {
-            raw.round().clamp(lo, hi)
-        } else {
-            raw.clamp(lo, hi)
-        }
-    }
-
-    pub fn validate_native(self, value: f32) -> Result<()> {
-        let (lo, hi) = self.bounds();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "Voice {} must be finite and within {lo}..={hi}",
-            self.label()
-        );
-        if self.is_integer() {
-            ensure!(
-                (value - value.round()).abs() < 1e-4,
-                "Voice {} expects a whole value",
-                self.label()
-            );
-        }
-        Ok(())
-    }
-
-    pub fn format_native(self, native: f32) -> String {
-        match self {
-            Self::Transpose => format!("{:+} st", native.round() as i32),
-            Self::Dynamics | Self::Feel => format!("{:.0}%", native * 100.0),
-        }
-    }
-
-    pub fn format_normalized(self, norm: f32) -> String {
-        self.format_native(self.denormalize(norm))
-    }
-
-    pub fn parse_native(self, raw: &str) -> Result<f32> {
-        let trimmed = raw.trim();
-        ensure!(
-            !trimmed.is_empty(),
-            "Voice {} value cannot be empty",
-            self.label()
-        );
-        let lower = trimmed.to_ascii_lowercase();
-        let value = match self {
-            Self::Transpose => strip_any_suffix(&lower, &["semitones", "semi", "st"])
-                .parse::<f32>()
-                .with_context(|| format!("Invalid Voice {} value '{raw}'", self.label()))?,
-            Self::Dynamics => parse_percent_or_unit(trimmed)?,
-            Self::Feel => {
-                if lower == "straight" {
-                    0.0
-                } else {
-                    parse_percent_or_unit(trimmed)?
-                }
-            }
-        };
-        self.validate_native(value)?;
-        Ok(if self.is_integer() {
-            value.round()
-        } else {
-            value
-        })
-    }
-
-    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
-        let (lo, hi) = self.bounds();
-        let next = match self {
-            Self::Transpose => nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse),
-            Self::Dynamics => nudge_quantized(current, dir, 100.0, 5.0, 20.0, coarse),
-            Self::Feel => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
-        };
-        next.clamp(lo, hi)
-    }
-}
-
 crate::define_choice_enum! {
     /// Addressable conductor-level context slots on the Song or a [`crate::material::Section`].
     pub enum ConductorSlotParam {
         Tempo => ("tempo", "Tempo", ["bpm"]),
         Feel => ("feel", "Feel", ["swing"]),
     }
-}
-
-impl ConductorSlotParam {
-    pub fn bounds(self) -> (f32, f32) {
-        match self {
-            Self::Tempo => (MIN_TEMPO_BPM as f32, MAX_TEMPO_BPM as f32),
-            Self::Feel => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
-        }
-    }
-
-    pub const fn default_native(self) -> f32 {
-        match self {
-            Self::Tempo => DEFAULT_PROJECT_BPM as f32,
-            Self::Feel => 0.0,
-        }
-    }
-
-    pub const fn units_hint(self) -> &'static str {
-        match self {
-            Self::Tempo => "BPM (20..300, e.g. 128, 128bpm)",
-            Self::Feel => "0..0.45 or 0%..45% (e.g. 18%)",
-        }
-    }
-
-    pub fn format_compact_dial(self, native: f32) -> String {
-        match self {
-            Self::Tempo => {
-                if (native - native.round()).abs() < 0.05 {
-                    format!("{:.0}", native.round())
-                } else {
-                    format!("{native:.1}")
-                }
-            }
-            Self::Feel => format!("{:.0}%", native * 100.0),
-        }
-    }
-
-    pub fn normalize(self, native: f32) -> f32 {
-        if !native.is_finite() {
-            return 0.0;
-        }
-        let (lo, hi) = self.bounds();
-        ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
-    }
-
-    pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (lo, hi) = self.bounds();
-        (lo + n * (hi - lo)).clamp(lo, hi)
-    }
-
-    pub fn validate_native(self, value: f32) -> Result<()> {
-        let (lo, hi) = self.bounds();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "Conductor {} must be finite and within {lo}..={hi}",
-            self.label()
-        );
-        Ok(())
-    }
-
-    pub fn format_native(self, native: f32) -> String {
-        match self {
-            Self::Tempo => {
-                if (native - native.round()).abs() < 0.05 {
-                    format!("{:.0} BPM", native.round())
-                } else {
-                    format!("{native:.1} BPM")
-                }
-            }
-            Self::Feel => format!("{:.0}%", native * 100.0),
-        }
-    }
-
-    pub fn format_normalized(self, norm: f32) -> String {
-        self.format_native(self.denormalize(norm))
-    }
-
-    pub fn parse_native(self, raw: &str) -> Result<f32> {
-        let trimmed = raw.trim();
-        ensure!(
-            !trimmed.is_empty(),
-            "Conductor {} value cannot be empty",
-            self.label()
-        );
-        let value = match self {
-            Self::Tempo => crate::domain::Bpm::parse(trimmed)?.as_f32(),
-            Self::Feel => {
-                if trimmed.eq_ignore_ascii_case("straight") {
-                    0.0
-                } else {
-                    parse_percent_or_unit(trimmed)?
-                }
-            }
-        };
-        self.validate_native(value)?;
-        Ok(value)
-    }
-
-    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
-        let (lo, hi) = self.bounds();
-        let next = match self {
-            Self::Tempo => nudge_quantized(current, dir, 1.0, 1.0, 10.0, coarse),
-            Self::Feel => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
-        };
-        next.clamp(lo, hi)
-    }
-}
-
-fn strip_any_suffix<'a>(lower: &'a str, suffixes: &[&str]) -> &'a str {
-    for suffix in suffixes {
-        if let Some(rest) = lower.strip_suffix(suffix) {
-            return rest.trim();
-        }
-    }
-    lower
 }
 
 /// Parse a MIDI note number (`0..=127`) or note name (`C4`, `F#3`, `Bb2`).
@@ -1441,40 +961,17 @@ pub struct ParamCaps {
     pub multiplicative_mod: bool,
 }
 
-/// Domain-specific discriminant carried inside [`ParamSpec`] for zero-allocation dispatch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ParamSpecKind {
-    Rack(RackParam),
-    Zone(ZoneParam),
-    Module(ModuleParam),
-    Cable {
-        to_kind: Option<ModuleKindTag>,
-        to_port: Option<InPort>,
-    },
-    Out(OutParam),
-    Send,
-    Effect(EffectParam),
-    RackMod(ModuleParam),
-    RackModLink,
-    Macro,
-    Node(NodeParam),
-    Lane(VoiceSlotParam),
-    Placement(VoiceSlotParam),
-    Song(ConductorSlotParam),
-    Section(ConductorSlotParam),
-}
-
 /// Authoritative single-point-of-truth parameter descriptor covering bounds, taper,
 /// default value, capabilities, accepted text hints, normalization, formatting, compact
 /// dial readouts, parsing, and native nudging across every [`ParamRef`] variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamSpec {
-    pub address: ParamRef,
-    pub kind: ParamSpecKind,
+    address: ParamRef,
+    cable_target: Option<(ModuleKindTag, InPort)>,
     pub label: &'static str,
     pub badge: &'static str,
-    pub min: f32,
-    pub max: f32,
+    min: f32,
+    max: f32,
     pub default_native: f32,
     pub taper: ParamTaper,
     pub caps: ParamCaps,
@@ -1482,6 +979,14 @@ pub struct ParamSpec {
 }
 
 impl ParamSpec {
+    pub const fn address(self) -> ParamRef {
+        self.address
+    }
+
+    pub const fn bounds(self) -> (f32, f32) {
+        (self.min, self.max)
+    }
+
     /// Construct a [`ParamSpec`] from an address and optional resolved context
     /// (`cable_target`, `default_override`). Prefer [`crate::material::Project::param_spec`]
     /// when a [`crate::material::Project`] is available.
@@ -1492,25 +997,17 @@ impl ParamSpec {
     ) -> Self {
         let label = address.short_label();
         let badge = address.badge();
-        let mut caps = ParamCaps {
+        let caps = ParamCaps {
             automatable: address.is_automatable(),
             discrete: address.is_discrete(),
             bipolar: address.is_bipolar(),
             frame_based: address.is_frame_based(),
-            clearable: matches!(
-                address,
-                ParamRef::Lane {
-                    slot: VoiceSlotParam::Feel,
-                    ..
-                } | ParamRef::Placement { .. }
-                    | ParamRef::Section { .. }
-            ),
+            clearable: address.is_clearable(),
             multiplicative_mod: address.is_out_gain(),
         };
 
-        let (kind, (min, max), base_default, taper, units_hint) = match address {
+        let ((min, max), base_default, taper, units_hint) = match address {
             ParamRef::Rack { param, .. } => (
-                ParamSpecKind::Rack(param),
                 param.range(),
                 param.default_native(),
                 if param == RackParam::Cutoff {
@@ -1521,7 +1018,6 @@ impl ParamSpec {
                 param.units_hint(),
             ),
             ParamRef::Zone { param, .. } => (
-                ParamSpecKind::Zone(param),
                 param.range(),
                 param.default_native(),
                 if param.is_discrete() {
@@ -1531,8 +1027,7 @@ impl ParamSpec {
                 },
                 param.units_hint(),
             ),
-            ParamRef::Module { param, .. } => (
-                ParamSpecKind::Module(param),
+            ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => (
                 param.range(),
                 0.0,
                 module_param_taper(param),
@@ -1541,23 +1036,14 @@ impl ParamSpec {
             ParamRef::Cable { .. } => {
                 if let Some((to_kind, to_port)) = cable_target {
                     let (lo, hi) = cable_amount_range(to_kind, to_port);
-                    caps.bipolar = lo < 0.0 && (lo + hi).abs() < 1e-4;
                     (
-                        ParamSpecKind::Cable {
-                            to_kind: Some(to_kind),
-                            to_port: Some(to_port),
-                        },
                         (lo, hi),
                         cable_default_amount(to_kind, to_port),
                         ParamTaper::Linear,
-                        cable_units_hint(to_port),
+                        cable_units_hint(to_kind, to_port),
                     )
                 } else {
                     (
-                        ParamSpecKind::Cable {
-                            to_kind: None,
-                            to_port: None,
-                        },
                         (-2.0, 2.0),
                         0.0,
                         ParamTaper::Linear,
@@ -1569,14 +1055,12 @@ impl ParamSpec {
                 let def = OutStrip::default();
                 match param {
                     OutParam::Gain => (
-                        ParamSpecKind::Out(OutParam::Gain),
                         (0.0, MAX_CHANNEL_GAIN),
                         def.gain,
                         ParamTaper::Fader,
                         "dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)",
                     ),
                     OutParam::Pan => (
-                        ParamSpecKind::Out(OutParam::Pan),
                         (-1.0, 1.0),
                         def.pan,
                         ParamTaper::Linear,
@@ -1584,15 +1068,10 @@ impl ParamSpec {
                     ),
                 }
             }
-            ParamRef::Send { .. } => (
-                ParamSpecKind::Send,
-                (0.0, 1.0),
-                0.0,
-                ParamTaper::Linear,
-                "0–100%",
-            ),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => {
+                ((0.0, 1.0), 0.0, ParamTaper::Linear, "0–100%")
+            }
             ParamRef::Effect { param, .. } => (
-                ParamSpecKind::Effect(param),
                 param.range(),
                 param.range().0,
                 if param.is_logarithmic() {
@@ -1604,81 +1083,35 @@ impl ParamSpec {
                 },
                 param.units_hint(),
             ),
-            ParamRef::RackMod { param, .. } => (
-                ParamSpecKind::RackMod(param),
-                param.range(),
-                0.0,
-                module_param_taper(param),
-                param.units_hint(),
-            ),
             ParamRef::RackModLink { .. } => (
-                ParamSpecKind::RackModLink,
                 (-1.0, 1.0),
                 0.0,
                 ParamTaper::Linear,
                 "-100%..+100% or -1..+1 (e.g. +50%, -0.25)",
             ),
-            ParamRef::Macro { .. } => (
-                ParamSpecKind::Macro,
-                (0.0, 1.0),
-                0.0,
-                ParamTaper::Linear,
-                "0–100%",
-            ),
             ParamRef::Node { param, .. } => (
-                ParamSpecKind::Node(param),
                 param.bounds(),
                 param.default_native(),
-                if param == NodeParam::NotesGate {
-                    ParamTaper::Logarithmic
-                } else if param.is_integer() {
-                    ParamTaper::Discrete
-                } else {
-                    ParamTaper::Linear
-                },
+                param.taper(),
                 param.units_hint(),
             ),
-            ParamRef::Lane { slot, .. } => (
-                ParamSpecKind::Lane(slot),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => (
                 slot.bounds(),
                 slot.default_native(),
-                if slot.is_integer() {
-                    ParamTaper::Discrete
-                } else {
-                    ParamTaper::Linear
-                },
-                slot.units_hint(slot == VoiceSlotParam::Feel),
-            ),
-            ParamRef::Placement { slot, .. } => (
-                ParamSpecKind::Placement(slot),
-                slot.bounds(),
-                slot.default_native(),
-                if slot.is_integer() {
-                    ParamTaper::Discrete
-                } else {
-                    ParamTaper::Linear
-                },
-                slot.units_hint(true),
-            ),
-            ParamRef::Song { slot } => (
-                ParamSpecKind::Song(slot),
-                slot.bounds(),
-                slot.default_native(),
-                ParamTaper::Linear,
+                slot.taper(),
                 slot.units_hint(),
             ),
-            ParamRef::Section { slot, .. } => (
-                ParamSpecKind::Section(slot),
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => (
                 slot.bounds(),
                 slot.default_native(),
-                ParamTaper::Linear,
+                slot.taper(),
                 slot.units_hint(),
             ),
         };
 
         Self {
             address,
-            kind,
+            cable_target,
             label,
             badge,
             min,
@@ -1693,178 +1126,169 @@ impl ParamSpec {
     /// Normalize a native-unit value into `0.0..=1.0`, returning `None` for frame-based
     /// `Sampler` parameters when `total_frames == 0` or `native` is non-finite.
     pub fn normalize(self, native: f32, total_frames: usize) -> Option<f32> {
-        match self.kind {
-            ParamSpecKind::Rack(p) => Some(p.normalize(native)),
-            ParamSpecKind::Zone(p) => Some(p.normalize(native)),
-            ParamSpecKind::Module(p) => p.normalize_with_frames(native, total_frames),
-            ParamSpecKind::RackMod(p) => p.normalize_with_frames(native, 0),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => Some(normalize_cable_amount(k, p, native)),
-            ParamSpecKind::Cable { .. } => Some(if native.is_finite() {
-                ((native + 2.0) / 4.0).clamp(0.0, 1.0)
-            } else {
-                0.5
-            }),
-            ParamSpecKind::Out(p) => Some(p.normalize(native)),
-            ParamSpecKind::Send | ParamSpecKind::Macro => Some(if native.is_finite() {
+        match self.address {
+            ParamRef::Rack { param, .. } => Some(param.normalize(native)),
+            ParamRef::Zone { param, .. } => Some(param.normalize(native)),
+            ParamRef::Module { param, .. } => param.normalize_with_frames(native, total_frames),
+            ParamRef::RackMod { param, .. } => param.normalize_with_frames(native, 0),
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => Some(normalize_cable_amount(kind, port, native)),
+                None => Some(if native.is_finite() {
+                    ((native - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                }),
+            },
+            ParamRef::Out { param, .. } => Some(param.normalize(native)),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => Some(if native.is_finite() {
                 native.clamp(0.0, 1.0)
             } else {
                 0.0
             }),
-            ParamSpecKind::Effect(p) => Some(p.normalize(native)),
-            ParamSpecKind::RackModLink => Some(RackModLink::normalize_amount(native)),
-            ParamSpecKind::Node(p) => Some(p.normalize(native)),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => Some(s.normalize(native)),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => Some(s.normalize(native)),
+            ParamRef::Effect { param, .. } => Some(param.normalize(native)),
+            ParamRef::RackModLink { .. } => Some(RackModLink::normalize_amount(native)),
+            ParamRef::Node { param, .. } => Some(param.normalize(native)),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                Some(slot.normalize(native))
+            }
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => {
+                Some(slot.normalize(native))
+            }
         }
     }
 
     /// Denormalize a `0.0..=1.0` value into native units, returning `None` for frame-based
     /// `Sampler` parameters when `total_frames == 0`.
     pub fn denormalize(self, norm: f32, total_frames: usize) -> Option<f32> {
-        match self.kind {
-            ParamSpecKind::Rack(p) => Some(p.denormalize(norm)),
-            ParamSpecKind::Zone(p) => Some(p.denormalize(norm)),
-            ParamSpecKind::Module(p) => p.denormalize_with_frames(norm, total_frames),
-            ParamSpecKind::RackMod(p) => p.denormalize_with_frames(norm, 0),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => Some(denormalize_cable_amount(k, p, norm)),
-            ParamSpecKind::Cable { .. } => {
-                let n = if norm.is_finite() {
-                    norm.clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                Some((-2.0 + n * 4.0).clamp(-2.0, 2.0))
-            }
-            ParamSpecKind::Out(p) => Some(p.denormalize(norm)),
-            ParamSpecKind::Send | ParamSpecKind::Macro => Some(if norm.is_finite() {
+        match self.address {
+            ParamRef::Rack { param, .. } => Some(param.denormalize(norm)),
+            ParamRef::Zone { param, .. } => Some(param.denormalize(norm)),
+            ParamRef::Module { param, .. } => param.denormalize_with_frames(norm, total_frames),
+            ParamRef::RackMod { param, .. } => param.denormalize_with_frames(norm, 0),
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => Some(denormalize_cable_amount(kind, port, norm)),
+                None => {
+                    let n = if norm.is_finite() {
+                        norm.clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    Some((self.min + n * (self.max - self.min)).clamp(self.min, self.max))
+                }
+            },
+            ParamRef::Out { param, .. } => Some(param.denormalize(norm)),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => Some(if norm.is_finite() {
                 norm.clamp(0.0, 1.0)
             } else {
                 0.0
             }),
-            ParamSpecKind::Effect(p) => Some(p.denormalize(norm)),
-            ParamSpecKind::RackModLink => Some(RackModLink::denormalize_amount(norm)),
-            ParamSpecKind::Node(p) => Some(p.denormalize(norm)),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => Some(s.denormalize(norm)),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => Some(s.denormalize(norm)),
+            ParamRef::Effect { param, .. } => Some(param.denormalize(norm)),
+            ParamRef::RackModLink { .. } => Some(RackModLink::denormalize_amount(norm)),
+            ParamRef::Node { param, .. } => Some(param.denormalize(norm)),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                Some(slot.denormalize(norm))
+            }
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => {
+                Some(slot.denormalize(norm))
+            }
         }
     }
 
     /// Validate that `native` is finite and legal in this parameter's domain.
     pub fn validate_native(self, native: f32) -> Result<()> {
-        match self.kind {
-            ParamSpecKind::Rack(p) => p.validate_native(native),
-            ParamSpecKind::Zone(p) => p.validate_native(native),
-            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => p.validate_native(native),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => {
-                let (lo, hi) = cable_amount_range(k, p);
+        match self.address {
+            ParamRef::Rack { param, .. } => param.validate_native(native),
+            ParamRef::Zone { param, .. } => param.validate_native(native),
+            ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => {
+                param.validate_native(native)
+            }
+            ParamRef::Cable { .. }
+            | ParamRef::Out { .. }
+            | ParamRef::Send { .. }
+            | ParamRef::RackModLink { .. }
+            | ParamRef::Macro { .. } => {
                 ensure!(
-                    native.is_finite() && (lo..=hi).contains(&native),
-                    "Cable amount must be finite and within {lo}..={hi}"
+                    native.is_finite() && (self.min..=self.max).contains(&native),
+                    "{} must be finite and within {}..={}",
+                    self.label,
+                    self.min,
+                    self.max
                 );
                 Ok(())
             }
-            ParamSpecKind::Cable { .. } => {
-                ensure!(
-                    native.is_finite() && (-2.0..=2.0).contains(&native),
-                    "Cable amount must be finite and within -2..=2"
-                );
-                Ok(())
+            ParamRef::Effect { param, .. } => param.validate_native(native),
+            ParamRef::Node { param, .. } => param.validate_native(native),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                slot.validate_native(native)
             }
-            ParamSpecKind::Out(OutParam::Gain) => {
-                ensure!(
-                    native.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&native),
-                    "Out gain must be finite and within 0..={MAX_CHANNEL_GAIN}"
-                );
-                Ok(())
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => {
+                slot.validate_native(native)
             }
-            ParamSpecKind::Out(OutParam::Pan) => {
-                ensure!(
-                    native.is_finite() && (-1.0..=1.0).contains(&native),
-                    "Out pan must be finite and within -1..=1"
-                );
-                Ok(())
-            }
-            ParamSpecKind::Send => {
-                ensure!(
-                    native.is_finite() && (0.0..=1.0).contains(&native),
-                    "Send amount must be finite and within 0..=1"
-                );
-                Ok(())
-            }
-            ParamSpecKind::Effect(p) => p.validate_native(native),
-            ParamSpecKind::RackModLink => {
-                ensure!(
-                    native.is_finite() && (-1.0..=1.0).contains(&native),
-                    "Rack mod link depth must be finite and within -1..=1"
-                );
-                Ok(())
-            }
-            ParamSpecKind::Macro => {
-                ensure!(
-                    native.is_finite() && (0.0..=1.0).contains(&native),
-                    "Macro value must be finite and within 0..=1"
-                );
-                Ok(())
-            }
-            ParamSpecKind::Node(p) => p.validate_native(native),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.validate_native(native),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.validate_native(native),
         }
     }
 
     /// Parse human-entered text into a validated native-unit value.
     pub fn parse(self, raw: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
-        match self.kind {
-            ParamSpecKind::Rack(p) => p.parse_value_native(raw),
-            ParamSpecKind::Zone(p) => p.parse_value_native(raw),
-            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => p.parse_value_native(raw),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => parse_cable_amount(k, p, raw),
-            ParamSpecKind::Cable { .. } => bail!("Cable target not found"),
-            ParamSpecKind::Out(OutParam::Gain) => parse_channel_gain(raw),
-            ParamSpecKind::Out(OutParam::Pan) => parse_pan(raw),
-            ParamSpecKind::Send | ParamSpecKind::Macro => parse_percent(raw),
-            ParamSpecKind::Effect(p) => p.parse_value_native_with(raw, grooves),
-            ParamSpecKind::RackModLink => RackModLink::parse_amount(raw),
-            ParamSpecKind::Node(p) => p.parse_native(raw),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.parse_native(raw),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.parse_native(raw),
+        match self.address {
+            ParamRef::Rack { param, .. } => param.parse_value_native(raw),
+            ParamRef::Zone { param, .. } => param.parse_value_native(raw),
+            ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => {
+                param.parse_value_native(raw)
+            }
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => parse_cable_amount(kind, port, raw),
+                None => bail!("Cable target not found"),
+            },
+            ParamRef::Out {
+                param: OutParam::Gain,
+                ..
+            } => parse_channel_gain(raw),
+            ParamRef::Out {
+                param: OutParam::Pan,
+                ..
+            } => parse_pan(raw),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => parse_percent(raw),
+            ParamRef::Effect { param, .. } => param.parse_value_native_with(raw, grooves),
+            ParamRef::RackModLink { .. } => RackModLink::parse_amount(raw),
+            ParamRef::Node { param, .. } => param.parse_native(raw),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                slot.parse_native(raw)
+            }
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => slot.parse_native(raw),
         }
     }
 
     /// Format a native-unit value for human display (inspectors, status bar, exact-entry headers).
     pub fn format(self, native: f32, total_frames: usize, grooves: &FilterGrooveCatalog) -> String {
-        match self.kind {
-            ParamSpecKind::Rack(p) => p.format_native(native),
-            ParamSpecKind::Zone(p) => p.format_native(native),
-            ParamSpecKind::Module(p) => p.format_native(native, total_frames),
-            ParamSpecKind::RackMod(p) => p.format_native(native, 0),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => format_cable_amount(k, p, native),
-            ParamSpecKind::Cable { .. } => format!("{:+.0}%", native * 100.0),
-            ParamSpecKind::Out(OutParam::Gain) => crate::dsp::format_gain_db(native),
-            ParamSpecKind::Out(OutParam::Pan) => format_pan(native),
-            ParamSpecKind::Send | ParamSpecKind::Macro => {
-                format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
+        match self.address {
+            ParamRef::Rack { param, .. } => param.format_native(native),
+            ParamRef::Zone { param, .. } => param.format_native(native),
+            ParamRef::Module { param, .. } => param.format_native(native, total_frames),
+            ParamRef::RackMod { param, .. } => param.format_native(native, 0),
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => format_cable_amount(kind, port, native),
+                None => format!("{:+.0}%", native * 100.0),
+            },
+            ParamRef::Out {
+                param: OutParam::Gain,
+                ..
+            } => crate::dsp::format_gain_db(native),
+            ParamRef::Out {
+                param: OutParam::Pan,
+                ..
+            } => format_pan(native),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => {
+                format!("{:.0}%", native.clamp(self.min, self.max) * 100.0)
             }
-            ParamSpecKind::Effect(p) => p.format_native_with(native, grooves),
-            ParamSpecKind::RackModLink => format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0),
-            ParamSpecKind::Node(p) => p.format_native(native),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.format_native(native),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.format_native(native),
+            ParamRef::Effect { param, .. } => param.format_native_with(native, grooves),
+            ParamRef::RackModLink { .. } => {
+                format!("{:+.0}%", native.clamp(self.min, self.max) * 100.0)
+            }
+            ParamRef::Node { param, .. } => param.format_native(native),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                slot.format_native(native)
+            }
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => slot.format_native(native),
         }
     }
 
@@ -1880,9 +1304,9 @@ impl ParamSpec {
         } else {
             0.0
         };
-        if let ParamSpecKind::Module(p) = self.kind {
-            if p.is_frame_based() && total_frames == 0 {
-                return p.format_normalized(n, 0);
+        if let ParamRef::Module { param, .. } = self.address {
+            if param.is_frame_based() && total_frames == 0 {
+                return param.format_normalized(n, 0);
             }
         }
         match self.denormalize(n, total_frames) {
@@ -1899,32 +1323,40 @@ impl ParamSpec {
         total_frames: usize,
         grooves: &FilterGrooveCatalog,
     ) -> String {
-        match self.kind {
-            ParamSpecKind::Rack(p) => p.format_compact_dial(native),
-            ParamSpecKind::Zone(p) => p.format_compact_dial(native),
-            ParamSpecKind::Module(p) => p.format_compact_dial(native, total_frames),
-            ParamSpecKind::RackMod(p) => p.format_compact_dial(native, 0),
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => format_compact_cable_amount(k, p, native),
-            ParamSpecKind::Cable { .. } => format!("{:+.0}%", native * 100.0),
-            ParamSpecKind::Out(OutParam::Gain) => {
+        match self.address {
+            ParamRef::Rack { param, .. } => param.format_compact_dial(native),
+            ParamRef::Zone { param, .. } => param.format_compact_dial(native),
+            ParamRef::Module { param, .. } => param.format_compact_dial(native, total_frames),
+            ParamRef::RackMod { param, .. } => param.format_compact_dial(native, 0),
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => format_compact_cable_amount(kind, port, native),
+                None => format!("{:+.0}%", native * 100.0),
+            },
+            ParamRef::Out {
+                param: OutParam::Gain,
+                ..
+            } => {
                 if !native.is_finite() || native <= LIN_FLOOR_F32 {
                     "-inf".into()
                 } else {
                     format_compact_db(lin_to_db(native))
                 }
             }
-            ParamSpecKind::Out(OutParam::Pan) => format_compact_pan(native),
-            ParamSpecKind::Send | ParamSpecKind::Macro => {
-                format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
+            ParamRef::Out {
+                param: OutParam::Pan,
+                ..
+            } => format_compact_pan(native),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } | ParamRef::RackModLink { .. } => {
+                self.format(native, total_frames, grooves)
             }
-            ParamSpecKind::Effect(p) => p.format_compact_dial_with(native, grooves),
-            ParamSpecKind::RackModLink => format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0),
-            ParamSpecKind::Node(p) => p.format_compact_dial(native),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.format_compact_dial(native),
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.format_compact_dial(native),
+            ParamRef::Effect { param, .. } => param.format_compact_dial_with(native, grooves),
+            ParamRef::Node { param, .. } => param.format_compact_dial(native),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                slot.format_compact_dial(native)
+            }
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => {
+                slot.format_compact_dial(native)
+            }
         }
     }
 
@@ -1936,40 +1368,42 @@ impl ParamSpec {
         coarse: bool,
         grooves: &FilterGrooveCatalog,
     ) -> f32 {
-        match self.kind {
-            ParamSpecKind::Rack(p) => p.nudge_native(current, dir, coarse),
-            ParamSpecKind::Zone(p) => p.nudge_native(current, dir, coarse),
-            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => {
-                p.nudge_native(current, dir, coarse)
+        match self.address {
+            ParamRef::Rack { param, .. } => param.nudge_native(current, dir, coarse),
+            ParamRef::Zone { param, .. } => param.nudge_native(current, dir, coarse),
+            ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => {
+                param.nudge_native(current, dir, coarse)
             }
-            ParamSpecKind::Cable {
-                to_kind: Some(k),
-                to_port: Some(p),
-            } => nudge_cable_amount(k, p, current, dir, coarse),
-            ParamSpecKind::Cable { .. } => {
-                let step = if coarse { 0.1 } else { 0.02 };
-                (current + f32::from(dir) * step).clamp(-2.0, 2.0)
-            }
-            ParamSpecKind::Out(OutParam::Gain) => {
+            ParamRef::Cable { .. } => match self.cable_target {
+                Some((kind, port)) => nudge_cable_amount(kind, port, current, dir, coarse),
+                None => {
+                    let step = if coarse { 0.1 } else { 0.02 };
+                    (current + f32::from(dir) * step).clamp(self.min, self.max)
+                }
+            },
+            ParamRef::Out {
+                param: OutParam::Gain,
+                ..
+            } => {
                 let delta_db = f32::from(dir) * if coarse { 3.0 } else { 1.0 };
                 crate::dsp::nudge_channel_gain_db(current, delta_db)
             }
-            ParamSpecKind::Out(OutParam::Pan) => {
-                nudge_quantized(current, dir, 100.0, 1.0, 10.0, coarse).clamp(-1.0, 1.0)
+            ParamRef::Out {
+                param: OutParam::Pan,
+                ..
+            } => nudge_quantized(current, dir, 100.0, 1.0, 10.0, coarse).clamp(self.min, self.max),
+            ParamRef::Effect { param, .. } => {
+                param.nudge_native_with(current, dir, coarse, grooves)
             }
-            ParamSpecKind::Send | ParamSpecKind::Macro => {
-                nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(0.0, 1.0)
+            ParamRef::Send { .. } | ParamRef::Macro { .. } | ParamRef::RackModLink { .. } => {
+                nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(self.min, self.max)
             }
-            ParamSpecKind::Effect(p) => p.nudge_native_with(current, dir, coarse, grooves),
-            ParamSpecKind::RackModLink => {
-                nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(-1.0, 1.0)
+            ParamRef::Node { param, .. } => param.nudge_native(current, dir, coarse),
+            ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
+                slot.nudge_native(current, dir, coarse)
             }
-            ParamSpecKind::Node(p) => p.nudge_native(current, dir, coarse),
-            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => {
-                s.nudge_native(current, dir, coarse)
-            }
-            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => {
-                s.nudge_native(current, dir, coarse)
+            ParamRef::Song { slot } | ParamRef::Section { slot, .. } => {
+                slot.nudge_native(current, dir, coarse)
             }
         }
     }
@@ -2214,18 +1648,29 @@ impl ParamRef {
         }
     }
 
+    /// Whether exact entry can clear the written slot to its inherited or default state.
+    pub const fn is_clearable(self) -> bool {
+        matches!(
+            self,
+            Self::Lane {
+                slot: VoiceSlotParam::Feel,
+                ..
+            } | Self::Placement { .. }
+                | Self::Section { .. }
+                | Self::Song {
+                    slot: ConductorSlotParam::Feel
+                }
+        )
+    }
+
     /// True when this parameter quantizes to discrete integer/choice/boolean/division steps.
     pub fn is_discrete(self) -> bool {
         match self {
             Self::Rack { .. } => false,
             Self::Zone { param, .. } => param.is_discrete(),
             Self::Module { param, .. } => param.is_discrete(),
-            Self::Cable { .. }
-            | Self::Out { .. }
-            | Self::Send { .. }
-            | Self::Macro { .. }
-            | Self::Song { .. }
-            | Self::Section { .. } => false,
+            Self::Cable { .. } | Self::Out { .. } | Self::Send { .. } | Self::Macro { .. } => false,
+            Self::Song { slot } | Self::Section { slot, .. } => slot.is_integer(),
             Self::Effect { param, .. } => param.is_discrete(),
             Self::RackMod { param, .. } => param.is_discrete(),
             Self::RackModLink { .. } => false,
@@ -2600,53 +2045,60 @@ pub fn parse_ms(raw: &str) -> Result<f32> {
     Ok(if val == 0.0 { 0.0 } else { val })
 }
 
-/// Parse a percentage or unit-decimal scalar for `0%..100%` fields (`40`, `40%`, or `0.4` → `0.40`).
-///
-/// - Explicit `%` suffix: `0%..=100%` scaled to `0.0..=1.0` (e.g. `40%` → `0.40`, `12.5%` → `0.125`).
-/// - Unit decimals containing a decimal point in `0.0..=1.0`: kept as-is (e.g. `0.4` → `0.40`, `1.0` → `1.0`).
-/// - Bare percentages `0..=100`: scaled to `0.0..=1.0` (e.g. `0` → `0.0`, `1` → `0.01`, `40` → `0.40`, `100` → `1.0`, `12.5` → `0.125`).
-pub fn parse_percent(raw: &str) -> Result<f32> {
-    const MSG: &str = "Value must be 0%..100% (e.g. 40, 40%, or 0.4)";
-    let trimmed = raw.trim();
-    let normalized = if let Some(percent) = trimmed.strip_suffix('%') {
-        let value = percent.trim().parse::<f32>().context(MSG)?;
-        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
-        value / 100.0
-    } else {
-        let value = trimmed.parse::<f32>().context(MSG)?;
-        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
-        if trimmed.contains('.') && value <= 1.0 {
-            value
-        } else {
-            value / 100.0
-        }
-    };
-    Ok(if normalized == 0.0 { 0.0 } else { normalized })
+/// A bare integer means a percentage on a percent dial but a unit value
+/// in a normalized curve. Preserve that distinction until the field is known.
+struct RatioInput {
+    value: f32,
+    percent: bool,
+    decimal: bool,
 }
 
-/// Parse a signed or extended-range percentage / unit-decimal ratio (`40`, `40%`, `0.4`, `150%`,
-/// `150`, `1.5`, `-50`, `-50%`, `-0.5`).
-///
-/// - Explicit `%` suffix: always divides by `100.0`.
-/// - Decimals with `.` and `|v| <= 2.0`: kept in unit space (`0.4` → `0.4`, `1.5` → `1.5`, `-0.5` → `-0.5`).
-/// - Bare percentages (integers or `|v| > 2.0`, e.g. `40`, `100`, `12.5`, `-50`, `150`): divides by `100.0`.
-pub fn parse_percent_or_unit(raw: &str) -> Result<f32> {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let v = if let Some(pct) = lower.strip_suffix('%') {
-        pct.trim().parse::<f32>()? / 100.0
-    } else {
-        let parsed = lower.parse::<f32>()?;
-        if trimmed.contains('.') && parsed.abs() <= 2.0 {
-            parsed
-        } else if !trimmed.contains('.') && parsed == 0.0 {
-            0.0
+impl RatioInput {
+    fn parse(raw: &str) -> Result<Self> {
+        let text = raw.trim();
+        let percent = text.strip_suffix('%');
+        let number = percent.unwrap_or(text).trim();
+        let value = number.parse::<f32>()?;
+        ensure!(value.is_finite(), "Value must be finite");
+        Ok(Self {
+            value: if value == 0.0 { 0.0 } else { value },
+            percent: percent.is_some(),
+            decimal: number.contains('.'),
+        })
+    }
+
+    fn on_percent_dial(self, unit_limit: f32) -> f32 {
+        if !self.percent && self.decimal && self.value.abs() <= unit_limit {
+            self.value
         } else {
-            parsed / 100.0
+            self.value / 100.0
         }
-    };
-    ensure!(v.is_finite(), "Value must be finite");
-    Ok(if v == 0.0 { 0.0 } else { v })
+    }
+}
+
+/// Parse a literal normalized value. Bare `1` is full-scale and `1%` is 0.01.
+pub fn parse_normalized(raw: &str) -> Result<f32> {
+    let input = RatioInput::parse(raw)?;
+    let scale = if input.percent { 100.0 } else { 1.0 };
+    ensure!(
+        (0.0..=scale).contains(&input.value),
+        "Value must be within 0..1 or 0%..100%"
+    );
+    Ok(input.value / scale)
+}
+
+/// A bounded percent dial accepts `40`, `40%` or `0.4`. Bare `1` means 1%, `1.0` means 100%.
+pub fn parse_percent(raw: &str) -> Result<f32> {
+    const MSG: &str = "Value must be 0%..100% (e.g. 40, 40%, or 0.4)";
+    let input = RatioInput::parse(raw).context(MSG)?;
+    ensure!((0.0..=100.0).contains(&input.value), "{MSG}");
+    Ok(input.on_percent_dial(1.0))
+}
+
+/// Signed or extended-range dial. A decimal through ±2.0 is a unit value,
+/// while `150` and `150%` both mean 1.5. The caller enforces the domain bounds.
+pub fn parse_percent_or_unit(raw: &str) -> Result<f32> {
+    Ok(RatioInput::parse(raw)?.on_percent_dial(2.0))
 }
 
 /// Format a numeric choice index as the matching [`ChoiceEnum`] variant label.
@@ -2935,6 +2387,62 @@ mod tests {
         assert_eq!(ValueMode::Ramp.toggle(), ValueMode::Hold);
         assert_eq!(ValueMode::Hold.slug(), "hold");
         assert_eq!(ValueMode::Ramp.slug(), "ramp");
+    }
+
+    #[test]
+    fn ratio_fields_distinguish_unit_literals_and_percent_dials() {
+        assert_eq!(parse_normalized("1").unwrap(), 1.0);
+        assert_eq!(parse_percent("1").unwrap(), 0.01);
+        assert_eq!(parse_percent("1.0").unwrap(), 1.0);
+        assert!(parse_normalized("1.5").is_err());
+        assert_eq!(parse_percent_or_unit("1.5").unwrap(), 1.5);
+        for parse in [parse_percent, parse_percent_or_unit, parse_normalized] {
+            assert_eq!(parse(" 1 % ").unwrap(), 0.01);
+            for text in ["NaN", "inf%", "-inf", "1%%"] {
+                assert!(parse(text).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn shared_score_units_have_identical_entry_display_and_step_sizes() {
+        for (node, slot, text) in [
+            (NodeParam::Transpose, VoiceSlotParam::Transpose, "-5 st"),
+            (NodeParam::Velocity, VoiceSlotParam::Dynamics, "150%"),
+            (NodeParam::SwingAmount, VoiceSlotParam::Feel, "18%"),
+        ] {
+            let native = node.parse_native(text).unwrap();
+            assert_eq!(slot.parse_native(text).unwrap(), native);
+            assert_eq!(node.bounds(), slot.bounds());
+            assert_eq!(node.default_native(), slot.default_native());
+            assert_eq!(node.format_native(native), slot.format_native(native));
+            assert_eq!(
+                node.format_compact_dial(native),
+                slot.format_compact_dial(native)
+            );
+            assert_eq!(node.normalize(native), slot.normalize(native));
+            for coarse in [false, true] {
+                assert_eq!(
+                    node.nudge_native(native, 1, coarse),
+                    slot.nudge_native(native, 1, coarse)
+                );
+            }
+        }
+        for &node in NodeParam::ALL {
+            let default = node.default_native();
+            assert_eq!(node.nudge_native(default, 0, false), default);
+            assert!(node
+                .validate_native(node.nudge_native(f32::NAN, 1, false))
+                .is_ok());
+        }
+        assert_eq!(
+            NodeParam::SwingAmount.parse_native("straight").unwrap(),
+            0.0
+        );
+        assert_eq!(
+            ConductorSlotParam::Feel.nudge_native(0.1, 1, true),
+            VoiceSlotParam::Feel.nudge_native(0.1, 1, true)
+        );
     }
 
     #[test]
@@ -3230,6 +2738,33 @@ mod tests {
                 param: ModuleParam::Pan,
             })
         );
+    }
+
+    #[test]
+    fn cable_specs_follow_each_destination_across_parse_display_and_nudge() {
+        let address = ParamRef::Cable {
+            rack: 1,
+            zone: 1,
+            cable: 1,
+        };
+        let grooves = FilterGrooveCatalog::default();
+        for &kind in ModuleKindTag::ALL {
+            for &port in kind.in_ports() {
+                let spec = ParamSpec::from_address(address, Some((kind, port)), None);
+                let (lo, hi) = spec.bounds();
+                assert!(spec.validate_native(spec.default_native).is_ok());
+                assert!(spec.validate_native(hi + 1.0).is_err());
+                assert!(spec.validate_native(f32::NAN).is_err());
+                for limit in [lo, hi] {
+                    let text = spec.format(limit, 0, &grooves);
+                    assert!((spec.parse(&text, &grooves).unwrap() - limit).abs() < 1e-6);
+                }
+                assert_eq!(spec.nudge_native(hi, 1, true, &grooves), hi);
+                assert_eq!(spec.nudge_native(lo, -1, true, &grooves), lo);
+            }
+        }
+        let detached = ParamSpec::from_address(address, None, None);
+        assert!(detached.parse("0.2", &grooves).is_err());
     }
 
     #[test]
@@ -3532,7 +3067,7 @@ mod tests {
             let spec = project
                 .param_spec(addr)
                 .unwrap_or_else(|| panic!("expected ParamSpec for {addr:?}"));
-            assert_eq!(spec.address, addr);
+            assert_eq!(spec.address(), addr);
             assert_eq!(spec.badge, expected_badge);
             assert!(spec.min <= spec.max && spec.default_native.is_finite());
             assert!(
