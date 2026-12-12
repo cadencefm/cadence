@@ -19,6 +19,9 @@ pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
 pub const MAX_BARS: usize = 2048;
 /// Largest authored time span, using the widest bar in every position.
 pub const MAX_SONG_STEPS: usize = MAX_BARS * crate::music::MAX_STEPS_PER_BAR;
+/// Total source count of a Stack or Concat, including the main source.
+pub const MAX_COMBINE_INPUTS: usize = 16;
+pub const MAX_NAME_LEN: usize = 120;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_LITERAL_STEPS: usize = 1024;
 pub const MAX_LANES: usize = 32;
@@ -1012,6 +1015,16 @@ pub enum Edit {
 }
 
 impl TransformOp {
+    /// A RangeFold window includes both endpoints and must span all twelve pitch classes.
+    pub fn validate_fold_range(low_midi: u8, high_midi: u8) -> Result<()> {
+        const PITCH_CLASSES: u8 = 12;
+        anyhow::ensure!(
+            high_midi <= 127 && high_midi.saturating_sub(low_midi) >= PITCH_CLASSES - 1,
+            "Range fold requires at least one octave within 0..=127"
+        );
+        Ok(())
+    }
+
     /// True when bypassing this transform preserves its output type and static period
     /// (every transform except `NotesFromValues`, `TimeScale`, `Every`, `Concat`, and `Stack`).
     pub fn can_bypass(&self) -> bool {
@@ -1206,11 +1219,7 @@ impl TransformOp {
                 NodeParam::RangeLow,
             ) => {
                 let next_low = value.round() as u8;
-                anyhow::ensure!(
-                    next_low <= *high_midi && (*high_midi - next_low) >= 11,
-                    "RangeFold low_midi ({next_low}) must leave at least one octave below high_midi ({})",
-                    *high_midi
-                );
+                Self::validate_fold_range(next_low, *high_midi)?;
                 *low_midi = next_low;
             }
             (
@@ -1221,11 +1230,7 @@ impl TransformOp {
                 NodeParam::RangeHigh,
             ) => {
                 let next_high = value.round() as u8;
-                anyhow::ensure!(
-                    *low_midi <= next_high && (next_high - *low_midi) >= 11,
-                    "RangeFold high_midi ({next_high}) must leave at least one octave above low_midi ({})",
-                    *low_midi
-                );
+                Self::validate_fold_range(*low_midi, next_high)?;
                 *high_midi = next_high;
             }
             (Self::NotesFromValues { degree_offset, .. }, NodeParam::DegreeOffset) => {
@@ -1361,34 +1366,34 @@ impl NodeBody {
         }
     }
 
-    /// All upstream node IDs read by this node (`main` first, then `side` inputs, or `[base]`).
+    /// Upstream inputs in port order. Graph traversal need not allocate a vector per node.
+    pub fn source_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        let (main, side) = self.inputs();
+        main.into_iter().chain(side.iter().copied())
+    }
+
+    /// Owned source list for operations which edit, store or index the input ports.
     pub fn sources(&self) -> Vec<Id> {
-        match self {
-            Self::Apply { main, side, .. } => {
-                let mut out = Vec::with_capacity(1 + side.len());
-                out.push(*main);
-                out.extend_from_slice(side);
-                out
-            }
-            Self::Variation { base, .. } => vec![*base],
-            _ => Vec::new(),
-        }
+        self.source_ids().collect()
     }
 
-    /// The primary upstream node this node passes through (`main` for `Apply`, `base` for `Variation`).
     pub fn main_source(&self) -> Option<Id> {
-        match self {
-            Self::Apply { main, .. } => Some(*main),
-            Self::Variation { base, .. } => Some(*base),
-            _ => None,
-        }
+        self.inputs().0
     }
 
-    /// Side-input node IDs for `Apply`, empty for sources and variations.
     pub fn side_sources(&self) -> &[Id] {
+        self.inputs().1
+    }
+
+    fn inputs(&self) -> (Option<Id>, &[Id]) {
         match self {
-            Self::Apply { side, .. } => side.as_slice(),
-            _ => &[],
+            Self::Apply { main, side, .. } => (Some(*main), side),
+            Self::Variation { base, .. } => (Some(*base), &[]),
+            Self::Notes { .. }
+            | Self::Rhythm { .. }
+            | Self::Values { .. }
+            | Self::SeededValues { .. }
+            | Self::Euclidean { .. } => (None, &[]),
         }
     }
 

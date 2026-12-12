@@ -3,14 +3,14 @@
 use super::{
     CompiledMixerTarget, Duck, EffectDevice, MixerAutomation, MixerParamTarget, Rack,
     RackModTarget, RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
-    MAX_EFFECT_DEVICES, MAX_MIXER_AUTOMATIONS, MAX_RACK_MODULATORS, MAX_RACK_MOD_LINKS,
-    MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
+    MAX_EFFECT_DEVICES, MAX_MIXER_AUTOMATIONS, MAX_MIXER_NAME_LEN, MAX_RACK_MODULATORS,
+    MAX_RACK_MOD_LINKS, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
 pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
-    crate::params::validate_entity_name(name, 80, kind)
+    crate::params::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
 }
 
 /// Returns true if routing Bus `start_id` to `first_hop` forms a Bus routing cycle.

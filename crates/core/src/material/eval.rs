@@ -2376,20 +2376,31 @@ impl Project {
 
     /// True when `candidate` reaches `ancestor` through its upstream node inputs, at any depth.
     pub fn derives_from(&self, candidate: Id, ancestor: Id) -> bool {
-        let mut pending = vec![candidate];
+        candidate != ancestor && self.contains_material(candidate, ancestor, None)
+    }
+
+    /// Membership includes the output itself, the authored input ports and
+    /// their replacements in the selected section or visit.
+    pub fn contains_material(
+        &self,
+        output: Id,
+        needle: Id,
+        scope: Option<NodeOverrideScope>,
+    ) -> bool {
+        if output == needle {
+            return true;
+        }
+        let mut pending = vec![output];
         let mut seen = HashSet::new();
-        while let Some(current) = pending.pop() {
-            if !seen.insert(current) {
-                continue;
+        while let Some(authored) = pending.pop() {
+            let (effective, _) = self.resolve_node_override(scope, authored);
+            if authored == needle || effective == needle {
+                return true;
             }
-            let Some(node) = self.node(current) else {
-                continue;
-            };
-            for source in node.body.sources() {
-                if source == ancestor {
-                    return true;
+            if seen.insert(effective) {
+                if let Some(node) = self.node(effective) {
+                    pending.extend(node.body.source_ids());
                 }
-                pending.push(source);
             }
         }
         false
@@ -2570,7 +2581,9 @@ impl Project {
                 music::Pitch::Degree { degree, .. } => degree,
                 music::Pitch::Midi(midi) => self.midi_to_degree(midi).0,
             };
-            (i32::from(degree) - 1).clamp(-63, 63) as f32
+            f32::from(
+                (degree - 1).clamp(*super::DEGREE_OFFSET.start(), *super::DEGREE_OFFSET.end()),
+            )
         };
         let mut points: Vec<ValuePoint> = Vec::new();
         let period = match &node.body {

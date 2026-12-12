@@ -3,19 +3,16 @@
 use super::{
     ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
     NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
-    MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
-    MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT, TIME_SCALE_FACTOR,
-    TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_DEPTH, MAX_DERIVED_OFFSET,
+    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS,
+    MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
 use crate::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::music::{self, StepChange, StepCondition};
 use crate::params::{ParamRef, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
-
-const MAX_COMBINE_INPUTS: usize = 16;
-const MAX_NAME_LEN: usize = 120;
 
 impl Project {
     /// Validate that `address` names an existing entity and an automatable parameter
@@ -1190,10 +1187,7 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
         TransformOp::RangeFold {
             low_midi,
             high_midi,
-        } => ensure!(
-            *low_midi <= *high_midi && *high_midi <= 127 && (*high_midi - *low_midi) >= 11,
-            "Range fold requires at least one octave within 0..=127"
-        ),
+        } => TransformOp::validate_fold_range(*low_midi, *high_midi)?,
         TransformOp::Concat | TransformOp::Stack => ensure!(
             side_len < MAX_COMBINE_INPUTS,
             "{} accepts at most {MAX_COMBINE_INPUTS} inputs in total",

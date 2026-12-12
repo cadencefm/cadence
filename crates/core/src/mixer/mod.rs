@@ -33,6 +33,7 @@ use crate::filter_patterns::CompiledFilterPattern;
 use crate::params::ValueMode;
 use std::sync::Arc;
 
+pub const MAX_MIXER_NAME_LEN: usize = 80;
 pub const MAX_VOICE_RACKS: usize = 16;
 pub const MAX_BUS_RACKS: usize = 4;
 pub const MAX_RETURN_RACKS: usize = 4;
