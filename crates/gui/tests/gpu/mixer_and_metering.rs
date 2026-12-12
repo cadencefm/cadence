@@ -549,3 +549,110 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_rd, px_rl);
     });
 }
+
+#[test]
+fn mixer_hover_and_focus_share_one_control_frame() {
+    use cadence_app::pointer::MixerOp;
+    use cadence_gui::decks::populate_display_list;
+    use cadence_gui::display::DisplayList;
+    use cadence_gui::hit::{HitTarget, MixerHit};
+    use cadence_gui::pointer::{PointerController, PointerEvent, PointerMods};
+
+    const WIDTH: u32 = 900;
+    const HEIGHT: u32 = 640;
+    let (project, path) = build_showcase_project();
+    let rack = RackRef::Rack(project.racks[0].id);
+    let snapshot = build_snapshot(&project, 24);
+    let mut app = App::new_in_memory(project, path).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
+    app.set_zoomed(true);
+    app.apply_pointer_op(MixerOp::SelectMixerRack(rack))
+        .unwrap();
+
+    with_gpu(WIDTH, HEIGHT, |gpu| {
+        let mut dl = DisplayList::new(WIDTH as f32, HEIGHT as f32, 1.0);
+        for (name, theme) in [
+            ("dark", Theme::cadence_dark()),
+            ("light", Theme::studio_light()),
+        ] {
+            for percent in [85, 100, 150] {
+                for (part, target, slot, other) in [
+                    (
+                        "fader",
+                        MixerHit::Fader(rack),
+                        MixerSlot::Fader,
+                        MixerSlot::Pan,
+                    ),
+                    ("pan", MixerHit::Pan(rack), MixerSlot::Pan, MixerSlot::Fader),
+                ] {
+                    let mut halo = None;
+                    for active in [other, slot] {
+                        app.set_mixer_slot(active);
+                        let mut frame = app.frame_view(&snapshot, STATUS);
+                        frame.chrome.ui_scale = percent as f32 / 100.0;
+                        let scaled = populate_display_list(
+                            &mut dl,
+                            &frame,
+                            WIDTH as f32,
+                            HEIGHT as f32,
+                            1.0,
+                            &theme,
+                        );
+                        let bounds = dl
+                            .hits()
+                            .find_target(HitTarget::Mixer(target))
+                            .unwrap()
+                            .bounds;
+                        let [mut x, mut y] = bounds.center();
+                        // The pointer may be within the hit padding, outside the track.
+                        if slot == MixerSlot::Fader {
+                            x = bounds.x + 1.0;
+                        } else {
+                            y = bounds.y + 0.1;
+                        }
+                        let mut pointer = PointerController::new();
+                        let moved = pointer.handle_event(
+                            PointerEvent::Move {
+                                x,
+                                y,
+                                mods: PointerMods::default(),
+                            },
+                            &mut app,
+                            &frame,
+                            dl.hits(),
+                        );
+                        assert_eq!(moved.hovered, Some(HitTarget::Mixer(target)));
+                        let start = dl.base_float.quads.len();
+                        pointer.draw_pointer_overlays(&mut dl, &scaled);
+                        let [highlight] = &dl.base_float.quads[start..] else {
+                            panic!("expected one control highlight")
+                        };
+                        let geometry = (highlight.rect, highlight.params[0]);
+                        if active == other {
+                            assert!(highlight.params[1] > 0.0);
+                            halo = Some(geometry);
+                            continue;
+                        }
+                        assert_eq!(halo, Some(geometry));
+                        assert_eq!(highlight.params[1], 0.0, "already focused");
+                        assert_eq!(
+                            dl.base
+                                .quads
+                                .iter()
+                                .filter(|q| (q.rect, q.params[0]) == geometry && q.params[1] > 0.0)
+                                .count(),
+                            1
+                        );
+                        let rgba = gpu.render_display_list_rgba8(&dl, &scaled).unwrap();
+                        crate::common::maybe_save_png(
+                            &format!("mixer-{part}-hover-{name}-{percent}.png"),
+                            WIDTH,
+                            HEIGHT,
+                            &rgba,
+                        );
+                    }
+                }
+            }
+        }
+    });
+}

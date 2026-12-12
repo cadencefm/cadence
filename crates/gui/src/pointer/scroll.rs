@@ -241,16 +241,7 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> cadence_app::pointer::HoveredContext {
-        let hover = hits
-            .hit_test(x, y)
-            .map(|entry| HoverState {
-                target: entry.target,
-                bounds: entry.bounds,
-                shape: entry.shape,
-                clip: entry.clip,
-                layer: entry.layer,
-            })
-            .or(self.hovered);
+        let hover = hits.hit_test(x, y).copied().or(self.hovered);
         build_hovered_context([x, y], hover, frame, hits)
     }
 

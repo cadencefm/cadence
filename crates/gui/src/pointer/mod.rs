@@ -9,8 +9,8 @@ use crate::decks::build_display_list;
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{
     eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit,
-    HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, OrbitHit, OverlayHit, PatternHit,
-    RackHit, RadialHit, SampleHit, TakeHit,
+    HitEntry as HoverState, HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, OrbitHit,
+    OverlayHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
 };
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cubic_bezier};
@@ -437,15 +437,6 @@ impl ThreeFingerTapTracker {
         self.reset();
         fired
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HoverState {
-    target: HitTarget,
-    bounds: Rect,
-    shape: HitShape,
-    clip: Rect,
-    layer: HitLayer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1057,33 +1048,18 @@ impl PointerController {
         } else if is_promoted_drag {
             self.drag_highlight_target
                 .and_then(|t| dl.hits().find_target(t))
-                .map(|entry| HoverState {
-                    target: entry.target,
-                    bounds: entry.bounds,
-                    shape: entry.shape,
-                    clip: entry.clip,
-                    layer: entry.layer,
-                })
+                .copied()
                 .filter(|h| should_highlight_hover(h.target))
         } else if self.hovered.is_some()
             && !dl.hits().entries().is_empty()
             && self.cursor_pos.is_some()
         {
             let [x, y] = self.cursor_pos.unwrap_or_default();
-            dl.hits()
-                .hit_test(x, y)
-                .map(|entry| HoverState {
-                    target: entry.target,
-                    bounds: entry.bounds,
-                    shape: entry.shape,
-                    clip: entry.clip,
-                    layer: entry.layer,
-                })
-                .filter(|h| {
-                    should_highlight_hover(h.target)
-                        && !(self.radial_open_cursor.is_some()
-                            && matches!(h.target, HitTarget::Radial(RadialHit::Petal(_))))
-                })
+            dl.hits().hit_test(x, y).copied().filter(|h| {
+                should_highlight_hover(h.target)
+                    && !(self.radial_open_cursor.is_some()
+                        && matches!(h.target, HitTarget::Radial(RadialHit::Petal(_))))
+            })
         } else {
             self.hovered.filter(|h| {
                 should_highlight_hover(h.target)
@@ -1702,13 +1678,7 @@ impl PointerController {
 
     fn update_hover(&mut self, x: f32, y: f32, hits: &HitMap) -> bool {
         let prev = self.hovered;
-        let next = hits.hit_test(x, y).map(|entry| HoverState {
-            target: entry.target,
-            bounds: entry.bounds,
-            shape: entry.shape,
-            clip: entry.clip,
-            layer: entry.layer,
-        });
+        let next = hits.hit_test(x, y).copied();
         self.hovered = next;
         let prev_hl = prev.filter(|h| should_highlight_hover(h.target));
         let next_hl = next.filter(|h| should_highlight_hover(h.target));
@@ -1837,6 +1807,22 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
     let wash = theme.translucent_tint(accent, 0.24);
 
     dl.with_clip(hover.clip, |dl| match hover.shape {
+        HitShape::Control { face, framed, .. } => {
+            // The drawing layer has already converted the face to viewport coordinates.
+            let radius = theme.radii.badge * theme.ui_scale();
+            if framed {
+                dl.rounded(face, wash, radius);
+            } else {
+                dl.panel(
+                    face,
+                    wash,
+                    border,
+                    radius,
+                    theme.stroke.hairline,
+                    theme.glow.subtle,
+                );
+            }
+        }
         HitShape::Rect(rect) => {
             let radius = theme.radii.badge.min(rect.h * 0.45).max(1.5);
             dl.panel(

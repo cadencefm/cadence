@@ -488,6 +488,13 @@ fn rect_is_finite(r: Rect) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HitShape {
     Rect(Rect),
+    /// A control can have a larger input area than its visible face. Hover
+    /// adds only a wash if the painter has already outlined that face.
+    Control {
+        hit: Rect,
+        face: Rect,
+        framed: bool,
+    },
     Circle {
         center: [f32; 2],
         radius: f32,
@@ -522,7 +529,9 @@ impl HitShape {
     pub fn is_empty(&self) -> bool {
         match *self {
             // Input is continuous even when a painted mark covers a single pixel.
-            HitShape::Rect(r) => !rect_is_finite(r) || r.w <= 0.0 || r.h <= 0.0,
+            HitShape::Rect(r) | HitShape::Control { hit: r, .. } => {
+                !rect_is_finite(r) || r.w <= 0.0 || r.h <= 0.0
+            }
             HitShape::Circle { center, radius } => {
                 !pt_is_finite(center) || !radius.is_finite() || radius <= 0.0
             }
@@ -577,7 +586,7 @@ impl HitShape {
             return Rect::ZERO;
         }
         match *self {
-            HitShape::Rect(r) => r,
+            HitShape::Rect(r) | HitShape::Control { hit: r, .. } => r,
             HitShape::Circle { center, radius } => Rect::new(
                 center[0] - radius,
                 center[1] - radius,
@@ -635,7 +644,9 @@ impl HitShape {
             return false;
         }
         match *self {
-            HitShape::Rect(r) => x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom(),
+            HitShape::Rect(r) | HitShape::Control { hit: r, .. } => {
+                x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom()
+            }
             HitShape::Circle { center, radius } => {
                 let dx = x - center[0];
                 let dy = y - center[1];
@@ -690,7 +701,7 @@ impl HitShape {
     /// Representative logical anchor `[x, y]` for this shape (center for rects/circles, midpoint for curves).
     pub fn anchor_point(&self) -> [f32; 2] {
         match *self {
-            HitShape::Rect(r) => r.center(),
+            HitShape::Rect(r) | HitShape::Control { hit: r, .. } => r.center(),
             HitShape::Circle { center, .. } => center,
             HitShape::AnnulusArc {
                 center,
@@ -717,7 +728,7 @@ impl HitShape {
             return f32::INFINITY;
         }
         match *self {
-            HitShape::Rect(r) => {
+            HitShape::Rect(r) | HitShape::Control { hit: r, .. } => {
                 let dx = (r.x - x).max(0.0).max(x - r.right());
                 let dy = (r.y - y).max(0.0).max(y - r.bottom());
                 dx.hypot(dy)

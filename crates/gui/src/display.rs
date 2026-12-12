@@ -432,6 +432,11 @@ impl LensGeometry {
         let point = |[x, y]: [f32; 2]| [x * s, y * s];
         match shape {
             HitShape::Rect(rect) => HitShape::Rect(rect.scale(s)),
+            HitShape::Control { hit, face, framed } => HitShape::Control {
+                hit: hit.scale(s),
+                face: face.scale(s),
+                framed,
+            },
             HitShape::Circle { center, radius } => HitShape::Circle {
                 center: point(center),
                 radius: radius * s,

@@ -2,11 +2,11 @@
 //! stereo peak/RMS studio VU meters, `0 dB` hairline, pre-fader input indicators & hold ticks,
 //! live bus phase correlation bars, `HOT`/`!CLIP` status badges, live top-down Compressor/Limiter
 //! GR meters, glowing fader thumbs, pan bars, M/S pills, and a scrollable vertical selected-channel
-//! detail stack aligned 1:1 with `j`/`k`.
+//! detail stack aligned with the selected control.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::METER_ZERO_DB_NORM;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
-use crate::hit::{HitTarget, MixerHit};
+use crate::hit::{HitShape, HitTarget, MixerHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_dashed_polyline, draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
@@ -1185,6 +1185,37 @@ fn role_color(role: MixerRole, theme: &Theme) -> Color {
     }
 }
 
+/// Paint and register a strip control together. Its calibrated drag area
+/// stays independent of the single frame shared by focus and hover.
+fn strip_control(
+    dl: &mut DisplayList,
+    target: MixerHit,
+    hit: Rect,
+    face: Rect,
+    focused: bool,
+    theme: &Theme,
+) {
+    if focused {
+        let accent = theme.accent.focus;
+        dl.panel(
+            face,
+            theme.translucent_tint(accent, theme.opacity.ghost),
+            theme.focus_ring(accent),
+            theme.radii.badge,
+            theme.stroke.focus,
+            theme.glow.active,
+        );
+    }
+    dl.push_hit(
+        HitShape::Control {
+            hit,
+            face,
+            framed: focused,
+        },
+        HitTarget::Mixer(target),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_strip(
     dl: &mut DisplayList,
@@ -1517,17 +1548,26 @@ fn draw_strip(
         sm.draw(dl, Rect::new(meter_x, mf.y, stereo_meter_w, mf.h), theme);
 
         // Vertical Fader track + headroom band + 0 dB detent tick + glowing trim thumb + live automated ghost fader needle.
-        if fader_focused {
-            let fader_ring = Rect::new(fx - 4.0, mf.y - 2.0, fader_w + 8.0, meter_span_h + 4.0);
-            dl.panel(
-                fader_ring,
-                theme.translucent_tint(slot_accent, 0.35),
-                theme.subtle_border(slot_accent),
-                theme.radii.badge,
-                theme.stroke.focus,
-                slot_glow * 0.75,
-            );
-        }
+        let fader_hit_left = (meter_x + stereo_meter_w).max(mf.x);
+        let fader_hit_right = if show_gr_bar {
+            (gr_x - 1.0).max(fx + fader_w + 6.0)
+        } else {
+            mf.right().max(fx + fader_w + 8.0)
+        };
+        strip_control(
+            dl,
+            MixerHit::Fader(ch.rack),
+            Rect::new(
+                fader_hit_left,
+                cal_top,
+                (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
+                cal_h,
+            ),
+            Rect::new(fx - 4.0, mf.y - 2.0, fader_w + 8.0, meter_span_h + 4.0),
+            fader_focused,
+            theme,
+        );
+
         let track = Rect::new(fx + 3.0, cal_top, 4.0, cal_h);
         dl.rounded(track, theme.meter.track_bg, 2.0);
         if headroom_h > 0.5 {
@@ -1639,22 +1679,6 @@ fn draw_strip(
                 0.75,
             );
         }
-        let fader_hit_left = (meter_x + stereo_meter_w).max(mf.x);
-        let fader_hit_right = if show_gr_bar {
-            (gr_x - 1.0).max(fx + fader_w + 6.0)
-        } else {
-            mf.right().max(fx + fader_w + 8.0)
-        };
-        dl.push_hit_rect(
-            Rect::new(
-                fader_hit_left,
-                cal_top,
-                (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
-                cal_h,
-            ),
-            HitTarget::Mixer(MixerHit::Fader(ch.rack)),
-        );
-
         // Studio vertical dynamics GrMeter (0..-24 dB) + peak-hold tick.
         if show_gr_bar {
             GrMeter::new(ch.gr_db, ch.gr_hold_db)
@@ -1751,23 +1775,15 @@ fn draw_strip(
         TextAlign::Center,
     );
 
-    // Pan indicator bar + glowing focus ring when MixerSlot::Pan is focused!
-    if pan_focused {
-        let pan_ring = Rect::new(bottom.x, bottom.y + 16.0, bottom.w, 13.0);
-        dl.panel(
-            pan_ring,
-            theme.tint_surface(slot_accent, 0.45),
-            theme.focus_ring(slot_accent),
-            theme.radii.badge,
-            theme.stroke.focus,
-            slot_glow * 0.8,
-        );
-    }
-    let pan_track = Rect::new(
-        bottom.x + 4.0,
-        bottom.y + 19.5,
-        (bottom.w - 8.0).max(12.0),
-        6.0,
+    let pan_face = Rect::new(bottom.x, bottom.y + 16.0, bottom.w, 13.0);
+    let pan_track = pan_face.inset(4.0, 3.5);
+    strip_control(
+        dl,
+        MixerHit::Pan(ch.rack),
+        pan_track.inset(0.0, -4.0),
+        pan_face,
+        pan_focused,
+        theme,
     );
     dl.panel(
         pan_track,
@@ -1846,16 +1862,6 @@ fn draw_strip(
             0.78,
         );
     }
-    dl.push_hit_rect(
-        Rect::new(
-            pan_track.x,
-            pan_track.y - 4.0,
-            pan_track.w,
-            pan_track.h + 8.0,
-        ),
-        HitTarget::Mixer(MixerHit::Pan(ch.rack)),
-    );
-
     // M / S pills.
     let half_w = ((bottom.w - 4.0) * 0.5).max(16.0);
     for (rect, label, active, accent, glow, hit) in [

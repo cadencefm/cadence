@@ -18,6 +18,8 @@ Cadence is a precision musical instrument: calm architectural structure supporti
   3. **Health & destructive states:** Clipping, audio overload, missing assets, and destructive actions.
 - **No competing outlines:** Never wrap all inactive tabs, resting cards, or resting items in full-saturation colored borders simultaneously. Identify resting cards with a `2px`–`3px` edge accent bar, colored dot, or tinted value readout while keeping the outer border neutral.
 
+Hover and selection use the same visible control bounds and corner radius. A selected mixer fader or pan control receives a tint on hover and keeps a single outline. Its pointer target can extend beyond that outline for easier grabs. The fader travel used for mapping values remains independent of this padding.
+
 ### 1.2 Five-Level Elevation Ramp
 All colors derive strictly from `&Theme`, preserving WCAG contrast and visual hierarchy across dark (`CadenceDark`, `MidnightNeon`) and light (`StudioLight`) polarities:
 
