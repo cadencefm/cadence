@@ -18,9 +18,14 @@ cargo run --release -- --project examples/demo/project.json --sample-roots-only 
 # Render full 48 kHz stereo WAV
 cargo run --release -- --project examples/demo/project.json --render afterglow.wav
 
-# Rebuild project.json from the reproducible Rust score & inspect section loudness
-cargo run --release --example build-demo -- --analyze
+# Verify the decoded project and inspect the recipe's section dynamics without writing
+cargo run --release --locked --no-default-features --example build-demo -- --check --analyze
+
+# Stage a new JSON for comparison, preserving relative sample paths
+cargo run --release --locked --no-default-features --example build-demo -- --output /tmp/demo.json
 ```
+
+The builder defaults to `--check`. Use `--analyze --wav /tmp/demo.wav` to keep the render. Both output paths must be new. Only `--write` replaces the checked-in `project.json`.
 
 In Studio, try the following.
 

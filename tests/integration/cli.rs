@@ -1,7 +1,11 @@
 use crate::common;
 use cadence_core::domain::Velocity;
-use cadence_core::material::{NodeBody, Project, TransformOp};
-use cadence_formats::project::{load_document, load_project};
+use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
+use cadence_core::mixer::LiveFlags;
+use cadence_core::take::{Take, TakeChange};
+use cadence_engine::audio::{render_schedule_pcm, RenderReport};
+use cadence_formats::project::{load_document, load_project, save_document};
+use cadence_formats::take::load_take;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -11,11 +15,18 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[path = "../../examples/demo/build.rs"]
+mod afterglow;
+#[path = "../../examples/glass-cathedral/build.rs"]
+mod glass_cathedral;
+#[path = "../../examples/iron-circuit/build.rs"]
+mod iron_circuit;
+
 fn exported_demo() -> Project {
     Project::demo()
 }
 fn save(project: &Project, path: &Path) {
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(path));
+    let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(path));
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
         .save_project(path)
         .unwrap();
@@ -719,7 +730,7 @@ fn meridian_launch_and_release_match_the_arrangement_space_score() {
         .unwrap();
     assert_success(&output);
     check_performance(&source, &destination, "lead.take.jsonl");
-    let take = cadence_formats::take::load_take(&source.join("takes/lead.take.jsonl")).unwrap();
+    let take = load_take(&source.join("takes/lead.take.jsonl")).unwrap();
     let review = take.review().unwrap();
     assert_eq!(review.selection(11, 13).unwrap(), 160..208);
     assert_eq!(review.selection(14, 14).unwrap(), 208..224);
@@ -737,14 +748,20 @@ fn meridian_launch_and_release_match_the_arrangement_space_score() {
 }
 
 fn check_performance(source: &Path, destination: &Path, journal: &str) {
-    let read =
-        |dir: &Path| cadence_formats::take::load_take(&dir.join("takes").join(journal)).unwrap();
+    let read = |dir: &Path| load_take(&dir.join("takes").join(journal)).unwrap();
     let actual = read(destination);
     let expected = read(source);
     assert_eq!(
         expected.header.project.as_ref(),
         &load_project(&source.join("project.json")).unwrap()
     );
+    assert_same_performance(&actual, &expected);
+}
+
+// Compare the musical state and when changes landed. Descriptive labels and
+// storage locations are independent of what played.
+fn assert_same_performance(actual: &Take, expected: &Take) {
+    assert_eq!(actual.header.active, expected.header.active);
     assert_eq!(actual.header.segment, expected.header.segment);
     assert_eq!(actual.header.project, expected.header.project);
     assert_eq!(actual.header.flags, expected.header.flags);
@@ -756,6 +773,96 @@ fn check_performance(source: &Path, destination: &Path, journal: &str) {
     for (actual, expected) in actual.events.iter().zip(&expected.events) {
         assert_eq!((actual.at, &actual.change), (expected.at, &expected.change));
     }
+}
+
+#[test]
+fn independent_timed_sessions_preserve_the_active_launch_and_render_identically() {
+    fn perform() -> ((Project, LiveFlags), Take) {
+        let dir = tempdir().unwrap();
+        let input = dir.path().join("input.json");
+        let output = dir.path().join("authored.json");
+        let script = dir.path().join("perform.keys.jsonl");
+        save_document(&input, &exported_demo(), &LiveFlags::default()).unwrap();
+        write_script(
+            &script,
+            &[
+                json!({"actions":[
+                    {"op":"edit","edit":{"op":"set_tempo","bpm":120.0}},
+                    {"op":"play","playing":true}
+                ],"advance":"3 steps"}),
+                json!({"action":{
+                    "op":"launch","lane":1,
+                    "entry":{"node":1,"phase":"restart","offset_steps":1},
+                    "at":{"at":"now"}
+                },"advance":"4 steps"}),
+                json!({"action":{"op":"set_take_armed","armed":true},"advance":"3 steps"}),
+                json!({"action":{"op":"release","lane":1,"at":{"at":"bar"}},"advance":"16 steps"}),
+                json!({"actions":[
+                    {"op":"set_take_armed","armed":false},
+                    {"op":"stop"},
+                    {"op":"save_take","path":"lead.take.jsonl"}
+                ]}),
+            ],
+        );
+        let run = example_command(dir.path())
+            .arg("--project")
+            .arg(input)
+            .arg("--key-script")
+            .arg(script)
+            .arg("--output")
+            .arg(&output)
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert_success(&run);
+        let authored = load_document(&output).unwrap();
+        let take = load_take(&dir.path().join("lead.take.jsonl")).unwrap();
+        (authored, take)
+    }
+
+    fn render(take: &Take) -> (RenderReport, Vec<[i16; 2]>) {
+        let scores = take.compile(0).unwrap();
+        let schedule: Vec<_> = scores.iter().map(|(at, score)| (*at, score)).collect();
+        let (start, steps) = take.render_step_span(0).unwrap();
+        render_schedule_pcm(&schedule, start, steps, Vec::new(), 24_000).unwrap()
+    }
+
+    let (authored, mut first) = perform();
+    let (rebuilt, second) = perform();
+    assert_eq!(authored, rebuilt);
+    assert_eq!(
+        authored.0.bpm,
+        cadence_core::domain::Bpm::new(120.0).unwrap()
+    );
+    assert_same_performance(&first, &second);
+    assert_eq!((first.header.start_step, first.end_step), (7, 26));
+    assert_eq!(
+        first.header.active,
+        [Override {
+            lane: 1,
+            anchor: 3,
+            entry: Launchable {
+                node: 1,
+                phase: PhaseMode::Restart,
+                offset_steps: 1
+            },
+        }]
+    );
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].at, 16);
+    assert_eq!(first.events[0].change, TakeChange::Release { lane: 1 });
+    let (report, pcm) = render(&first);
+    let (second_report, second_pcm) = render(&second);
+    assert_eq!(report, second_report);
+    assert!(
+        pcm == second_pcm,
+        "replaying the same performance changed PCM"
+    );
+    first.header.active.clear();
+    assert!(
+        pcm != render(&first).1,
+        "the initial launch must be audible"
+    );
 }
 
 #[test]
@@ -1626,6 +1733,57 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
     }
 }
 
+// Each recipe writes into the private session. Only the failure message
+// supplies the command to replace a checked-in score after review.
+fn check_example_recipe(root: &Path, dir: &Path, slug: &str) {
+    let source = root.join("examples").join(slug);
+    let staged = dir.join(format!("{slug}.json"));
+    let (recipe, command) = if source.join("build.jsonl").is_file() {
+        let replay = example_command(dir)
+            .arg("--empty")
+            .arg("--sample-dir")
+            .arg(root.join("factory-samples"))
+            .arg("--script")
+            .arg(source.join("build.jsonl"))
+            .arg("--output")
+            .arg(&staged)
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert_success(&replay);
+        let command = format!(
+            "cargo run --release --locked --no-default-features -- --silent --sample-roots-only \
+             --preset-dir presets --sample-dir factory-samples --empty \
+             --script examples/{slug}/build.jsonl --output examples/{slug}/project.json --check"
+        );
+        ("build.jsonl", command)
+    } else {
+        let build = match slug {
+            "demo" => afterglow::build,
+            "glass-cathedral" => glass_cathedral::build,
+            "iron-circuit" => iron_circuit::build,
+            // These scores are authored directly. Meridian's performance
+            // and Fivefold's setup and performance have separate replay tests.
+            "meridian" | "midnight-pulse" | "fivefold-live" => return,
+            _ => panic!("Declare the authoring source of examples/{slug}/project.json"),
+        };
+        let rebuilt = build().unwrap_or_else(|e| panic!("examples/{slug}/build.rs: {e:#}"));
+        save_document(&staged, &rebuilt, &LiveFlags::default()).unwrap();
+        let command = format!(
+            "cargo run --release --locked --no-default-features --example build-{slug} -- --write"
+        );
+        ("build.rs", command)
+    };
+    let rebuilt = load_document(&staged).unwrap();
+    let committed = load_document(&source.join("project.json")).unwrap_or_else(|e| {
+        panic!("{e:#}. Regenerate from examples/{slug}/{recipe} with {command}")
+    });
+    assert!(
+        rebuilt == committed,
+        "examples/{slug}/project.json differs from examples/{slug}/{recipe}. Review and regenerate with {command}"
+    );
+}
+
 #[test]
 fn canonical_examples_pass_check_without_control_warnings_and_match_build_scripts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1634,8 +1792,12 @@ fn canonical_examples_pass_check_without_control_warnings_and_match_build_script
 
     let mut entries: Vec<_> = fs::read_dir(&examples_dir)
         .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join("project.json").is_file())
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            ["project.json", "build.rs", "build.jsonl"]
+                .iter()
+                .any(|name| p.join(name).is_file())
+        })
         .collect();
     entries.sort();
     assert!(!entries.is_empty(), "expected canonical examples");
@@ -1643,14 +1805,12 @@ fn canonical_examples_pass_check_without_control_warnings_and_match_build_script
     for ex_dir in entries {
         let slug = ex_dir.file_name().unwrap().to_string_lossy();
         let proj_path = ex_dir.join("project.json");
-        let mut cmd = cadence(root);
+        check_example_recipe(root, temp.path(), &slug);
+        let mut cmd = example_command(temp.path());
         cmd.arg("--project")
             .arg(&proj_path)
-            .arg("--sample-roots-only")
             .arg("--sample-dir")
-            .arg(root.join("factory-samples"))
-            .arg("--preset-dir")
-            .arg(root.join("presets"));
+            .arg(root.join("factory-samples"));
         let local_samples = ex_dir.join("samples");
         if local_samples.is_dir() {
             cmd.arg("--sample-dir").arg(local_samples);
@@ -1665,31 +1825,5 @@ fn canonical_examples_pass_check_without_control_warnings_and_match_build_script
             json!([]),
             "{slug} must have zero control_warnings"
         );
-
-        let build_script = ex_dir.join("build.jsonl");
-        if build_script.is_file() {
-            let rebuilt_path = temp.path().join(format!("{slug}.json"));
-            let mut replay = cadence(root);
-            replay
-                .arg("--empty")
-                .arg("--sample-roots-only")
-                .arg("--sample-dir")
-                .arg(root.join("factory-samples"))
-                .arg("--preset-dir")
-                .arg(root.join("presets"))
-                .arg("--script")
-                .arg(&build_script)
-                .arg("--output")
-                .arg(&rebuilt_path)
-                .arg("--check");
-            let replay_out = replay.output().unwrap();
-            assert_success(&replay_out);
-            let committed = load_project(&proj_path).unwrap();
-            let rebuilt = load_project(&rebuilt_path).unwrap();
-            assert_eq!(
-                rebuilt, committed,
-                "examples/{slug}/build.jsonl drifted out of sync with examples/{slug}/project.json"
-            );
-        }
     }
 }
