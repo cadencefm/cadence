@@ -4,7 +4,7 @@ Start with a short melody in **Material Sketch**. Follow it to the instrument, l
 
 ## Project compatibility
 
-Cadence v0.3.0 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
+Cadence v0.3.1 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
 
 Before changing builds, back up the original files, recordings and referenced samples together. Keep the executable or exact source revision that wrote them. Use that build to [render a mix or stems](08-cli-scripting-and-live-ctl.md#render-audio) or [render a take](07-performing-and-takes.md#capture-a-take). Changing the version number in a file does not update its contents.
 
@@ -13,6 +13,8 @@ Before changing builds, back up the original files, recordings and referenced sa
 From a source checkout, run `cargo run --release` to open **Material Sketch**. Press `Space` to play or pause. The song starts with a five-step phrase called **Motif**. In bar five, **Moving** plays the same notes through a harmony follower and a pan control.
 
 For a blank song use `cargo run --release -- --empty`. Before editing an example, choose **Save As** (`Cmd/Ctrl+Shift+S`) to work on a copy.
+
+Cadence remembers the window size when you quit normally. On macOS, choose **Zoom** to maximize the window on your current desktop. Full screen is a separate setting. Reopen with the same preferences to restore the window.
 
 ## Jump straight to an editor
 

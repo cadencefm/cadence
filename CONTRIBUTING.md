@@ -34,5 +34,6 @@ Keep [docs/verification.md](docs/verification.md) aligned with the automated tes
 
 ## Examples, Presets & Docs
 
+- **[Factory verification and listening](docs/verification.md#factory-content-and-repeatability).** Run `cargo run --release --example factory -- check` to verify the library and `cargo run --release --example audition -- --output tmp/listening` to render editable comparisons in a new directory. Review deliberate changes by ear and include the regenerated outputs in the same PR.
 - **Reproducible showcases & kits:** Showcase tracks are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-demo -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
 - **Writing documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.

@@ -20,7 +20,7 @@ Let a pad hold a chord while an arp picks out its notes. Edit the chord and both
 
 ## Quick Start
 
-> **Upgrading?** Cadence v0.3.0 uses project format 3. Keep a backup and the original build for older projects and takes, including files from experimental builds. See [project compatibility](docs/guide/01-quick-tour.md#project-compatibility).
+> **Upgrading?** Cadence v0.3.1 uses project format 3. Keep a backup and the original build for older projects and takes, including files from experimental builds. See [project compatibility](docs/guide/01-quick-tour.md#project-compatibility).
 
 Install stable Rust, Git and [Git LFS](https://git-lfs.com/). Linux also needs Vulkan and ALSA development headers (`libasound2-dev` and `pkg-config` on Debian or Ubuntu). macOS uses Metal, Core Audio and Core MIDI.
 
@@ -71,6 +71,7 @@ Every instrument is a unified Eurorack **Rack** (`Panel | Patchbay | Zones`) —
 - **11 patchable modules:** VCO (unison + 2× through-zero FM), Sampler (RIFF loop/root metadata), Noise, ADSR/Hold-Decay/Multi-Burst Env, LFO, multi-mode Filter (incl. 4-pole `AcidLowPass`), VCA/RingMod, Drive, LoFi, 32-mode physical Resonator, and Out.
 - **Patchbay & Quick Panel:** Patch bipolar attenuverter cables (including safe 1-sample `z-1` feedback loops) and pin favorite controls onto the per-instrument Quick Panel.
 - **Preset Browser** (Action Palette → **Browse Rack Presets**) · Browse external MIT-licensed kits (`TR-808`, `TR-909`, `EDM Kit`), single-voice drums, and synths with instant non-destructive audio preview (`Esc` reverts cleanly).
+- **[Make your own 909 kit](docs/guide/03-instruments-and-assets.md#make-your-own-909-kit).** Shorten the kick in a copy of the factory project, build the synth and sampler kits, then play them side by side with the same groove.
 - Full reference: [Instruments, Rack & Assets](docs/guide/03-instruments-and-assets.md).
 
 ### Mixing, Studio Effects & Graphs
