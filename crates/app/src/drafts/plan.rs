@@ -14,13 +14,13 @@ use crate::recording::{validate_recording_length, RecordingMode, MAX_RECORDING_B
 use anyhow::{ensure, Context, Result};
 use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
-    ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
-    VoiceSlots, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS,
-    MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS,
+    ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, ValueUnit, VoiceSlots,
+    MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN,
+    MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS,
 };
 use cadence_core::mixer::{
-    RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
-    MAX_MIXER_NAME_LEN, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
+    EffectKindTag, RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
+    MAX_EFFECT_DEVICES, MAX_MIXER_NAME_LEN, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
 use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::rack::RackTemplate;
@@ -94,25 +94,6 @@ pub struct WorkflowContext {
     pub mod_target: Option<ParamRef>,
     pub send_target: Option<Id>,
     pub arrange_step: u32,
-}
-
-/// The instance of `section` that its form edits: the one under the Arrange cursor, or
-/// the section's first when the cursor is somewhere else.
-pub(crate) fn edited_instance(
-    project: &Project,
-    section: Id,
-    arrange_step: u32,
-) -> Option<SectionInstance> {
-    project
-        .instance_at(u64::from(arrange_step))
-        .filter(|(_, covering)| covering.id == section)
-        .map(|(instance, _)| instance.clone())
-        .or_else(|| {
-            project
-                .instances_of(section)
-                .first()
-                .map(|first| (*first).clone())
-        })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,7 +203,7 @@ pub enum WorkflowPlan {
     },
     Effect {
         rack: RackRef,
-        kind: String,
+        kind: EffectKindTag,
     },
     Send {
         source: Id,
@@ -645,7 +626,7 @@ impl WorkflowDraft {
             }
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
             WorkflowKind::PlacedLane => WorkflowPlan::PlacedLane(self.placement_spec(project)?),
-            WorkflowKind::Section => {
+            WorkflowKind::Section | WorkflowKind::EditSection(_) => {
                 let section = self.section().context("Missing section form")?;
                 let start_step = parse_position_in(&section.start, &project.bar_map())?;
                 let conductor = self.section_conductor(project)?;
@@ -653,25 +634,12 @@ impl WorkflowDraft {
                     .time_signature
                     .unwrap_or_else(|| project.time_signature_at(u64::from(start_step)));
                 WorkflowPlan::Section {
-                    id: None,
-                    instance: None,
-                    name: self.name.trim().into(),
-                    start_step,
-                    length_steps: parse_bar_duration_steps(&section.duration, meter)?,
-                    conductor,
-                }
-            }
-            WorkflowKind::EditSection(id) => {
-                let section = self.section().context("Missing section form")?;
-                let start_step = parse_position_in(&section.start, &project.bar_map())?;
-                let conductor = self.section_conductor(project)?;
-                let meter = conductor
-                    .time_signature
-                    .unwrap_or_else(|| project.time_signature_at(u64::from(start_step)));
-                WorkflowPlan::Section {
-                    id: Some(id),
-                    instance: edited_instance(project, id, self.context.arrange_step)
-                        .map(|instance| instance.id),
+                    id: if let WorkflowKind::EditSection(id) = self.kind {
+                        Some(id)
+                    } else {
+                        None
+                    },
+                    instance: section.instance,
                     name: self.name.trim().into(),
                     start_step,
                     length_steps: parse_bar_duration_steps(&section.duration, meter)?,
@@ -694,7 +662,7 @@ impl WorkflowDraft {
                 let mixer = self.mixer().context("Missing mixer form")?;
                 WorkflowPlan::Effect {
                     rack: mixer.effect_rack,
-                    kind: mixer.effect_kind.into(),
+                    kind: mixer.effect_kind,
                 }
             }
             WorkflowKind::Send => {
@@ -919,7 +887,7 @@ impl WorkflowDraft {
         let dynamics = parse_voice_dynamics(&placement.voice_dynamics)?;
         let voice = VoiceSlots {
             transpose: (transpose != 0).then_some(transpose),
-            dynamics: ((dynamics - 1.0).abs() > 1e-4).then_some(dynamics),
+            dynamics: (dynamics != 1.0).then_some(dynamics),
             feel: None,
         };
         Ok(LaneSpec {
@@ -961,7 +929,11 @@ impl WorkflowPlan {
             Self::Rack(r) => validate_rack(project, r, &mut counts)?,
             Self::Lane(l) => validate_lane(project, l, &mut counts)?,
             Self::EditLaunchable { lane, entry } => {
-                ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
+                let lane = project.lane(*lane).context("Lane no longer exists")?;
+                ensure!(
+                    lane.launch.iter().any(|slot| slot.node == entry.node),
+                    "Launch slot no longer exists"
+                );
                 ensure!(
                     project.node_type(entry.node).ok() == Some(NodeType::Notes),
                     "Launch slot node no longer exists"
@@ -1031,8 +1003,16 @@ impl WorkflowPlan {
                 start_step,
                 length_steps,
                 conductor,
-                ..
+                instance,
             } => {
+                if let Some(visit) = instance {
+                    ensure!(
+                        project
+                            .instance(*visit)
+                            .is_some_and(|v| Some(v.section) == *id),
+                        "The selected section visit no longer exists"
+                    );
+                }
                 if let Some(edit_id) = *id {
                     ensure!(
                         project.sections.iter().any(|s| s.id == edit_id),
@@ -1131,11 +1111,7 @@ impl WorkflowPlan {
                     }
                 }
             }
-            Self::Effect { rack, kind } => {
-                ensure!(
-                    cadence_core::mixer::EffectDevice::is_kind_name(kind),
-                    "Unknown effect kind '{kind}'"
-                );
+            Self::Effect { rack, .. } => {
                 let chain_len =
                     rack_chain_count(project, *rack).context("Target Rack no longer exists")?;
                 ensure!(

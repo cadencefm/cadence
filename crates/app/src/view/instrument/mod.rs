@@ -107,6 +107,7 @@ pub enum RackLensVisualView {
 /// Polyphonic Voice Rack view model (`Panel` / `Patchbay` / `Zones`).
 #[derive(Clone, Debug)]
 pub struct VoiceRackView {
+    pub strip_scroll: usize,
     pub kit_name: String,
     pub active_tab: RackTab,
     pub tabs: Vec<(RackTab, &'static str, bool)>,
@@ -397,6 +398,7 @@ pub struct PatchbayCableView {
 
 #[derive(Clone, Debug)]
 pub struct PatchbayDeckView {
+    pub viewport: crate::layout::GraphViewport,
     pub columns: Vec<PatchbayColumnView>,
     pub nodes: Vec<PatchbayNodeView>,
     pub cables: Vec<PatchbayCableView>,
@@ -495,6 +497,7 @@ pub(in crate::view) fn map_controls_with_cache(
         .iter()
         .enumerate()
         .map(|(i, c)| {
+            let mut live_frame_position = None;
             let (
                 address,
                 midi_badge,
@@ -511,7 +514,13 @@ pub(in crate::view) fn map_controls_with_cache(
                     if let Some(live_norm) = query_time
                         .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
                     {
-                        let live_str = app.format_param_normalized_value(addr, live_norm);
+                        live_frame_position = query_time
+                            .and_then(|time| app.live_frame_readout(addr, time, live_cache))
+                            .map(|(position, _)| position);
+                        let live_str = live_frame_position.map_or_else(
+                            || app.format_param_normalized_value(addr, live_norm),
+                            |position| position.to_string(),
+                        );
                         let disp = if live_str != c.display {
                             format!("{} → {live_str}", c.display)
                         } else {
@@ -697,7 +706,9 @@ pub(in crate::view) fn map_controls_with_cache(
             let driver_bypassed = driver_pill_kinds.contains(&ControlDriverPillKind::Bypassed);
             let compact_dial = address
                 .and_then(|addr| {
-                    let native = if live_active {
+                    let native = if let Some(position) = live_frame_position {
+                        Some(position as f32)
+                    } else if live_active {
                         project.denormalize_param_with_frames(
                             addr,
                             normalized?,
@@ -810,8 +821,22 @@ impl App {
     ) -> (Cow<'a, RackModule>, bool) {
         let frames = self.module_sample_frames(rack_id, zone_id, module.id);
         let mut eff_mod: Option<RackModule> = None;
-        let mut any_mod = false;
+        let mut markers = cadence_core::score::FrameControls::default();
+        if frames != 0 && matches!(module.kind, ModuleKind::Sampler(_)) {
+            let key = cadence_core::rack::module_sample_key(rack_id, zone_id, module.id);
+            if let Some(state) = self.live_sampler_frames(key, query_time, live_cache) {
+                let mut effective = module.clone();
+                if let ModuleKind::Sampler(sampler) = &mut effective.kind {
+                    sampler.apply_params(state.params);
+                }
+                eff_mod = Some(effective);
+                markers = state.controls;
+            }
+        }
         for &param in module.kind.tag().params() {
+            if markers.get(param) != cadence_core::score::FrameValue::Written {
+                continue;
+            }
             let target = InstrumentParam::Module {
                 zone: zone_id,
                 module: module.id,
@@ -822,11 +847,10 @@ impl App {
             {
                 let m = eff_mod.get_or_insert_with(|| module.clone());
                 let _ = m.kind.write_normalized(param, norm, frames);
-                any_mod = true;
             }
         }
         match eff_mod {
-            Some(m) => (Cow::Owned(m), any_mod),
+            Some(m) => (Cow::Owned(m), true),
             None => (Cow::Borrowed(module), false),
         }
     }
@@ -1306,6 +1330,7 @@ impl App {
             focused_effect,
             focused_modulator,
             visual: RackLensVisualView::Voice(Box::new(VoiceRackView {
+                strip_scroll: rack_ui.strip_scroll,
                 kit_name,
                 active_tab,
                 tabs,

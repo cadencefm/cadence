@@ -25,7 +25,10 @@ impl App {
             return self.reset_macro_focused();
         }
         if self.sample_deck_focused() {
-            return self.reset_sample_deck_focused();
+            return match self.focused_sample_target() {
+                Some(target) => self.reset_sample_deck(target),
+                None => Ok(Outcome::default()),
+            };
         }
         if self.devices_focused() {
             return if self.capture.devices().tab == DevicesTab::Audio {

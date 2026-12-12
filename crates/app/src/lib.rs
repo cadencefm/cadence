@@ -230,7 +230,15 @@ pub(crate) enum ConfirmAction {
     ClearMidiMappings,
     SwitchMidiProfile(String),
 }
-#[derive(Clone, Debug)]
+/// A live voice has one gate for each rack and pitch. Perform attacks and
+/// releases in delivery order, including across merged outcomes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiveNoteEvent {
+    On(RackNoteOn),
+    Off(RackNoteOff),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackNoteOn {
     pub rack_id: Id,
     pub midi: u8,
@@ -238,7 +246,7 @@ pub struct RackNoteOn {
     pub sustain: bool,
     pub lane_id: Option<Id>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RackNoteOff {
     pub rack_id: Id,
     pub midi: u8,
@@ -301,8 +309,7 @@ pub struct Outcome {
     pub project_boundary: bool,
     pub transport: Vec<TransportIntent>,
     pub audition: Option<AuditionCommand>,
-    pub live_notes_on: Vec<RackNoteOn>,
-    pub live_notes_off: Vec<RackNoteOff>,
+    pub live_notes: Vec<LiveNoteEvent>,
     pub clear_mixer_meters: Option<Option<RackRef>>,
     pub export: Option<ExportRequest>,
     pub bounce: Option<BounceRequest>,
@@ -333,6 +340,13 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    fn releasing(notes: impl IntoIterator<Item = RackNoteOff>) -> Self {
+        Self {
+            live_notes: notes.into_iter().map(LiveNoteEvent::Off).collect(),
+            ..Self::default()
+        }
+    }
+
     /// Merge every field of `src` into `self` with zero silent drops.
     /// Destructuring all fields ensures any future `Outcome` field must be handled explicitly.
     pub fn merge(&mut self, src: Outcome) {
@@ -342,8 +356,7 @@ impl Outcome {
             project_boundary,
             transport,
             audition,
-            live_notes_on,
-            live_notes_off,
+            live_notes,
             clear_mixer_meters,
             export,
             bounce,
@@ -367,8 +380,7 @@ impl Outcome {
         if audition.is_some() {
             self.audition = audition;
         }
-        self.live_notes_on.extend(live_notes_on);
-        self.live_notes_off.extend(live_notes_off);
+        self.live_notes.extend(live_notes);
         if let Some(clear) = clear_mixer_meters {
             if self.clear_mixer_meters != Some(None) {
                 self.clear_mixer_meters = Some(clear);
@@ -591,6 +603,7 @@ impl App {
     /// Publish the actual connection, including a failed or closed input.
     #[must_use = "release the previous input's sounding notes on the audio engine"]
     pub fn replace_midi_input(&mut self, port: MidiPort) -> Vec<RackNoteOff> {
+        self.doc.break_coalesce();
         self.capture.replace_midi_input(port)
     }
 
@@ -1181,19 +1194,10 @@ impl App {
     }
     /// Currently held MIDI notes across keyboard Jam + hardware MIDI (for Jam keyboard HUD).
     pub fn held_midi_notes(&self) -> Vec<u8> {
-        let mut notes: Vec<_> = self
-            .input
-            .held_pitches()
-            .chain(self.midi().held_pitches())
-            .collect();
-        notes.sort_unstable();
-        notes.dedup();
-        notes
+        self.capture.held_pitches()
     }
     fn release_all_notes(&mut self) -> Outcome {
-        let mut out = self.release_held();
-        out.live_notes_off.extend(self.capture.release_midi_notes());
-        out
+        self.capture.release_all_notes()
     }
     pub fn deck_focused(&self) -> bool {
         self.layout().focused().is_some_and(|d| d.kind.is_object())

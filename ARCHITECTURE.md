@@ -125,12 +125,12 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | :--- | :--- |
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
 | **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
-| **`CaptureSession`** | MIDI connection state per direction, held hardware notes and their original destinations, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
+| **`CaptureSession`** | MIDI connection state per direction, held notes and their original destinations across Jam keys and MIDI channels, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, tile-local selection, measured viewport capacity, hover lifetime, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
 | **`AssetCatalogs`** | Sample library, decode requests, waveform cache, preset catalog and groove bank. Only the current request may publish a result, audition it or complete a pending action. Cancellation, reload and project changes invalidate previous requests, including requests for the same path. Directory scans and path resolution use the injected host. Rebasing replaces only project-local roots. |
 | **`Preferences`** | Validated user configuration, settings adjustments and resets, MIDI mappings, pending writes and automatic save policy. The host persists a complete validated value. A failed write stays pending. The Settings overlay owns navigation and draft input. |
-| **`Input`** | Keyboard mode, held keys and their original destinations, Jam layers and gesture lifetime. A Bank tile owns its accepted filter. The active search overlay owns the draft text. A press captures the source tile and subject. Release resolves the destination against the visible frame. |
+| **`Input`** | Keyboard mode and modifier state, Jam layers and gesture lifetime. Capture owns the sounding destinations of Jam keys. A Bank tile owns its accepted filter. The active search overlay owns the draft text. A press captures the source tile and subject. Release resolves the destination against the visible frame. |
 | **`Feedback`** | Lifetime and restoration of transient messages, radial prompts and preview feedback. Capture owns hardware faults and recording state. Dismissing a prompt can reveal a fault but cannot clear it. |
 
 #### Designing a controller boundary
@@ -175,6 +175,8 @@ An authored revision and the performance heard at a transport step can differ in
 4. A kept passage can extend only its own current revision. Growth waits for the original placement to land and keeps the same undo entry. Each extension reaches the take at the corresponding performance step. A failed extension leaves the previous interval available for retry.
 5. Prepare replacement scores before changing documents, crossing document boundaries in history or installing a recovered snapshot. A failed take write keeps the performance available for explicit recovery. See [take persistence](docs/spec/protocols.md#take-persistence-and-recovery).
 
+Capture tracks each keyboard key or MIDI channel and note separately. Every press can retrigger. Shared pitches on one rack sound until their last owner releases. The host publishes attacks and releases in order, including when several actions merge into one outcome. Losing the MIDI stream releases its claims while a physical keyboard hold survives. Account for dropped input events at their position in the stream. Recording remains visibly incomplete after a gap.
+
 The host enumerates hardware away from the GUI and audio callback. Capture owns the distinction between an intentionally disabled MIDI port, a connected port and a missing port that may return. A lost input releases its held notes against their original racks. Feedback reflects the active output connection. The standalone `cadence-midi` controller exercises this contract through the operating system with the same messages a physical controller can send.
 
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
@@ -187,6 +189,8 @@ The host enumerates hardware away from the GUI and audio callback. Capture owns 
 A binding maps an input gesture to a semantic action. The binding resolver also answers the inverse query for the current responder. A consumer requests the hint for a verb such as `FocusDeck(DeckKind::Pattern)`. It never needs the character, key code, modifier spelling or radial tag. Contextual hints omit intercepted actions. The palette resolves its invoking context before taking focus. Help names the context it documents. A missing binding yields no label.
 
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
+
+A tile can retain its ID while changing subject or lens. Navigation retires the previous hover. Redrawing under a stationary pointer cannot reclaim keyboard focus. A held marking gesture belongs to one opening of one ring. Hover updates preserve that identity. Entering a child, returning to a parent or reopening an identical menu invalidates the old release.
 
 #### Occurrence, selection and hardware context
 
@@ -216,7 +220,7 @@ Everyday creation is **zero-modal** (direct clicks, double-click to create/place
 - **3-layer `DisplayList` with scoped clipping:** `Base → BaseFloat → Overlay` emitted in exact painter's order. Clip stack manipulation is exposed strictly through a scoped `dl.with_clip(rect, |dl| ...)` closure so unbalanced clips are impossible to construct.
 
 ### 3.5 Strict `FrameView` + `HitMap` → `PointerOp` Boundary
-Domain-specific operation types compose into one closed `PointerOp` enum. Each family handles its variants exhaustively. The session boundary owns gesture history, error feedback, viewport synchronization and follow policy. A target resolved during hover is provisional. Resolve the drop again on release and validate it against the live document before accepting an edit.
+Domain-specific operation types compose into one closed `PointerOp` enum. Graph, voice and sample controls that refer to a projected row or waveform must bind to a `LensSource` from the originating frame. The hit map records one handle per visible source. The controller checks the source, the current subject and the gesture lifetime again on dispatch. The source of a sample edit includes the decoded audio. Each drag handler consumes motion, the frame and the hit map and can emit only typed operations through the shared dispatcher. Each family handles its variants exhaustively. The session boundary owns gesture history, error feedback, viewport synchronization and follow policy. A target resolved during hover is provisional. Resolve the drop again on release and validate it against the live document before accepting an edit.
 
 - `cadence-gui` renders from immutable `(&FrameView, &Theme)` and co-emits typed `HitTarget` regions into `HitMap`.
 - Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** that read **strictly from `FrameView` + `HitMap`** — without reaching into the session or document for additional decisions.

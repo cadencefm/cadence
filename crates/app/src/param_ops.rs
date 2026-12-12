@@ -39,12 +39,9 @@ impl App {
     }
 
     pub(crate) fn total_frames_for_param(&self, address: ParamRef) -> usize {
-        match address {
-            ParamRef::Module {
-                rack, zone, module, ..
-            } => self.module_sample_frames(rack, zone, module),
-            _ => 0,
-        }
+        address
+            .as_voice()
+            .map_or(0, |(rack, ip)| self.total_frames_for_voice_param(rack, ip))
     }
 
     /// Whether any active `TransformOp::Control` transform reachable from a lane naming
@@ -127,18 +124,6 @@ impl App {
     /// Format a native-unit value for any [`ParamRef`].
     pub(crate) fn format_param(&self, address: ParamRef, native: f32) -> String {
         let frames = self.total_frames_for_param(address);
-        if address.is_frame_based() {
-            if let Some((rack_id, ip)) = address.as_voice() {
-                if let Some(patch) = self.voice_patch(rack_id) {
-                    let mut voice = patch.clone();
-                    if voice.write_param_native(ip, native).is_ok() {
-                        if let Some(formatted) = voice.format_param(ip, frames) {
-                            return formatted;
-                        }
-                    }
-                }
-            }
-        }
         self.doc.project().param_spec_or_fallback(address).format(
             native,
             frames,
@@ -173,27 +158,6 @@ impl App {
     ) -> Result<(f32, String, String)> {
         let norm = norm.clamp(0.0, 1.0);
         let frames = self.total_frames_for_param(address);
-        if address.is_frame_based() {
-            if let Some((rack_id, ip)) = address.as_voice() {
-                let rack_obj = self.voice_rack(rack_id).context("Voice Rack missing")?;
-                let mut voice = rack_obj
-                    .voice_patch()
-                    .context("Rack has no voice patch")?
-                    .clone();
-                ensure!(
-                    voice.write_param_normalized(ip, norm, frames),
-                    "Rack '{}' does not contain parameter target",
-                    rack_obj.name
-                );
-                let native = voice
-                    .read_param_native(ip)
-                    .context("Rack parameter missing after write")?;
-                let val_str = voice
-                    .format_param(ip, frames)
-                    .unwrap_or_else(|| voice.format_param_normalized(ip, norm, frames));
-                return Ok((native, self.param_label(address), val_str));
-            }
-        }
         let spec = self.editable_param_spec(address)?;
         let native = spec
             .denormalize(norm, frames)
@@ -204,7 +168,7 @@ impl App {
 
     /// Resolve a [`ParamSpec`] for interactive editing/nudging, allowing lazy unconfigured
     /// Project Macro slots (`0..MAX_PROJECT_MACROS`) that materialize on first write.
-    fn editable_param_spec(&self, address: ParamRef) -> Result<ParamSpec> {
+    fn editable_param_spec(&self, address: ParamRef) -> Result<ParamSpec<'_>> {
         if let ParamRef::Macro { index } = address {
             ensure!(
                 usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
@@ -272,41 +236,6 @@ impl App {
         coarse: bool,
     ) -> f32 {
         let frames = self.total_frames_for_param(address);
-        if address.is_frame_based()
-            || matches!(
-                address,
-                ParamRef::Module {
-                    param: ModuleParam::LoopMode,
-                    ..
-                }
-            )
-        {
-            if let Some((rack_id, ip)) = address.as_voice() {
-                if let Some(patch) = self.voice_patch(rack_id) {
-                    let norm = if current_norm.is_finite() {
-                        current_norm.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    if dir == 0 {
-                        return norm;
-                    }
-                    let step_dir: i8 = if dir > 0 { 1 } else { -1 };
-                    let steps = dir.unsigned_abs().min(64);
-                    let mut voice = patch.clone();
-                    if voice.write_param_normalized(ip, norm, frames) {
-                        for _ in 0..steps {
-                            if voice.nudge_param(ip, step_dir, coarse, frames).is_err() {
-                                break;
-                            }
-                        }
-                        if let Some(next_norm) = voice.read_param_normalized(ip, frames) {
-                            return next_norm.clamp(0.0, 1.0);
-                        }
-                    }
-                }
-            }
-        }
         self.doc
             .project()
             .param_spec_or_fallback(address)
@@ -397,11 +326,12 @@ impl App {
             return Ok(Outcome::default());
         }
         let clamped = norm.clamp(0.0, 1.0);
-        let (native, short_name, _) = self.resolve_param_normalized_display(address, clamped)?;
+        let (native, short_name, display) =
+            self.resolve_param_normalized_display(address, clamped)?;
         if self.driven_target(address).is_some() {
             return self.ride(address, &short_name, clamped);
         }
-        let label = self.describe_param(address, native);
+        let label = format!("{short_name} → {display}");
         let out = match key {
             Some(k) => self.commit_param_with_key(address, native, label, k, true)?,
             None => self.commit_param(address, native, label, false)?,
@@ -451,7 +381,12 @@ impl App {
             } else {
                 let (changes, _) =
                     self.build_param_edits(address, native, format!("{name} {display}"))?;
-                edits.extend(changes);
+                // An explicit companion value wins over an inferred default,
+                // such as the end of a newly enabled sampler loop.
+                let companion = if address == addr_a { addr_b } else { addr_a };
+                edits.extend(changes.into_iter().filter(|change| {
+                    !matches!(change, Edit::SetParam { address, .. } if *address == companion)
+                }));
             }
         }
         let short_b = match (name_a.rsplit_once(" · "), name_b.rsplit_once(" · ")) {
@@ -510,32 +445,17 @@ impl App {
         direction: i8,
         coarse: bool,
     ) -> Result<f32> {
-        if address.is_frame_based()
-            || matches!(
-                address,
-                ParamRef::Module {
-                    param: ModuleParam::LoopMode,
-                    ..
-                }
-            )
-        {
-            if let Some((rack_id, ip)) = address.as_voice() {
-                let mut voice = self
-                    .voice_patch(rack_id)
-                    .context("Voice Rack missing")?
-                    .clone();
-                let frames = self.total_frames_for_voice_param(rack_id, ip);
-                if let Some(current) = pinned {
-                    voice.write_param_native(ip, current)?;
-                }
-                return voice.nudge_param(ip, direction, coarse, frames);
-            }
-        }
         let spec = self.editable_param_spec(address)?;
         let cur = pinned
             .or_else(|| self.effective_base_native(address))
             .unwrap_or(spec.default_native);
-        Ok(spec.nudge_native(cur, direction, coarse, self.filter_grooves()))
+        Ok(spec.nudge_native(
+            cur,
+            direction,
+            coarse,
+            self.total_frames_for_param(address),
+            self.filter_grooves(),
+        ))
     }
 
     /// Authoritative default native value for any [`ParamRef`], derived from [`ParamSpec`].
@@ -549,13 +469,6 @@ impl App {
     /// (honoring frame-based Sampler modules).
     pub(crate) fn normalized_for_native(&self, address: ParamRef, native: f32) -> Option<f32> {
         let frames = self.total_frames_for_param(address);
-        if address.is_frame_based() {
-            if let Some((rack_id, ip)) = address.as_voice() {
-                let mut voice = self.voice_patch(rack_id)?.clone();
-                voice.write_param_native(ip, native).ok()?;
-                return voice.read_param_normalized(ip, frames);
-            }
-        }
         self.doc
             .project()
             .normalize_param_native_with_frames(address, native, frames)
@@ -634,6 +547,154 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sampler_kit(zone_count: u16, frames: usize) -> App {
+        let mut patch = RackPatch::default_sampler();
+        patch.panel_pins.clear();
+        patch.zones = (1..=zone_count)
+            .map(|id| {
+                let mut zone =
+                    RackZone::sample_pad(id, format!("Pad {id}"), id as u8 + 35, "tone.wav");
+                let ModuleKind::Sampler(smp) = &mut zone.modules[0].kind else {
+                    unreachable!()
+                };
+                smp.sample_start = 100;
+                smp.sample_end = frames - 100;
+                smp.loop_start = 125;
+                smp.loop_end = frames - 150;
+                zone
+            })
+            .collect();
+        let mut project = Project::empty();
+        project.racks.push(Rack::voice(1, "Sampler", patch));
+        let mut app = App::new_in_memory(project, "sampler.json".into()).unwrap();
+        install_tone(&mut app, zone_count, frames);
+        app
+    }
+
+    fn install_tone(app: &mut App, zone: u16, frames: usize) {
+        use cadence_core::sampler::{SampleData, SampleMetadata};
+        app.assets.install_decoded(
+            module_sample_key(1, zone, 1),
+            Arc::new(SampleData {
+                name: "tone.wav".into(),
+                path_label: "tone.wav".into(),
+                resolved_path: "/virtual/tone.wav".into(),
+                sample_rate: 48_000,
+                channels: 1,
+                frames,
+                left: vec![0.2_f32; frames].into_boxed_slice(),
+                right: None,
+                peaks: vec![(0.2_f32, -0.2_f32); 16].into_boxed_slice(),
+                meta: SampleMetadata::default(),
+            }),
+        );
+    }
+
+    #[test]
+    fn sampler_parameters_follow_the_decoded_zone_and_respect_paired_bounds() {
+        let app = sampler_kit(32, 4_000);
+        let project = app.project().clone();
+        let at = |zone, param| ParamRef::Module {
+            rack: 1,
+            zone,
+            module: 1,
+            param,
+        };
+        for (start, end, low, high) in [
+            (ModuleParam::SampleStart, ModuleParam::SampleEnd, 100, 3900),
+            (ModuleParam::LoopStart, ModuleParam::LoopEnd, 125, 3850),
+        ] {
+            let unloaded = at(1, end);
+            assert_eq!(app.normalized_for_native(unloaded, 0.0), None);
+            assert!(app.resolve_param_normalized_display(unloaded, 0.9).is_err());
+            let start = at(32, start);
+            let end = at(32, end);
+            assert_eq!(app.normalized_for_native(end, 0.0), Some(1.0));
+            assert_eq!(app.format_param(end, 0.0), "4000");
+            for (address, norm, bound) in [(start, 1.0, high - 1), (end, 0.0, low + 1)] {
+                let (native, _, display) =
+                    app.resolve_param_normalized_display(address, norm).unwrap();
+                assert_eq!(native, bound as f32);
+                assert_eq!(display, bound.to_string());
+                assert_eq!(
+                    app.normalized_for_native(address, native),
+                    Some(bound as f32 / 4_000.0)
+                );
+            }
+            for (coarse, step) in [(false, 16.0), (true, 160.0)] {
+                assert_eq!(
+                    app.nudged_native(end, Some(0.0), -1, coarse).unwrap(),
+                    4_000.0 - step
+                );
+                assert_eq!(
+                    app.nudged_native(start, Some(1_000.0), 1, coarse).unwrap(),
+                    1_000.0 + step
+                );
+                assert_eq!(
+                    app.param_native_nudge_normalized(end, 0.5, -2, coarse),
+                    (2_000.0 - 2.0 * step) / 4_000.0
+                );
+            }
+        }
+        let mode = at(32, ModuleParam::LoopMode);
+        assert_eq!(app.param_native_nudge_normalized(mode, 0.0, -1, false), 1.0);
+        assert_eq!(app.param_native_nudge_normalized(mode, 1.0, 1, true), 0.0);
+        assert_eq!(app.project(), &project);
+        assert_eq!(app.revision(), 0);
+    }
+
+    #[test]
+    fn loop_activation_and_another_sampler_control_commit_together_in_either_order() {
+        use cadence_core::rack::SampleLoopMode;
+        let at = |param| ParamRef::Module {
+            rack: 1,
+            zone: 1,
+            module: 1,
+            param,
+        };
+        let mode = (at(ModuleParam::LoopMode), 0.5);
+        let start = (at(ModuleParam::LoopStart), 0.25);
+        let end = (at(ModuleParam::LoopEnd), 0.75);
+        for (a, b, bounds) in [
+            (mode, start, (1_000, 3_850)),
+            (start, mode, (1_000, 3_850)),
+            (mode, end, (125, 3_000)),
+            (end, mode, (125, 3_000)),
+        ] {
+            let mut app = sampler_kit(1, 4_000);
+            if a == end || b == end {
+                app.apply(Action::SetParam {
+                    address: end.0,
+                    value: 0.0,
+                })
+                .unwrap();
+            }
+            let initial = app.revision();
+            let original = app.project().clone();
+            let key = document::CoalesceKey::ParamPair(a.0, b.0);
+            app.set_param_pair_normalized_with_key(a, b, key).unwrap();
+            let current = app.sampler_module_at(1, 1, 1).unwrap();
+            assert_eq!(current.loop_mode, SampleLoopMode::Forward);
+            assert!(!current.one_shot);
+            assert_eq!((current.loop_start, current.loop_end), bounds);
+            assert_eq!(app.revision(), initial + 1);
+            let changed = app.project().clone();
+            app.apply(Action::Undo).unwrap();
+            assert_eq!(app.project(), &original);
+            app.apply(Action::Redo).unwrap();
+            assert_eq!(app.project(), &changed);
+            let revision = app.revision();
+            assert!(app
+                .apply(Action::SetParam {
+                    address: mode.0,
+                    value: 1.5
+                })
+                .is_err());
+            assert_eq!(app.revision(), revision);
+            assert_eq!(app.project(), &changed);
+        }
+    }
 
     #[test]
     fn unified_pan_and_normalized_parsers_accept_all_documented_forms() {
@@ -1167,8 +1228,7 @@ mod tests {
         use cadence_core::mixer::{EffectDevice, EffectKind, EffectParam, Rack};
         use cadence_core::params::{ConductorSlotParam, ModuleParam};
         use cadence_core::rack::{ModuleKind, RackPatch};
-        use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
-        use std::sync::Arc;
+        use cadence_core::sampler::SampleLoopMode;
 
         let mut p = Project::empty();
         p.feel = Some(0.2);
@@ -1197,22 +1257,7 @@ mod tests {
         voice_rack.chain.push(flt);
         p.racks.push(voice_rack);
         let mut app = App::new_in_memory(p, "atomic-param-invariants.json".into()).unwrap();
-        let key = cadence_core::rack::module_sample_key(1, 1, 1);
-        app.assets.install_decoded(
-            key,
-            Arc::new(SampleData {
-                name: "tone.wav".into(),
-                path_label: "tone.wav".into(),
-                resolved_path: std::path::PathBuf::from("/virtual/tone.wav"),
-                sample_rate: 48_000,
-                channels: 1,
-                frames: 2_400,
-                left: vec![0.2_f32; 2_400].into_boxed_slice(),
-                right: None,
-                peaks: vec![(0.2_f32, -0.2_f32); 16].into_boxed_slice(),
-                meta: SampleMetadata::default(),
-            }),
-        );
+        install_tone(&mut app, 1, 2_400);
 
         // 1. LoopMode write clears `one_shot = false` and initializes `loop_end = total_frames`.
         let loop_addr = ParamRef::Module {

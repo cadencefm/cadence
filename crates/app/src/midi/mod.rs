@@ -14,7 +14,7 @@ use cadence_core::midi_map::{
     FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
 };
 use cadence_core::music::note_name;
-use cadence_core::runtime::MidiMessage;
+use cadence_core::runtime::{MidiInputEvent, MidiMessage, MidiPortScan};
 
 pub(super) const RELATIVE_STEP: f32 = 0.015;
 
@@ -72,14 +72,20 @@ impl MidiPort {
         }
     }
 
-    pub(crate) fn reconcile(&self, available: &[String]) -> Option<Self> {
-        match self {
-            Self::Off => None,
-            Self::Connected(name) if !available.contains(name) => Some(Self::Missing(name.clone())),
-            Self::Missing(name) if available.iter().filter(|other| *other == name).count() == 1 => {
-                Some(Self::Connected(name.clone()))
+    pub(crate) fn reconcile(&self, scan: &MidiPortScan) -> Option<Self> {
+        let name = match self {
+            Self::Off => return None,
+            Self::Connected(name) if !scan.connection_lost && scan.names.contains(name) => {
+                return None
             }
-            Self::Connected(_) | Self::Missing(_) => None,
+            Self::Connected(name) | Self::Missing(name) => name,
+        };
+        if scan.names.iter().filter(|other| *other == name).count() == 1 {
+            Some(Self::Connected(name.clone()))
+        } else if matches!(self, Self::Connected(_)) {
+            Some(Self::Missing(name.clone()))
+        } else {
+            None
         }
     }
 }
@@ -142,10 +148,11 @@ impl App {
     #[must_use = "apply the connection changes on the host"]
     pub fn observe_midi_ports(
         &mut self,
-        inputs: Vec<String>,
-        outputs: Vec<String>,
+        inputs: impl Into<MidiPortScan>,
+        outputs: impl Into<MidiPortScan>,
     ) -> MidiConnectRequest {
-        self.capture.discover_midi_ports(inputs, outputs)
+        self.capture
+            .discover_midi_ports(inputs.into(), outputs.into())
     }
 
     pub fn reset_midi_pickup(&mut self) {
@@ -166,8 +173,19 @@ impl App {
     }
 
     /// Dispatch an incoming MIDI message through Learn, live recording, profile bindings, or note playback.
-    pub fn handle_midi(&mut self, message: MidiMessage) -> Result<Outcome> {
-        let res = self.handle_midi_event_inner(message);
+    pub fn handle_midi(&mut self, event: impl Into<MidiInputEvent>) -> Result<Outcome> {
+        let res = match event.into() {
+            MidiInputEvent::Message(message) => self.handle_midi_event_inner(message),
+            MidiInputEvent::Lost(count) => {
+                let mut out = Outcome::releasing(self.capture.lost_midi_events(count));
+                self.doc.break_coalesce();
+                if let Some(warning) = self.capture.midi().input_warning() {
+                    self.feedback.show(warning.to_owned());
+                }
+                self.sync_midi_feedback(&mut out);
+                Ok(out)
+            }
+        };
         self.sync_viewports();
         res
     }
@@ -220,12 +238,8 @@ impl App {
 
         // A key already sounding belongs to the rack that received its attack,
         // even if a mapping has since been installed for that note.
-        if let MidiMessage::NoteOff { note, .. } = message {
-            if let Some(off) = self.capture.release_midi_note(note) {
-                let mut out = Outcome {
-                    live_notes_off: vec![off],
-                    ..Outcome::default()
-                };
+        if let MidiMessage::NoteOff { channel, note } = message {
+            if let Some(mut out) = self.capture.release_midi_note(channel, note) {
                 self.sync_midi_feedback(&mut out);
                 return Ok(out);
             }
@@ -337,14 +351,15 @@ impl App {
         }
 
         let mut out = match message {
-            MidiMessage::NoteOn { note, velocity, .. } => {
+            MidiMessage::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
                 let rack = self
                     .jam_rack()
                     .context("MIDI note: select a lane or Voice Rack to play")?;
-                let mut out = Outcome::default();
-                out.live_notes_off
-                    .extend(self.capture.press_midi_note(note, rack));
-                out.live_notes_on.push(RackNoteOn {
+                let attack = RackNoteOn {
                     rack_id: rack,
                     midi: note,
                     velocity: cadence_core::domain::Velocity::from_midi_u7(velocity).as_f32(),
@@ -352,7 +367,8 @@ impl App {
                     lane_id: self
                         .selected_lane()
                         .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
-                });
+                };
+                let mut out = self.capture.press_midi_note(channel, attack);
                 let mut action = format!("Play {}", note_name(note));
                 if self.midi().recording() {
                     match self.record_midi_note(note, velocity) {

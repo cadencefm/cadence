@@ -625,6 +625,22 @@ impl ModularVoice {
         same_topology
     }
 
+    pub(crate) fn apply_trigger_frames(
+        &mut self,
+        module_id: u16,
+        controls: cadence_core::score::FrameControls,
+        frames: usize,
+    ) {
+        if let Some(slot) = self
+            .slot_for_module(module_id)
+            .filter(|&slot| slot < self.op_count)
+        {
+            if let ModuleNode::Sampler(sampler) = &mut self.nodes[slot] {
+                sampler.target.apply_frame_controls(controls, frames);
+            }
+        }
+    }
+
     /// Apply a trigger-time normalized value to a module parameter before [`finalize_trigger`].
     #[inline]
     pub fn apply_trigger_module_param(

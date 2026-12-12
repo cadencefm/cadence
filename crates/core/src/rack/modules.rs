@@ -317,6 +317,13 @@ impl Default for SamplerParams {
     }
 }
 
+/// Current frame and legal edits for one side of a half-open sample or loop interval.
+struct FrameControl {
+    position: usize,
+    min: usize,
+    max: usize,
+}
+
 impl SamplerParams {
     /// Extract stack-only `Copy` synthesis parameters from a [`SamplerModule`].
     #[inline]
@@ -337,27 +344,57 @@ impl SamplerParams {
         }
     }
 
-    #[inline]
-    fn effective_frame(self, param: ModuleParam, total_frames: usize) -> usize {
-        match param {
-            ModuleParam::SampleStart => self.sample_start,
-            ModuleParam::SampleEnd => {
-                if self.sample_end == 0 {
-                    total_frames
-                } else {
-                    self.sample_end
-                }
+    /// A relinked sample can be shorter than the stored region. The control
+    /// scale must still reach both authored endpoints.
+    fn frame_scale(self, total_frames: usize) -> usize {
+        total_frames.max(self.sample_end).max(self.loop_end)
+    }
+
+    fn frame_control(
+        self,
+        param: ModuleParam,
+        frames: usize,
+        max_end: usize,
+    ) -> Option<FrameControl> {
+        let end_frame = |frame| if frame == 0 { frames } else { frame };
+        let start = |first, end| FrameControl {
+            position: first,
+            min: 0,
+            max: end_frame(end).saturating_sub(1),
+        };
+        let end = |first: usize, end| {
+            let min = first.saturating_add(1);
+            FrameControl {
+                position: end_frame(end),
+                min,
+                max: max_end.max(min),
             }
-            ModuleParam::LoopStart => self.loop_start,
-            ModuleParam::LoopEnd => {
-                if self.loop_end == 0 {
-                    total_frames
-                } else {
-                    self.loop_end
-                }
+        };
+        Some(match param {
+            ModuleParam::SampleStart => start(self.sample_start, self.sample_end),
+            ModuleParam::SampleEnd => end(self.sample_start, self.sample_end),
+            ModuleParam::LoopStart => start(self.loop_start, self.loop_end),
+            ModuleParam::LoopEnd => end(self.loop_start, self.loop_end),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn read_normalized(self, param: ModuleParam, total_frames: usize) -> Option<f32> {
+        if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
+            if total_frames == 0 {
+                return None;
             }
-            _ => 0,
+            return param
+                .normalize_with_frames(frame.position as f32, self.frame_scale(total_frames));
         }
+        param.normalize_with_frames(self.read_native(param)?, total_frames)
+    }
+
+    pub(crate) fn format_param(self, param: ModuleParam, total_frames: usize) -> Option<String> {
+        if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
+            return Some(frame.position.to_string());
+        }
+        Some(param.format_native(self.read_native(param)?, total_frames))
     }
 
     #[inline]
@@ -390,13 +427,15 @@ impl SamplerParams {
             ModuleParam::RootMidi => self.root_midi = value.round() as u8,
             ModuleParam::CoarseTune => self.coarse_semitones = value.round() as i16,
             ModuleParam::Fine => self.fine_cents = value,
-            ModuleParam::SampleStart => self.sample_start = value.round().max(0.0) as usize,
-            ModuleParam::SampleEnd => self.sample_end = value.round().max(0.0) as usize,
+            ModuleParam::SampleStart
+            | ModuleParam::SampleEnd
+            | ModuleParam::LoopStart
+            | ModuleParam::LoopEnd => {
+                self.set_frame(param, value.round() as usize);
+            }
             ModuleParam::LoopMode => {
                 self.loop_mode = SampleLoopMode::from_index(value.round().max(0.0) as usize)
             }
-            ModuleParam::LoopStart => self.loop_start = value.round().max(0.0) as usize,
-            ModuleParam::LoopEnd => self.loop_end = value.round().max(0.0) as usize,
             ModuleParam::LoopXfade => self.loop_xfade_ms = value,
             ModuleParam::OneShot => self.one_shot = value >= 0.5,
             ModuleParam::Level => self.level = value,
@@ -414,35 +453,155 @@ impl SamplerParams {
         } else {
             0.0
         };
-        if param.is_frame_based() {
+        if let Some(control) = self.frame_control(param, total_frames, usize::MAX) {
             if total_frames == 0 {
                 return false;
             }
-            let max_f = total_frames.max(self.sample_end).max(self.loop_end).max(1);
-            match param {
-                ModuleParam::SampleStart => {
-                    let limit = self.effective_frame(ModuleParam::SampleEnd, total_frames);
-                    self.sample_start =
-                        (param.denormalize(n, max_f) as usize).min(limit.saturating_sub(1));
-                }
-                ModuleParam::SampleEnd => {
-                    self.sample_end =
-                        (param.denormalize(n, max_f) as usize).max(self.sample_start + 1);
-                }
-                ModuleParam::LoopStart => {
-                    let limit = self.effective_frame(ModuleParam::LoopEnd, total_frames);
-                    self.loop_start =
-                        (param.denormalize(n, max_f) as usize).min(limit.saturating_sub(1));
-                }
-                ModuleParam::LoopEnd => {
-                    self.loop_end = (param.denormalize(n, max_f) as usize).max(self.loop_start + 1);
-                }
-                _ => {}
-            }
-            return true;
+            let frame = param.denormalize(n, self.frame_scale(total_frames)) as usize;
+            return self.set_frame(param, frame.clamp(control.min, control.max));
         }
         self.write_native(param, param.denormalize(n, total_frames))
             .is_ok()
+    }
+
+    /// Apply simultaneous marker changes to a decoded sample. A native pin
+    /// never travels through a normalized float. Unassigned modules keep their
+    /// original window, including the zero end-of-sample sentinel.
+    pub fn apply_frame_controls(&mut self, controls: crate::score::FrameControls, frames: usize) {
+        use crate::score::FrameValue;
+        if frames == 0 {
+            return;
+        }
+        let scale = self.frame_scale(frames);
+        let frame = |param: ModuleParam| match controls.get(param) {
+            FrameValue::Written => None,
+            FrameValue::Native(n) => Some(n),
+            FrameValue::Normalized(value) => Some(param.denormalize(value, scale) as usize),
+        };
+        let pair = |start: &mut usize, end: &mut usize, left, right| {
+            let first = frame(left);
+            let last = frame(right).map(|n| {
+                if n == 0 && controls.get(right) == FrameValue::Native(0) {
+                    frames
+                } else {
+                    n.clamp(1, frames)
+                }
+            });
+            if let Some(n) = first {
+                let limit = last.unwrap_or_else(|| {
+                    if *end == 0 {
+                        frames
+                    } else {
+                        (*end).min(frames)
+                    }
+                });
+                *start = n.min(limit.saturating_sub(1));
+            }
+            if let Some(n) = last {
+                *end = n.max((*start).saturating_add(1)).min(frames);
+            }
+        };
+        pair(
+            &mut self.sample_start,
+            &mut self.sample_end,
+            ModuleParam::SampleStart,
+            ModuleParam::SampleEnd,
+        );
+        pair(
+            &mut self.loop_start,
+            &mut self.loop_end,
+            ModuleParam::LoopStart,
+            ModuleParam::LoopEnd,
+        );
+    }
+
+    /// Current effective frame in the module's native and display units.
+    pub fn frame_readout(self, param: ModuleParam, frames: usize) -> Option<(usize, f32)> {
+        let frame = self.frame_control(param, frames, frames)?;
+        Some((frame.position, self.read_normalized(param, frames)?))
+    }
+
+    fn set_frame(&mut self, param: ModuleParam, frame: usize) -> bool {
+        match param {
+            ModuleParam::SampleStart => self.sample_start = frame,
+            ModuleParam::SampleEnd => self.sample_end = frame,
+            ModuleParam::LoopStart => self.loop_start = frame,
+            ModuleParam::LoopEnd => self.loop_end = frame,
+            _ => return false,
+        }
+        true
+    }
+
+    /// A looping voice needs a sustained gate and a playable loop window.
+    pub fn set_loop_mode(&mut self, mode: SampleLoopMode, total_frames: usize) {
+        self.loop_mode = mode;
+        if mode != SampleLoopMode::Off {
+            self.one_shot = false;
+            if self.loop_end <= self.loop_start && total_frames > 1 {
+                self.loop_end = total_frames;
+            }
+        }
+    }
+
+    /// Emit only values changed by a loop-mode gesture. A neighboring edit
+    /// in the same transaction can independently adjust another sampler field.
+    pub fn loop_mode_changes(
+        mut self,
+        value: f32,
+        total_frames: usize,
+    ) -> Result<impl Iterator<Item = (ModuleParam, f32)>> {
+        let before = self;
+        self.write_native(ModuleParam::LoopMode, value)?;
+        self.set_loop_mode(self.loop_mode, total_frames);
+
+        // The end-of-sample sentinel is exact even for lengths that a native
+        // f32 parameter would round to a neighboring frame.
+        if self.loop_end != before.loop_end && self.loop_end as f32 as usize != self.loop_end {
+            self.loop_end = 0;
+        }
+        Ok([
+            ModuleParam::LoopMode,
+            ModuleParam::OneShot,
+            ModuleParam::LoopEnd,
+        ]
+        .into_iter()
+        .filter_map(move |param| {
+            let native = self.read_native(param)?;
+            (Some(native) != before.read_native(param)).then_some((param, native))
+        }))
+    }
+
+    pub(crate) fn nudge_param(
+        &mut self,
+        param: ModuleParam,
+        dir: i8,
+        coarse: bool,
+        total_frames: usize,
+    ) -> Result<f32> {
+        let cap = total_frames.max(1);
+        if param == ModuleParam::LoopMode {
+            self.set_loop_mode(self.loop_mode.cycle(i32::from(dir)), total_frames);
+        } else if let Some(control) = self.frame_control(param, cap, cap) {
+            let step = if coarse {
+                (cap / 25).max(64)
+            } else {
+                (cap / 250).max(8)
+            };
+            let next = if dir > 0 {
+                control.position.saturating_add(step).min(control.max)
+            } else if dir < 0 {
+                control.position.saturating_sub(step).max(control.min)
+            } else {
+                return self.read_native(param).context("Sampler frame missing");
+            };
+            self.set_frame(param, next);
+        } else {
+            let current = self
+                .read_native(param)
+                .context("Sampler parameter missing")?;
+            self.write_native(param, param.nudge_native(current, dir, coarse))?;
+        }
+        self.read_native(param).context("Sampler parameter missing")
     }
 }
 
@@ -488,6 +647,48 @@ impl Default for SamplerModule {
 }
 
 impl SamplerModule {
+    /// The playable half-open range in the decoded buffer. Zero denotes an open end.
+    pub fn crop_bounds(&self, frames: usize) -> (usize, usize) {
+        if frames == 0 {
+            return (0, 0);
+        }
+        let start = self.sample_start.min(frames - 1);
+        let end = if self.sample_end == 0 {
+            frames
+        } else {
+            self.sample_end.clamp(start + 1, frames)
+        };
+        (start, end)
+    }
+
+    pub fn is_cropped(&self, frames: usize) -> bool {
+        self.crop_bounds(frames) != (0, frames)
+    }
+
+    pub fn visible_markers(
+        &self,
+        frames: usize,
+    ) -> impl Iterator<Item = crate::dsp::SliceMarker<'_>> + Clone {
+        let (start, end) = self.crop_bounds(frames);
+        crate::dsp::slice_markers(&self.slices, start, end)
+    }
+
+    /// The kit picker and the resulting notes and pads share this exact cue list.
+    pub fn kit_markers(
+        &self,
+        frames: usize,
+    ) -> Result<impl Iterator<Item = crate::dsp::SliceMarker<'_>> + Clone> {
+        let mut markers = self
+            .visible_markers(frames)
+            .take(super::MAX_ZONES)
+            .peekable();
+        ensure!(
+            markers.peek().is_some(),
+            "No slice markers in the crop · split the sample, detect transients or use Equal Grid"
+        );
+        Ok(markers)
+    }
+
     /// Extract stack-only `Copy` synthesis parameters without cloning `path`.
     #[inline]
     pub const fn params(&self) -> SamplerParams {
@@ -1217,14 +1418,7 @@ impl_module_params! {
 impl ModuleKind {
     pub fn read_normalized(&self, param: ModuleParam, total_frames: usize) -> Option<f32> {
         if let Self::Sampler(smp) = self {
-            if param.is_frame_based() {
-                if total_frames == 0 {
-                    return None;
-                }
-                let max_f = total_frames.max(smp.sample_end).max(smp.loop_end).max(1);
-                let raw = smp.params().effective_frame(param, total_frames);
-                return param.normalize_with_frames(raw as f32, max_f);
-            }
+            return smp.params().read_normalized(param, total_frames);
         }
         param.normalize_with_frames(self.read_native(param)?, total_frames)
     }
@@ -1247,10 +1441,7 @@ impl ModuleKind {
 
     pub fn format_param(&self, param: ModuleParam, total_frames: usize) -> Option<String> {
         if let Self::Sampler(smp) = self {
-            if param.is_frame_based() {
-                let eff = smp.params().effective_frame(param, total_frames);
-                return Some(format!("{eff}"));
-            }
+            return smp.params().format_param(param, total_frames);
         }
         Some(param.format_native(self.read_native(param)?, total_frames))
     }
@@ -1269,79 +1460,10 @@ impl ModuleKind {
             param.label()
         );
         if let Self::Sampler(smp) = self {
-            let frame_cap = total_frames.max(1);
-            let frame_step = if coarse {
-                (frame_cap / 25).max(64)
-            } else {
-                (frame_cap / 250).max(8)
-            };
-            match param {
-                ModuleParam::LoopMode => {
-                    smp.loop_mode = smp.loop_mode.cycle(i32::from(dir));
-                    if smp.loop_mode != SampleLoopMode::Off {
-                        smp.one_shot = false;
-                        if smp.loop_end <= smp.loop_start && total_frames > 1 {
-                            smp.loop_end = total_frames;
-                        }
-                    }
-                    return Ok(smp.loop_mode.to_index() as f32);
-                }
-                ModuleParam::SampleStart => {
-                    let end = if smp.sample_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.sample_end
-                    };
-                    smp.sample_start = if dir >= 0 {
-                        (smp.sample_start + frame_step).min(end.saturating_sub(1))
-                    } else {
-                        smp.sample_start.saturating_sub(frame_step)
-                    };
-                    return Ok(smp.sample_start as f32);
-                }
-                ModuleParam::SampleEnd => {
-                    let cur = if smp.sample_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.sample_end
-                    };
-                    smp.sample_end = if dir >= 0 {
-                        (cur + frame_step).min(frame_cap)
-                    } else {
-                        cur.saturating_sub(frame_step)
-                            .max(smp.sample_start.saturating_add(1).min(frame_cap))
-                    };
-                    return Ok(smp.sample_end as f32);
-                }
-                ModuleParam::LoopStart => {
-                    let end = if smp.loop_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.loop_end
-                    };
-                    smp.loop_start = if dir >= 0 {
-                        (smp.loop_start + frame_step).min(end.saturating_sub(1))
-                    } else {
-                        smp.loop_start.saturating_sub(frame_step)
-                    };
-                    return Ok(smp.loop_start as f32);
-                }
-                ModuleParam::LoopEnd => {
-                    let cur = if smp.loop_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.loop_end
-                    };
-                    smp.loop_end = if dir >= 0 {
-                        (cur + frame_step).min(frame_cap)
-                    } else {
-                        cur.saturating_sub(frame_step)
-                            .max(smp.loop_start.saturating_add(1).min(frame_cap))
-                    };
-                    return Ok(smp.loop_end as f32);
-                }
-                _ => {}
-            }
+            let mut state = smp.params();
+            let next = state.nudge_param(param, dir, coarse, total_frames)?;
+            smp.apply_params(state);
+            return Ok(next);
         }
         let cur = self
             .read_native(param)
@@ -1632,6 +1754,134 @@ mod tests {
         assert_eq!(SampleLoopMode::parse("pp"), Some(SampleLoopMode::PingPong));
         assert_eq!(EnvMode::parse("0"), Some(EnvMode::Adsr));
         assert_eq!(EnvMode::parse("perc"), Some(EnvMode::HoldDecay));
+    }
+
+    #[test]
+    fn loop_mode_updates_preserve_exact_sample_ends_and_release_one_shot() {
+        for frames in [2_400, (1 << f32::MANTISSA_DIGITS) + 1] {
+            let initial = SamplerParams::default();
+            let mut changed = initial;
+            for (param, value) in initial.loop_mode_changes(1.0, frames).unwrap() {
+                changed.write_native(param, value).unwrap();
+            }
+            assert_eq!(changed.loop_mode, SampleLoopMode::Forward);
+            assert!(!changed.one_shot);
+            assert_eq!(
+                changed.format_param(ModuleParam::LoopEnd, frames),
+                Some(frames.to_string())
+            );
+            assert_eq!(changed.loop_mode_changes(1.0, frames).unwrap().count(), 0);
+            assert_eq!(
+                changed
+                    .loop_mode_changes(0.0, frames)
+                    .unwrap()
+                    .collect::<Vec<_>>(),
+                [(ModuleParam::LoopMode, 0.0)]
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmarked_crop_can_play_without_creating_a_kit_pad() {
+        let mut smp = SamplerModule {
+            path: Some("kick.wav".into()),
+            sample_start: 64,
+            sample_end: 128,
+            slices: vec![
+                crate::sampler::SampleSlice {
+                    frame: 0,
+                    label: None,
+                },
+                crate::sampler::SampleSlice {
+                    frame: 128,
+                    label: None,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(smp.visible_markers(256).next().is_none());
+        assert!(smp.kit_markers(256).is_err());
+        assert!(crate::rack::RackPatch::from_sample_slices("Kit", &smp, 256, None).is_err());
+        smp.sample_end = 0;
+        let marker = smp.kit_markers(256).unwrap().next().unwrap();
+        assert_eq!(
+            (marker.index, marker.start_frame, marker.end_frame),
+            (1, 128, 256)
+        );
+    }
+
+    #[test]
+    fn sampler_frame_pins_resolve_pairs_once_against_the_decoded_sample() {
+        use crate::score::{FrameControls, FrameValue};
+        let mut params = SamplerParams {
+            sample_start: 100,
+            sample_end: 800,
+            loop_start: 120,
+            loop_end: 700,
+            ..Default::default()
+        };
+        let base = params;
+        let controls = FrameControls {
+            sample_start: FrameValue::Native(1_231),
+            sample_end: FrameValue::Native(0),
+            loop_start: FrameValue::Native(1_525),
+            loop_end: FrameValue::Native(99_999),
+        };
+        params.apply_frame_controls(controls, 0);
+        assert_eq!(params, base);
+        params.apply_frame_controls(Default::default(), 3_001);
+        assert_eq!(params, base);
+        params.apply_frame_controls(controls, 3_001);
+        assert_eq!((params.sample_start, params.sample_end), (1_231, 3_001));
+        assert_eq!((params.loop_start, params.loop_end), (1_525, 3_001));
+        let long = 16_777_219;
+        params.apply_frame_controls(
+            FrameControls {
+                sample_start: FrameValue::Native(long - 2),
+                sample_end: FrameValue::Native(0),
+                ..Default::default()
+            },
+            long,
+        );
+        assert_eq!((params.sample_start, params.sample_end), (long - 2, long));
+    }
+
+    #[test]
+    fn sampler_frame_scale_includes_a_longer_stored_loop() {
+        let mut state = SamplerParams {
+            sample_start: 20,
+            sample_end: 0,
+            loop_start: 30,
+            loop_end: 200,
+            ..SamplerParams::default()
+        };
+        assert_eq!(
+            state.read_normalized(ModuleParam::SampleEnd, 100),
+            Some(0.5)
+        );
+        assert!(state.write_normalized(ModuleParam::SampleStart, 0.9, 100));
+        assert_eq!(state.sample_start, 99);
+        assert!(state.write_normalized(ModuleParam::LoopStart, 0.75, 100));
+        assert_eq!(state.loop_start, 150);
+        assert_eq!(
+            state
+                .nudge_param(ModuleParam::LoopStart, 1, true, 100)
+                .unwrap(),
+            199.0
+        );
+        assert_eq!(
+            state
+                .nudge_param(ModuleParam::LoopStart, 1, true, 0)
+                .unwrap(),
+            199.0
+        );
+        assert_eq!(
+            state
+                .nudge_param(ModuleParam::LoopEnd, -1, true, 100)
+                .unwrap(),
+            200.0
+        );
+        assert!(state.loop_end > state.loop_start);
     }
 
     #[test]

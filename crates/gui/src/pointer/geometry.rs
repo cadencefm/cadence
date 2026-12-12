@@ -1,4 +1,4 @@
-//! Hit-target cursor hints, deck/control coordinate resolution, and port snapping.
+//! Hit-target cursor hints and deck/control coordinate resolution.
 use super::*;
 use crate::decks::pattern::pattern_step_width;
 
@@ -19,7 +19,8 @@ pub(super) fn should_highlight_hover(target: HitTarget) -> bool {
 pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> PointerCursorKind {
     match target {
         HitTarget::Chrome(h) => match h {
-            ChromeHit::PlayToggle
+            ChromeHit::SoundRack { .. }
+            | ChromeHit::PlayToggle
             | ChromeHit::ModeToggle
             | ChromeHit::ClipClear
             | ChromeHit::FollowToggle
@@ -70,7 +71,6 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::InlineSectionDup { .. }
             | ArrangeHit::InlineSectionEdit { .. }
             | ArrangeHit::InlineOpenOrbit { .. }
-            | ArrangeHit::InlineLaneOpenRack { .. }
             | ArrangeHit::InlineLaneReplaceRack { .. }
             | ArrangeHit::InlineLaneTranspose { .. } => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
@@ -288,6 +288,20 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
     }
 }
 
+/// Limit target lookup to visible anchors in the given deck. Identical
+/// controls in pinned siblings can share every identifier except the tile.
+pub(super) fn tile_hits(
+    hits: &HitMap,
+    tile: TileId,
+    kind: DeckKind,
+) -> impl Iterator<Item = &crate::hit::HitEntry> {
+    let body = hits.find_target(HitTarget::Chrome(ChromeHit::DeckBody { tile, kind }));
+    hits.entries().iter().filter(move |entry| {
+        let [x, y] = entry.shape.anchor_point();
+        body.is_some_and(|area| area.contains(x, y)) && HitShape::Rect(entry.clip).contains(x, y)
+    })
+}
+
 pub(super) fn resolve_tile_at(
     x: f32,
     y: f32,
@@ -295,6 +309,7 @@ pub(super) fn resolve_tile_at(
     frame: &FrameView,
     hits: &HitMap,
 ) -> Option<TileId> {
+    let expected = deck_kind_for_target(target);
     for entry in hits.hit_test_all(x, y) {
         if let HitTarget::Chrome(
             ChromeHit::DeckBody { tile, .. }
@@ -306,12 +321,10 @@ pub(super) fn resolve_tile_at(
             | ChromeHit::TileCloseButton(tile),
         ) = entry.target
         {
-            return Some(tile);
-        }
-    }
-    if let Some(kind) = deck_kind_for_target(target) {
-        if let Some(slot) = frame.decks.iter().find(|d| d.kind == kind) {
-            return Some(slot.id);
+            let slot = frame.decks.iter().find(|d| d.id == tile)?;
+            return expected
+                .is_none_or(|kind| kind == slot.kind)
+                .then_some(tile);
         }
     }
     None
@@ -400,9 +413,6 @@ pub(super) fn pattern_slot_zoom_scroll(frame: &FrameView, tile: Option<TileId>) 
         )
 }
 
-pub(super) fn find_arrange_view(frame: &FrameView) -> Option<&ArrangeDeckView> {
-    find_arrange_view_for_tile(frame, None)
-}
 pub(super) fn find_arrange_view_for_tile(
     frame: &FrameView,
     tile: Option<TileId>,
@@ -697,9 +707,10 @@ pub(super) fn resolve_arrange_lane_row_at(
     lane_id: u64,
     bounds: Rect,
     x: f32,
+    tile: Option<TileId>,
     frame: &FrameView,
 ) -> Option<(u32, Option<(u64, u32)>)> {
-    let arr = find_arrange_view(frame)?;
+    let arr = find_arrange_view_for_tile(frame, tile)?;
     let step = arrange_step_at_x(bounds, x, arr);
     let lane = arr.lanes.iter().find(|l| l.id == lane_id)?;
     let pl = lane
@@ -709,28 +720,18 @@ pub(super) fn resolve_arrange_lane_row_at(
     Some((step, pl.map(|p| (p.id, p.start_step))))
 }
 
-pub(super) fn arrange_px_per_step(
-    hits: &HitMap,
-    fallback_bounds: Rect,
-    length_steps: u32,
-    frame: &FrameView,
-) -> f32 {
-    if let Some(arrange) = find_arrange_view(frame) {
-        let steps = arrange.page_steps.max(1) as f32;
-        if let Some(body) = hits
-            .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
-            .or_else(|| hits.find_target(HitTarget::Arrange(ArrangeHit::Ruler)))
-        {
-            if body.bounds.w > 1.0 {
-                return (body.bounds.w / steps).max(1.0);
-            }
-        }
-    }
-    if length_steps > 0 && fallback_bounds.w > 1.0 {
-        (fallback_bounds.w / length_steps as f32).max(1.0)
-    } else {
-        16.0
-    }
+pub(super) fn score_bounds(hits: &HitMap, tile: TileId, hit: ArrangeHit) -> Option<Rect> {
+    tile_hits(hits, tile, DeckKind::Arrange)
+        .find(|entry| entry.target == HitTarget::Arrange(hit))
+        .map(|entry| entry.bounds)
+}
+
+pub(super) fn arrange_px_per_step(hits: &HitMap, tile: TileId, frame: &FrameView) -> Option<f32> {
+    let arrange = find_arrange_view_for_tile(frame, Some(tile))?;
+    let timeline = score_bounds(hits, tile, ArrangeHit::TimelineBody)
+        .or_else(|| score_bounds(hits, tile, ArrangeHit::Ruler))?;
+    let width = timeline.w / arrange.page_steps.max(1) as f32;
+    (width.is_finite() && width > 0.0).then_some(width)
 }
 
 pub(super) fn pattern_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) -> usize {
@@ -790,6 +791,30 @@ pub(super) fn pattern_canvas_at(
                 }
         })
         .map(|entry| entry.bounds)
+}
+
+/// The waveform in the initiating tile defines the time scale of its handles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WaveformAxis {
+    bounds: Rect,
+    start: usize,
+    end: usize,
+}
+
+impl WaveformAxis {
+    pub(super) fn capture(hits: &HitMap, tile: TileId, view: &SampleDeckView) -> Option<Self> {
+        let wave = tile_hits(hits, tile, DeckKind::Sample)
+            .find(|entry| entry.target == HitTarget::Sample(SampleHit::WaveformCanvas))?;
+        (view.view_end_frame > view.view_start_frame && wave.bounds.w > 0.0).then_some(Self {
+            bounds: wave.bounds,
+            start: view.view_start_frame,
+            end: view.view_end_frame,
+        })
+    }
+
+    pub(super) fn frames_per_px(self) -> f64 {
+        (self.end - self.start) as f64 / f64::from(self.bounds.w)
+    }
 }
 
 pub(super) fn sample_frame_at_x(
@@ -853,40 +878,6 @@ pub(super) fn resolve_rack_module_id(
         }) if param == fallback_param => Some((zone, module)),
         _ => None,
     })
-}
-
-pub(super) fn find_nearest_input_port(
-    from_module: u16,
-    pos: [f32; 2],
-    hits: &HitMap,
-    scale: f32,
-) -> Option<(u16, Option<u8>, [f32; 2])> {
-    let mut best: Option<(u16, Option<u8>, [f32; 2], f32)> = None;
-    for entry in hits.entries() {
-        let HitTarget::Rack(RackHit::PatchbayPort {
-            module_id,
-            is_output: false,
-            port_index,
-        }) = entry.target
-        else {
-            continue;
-        };
-        if module_id == from_module {
-            continue;
-        }
-        let anchor = entry.shape.anchor_point();
-        let dist = if entry.contains(pos[0], pos[1]) {
-            0.0
-        } else {
-            (pos[0] - anchor[0]).hypot(pos[1] - anchor[1])
-        };
-        if dist <= MAGNETIC_PORT_SNAP_RADIUS_PX * scale
-            && best.is_none_or(|(_, _, _, best_d)| dist < best_d)
-        {
-            best = Some((module_id, port_index, anchor, dist));
-        }
-    }
-    best.map(|(id, port_idx, anchor, _)| (id, port_idx, anchor))
 }
 
 pub(super) fn primary_param_for_hit(target: HitTarget, frame: &FrameView) -> Option<ParamRef> {
@@ -996,7 +987,7 @@ pub(super) fn build_hovered_context(
     frame: &FrameView,
     hits: &HitMap,
 ) -> cadence_app::pointer::HoveredContext {
-    use cadence_app::pointer::{HoveredContext, HoveredEntity};
+    use cadence_app::pointer::{HoverItem, HoveredContext, HoveredEntity};
 
     let tile = hover.and_then(|h| resolve_tile_at(pos[0], pos[1], h.target, frame, hits));
     let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
@@ -1030,7 +1021,7 @@ pub(super) fn build_hovered_context(
             | ArrangeHit::LaneSolo { lane_id },
         ) => Some(HoveredEntity::ArrangeLane { lane_id }),
         HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
-            match resolve_arrange_lane_row_at(lane_id, h.bounds, pos[0], frame) {
+            match resolve_arrange_lane_row_at(lane_id, h.bounds, pos[0], tile, frame) {
                 Some((_, Some((placement_id, start_step)))) => {
                     Some(HoveredEntity::ArrangePlacement {
                         lane_id,
@@ -1211,29 +1202,21 @@ pub(super) fn build_hovered_context(
                 slot: Some(slot),
             }),
         },
-        HitTarget::Sample(SampleHit::SliceFlag(slice_index)) => {
-            find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleSlice {
-                rack_id: s.rack_id,
-                zone_id: s.zone_id,
-                module_id: s.module_id,
-                slice_index,
-            })
+        HitTarget::Sample(SampleHit::SliceFlag(index)) => {
+            frame.lens_hover(tile?, HoverItem::SampleSlice(index))
         }
         HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas) => {
-            find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleWave {
-                rack_id: s.rack_id,
-                zone_id: s.zone_id,
-                module_id: s.module_id,
-                frame: sample_frame_at_x(
-                    h.bounds,
-                    pos[0],
-                    s,
-                    matches!(h.target, HitTarget::Sample(SampleHit::MinimapCanvas)),
-                ),
-            })
+            let sample = find_sample_view_for_tile(frame, tile)?;
+            let cursor = sample_frame_at_x(
+                h.bounds,
+                pos[0],
+                sample,
+                matches!(h.target, HitTarget::Sample(SampleHit::MinimapCanvas)),
+            );
+            frame.lens_hover(tile?, HoverItem::SampleFrame(cursor))
         }
-        HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
-            Some(HoveredEntity::SampleToolbar { field_idx })
+        HitTarget::Sample(SampleHit::ToolbarField(index)) => {
+            frame.lens_hover(tile?, HoverItem::SampleToolbar(index))
         }
         HitTarget::Devices(DevicesHit::Row(row)) => Some(HoveredEntity::DevicesRow { row }),
         HitTarget::Bank(BankHit::SectionsPane) => {
@@ -1276,14 +1259,11 @@ pub(super) fn build_hovered_context(
             index: macro_index,
             binding: Some(binding_index),
         }),
-        HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
-            Some(HoveredEntity::GraphSignalNode { col, row })
+        HitTarget::Graph(GraphHit::SignalNode { col, row } | GraphHit::CompNode { col, row }) => {
+            frame.lens_hover(tile?, HoverItem::GraphNode { col, row })
         }
         HitTarget::Graph(GraphHit::SignalCable(index)) => {
-            Some(HoveredEntity::GraphSignalCable { index })
-        }
-        HitTarget::Graph(GraphHit::CompNode { col, row }) => {
-            Some(HoveredEntity::GraphCompNode { col, row })
+            frame.lens_hover(tile?, HoverItem::SignalCable(index))
         }
         HitTarget::Take(TakeHit::BarCard(bar_index)) => Some(HoveredEntity::TakeBar { bar_index }),
         HitTarget::Orbit(hit) => {

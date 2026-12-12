@@ -1046,8 +1046,7 @@ fn finish_state_response(
             || observed.project_boundary
             || !observed.transport.is_empty()
             || observed.audition.is_some()
-            || !observed.live_notes_on.is_empty()
-            || !observed.live_notes_off.is_empty()
+            || !observed.live_notes.is_empty()
             || observed.clear_mixer_meters.is_some()
             || observed.recording_command.is_some()
             || observed.audio_reconfigure.is_some()

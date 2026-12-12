@@ -25,7 +25,7 @@ pub enum BankPane {
 }
 
 /// Domain entity currently hovered under the GUI cursor for hover-first left-hand verb targeting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HoveredEntity {
     ArrangePlacement {
         lane_id: Id,
@@ -83,18 +83,6 @@ pub enum HoveredEntity {
         rack: RackRef,
         slot: Option<MixerSlot>,
     },
-    SampleSlice {
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-        slice_index: usize,
-    },
-    SampleWave {
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-        frame: usize,
-    },
     BankSection {
         index: usize,
     },
@@ -110,22 +98,9 @@ pub enum HoveredEntity {
         index: u8,
         binding: Option<usize>,
     },
-    GraphSignalNode {
-        col: usize,
-        row: usize,
-    },
-    GraphSignalCable {
-        index: usize,
-    },
-    GraphCompNode {
-        col: usize,
-        row: usize,
-    },
+    Lens(LensHover),
     TakeBar {
         bar_index: usize,
-    },
-    SampleToolbar {
-        field_idx: usize,
     },
     DevicesRow {
         row: usize,
@@ -137,7 +112,7 @@ pub enum HoveredEntity {
 /// Frontend-neutral live pointer hover snapshot synced on pointer motion so single-key
 /// left-hand verbs (`W`, `S`, `E`, `0`, `R`, `A`, `D`, `F`, `X`, `Q`, `V`, `C`, `Space`)
 /// act hover-first on whatever the cursor points at before falling back to deck selection.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HoveredContext {
     pub cursor_pos: [f32; 2],
     pub tile: Option<TileId>,
@@ -159,12 +134,15 @@ mod control;
 mod drag;
 mod graph;
 mod lens;
-pub use lens::LensSource;
+pub use graph::GraphOp;
+pub use lens::{HoverItem, LensHover, LensSource};
+pub use sample::SampleOp;
+pub use sound::SoundOp;
 mod material;
 mod mixer;
 mod overlay;
 pub use crate::state::OverlayStamp;
-pub use overlay::SheetOp;
+pub use overlay::{RingOp, SheetOp};
 mod performance;
 mod sample;
 mod score;
@@ -203,21 +181,27 @@ macro_rules! pointer_operations {
 pointer_operations! {
     control: Control(ControlOp),
     drag: Drag(DragOp),
-    graph: Graph(GraphOp),
     lens: Lens(LensOp),
     material: Material(MaterialOp),
     mixer: Mixer(MixerOp),
     overlay: Overlay(OverlayOp),
     performance: Performance(PerformanceOp),
-    sample: Sample(SampleOp),
     score: Score(ScoreOp),
-    sound: Sound(SoundOp),
+    sound: Chain(ChainOp),
     viewport: Viewport(ViewportOp),
     workspace: Workspace(WorkspaceOp),
 }
 
 mod ops;
 mod scroll;
+
+#[cfg(test)]
+pub(crate) fn focused_test_source(app: &crate::App) -> crate::pointer::LensSource {
+    app.frame_view(&Default::default(), "test")
+        .focused_lens_source()
+        .expect("a projected graph, voice or sampler")
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -228,7 +212,7 @@ impl App {
 
     /// Begin a new undo group, distinct from any previous drag on the same control.
     pub fn begin_pointer_drag(&mut self) {
-        self.input.begin_drag();
+        self.input.begin_drag(self.revision());
         self.doc.break_coalesce();
     }
 

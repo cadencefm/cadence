@@ -1,9 +1,65 @@
 //! Pointer drag promotion and continuous 1D/2D/timeline/waveform/patchbay drag stepping.
-use super::motion::step_active_drag;
+use super::motion::Motion;
 use super::promote::DragStart;
 use super::*;
 
+/// Dense pages can show more than one musical step in a logical pixel.
+/// Preserve the ordinary click tolerance until motion spans a full step.
+fn crossed_time_step(
+    target: HitTarget,
+    tile: Option<TileId>,
+    origin: [f32; 2],
+    dx: f32,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> bool {
+    let width = match target {
+        HitTarget::Arrange(
+            ArrangeHit::Placement { .. } | ArrangeHit::PlacementResizeRight { .. },
+        ) => tile.and_then(|id| arrange_px_per_step(hits, id, frame)),
+        HitTarget::Pattern(
+            PatternHit::NoteBar { .. }
+            | PatternHit::NoteResizeRight { .. }
+            | PatternHit::PianoRollBody,
+        ) => pattern_canvas_at(hits, origin, PatternHit::PianoRollBody)
+            .zip(find_pattern_view_for_tile(frame, tile))
+            .map(|(bounds, view)| crate::decks::pattern::pattern_step_width(bounds, view)),
+        _ => None,
+    };
+    width.is_some_and(|step| step > 0.0 && dx >= step)
+}
+
 impl PointerController {
+    /// A fresh frame may arrive even while the pointer is stationary. A lost
+    /// source ends the gesture before another tile can claim its motion.
+    pub(super) fn cancel_stale_drag(
+        &mut self,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> bool {
+        let valid = match &self.active_drag {
+            Some(ActiveDrag::Material(origin, _) | ActiveDrag::Score(origin, _)) => {
+                origin.is_current(frame, hits)
+            }
+            Some(ActiveDrag::PatchCable(cable)) => cable.is_current(frame, hits),
+            Some(ActiveDrag::Control(ControlDrag::Param1D {
+                kind: Param1DKind::RadialPetal { stamp, .. },
+                ..
+            })) => stamp.matches_scrub(frame) && hits.overlay_matches(frame),
+            Some(
+                ActiveDrag::Sample(SampleDrag::CursorScrub { source, .. })
+                | ActiveDrag::Sample(SampleDrag::Marker { source, .. })
+                | ActiveDrag::Control(ControlDrag::SteppedControl {
+                    kind: SteppedControlKind::SampleToolbar { source, .. },
+                    ..
+                }),
+            ) => source.matches_sample(frame) && hits.lens_matches(frame, source.tile()),
+            _ => true,
+        };
+        !valid && self.cancel_active_drag(app)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_left_down(
         &mut self,
@@ -27,7 +83,7 @@ impl PointerController {
         let mut redraw = hover_changed;
 
         let press_tile = resolve_tile_at(x, y, entry.target, frame, hits);
-        let identity = PressIdentity::capture(press_tile, entry.target, frame);
+        let identity = PressIdentity::capture(press_tile, entry.target, frame, hits);
         // A rapid second press can land on a replacement sheet or on an
         // exposed deck. Consume it before it can move focus or arm a drag.
         let changed = self.last_click.as_ref().is_some_and(|previous| {
@@ -47,7 +103,7 @@ impl PointerController {
                 _ => false,
             }
         });
-        if changed || !hits.overlay_matches(frame) {
+        if changed || !hits.overlay_matches(frame) || !identity.on_map(hits) {
             self.last_click = None;
             return self.idle_result(frame, true);
         }
@@ -77,7 +133,6 @@ impl PointerController {
             target: entry.target,
             identity,
             bounds: entry.bounds,
-            shape: entry.shape,
             clip: entry.clip,
             origin: [x, y],
             press_mods: mods,
@@ -110,7 +165,6 @@ impl PointerController {
             target,
             ref identity,
             bounds,
-            shape,
             clip,
             origin,
             press_mods,
@@ -120,12 +174,15 @@ impl PointerController {
             if !draggable {
                 return self.idle_result(frame, false);
             }
-            let dist = (x - origin[0]).hypot(y - origin[1]);
-            if dist < DRAG_START_SLOP_PX * frame.chrome.ui_scale {
+            let dx = (x - origin[0]).abs();
+            let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
+            let dist = dx.hypot(y - origin[1]);
+            if dist < DRAG_START_SLOP_PX * frame.chrome.ui_scale
+                && !crossed_time_step(target, tile, origin, dx, frame, hits)
+            {
                 return self.idle_result(frame, false);
             }
-            let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
-            if !identity.matches(tile, target, frame) {
+            if !identity.matches(tile, target, frame, hits) {
                 self.cancel_active_drag(app);
                 return self.idle_result(frame, true);
             }
@@ -145,9 +202,12 @@ impl PointerController {
                 ..press_mods
             };
             let start = DragStart {
+                timeline: match identity {
+                    PressIdentity::Timeline(origin) => Some(origin),
+                    _ => None,
+                },
                 target,
                 bounds,
-                shape,
                 clip,
                 origin,
                 current: [x, y],
@@ -163,15 +223,15 @@ impl PointerController {
                 self.drag_highlight_target = (!matches!(
                     promoted,
                     ActiveDrag::MarqueeSelect { .. }
-                        | ActiveDrag::PatchCable { .. }
-                        | ActiveDrag::ArrangeRulerScrub { .. }
-                        | ActiveDrag::PatternRulerScrub { .. }
-                        | ActiveDrag::SampleCursorScrub { .. }
-                        | ActiveDrag::PatternValueCanvas { .. }
-                        | ActiveDrag::ArrangeMultiPlacement { .. }
-                        | ActiveDrag::PatternMultiNote { .. }
-                        | ActiveDrag::PatternPaintNote { .. }
-                        | ActiveDrag::TileHeaderDock { .. }
+                        | ActiveDrag::PatchCable(_)
+                        | ActiveDrag::Score(_, ScoreDrag::RulerScrub { .. })
+                        | ActiveDrag::Material(_, MaterialDrag::RulerScrub { .. })
+                        | ActiveDrag::Sample(SampleDrag::CursorScrub { .. })
+                        | ActiveDrag::Material(_, MaterialDrag::ValueCanvas { .. })
+                        | ActiveDrag::Score(_, ScoreDrag::MultiPlacement { .. })
+                        | ActiveDrag::Material(_, MaterialDrag::MultiNote { .. })
+                        | ActiveDrag::Material(_, MaterialDrag::PaintNote { .. })
+                        | ActiveDrag::Workspace(WorkspaceDrag::TileHeaderDock { .. })
                 ))
                 .then_some(target);
                 self.active_drag = Some(promoted);
@@ -182,24 +242,18 @@ impl PointerController {
             }
         }
 
-        if let Some(ActiveDrag::SampleCursorScrub { source, .. }) = &self.active_drag {
-            if frame.lens_source(source.tile()).as_ref() != Some(source) {
-                self.cancel_active_drag(app);
-                return self.idle_result(frame, true);
-            }
+        if self.cancel_stale_drag(app, frame, hits) {
+            return self.idle_result(frame, true);
         }
 
         if let Some(drag) = self.active_drag.as_mut() {
-            step_active_drag(
-                drag,
-                [x, y],
+            Motion {
+                pos: [x, y],
                 mods,
-                app,
                 frame,
                 hits,
-                &mut outcome,
-                &mut redraw,
-            );
+            }
+            .apply(drag, app, &mut outcome, &mut redraw);
         }
 
         PointerResult {

@@ -1,4 +1,5 @@
 mod list_tiles;
+mod patch_cable;
 mod sheet_gestures;
 
 use super::*;
@@ -8,6 +9,9 @@ use cadence_core::material::Project;
 use cadence_core::runtime::AudioSnapshot;
 use std::path::PathBuf;
 
+fn find_arrange_view(frame: &FrameView) -> Option<&ArrangeDeckView> {
+    find_arrange_view_for_tile(frame, None)
+}
 fn demo_app() -> App {
     App::new_in_memory(Project::demo(), PathBuf::from("pointer_ctrl_test.json")).unwrap()
 }
@@ -291,8 +295,13 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.apply_pointer_op(SoundOp::SelectRackTab(RackTab::Patchbay))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
+    )
+    .unwrap();
     let frame = snapshot_frame(&app);
 
     let (from_mod, to_mod) = match &find_rack_view(&frame).unwrap().visual {
@@ -319,6 +328,16 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
 
     let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
     let mut hits = HitMap::default();
+    hits.record_frame(&frame, 1.0);
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(full),
+        full,
+        HitTarget::Chrome(ChromeHit::DeckBody {
+            tile: frame.focused,
+            kind: DeckKind::Rack,
+        }),
+    );
     hits.push(
         HitLayer::Base,
         HitShape::Circle {
@@ -401,6 +420,7 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
 
     let theme = Theme::cadence_dark();
     let mut dl = DisplayList::new(1200.0, 800.0, 1.0);
+    dl.hits = hits.clone();
     ctrl.draw_pointer_overlays(&mut dl, &theme);
     assert_eq!(dl.clip_depth(), 1);
     assert!(
@@ -643,38 +663,42 @@ fn patchbay_node_double_click_opens_module_in_panel_tab() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.apply_pointer_op(SoundOp::SelectRackTab(RackTab::Patchbay))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
+    )
+    .unwrap();
     let frame = snapshot_frame(&app);
     let target_node = match &find_rack_view(&frame).unwrap().visual {
         RackLensVisualView::Voice(r) => r.patchbay.nodes.last().unwrap().clone(),
         other => panic!("expected voice rack, got {other:?}"),
     };
 
-    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
-    let mut hits = HitMap::default();
-    hits.push(
-        HitLayer::Base,
-        HitShape::Rect(Rect::new(300.0, 200.0, 110.0, 48.0)),
-        full,
-        HitTarget::Rack(RackHit::PatchbayNode {
+    let dl = build_display_list(&frame, 1440.0, 1080.0, 1.0, &Theme::cadence_dark());
+    let [x, y] = dl
+        .hits()
+        .find_target(HitTarget::Rack(RackHit::PatchbayNode {
             col: target_node.col,
             row: target_node.row,
             module_id: target_node.module_id,
-        }),
-    );
+        }))
+        .unwrap()
+        .bounds
+        .center();
 
     let mut ctrl = PointerController::new();
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::DoubleClick {
-            x: 340.0,
-            y: 224.0,
+            x,
+            y,
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
         },
         &mut app,
         &frame,
-        &hits,
+        dl.hits(),
     );
     let after = snapshot_frame(&app);
     let RackLensVisualView::Voice(rack) = &find_rack_view(&after).unwrap().visual else {
@@ -689,6 +713,12 @@ fn patchbay_node_double_click_opens_module_in_panel_tab() {
 
 #[test]
 fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
+    for (px_per_step, move_steps, resize_steps) in [(10.0_f32, 8, 4), (0.5, 1, 1)] {
+        exercise_score_drag(px_per_step, move_steps, resize_steps);
+    }
+}
+
+fn exercise_score_drag(px_per_step: f32, move_steps: u32, resize_steps: u32) {
     let mut app = demo_app();
     let (pl_lane, pl_id, pl_start, pl_len) = app
         .project()
@@ -703,11 +733,19 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
         .expect("demo placement");
     let frame = snapshot_frame(&app);
     let arrange = find_arrange_view(&frame).unwrap();
-    let px_per_step = 10.0_f32;
     let timeline_w = arrange.page_steps as f32 * px_per_step;
-    let full = Rect::new(0.0, 0.0, timeline_w + 100.0, 600.0);
+    let full = Rect::new(0.0, 0.0, timeline_w + 320.0, 600.0);
 
     let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(full),
+        full,
+        HitTarget::Chrome(ChromeHit::DeckBody {
+            tile: frame.focused,
+            kind: DeckKind::Arrange,
+        }),
+    );
     hits.push(
         HitLayer::Base,
         HitShape::Rect(Rect::new(50.0, 60.0, timeline_w, 300.0)),
@@ -716,7 +754,12 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
     );
     hits.push(
         HitLayer::Base,
-        HitShape::Rect(Rect::new(100.0, 100.0, pl_len as f32 * px_per_step, 32.0)),
+        HitShape::Rect(Rect::new(
+            100.0,
+            100.0,
+            (pl_len as f32 * px_per_step).max(48.0),
+            32.0,
+        )),
         full,
         HitTarget::Arrange(ArrangeHit::Placement {
             lane_id: pl_lane,
@@ -728,7 +771,7 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
     hits.push(
         HitLayer::Base,
         HitShape::Rect(Rect::new(
-            100.0 + pl_len as f32 * px_per_step - 8.0,
+            100.0 + (pl_len as f32 * px_per_step).max(48.0) - 8.0,
             100.0,
             8.0,
             32.0,
@@ -756,12 +799,11 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
     };
 
     let mut ctrl = PointerController::new();
-    // Move placement right by +80 px (+8 steps at 10 px/step) across 8 steps.
     let move_res = ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Drag {
             from_x: 120.0,
             from_y: 116.0,
-            to_x: 200.0,
+            to_x: 120.0 + move_steps as f32 * px_per_step,
             to_y: 116.0,
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
@@ -772,17 +814,19 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
         &hits,
     );
     assert!(move_res.outcome.changed);
-    assert_eq!(find_placement(&app, pl_id).0, (pl_start + 8) as i32);
+    assert_eq!(
+        find_placement(&app, pl_id).0,
+        (pl_start + move_steps) as i32
+    );
     app.apply(Action::Undo).unwrap();
     assert_eq!(find_placement(&app, pl_id).0, pl_start as i32);
 
-    // Resize right edge by +40 px (+4 steps) across 4 steps.
-    let edge_x = 100.0 + pl_len as f32 * px_per_step - 4.0;
+    let edge_x = 100.0 + (pl_len as f32 * px_per_step).max(48.0) - 4.0;
     let resize_res = ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Drag {
             from_x: edge_x,
             from_y: 116.0,
-            to_x: edge_x + 40.0,
+            to_x: edge_x + resize_steps as f32 * px_per_step,
             to_y: 116.0,
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
@@ -793,7 +837,7 @@ fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
         &hits,
     );
     assert!(resize_res.outcome.changed);
-    assert_eq!(find_placement(&app, pl_id).1, pl_len + 4);
+    assert_eq!(find_placement(&app, pl_id).1, pl_len + resize_steps);
     app.apply(Action::Undo).unwrap();
     assert_eq!(find_placement(&app, pl_id).1, pl_len);
 }
@@ -2075,7 +2119,7 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         "Piano Roll in E Major must not mix flat pitch ruler labels: {sharp_texts:?}"
     );
 
-    // 2. `LENS · RACK` renders full `"ACTIVE"` badge without `"ACTI…"` ellipsis truncation,
+    // 2. `LENS · SOUND RACK` renders full `"ACTIVE"` badge without `"ACTI…"` ellipsis truncation,
     //    and Rack VCO discrete `Wave` sculpt petal omits redundant `"STEP"` badge!
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
@@ -2090,11 +2134,11 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         .collect();
     assert!(
         lens_texts.contains(&"ACTIVE"),
-        "LENS · RACK must render untruncated `ACTIVE` badge, got {lens_texts:?}"
+        "LENS · SOUND RACK must render untruncated `ACTIVE` badge, got {lens_texts:?}"
     );
     assert!(
         lens_texts.iter().all(|t| !t.contains('…')),
-        "LENS · RACK must have zero truncated ellipsis text runs: {lens_texts:?}"
+        "LENS · SOUND RACK must have zero truncated ellipsis text runs: {lens_texts:?}"
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -2889,7 +2933,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             && new_rad.petals.iter().any(|p| p.label.contains("Values")),
         "NewMaterial radial must offer Notes, Rhythm, and Values root creators"
     );
-    app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
+    app.close_radial();
 
     // 4. Right-clicking a Material Rack stage chip opens MaterialNode radial (not Note editing radial).
     let stage_hit = dl2
@@ -2922,7 +2966,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         "MaterialNode radial must offer material actions, not Note editing petals: {:?}",
         mat_rad.petals.iter().map(|p| &p.label).collect::<Vec<_>>()
     );
-    app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
+    app.close_radial();
 
     // 5. Quantized note-tail drag snaps by default (`0.25`/`0.5`/`1.0`), while Alt allows free continuous gate.
     app.apply_pointer_op(DragOp::PaintPatternNote {
@@ -3150,8 +3194,12 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
         anchor_y: 300.0,
     })
     .unwrap();
-    app.apply_pointer_op(OverlayOp::ActivateRadialPetal { index: fork_idx })
-        .unwrap();
+    app.apply_pointer_op(
+        app.overlay_stamp()
+            .unwrap()
+            .respond(SheetOp::Ring(RingOp::Activate { index: fork_idx })),
+    )
+    .unwrap();
     let f2 = snapshot_frame(&app);
     let arr2 = find_arrange_view(&f2).unwrap();
     assert!(
@@ -3492,9 +3540,21 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
     // 2. Clicking a Rack zone bar pill exits Kit Grid back into that zone's circuit view.
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.apply_pointer_op(SoundOp::ToggleRackKitGrid).unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(SoundOp::ToggleRackKitGrid),
+    )
+    .unwrap();
     assert!(app.rack_ui().kit_grid);
-    app.apply_pointer_op(SoundOp::SelectRackZone(0)).unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(SoundOp::SelectRackZone(0)),
+    )
+    .unwrap();
     assert!(
         !app.rack_ui().kit_grid,
         "clicking a Rack Zone Bar pill must exit Kit Grid into the selected zone circuit"
@@ -3810,7 +3870,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             Some(RadialTarget::AddRackEffect { rack: target_rack }),
             "clicking RackHit::AddChainEffect on Bus/Master Sound Rack must open AddRackEffect radial"
         );
-        app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
+        app.close_radial();
 
         // (c) Clicking `RackHit::ChainEffect(id)` focuses that Effect device IN-PLACE inside the Sound Rack.
         let f_after = snapshot_frame(&app);
@@ -3861,7 +3921,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             Some(RadialTarget::AddRackModulator { rack: target_rack }),
             "clicking RackHit::AddModulator must open AddRackModulator radial"
         );
-        app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
+        app.close_radial();
     }
 }
 
@@ -4360,6 +4420,8 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
             .collect::<Vec<_>>()
     };
     let drag = |app: &mut App, start: [f32; 2], distance: f32, alt: bool| {
+        let frame = snapshot_frame(app);
+        let dl = build_display_list(&frame, 2200.0, 1200.0, 1.0, &Theme::cadence_dark());
         PointerController::new().apply_synthetic_gesture(
             SyntheticPointerGesture::Drag {
                 from_x: start[0],
@@ -4411,6 +4473,8 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
         .collect::<Vec<_>>();
     assert_eq!(lengths, [0.25, 0.75]);
     app.apply(Action::Undo).unwrap();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 2200.0, 1200.0, 1.0, &Theme::cadence_dark());
     PointerController::new().apply_synthetic_gesture(
         SyntheticPointerGesture::DoubleClick {
             x,
@@ -4637,4 +4701,140 @@ fn pinch_and_pan_change_only_the_hovered_score_in_a_pair_of_pinned_scores() {
         (right.zoom, right.vertical_zoom, right.page_start_step),
         (1., 1., 0)
     );
+}
+
+#[test]
+fn promoted_group_moves_stop_on_resize_and_remain_one_undo() {
+    let (mut app, _) = note_drag_project();
+    app.set_zoomed(true);
+    app.apply_pointer_op(MaterialOp::MarqueeSelectPatternNotes {
+        start_step: 1,
+        end_step: 2,
+        min_midi: 60,
+        max_midi: 60,
+    })
+    .unwrap();
+    let initial = app.project().clone();
+    let mut pointer = PointerController::new();
+    let theme = Theme::cadence_dark();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440., 900., 1., &theme);
+    let hit = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NoteBar {
+            step: 1,
+            midi: 60,
+            voice: 0,
+        }))
+        .unwrap();
+    let [x, y] = hit.bounds.center();
+    let width = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .unwrap()
+        .bounds
+        .w
+        / find_pattern_view(&frame).unwrap().page_steps as f32;
+    let mods = PointerMods::default();
+    let button = PointerButtonKind::Left;
+    pointer.handle_event(
+        PointerEvent::ButtonDown { x, y, button, mods },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    for steps in [2., 3.] {
+        let current = snapshot_frame(&app);
+        let display = build_display_list(&current, 1440., 900., 1., &theme);
+        pointer.handle_event(
+            PointerEvent::Move {
+                x: x + width * steps,
+                y,
+                mods,
+            },
+            &mut app,
+            &current,
+            display.hits(),
+        );
+    }
+    assert_eq!(app.pointer_drag_session().edits_committed(), 2);
+    assert_ne!(app.project(), &initial);
+    let moved = app.project().clone();
+    let current = snapshot_frame(&app);
+    let resized = build_display_list(&current, 1000., 900., 1., &theme);
+    pointer.handle_event(
+        PointerEvent::Move {
+            x: x + width * 6.,
+            y,
+            mods,
+        },
+        &mut app,
+        &current,
+        resized.hits(),
+    );
+    assert!(!app.pointer_drag_session().is_active());
+    assert!(!pointer.is_dragging());
+    assert_eq!(app.project(), &moved);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &initial);
+}
+
+#[test]
+fn releasing_a_duplicate_after_replacing_the_score_cannot_edit_the_new_tile() {
+    let mut app = demo_app();
+    app.set_zoomed(true);
+    let theme = Theme::cadence_dark();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440., 900., 1., &theme);
+    let hit = dl
+        .hits()
+        .entries()
+        .iter()
+        .find(|hit| matches!(hit.target, HitTarget::Arrange(ArrangeHit::Placement { .. })))
+        .unwrap();
+    let [x, y] = hit.bounds.center();
+    let mods = PointerMods {
+        alt: true,
+        ..Default::default()
+    };
+    let button = PointerButtonKind::Left;
+    let mut pointer = PointerController::new();
+    let initial = app.project().clone();
+    pointer.handle_event(
+        PointerEvent::ButtonDown { x, y, button, mods },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    pointer.handle_event(
+        PointerEvent::Move {
+            x: x + 200.,
+            y,
+            mods,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert!(pointer.is_dragging());
+    app.apply_pointer_op(WorkspaceOp::SetTileKind {
+        tile: frame.focused,
+        kind: DeckKind::Bank,
+    })
+    .unwrap();
+    let current = snapshot_frame(&app);
+    let display = build_display_list(&current, 1440., 900., 1., &theme);
+    pointer.handle_event(
+        PointerEvent::ButtonUp {
+            x: x + 200.,
+            y,
+            button,
+            mods,
+        },
+        &mut app,
+        &current,
+        display.hits(),
+    );
+    assert!(!pointer.is_dragging());
+    assert_eq!(app.project(), &initial);
 }

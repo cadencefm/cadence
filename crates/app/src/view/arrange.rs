@@ -140,8 +140,6 @@ pub enum ScoreInlineBarKind {
     Lane {
         lane_id: Id,
         name: String,
-        rack_id: Id,
-        rack_name: String,
         transpose_label: String,
         dynamics_label: String,
         feel_label: String,
@@ -153,6 +151,7 @@ pub enum ScoreInlineBarKind {
 /// Inline contextual bar anchored along Score's bottom edge (`Placement` | `Section` | `Lane`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScoreInlineBarView {
+    pub destination: Option<super::SoundDestination>,
     pub active_tab: crate::layout::ScoreInlineFocus,
     pub has_placement: bool,
     pub has_section: bool,
@@ -1292,9 +1291,6 @@ impl App {
             }
             ScoreInlineFocus::Lane(_) | ScoreInlineFocus::Auto => {
                 let lane = sel_lane?;
-                let rack_name = project
-                    .rack(lane.rack)
-                    .map_or_else(|| "Rack".into(), |r| r.name.clone());
                 let transpose_label = lane
                     .voice
                     .transpose
@@ -1310,8 +1306,6 @@ impl App {
                 ScoreInlineBarKind::Lane {
                     lane_id: lane.id,
                     name: lane.name.clone(),
-                    rack_id: lane.rack,
-                    rack_name,
                     transpose_label,
                     dynamics_label,
                     feel_label,
@@ -1321,7 +1315,15 @@ impl App {
             }
         };
 
+        let destination = match &kind {
+            ScoreInlineBarKind::Placement { lane_id, .. }
+            | ScoreInlineBarKind::Lane { lane_id, .. } => {
+                super::SoundDestination::for_lane(project, *lane_id)
+            }
+            ScoreInlineBarKind::Section { .. } => None,
+        };
         Some(ScoreInlineBarView {
+            destination,
             active_tab: resolved,
             has_placement,
             has_section,

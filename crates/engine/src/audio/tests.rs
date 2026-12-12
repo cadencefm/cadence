@@ -348,6 +348,92 @@ fn live_window_stop_at_halts_engine_and_mono_legato_retargets_single_voice() {
     assert!(active_held <= 1, "mono mode keeps at most one held voice");
 }
 
+#[test]
+fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
+    use super::voice_pool::{LiveNote, VoicePool, ZoneTriggerCtx};
+    let mut rack = RackPatch::default_synth();
+    let soft = &mut rack.zones[0];
+    soft.voice.voice_mode = VoiceMode::Mono;
+    soft.voice.legato = true;
+    soft.high_vel = 0.5;
+    let soft_id = soft.id;
+    let mut hard = soft.clone();
+    hard.id = soft_id + 1;
+    hard.name = "Hard".into();
+    hard.low_vel = 0.5;
+    hard.high_vel = 1.0;
+    let hard_id = hard.id;
+    rack.zones.push(hard);
+    let score = rack_project(4, vec![], rack.clone()).compile().unwrap();
+    let samples = Vec::new();
+    let ctx = ZoneTriggerCtx {
+        project: &score,
+        samples: &samples,
+        sample_rate: 48_000.0,
+        bpm: score.bpm,
+        rendered_frames: 0,
+    };
+    let mut pool = VoicePool::new(ctx.sample_rate);
+    let press = |midi, velocity| LiveNote {
+        track_idx: 0,
+        track_id: 1,
+        midi,
+        velocity,
+    };
+    let held = |pool: &VoicePool| {
+        let mut keys = pool
+            .voices()
+            .iter()
+            .filter(|v| v.active && !v.is_releasing())
+            .filter_map(|v| v.live_key.map(|key| (v.zone_id, key)))
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys
+    };
+    pool.handle_live_note_on(&ctx, press(60, 0.4), 1);
+    assert_eq!(held(&pool), [(soft_id, 60)]);
+    let envelope = |pool: &VoicePool| {
+        pool.voices()
+            .iter()
+            .find(|v| v.live_key == Some(60))
+            .unwrap()
+            .modular
+            .env_stage_and_level(4)
+            .unwrap()
+    };
+    for _ in 0..64 {
+        pool.render_frame(&samples, None);
+    }
+    let before = envelope(&pool);
+    assert!(before.1 > 0.);
+    pool.handle_live_note_on(&ctx, press(60, 0.4), 2);
+    assert_eq!(envelope(&pool), before, "same-zone reattack keeps legato");
+    pool.handle_live_note_on(&ctx, press(60, 0.9), 3);
+    assert_eq!(held(&pool), [(hard_id, 60)]);
+    pool.handle_live_note_off(&ctx, press(60, 0.0), &mut 3);
+    assert!(held(&pool).is_empty());
+
+    // The held key sits below the split only after live velocity scaling.
+    pool.handle_live_note_on(&ctx, press(62, 0.52), 4);
+    pool.handle_live_note_on(&ctx, press(60, 0.4), 5);
+    assert_eq!(held(&pool), [(soft_id, 60)]);
+    pool.handle_live_note_on(&ctx, press(60, 0.9), 6);
+    assert_eq!(held(&pool), [(soft_id, 62), (hard_id, 60)]);
+    pool.handle_live_note_off(&ctx, press(60, 0.0), &mut 7);
+    assert_eq!(held(&pool), [(soft_id, 62)]);
+
+    // An edit can exclude the pitch from all zones before its next attack.
+    rack.zones[0].high_midi = 61;
+    rack.zones[0].root_midi = 60;
+    let edited = rack_project(4, vec![], rack).compile().unwrap();
+    let ctx = ZoneTriggerCtx {
+        project: &edited,
+        ..ctx
+    };
+    pool.handle_live_note_on(&ctx, press(62, 0.4), 8);
+    assert!(held(&pool).is_empty());
+}
+
 fn make_kick_zone(id: u16, midi: u8) -> RackZone {
     RackZone {
         id,
@@ -1085,6 +1171,77 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         peak_past > 2000,
         "EndRule::Continue must hold end gain (1.0) past step 16 instead of wrapping to 0.0 (peak={peak_past})"
     );
+}
+
+#[test]
+fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations() {
+    use crate::modular_voice::ModuleParams;
+    use cadence_core::material::{Section, SectionInstance};
+    let rate = 24_000;
+    let mut rack = RackPatch::default_sampler();
+    let sampler = sampler_mut(&mut rack);
+    sampler.path = Some("./test.wav".into());
+    sampler.sample_start = 120;
+    sampler.sample_end = 1_120;
+    let mut project = rack_project(4, vec![note(0, 1)], rack);
+    project.root_midi = 60;
+    let address = |param| ParamRef::Module {
+        rack: 1,
+        zone: 1,
+        module: 1,
+        param,
+    };
+    let mut section = Section::new(1, "Chorus", 4);
+    section.values.extend([
+        (address(ModuleParam::SampleEnd), 3_371.0),
+        (address(ModuleParam::SampleStart), 2_371.0),
+        (address(ModuleParam::LoopStart), 2_604.0),
+        (address(ModuleParam::LoopEnd), 3_101.0),
+    ]);
+    project.sections.push(section);
+    project.instances.push(SectionInstance::new(1, 1, 4));
+    let score = project.compile().unwrap();
+    let mut sample = synthetic_sample(4_800, rate, 440.0);
+    for amplitude in &mut Arc::get_mut(&mut sample).unwrap().left[2_371..3_371] {
+        *amplitude *= 0.25;
+    }
+    let bank = vec![(module_sample_key(1, 1, 1), sample)];
+    let shared = Shared::new_arc();
+    shared.playing.store(true, Ordering::Release);
+    let mut engine = Engine::new(score, bank, rate, shared);
+    let mut peaks = [0.0f32; 3];
+    let mut windows = [None; 3];
+    crate::mix_engine::tests::assert_no_heap_operations(|| {
+        for hit in 0..3 {
+            // Four sixteenth notes at 120 BPM.
+            for i in 0..rate / 2 {
+                let [left, right] = engine.next_frame();
+                peaks[hit] = peaks[hit].max(left.abs()).max(right.abs());
+                if i == 128 {
+                    windows[hit] = engine
+                        .voices()
+                        .iter()
+                        .find(|v| v.active)
+                        .and_then(|v| v.modular.module_target_params(1));
+                }
+            }
+        }
+    });
+    let Some(ModuleParams::Sampler(base)) = windows[0] else {
+        panic!("Missing first trigger")
+    };
+    let Some(ModuleParams::Sampler(pin)) = windows[1] else {
+        panic!("Missing pinned trigger")
+    };
+    assert_eq!(windows[2], windows[0]);
+    assert_eq!((base.sample_start, base.sample_end), (120, 1_120));
+    assert_eq!((pin.sample_start, pin.sample_end), (2_371, 3_371));
+    assert_eq!((pin.loop_start, pin.loop_end), (2_604, 3_101));
+    assert!(
+        peaks[0] > 0.01 && (peaks[1] / peaks[0] - 0.25).abs() < 0.03,
+        "{peaks:?}"
+    );
+    assert!((peaks[0] - peaks[2]).abs() < 0.01, "{peaks:?}");
 }
 
 #[test]

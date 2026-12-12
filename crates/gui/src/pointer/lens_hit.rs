@@ -12,12 +12,13 @@ pub(super) enum LensHit {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Subject {
+    Lens,
     GraphNode(GraphTarget),
     SignalCable(GraphTarget, GraphTarget, GraphEdgeKind),
     Zone(u16),
     Module(Option<u16>),
     RackCable(u16),
-    Waveform,
+    Waveform(WaveformAxis),
 }
 
 impl LensHit {
@@ -25,13 +26,20 @@ impl LensHit {
         tile: Option<TileId>,
         target: HitTarget,
         frame: &FrameView,
+        hits: &HitMap,
     ) -> Option<Self> {
         match target {
             HitTarget::Graph(
-                GraphHit::SignalNode { .. } | GraphHit::CompNode { .. } | GraphHit::SignalCable(_),
+                GraphHit::SignalNode { .. }
+                | GraphHit::CompNode { .. }
+                | GraphHit::SignalCable(_)
+                | GraphHit::ModeToggle(_),
             )
             | HitTarget::Rack(
-                RackHit::ModulePill(_)
+                RackHit::Tab(_)
+                | RackHit::ScrollQuickStrip { .. }
+                | RackHit::ToggleKitGrid
+                | RackHit::ModulePill(_)
                 | RackHit::BrowseModule(_)
                 | RackHit::ModuleBypass(_)
                 | RackHit::OpenSampleDeck { .. }
@@ -44,19 +52,23 @@ impl LensHit {
                 | RackHit::PatchbayPort { .. }
                 | RackHit::PatchbayCable { .. },
             )
-            | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas) => {}
+            | HitTarget::Sample(_) => {}
             _ => return None,
         }
         Some(
-            tile.and_then(|id| Self::resolve(id, target, frame))
+            tile.and_then(|id| Self::resolve(id, target, frame, hits))
                 .unwrap_or(Self::Missing),
         )
     }
 
-    fn resolve(tile: TileId, target: HitTarget, frame: &FrameView) -> Option<Self> {
+    fn resolve(tile: TileId, target: HitTarget, frame: &FrameView, hits: &HitMap) -> Option<Self> {
         let source = frame.lens_source(tile)?;
         let deck = frame.decks.iter().find(|slot| slot.id == tile)?;
         let subject = match (target, &deck.view) {
+            (
+                HitTarget::Graph(GraphHit::ModeToggle(_)),
+                DeckView::Graph(_) | DeckView::Composition(_),
+            ) => Subject::Lens,
             (HitTarget::Graph(GraphHit::SignalNode { col, row }), DeckView::Graph(graph)) => {
                 Subject::GraphNode(graph.columns.get(col)?.nodes.get(row)?.target)
             }
@@ -84,6 +96,9 @@ impl LensHit {
                     return None;
                 };
                 match hit {
+                    RackHit::Tab(_) | RackHit::ToggleKitGrid | RackHit::ScrollQuickStrip { .. } => {
+                        Subject::Lens
+                    }
                     RackHit::ZonePill(row)
                     | RackHit::ZoneMute(row)
                     | RackHit::ZoneSolo(row)
@@ -113,7 +128,18 @@ impl LensHit {
                     _ => return None,
                 }
             }
-            (HitTarget::Sample(_), DeckView::Sample(_)) => Subject::Waveform,
+            (
+                HitTarget::Sample(
+                    SampleHit::CropStart
+                    | SampleHit::CropEnd
+                    | SampleHit::LoopStart
+                    | SampleHit::LoopEnd
+                    | SampleHit::SliceFlag(_)
+                    | SampleHit::WaveformCanvas,
+                ),
+                DeckView::Sample(view),
+            ) => Subject::Waveform(WaveformAxis::capture(hits, tile, view)?),
+            (HitTarget::Sample(_), DeckView::Sample(_)) => Subject::Lens,
             _ => return None,
         };
         Some(Self::Resolved(source, subject))

@@ -14,6 +14,7 @@ pub(crate) mod orbit;
 pub(crate) mod output;
 pub(crate) mod pattern;
 pub(crate) mod sample;
+mod sound_link;
 pub(crate) mod take;
 pub(crate) mod vis;
 
@@ -148,19 +149,7 @@ pub fn populate_display_list_animated(
                 theme,
             ),
             DeckView::Macros(v) => macros::draw_macros(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Rack(v) => instrument::draw_rack_with_zoom_and_scroll(
-                dl,
-                *rect,
-                v,
-                slot.patchbay_h,
-                slot.patchbay_v,
-                slot.patchbay_col_scroll,
-                slot.patchbay_row_scroll,
-                slot.rack_strip_scroll,
-                slot.focused,
-                mode,
-                theme,
-            ),
+            DeckView::Rack(v) => instrument::draw_rack(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Effect(v) => effect::draw_effect(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Output(v) => output::draw_output(dl, *rect, v, slot.focused, mode, theme),
         }

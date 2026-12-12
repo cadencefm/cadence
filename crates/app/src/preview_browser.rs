@@ -75,8 +75,7 @@ impl FilterInput {
             dialog::NEXT => Select(cursor.saturating_add(1).min(last())),
             KeyCode::PageUp => Select(cursor.saturating_sub(page)),
             KeyCode::PageDown => Select(cursor.saturating_add(page).min(last())),
-            KeyCode::End => Select(last()),
-            KeyCode::Home => Select(0),
+            dialog::LAST_ROW => Select(last()),
             dialog::CANCEL if self.searching() => Query(self.before.take().unwrap_or_default()),
             dialog::CANCEL if !query.is_empty() => Query(String::new()),
             dialog::CANCEL => Action(CancelBrowser),
@@ -101,8 +100,8 @@ impl FilterInput {
                 self.begin_search(query);
                 Action(SearchStarted)
             }
-            KeyCode::Char('0') => Select(0),
-            KeyCode::Char('G' | '$') => Select(last()),
+            dialog::FIRST_ROW | dialog::SCROLL_TOP => Select(0),
+            dialog::LAST_ROW_ALIAS | KeyCode::Char('$') => Select(last()),
             crate::commands::browser::PLAY if !repeat => Action(ToggleTransport),
             dialog::ACCEPT if !repeat => Action(CommitBrowser),
             _ => Action(Unhandled),

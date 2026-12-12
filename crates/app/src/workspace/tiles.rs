@@ -718,8 +718,14 @@ impl App {
         promote_output: bool,
     ) -> Result<()> {
         let prev_node = self.selected_node();
-        self.workspace
-            .inspect_stage(self.doc.project(), tile_id, node_id, step, promote_output)?;
+        self.workspace.inspect_stage(
+            self.doc.project(),
+            tile_id,
+            node_id,
+            step,
+            promote_output,
+            self.session.performance().live_values(),
+        )?;
         self.suspend_follow();
         self.workspace.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
@@ -1054,8 +1060,11 @@ mod tests {
         let tile0 = app.workspace.layout.focus();
         app.toggle_tile_pin(tile0).unwrap();
         app.set_rack_tab(RackTab::Patchbay);
-        app.apply_pointer_op(crate::pointer::SoundOp::SetRackStripScroll(3))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SetRackStripScroll(3)),
+        )
+        .unwrap();
 
         app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Rack))
             .unwrap();
@@ -1064,8 +1073,11 @@ mod tests {
         app.toggle_tile_pin(tile1).unwrap();
         app.set_rack_tab(RackTab::Panel);
         app.set_rack_panel_slot(1);
-        app.apply_pointer_op(crate::pointer::SoundOp::SetRackStripScroll(0))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SetRackStripScroll(0)),
+        )
+        .unwrap();
 
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
         let slot0 = fv.decks.iter().find(|d| d.id == tile0).unwrap();
@@ -1086,8 +1098,8 @@ mod tests {
         };
         assert_eq!(r0.active_tab, RackTab::Patchbay);
         assert_eq!(r1.active_tab, RackTab::Panel);
-        assert_eq!(slot0.rack_strip_scroll, 3);
-        assert_eq!(slot1.rack_strip_scroll, 0);
+        assert_eq!(r0.strip_scroll, 3);
+        assert_eq!(r1.strip_scroll, 0);
     }
 
     #[test]

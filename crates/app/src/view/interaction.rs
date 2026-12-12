@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct InteractionView {
+    pub(crate) timeline: TimelineStamp,
+    pub(crate) drag: crate::PointerDragSession,
     pub hover_suppressed: bool,
     pub blocking_overlay: bool,
     pub focus: RadialTarget,
@@ -143,6 +145,11 @@ impl App {
             .map(|(rack, fx)| (rack, fx.id))
             .collect();
         InteractionView {
+            timeline: TimelineStamp {
+                document: self.doc.generation(),
+                revision: self.revision(),
+            },
+            drag: self.pointer_drag_session(),
             hover_suppressed: self.is_hover_suppressed_until_move(),
             blocking_overlay: self.has_blocking_overlay(),
             focus: self.radial_target_from_focus(),
@@ -155,7 +162,27 @@ impl App {
     }
 }
 
+/// Beginning of a time-domain gesture. Only edits from this continuous
+/// gesture may advance its document revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineStamp {
+    document: crate::generation::Generation,
+    revision: u64,
+}
+
 impl FrameView {
+    pub fn timeline_stamp(&self) -> TimelineStamp {
+        self.interaction.timeline.clone()
+    }
+
+    pub fn continues_timeline(&self, stamp: &TimelineStamp, tile: crate::layout::TileId) -> bool {
+        let drag = self.interaction.drag;
+        !self.interaction.blocking_overlay
+            && (!drag.is_active() || self.focused == tile)
+            && stamp.document == self.interaction.timeline.document
+            && drag.accepts_revision(stamp.revision, self.interaction.timeline.revision)
+    }
+
     pub fn control_norm(&self, addr: ParamRef) -> Option<f32> {
         self.interaction.controls.get(&addr).map(|c| c.normalized)
     }
@@ -269,6 +296,186 @@ mod tests {
         assert!(!app.dirty());
     }
 
+    fn playing_patchbay_twins() -> (App, AudioSnapshot) {
+        use crate::{layout::MaterialRackTab, pointer::MaterialOp};
+        use cadence_core::material::{
+            Lane, Node, NodeBody, Placement, Project, TransformOp, MAX_COMBINE_INPUTS,
+        };
+        use cadence_core::mixer::Rack;
+        use cadence_core::music::NoteEvent;
+        use cadence_core::rack::RackPatch;
+
+        const MOTIF: Id = 1;
+        const OUTPUT: Id = 2;
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(4).unwrap();
+        project.nodes.push(Node::named(
+            MOTIF,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 32,
+                events: vec![NoteEvent::degree(1, 1).with_offset(0.375)],
+            },
+        ));
+        let mut branches = Vec::new();
+        for offset in 0..MAX_COMBINE_INPUTS {
+            let shift = 10 + offset as Id * 3;
+            let gate = shift + 1;
+            let mask = shift + 2;
+            project.nodes.push(Node::named(
+                shift,
+                format!("Shift {offset}"),
+                NodeBody::Apply {
+                    op: TransformOp::Shift {
+                        steps: offset as i32,
+                    },
+                    main: MOTIF,
+                    side: Vec::new(),
+                    bypassed: false,
+                },
+            ));
+            project.nodes.push(Node::named(
+                gate,
+                format!("Gate {offset}"),
+                NodeBody::Rhythm {
+                    steps: vec![offset != 1; 32],
+                },
+            ));
+            project.nodes.push(Node::named(
+                mask,
+                format!("Answer {offset}"),
+                NodeBody::Apply {
+                    op: TransformOp::Mask,
+                    main: shift,
+                    side: vec![gate],
+                    bypassed: false,
+                },
+            ));
+            branches.push(mask);
+        }
+        project.nodes.push(Node::named(
+            OUTPUT,
+            "Stack",
+            NodeBody::Apply {
+                op: TransformOp::Stack,
+                main: branches[0],
+                side: branches[1..].to_vec(),
+                bypassed: false,
+            },
+        ));
+        let mut lane = Lane::new(4, "Ensemble", 3);
+        let mut placement = Placement::new(5, OUTPUT, 0, 64);
+        placement.offset_steps = 3;
+        lane.placements.push(placement);
+        project.lanes.push(lane);
+        project
+            .racks
+            .push(Rack::voice(3, "Voice", RackPatch::default_synth()));
+        let mut app = App::new_in_memory(project, "shared-branches.json".into()).unwrap();
+        let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        let second = app
+            .workspace
+            .split_deck(
+                first,
+                SplitAxis::Horizontal,
+                Deck::new(DeckKind::Pattern, Target::Node(OUTPUT)),
+            )
+            .unwrap();
+        for tile in [first, second] {
+            app.apply_pointer_op(MaterialOp::SelectMaterialStage {
+                tile,
+                node_id: OUTPUT,
+                step: None,
+            })
+            .unwrap();
+            app.apply_pointer_op(MaterialOp::SetMaterialRackTab {
+                tile,
+                tab: MaterialRackTab::Patchbay,
+            })
+            .unwrap();
+            app.toggle_tile_pin(tile).unwrap();
+        }
+        app.apply(Action::Play { playing: true }).unwrap();
+        (
+            app,
+            AudioSnapshot {
+                playing: true,
+                absolute_step: 3,
+                next_step: 4,
+                step_fraction: 0.5,
+                sample_rate: 48_000,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn pinned_patchbays(
+        frame: &FrameView,
+    ) -> impl Iterator<Item = &crate::view::MaterialPatchbayView> {
+        frame
+            .decks
+            .iter()
+            .filter(|deck| deck.pinned)
+            .filter_map(|deck| {
+                let DeckView::Pattern(pattern) = &deck.view else {
+                    return None;
+                };
+                pattern.material_rack.as_ref()?.patchbay.as_ref()
+            })
+    }
+
+    #[test]
+    fn playing_patchbay_twins_read_each_shifted_branch_without_changing_the_song() {
+        use cadence_core::material::MAX_COMBINE_INPUTS;
+
+        let (app, mut snapshot) = playing_patchbay_twins();
+        let original = app.project().clone();
+        let revision = app.revision();
+        let focus = app.layout().focus();
+        for observed in [3_u64, 0, 14, 31, 35, 63] {
+            snapshot.absolute_step = observed;
+            snapshot.next_step = observed + 1;
+            let frame = app.frame_view(&snapshot, "48 kHz");
+            let graphs: Vec<_> = pinned_patchbays(&frame).collect();
+            assert_eq!(graphs.len(), 2);
+            assert_eq!(graphs[0], graphs[1]);
+            let graph = graphs[0];
+            assert_eq!(graph.nodes.len(), 2 + 3 * MAX_COMBINE_INPUTS);
+            let activity = |id| {
+                graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .unwrap()
+                    .activity
+                    .unwrap()
+            };
+            let step = (observed as usize + 3) % 32;
+            let mut any_hit = false;
+            for offset in 0..MAX_COMBINE_INPUTS {
+                let shift = 10 + offset as Id * 3;
+                let gate = shift + 1;
+                let mask = shift + 2;
+                let onset = step == 1 + offset;
+                let open = offset != 1;
+                assert_eq!(activity(shift) > 0.0, onset);
+                assert_eq!(activity(gate) > 0.0, open);
+                assert_eq!(activity(mask) > 0.0, onset && open);
+                any_hit |= onset;
+            }
+            assert_eq!(activity(1) > 0.0, any_hit);
+            let output = app
+                .project()
+                .evaluate_node(graph.output_node_id, (observed + 3) as i64)
+                .unwrap();
+            assert_eq!(activity(graph.output_node_id) > 0.0, output.active());
+        }
+        assert_eq!(app.layout().focus(), focus);
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.project(), &original);
+        assert!(!app.dirty());
+    }
+
     #[test]
     #[ignore = "Manual timing sample, no performance threshold"]
     fn time_multi_lens_projection() {
@@ -291,5 +498,27 @@ mod tests {
         frame_ns.sort_unstable();
         interaction_ns.sort_unstable();
         eprintln!("tiles={} pinned={} controls={} frame_ns={} interaction_ns={} frames={frame_ns:?} interactions={interaction_ns:?}",frame.decks.len(),frame.decks.iter().filter(|d| d.pinned).count(),frame.interaction.controls.len(),frame_ns[5],interaction_ns[5]);
+        let (app, mut snapshot) = playing_patchbay_twins();
+        let revision = app.revision();
+        let first = app.frame_view(&snapshot, "48 kHz");
+        let nodes: Vec<_> = pinned_patchbays(&first)
+            .map(|graph| graph.nodes.len())
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        let mut times = [0_u128; 11];
+        for elapsed in &mut times {
+            *elapsed = sample(12, || {
+                snapshot.absolute_step = (snapshot.absolute_step + 1) % 64;
+                snapshot.next_step = snapshot.absolute_step + 1;
+                app.frame_view(&snapshot, "48 kHz")
+            });
+        }
+        times.sort_unstable();
+        eprintln!(
+            "pinned_patchbays={} nodes={nodes:?} frame_ns={} frames={times:?}",
+            nodes.len(),
+            times[5]
+        );
+        assert_eq!(app.revision(), revision);
     }
 }

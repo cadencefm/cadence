@@ -500,10 +500,12 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     let first = app.selected_voice_rack_id().unwrap();
     app.set_jam_mode(true);
     let on = key(&mut app, 'z', KeyEventKind::Press);
-    assert_eq!(on.live_notes_on[0].rack_id, first);
-    assert!(on.live_notes_on[0].sustain);
+    use cadence_app::LiveNoteEvent::{Off, On};
+    assert!(
+        matches!(on.live_notes.as_slice(), [On(note)] if note.rack_id == first && note.sustain)
+    );
     assert!(key(&mut app, 'z', KeyEventKind::Repeat)
-        .live_notes_on
+        .live_notes
         .is_empty());
     app.apply(Action::CreateRack {
         name: "Second".into(),
@@ -514,12 +516,13 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     let second = app.selected_voice_rack_id().unwrap();
     assert_ne!(first, second);
     let off = key(&mut app, 'z', KeyEventKind::Release);
-    assert_eq!(off.live_notes_off[0].rack_id, first);
+    assert!(matches!(off.live_notes.as_slice(), [Off(note)] if note.rack_id == first));
     let out = app
         .handle_script_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on[0].rack_id, second);
-    assert!(!out.live_notes_on[0].sustain);
+    assert!(
+        matches!(out.live_notes.as_slice(), [On(note)] if note.rack_id == second && !note.sustain)
+    );
 }
 #[test]
 fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {

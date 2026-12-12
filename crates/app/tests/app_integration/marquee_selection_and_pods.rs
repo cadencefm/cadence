@@ -414,8 +414,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     let rad_cursor_before = app
         .radial()
         .expect("open radial")
-        .stack
-        .last()
+        .active_ring()
         .unwrap()
         .cursor;
     app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
@@ -425,7 +424,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     })
     .unwrap();
     assert_eq!(
-        app.radial().unwrap().stack.last().unwrap().cursor,
+        app.radial().unwrap().active_ring().unwrap().cursor,
         rad_cursor_before
     );
     app.press_keys(["Esc"]).unwrap();
@@ -976,8 +975,11 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
 
     // 1. `RackTab::Zones` partitions all non-chain voice Zone / Voice / Rack / Routing controls into
     //    `ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT` bottom semantic pods.
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Zones))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::common::focused_source(&app)
+            .sound(cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Zones)),
+    )
+    .unwrap();
     let fv_zones = snap_view(&app);
     let rv_zones = fv_zones
         .decks

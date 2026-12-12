@@ -26,7 +26,9 @@ pub use recording::HostRecorder;
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
 use anyhow::{anyhow, Result};
-use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};
+use cadence_app::{
+    App, FileDialogRequest, KeySequence, LiveNoteEvent, Outcome, RecordingHostCommand,
+};
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
@@ -270,6 +272,12 @@ pub trait OutcomeHooks {
     fn handle_midi(&mut self, _app: &mut App, _outcome: &Outcome) -> Vec<cadence_app::RackNoteOff> {
         Vec::new()
     }
+    /// Complete a pending hardware transition after the initiating action
+    /// returns. Delivery of old input cannot recursively enter this hook.
+    fn finish_midi(&mut self, _app: &mut App, _audio: Option<&mut AudioRuntime>) -> Result<()> {
+        Ok(())
+    }
+
     fn handle_recording(
         &mut self,
         audio: &mut AudioRuntime,
@@ -309,13 +317,36 @@ impl OutcomeHooks for HeadlessOutcomeHooks {}
 
 const MAX_OUTCOME_RECURSION: usize = 4;
 
-fn release_notes(engine: &mut AudioRuntime, notes: &[cadence_app::RackNoteOff]) -> Result<()> {
+fn release_notes(engine: &AudioRuntime, notes: &[cadence_app::RackNoteOff]) -> Result<()> {
+    dispatch_live_notes(engine, notes.iter().copied().map(LiveNoteEvent::Off))
+}
+
+/// Preserve chronology and keep sending releases after a rejected attack.
+fn dispatch_live_notes(
+    engine: &AudioRuntime,
+    events: impl IntoIterator<Item = LiveNoteEvent>,
+) -> Result<()> {
     let mut failure = None;
-    for note in notes {
-        if !engine.live_note_off_rack(note.rack_id, note.midi) && failure.is_none() {
+    for event in events {
+        let (accepted, rack) = match event {
+            LiveNoteEvent::On(note) => (
+                engine.live_note_on_rack(
+                    note.rack_id,
+                    note.midi,
+                    note.velocity,
+                    note.sustain,
+                    note.lane_id,
+                ),
+                note.rack_id,
+            ),
+            LiveNoteEvent::Off(note) => (
+                engine.live_note_off_rack(note.rack_id, note.midi),
+                note.rack_id,
+            ),
+        };
+        if !accepted && failure.is_none() {
             failure = Some(anyhow!(
-                "Live note-off queue is full or rack #{} is unavailable",
-                note.rack_id
+                "Live note queue is full or rack #{rack} is unavailable"
             ));
         }
     }
@@ -482,24 +513,7 @@ fn sync_audio_runtime(
             },
         }
     }
-    for note in &out.live_notes_on {
-        if !engine.live_note_on_rack(
-            note.rack_id,
-            note.midi,
-            note.velocity,
-            note.sustain,
-            note.lane_id,
-        ) {
-            record_err(
-                &mut first_error,
-                anyhow!(
-                    "Live note queue is full or rack #{} is unavailable",
-                    note.rack_id
-                ),
-            );
-        }
-    }
-    if let Err(err) = release_notes(engine, &out.live_notes_off) {
+    if let Err(err) = dispatch_live_notes(engine, out.live_notes.iter().copied()) {
         record_err(&mut first_error, err);
     }
     if let Some(cmd) = &out.recording_command {
@@ -621,11 +635,12 @@ fn apply_outcome_inner(
 /// `--script`, `--stdio`, AND live `--ctl`.
 pub fn apply_outcome_with_hooks(
     app: &mut App,
-    audio: Option<&mut AudioRuntime>,
+    mut audio: Option<&mut AudioRuntime>,
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
 ) -> Result<()> {
-    apply_outcome_inner(app, audio, out, hooks, 0)
+    let result = apply_outcome_inner(app, audio.as_deref_mut(), out, hooks, 0);
+    result.and(hooks.finish_midi(app, audio))
 }
 
 /// Headless convenience wrapper around [`apply_outcome_with_hooks`] (handles audio sync
@@ -789,6 +804,69 @@ mod tests {
     }
 
     #[test]
+    fn merged_midi_reattack_sustains_until_the_final_note_off() {
+        use cadence_core::runtime::MidiMessage;
+        use std::time::Instant;
+
+        // Wait for more than the synth's release time, measured in actual
+        // rendered frames, before testing the final block.
+        fn settled_peak(engine: &AudioRuntime) -> f32 {
+            let tap = engine.tap_handle();
+            let rate = tap.sample_rate() as usize;
+            let mut samples = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            tap.start();
+            while samples.len() < rate / 2 {
+                assert!(Instant::now() < deadline, "no live sample progress");
+                assert_eq!(tap.drain(&mut samples), 0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            tap.stop();
+            samples
+                .iter()
+                .rev()
+                .take(rate / 20)
+                .flatten()
+                .fold(0.0_f32, |peak, x| peak.max(x.abs()))
+        }
+
+        let mut project = Project::empty();
+        project
+            .racks
+            .push(Rack::voice(1, "Keys", RackPatch::default_synth()));
+        let mut app = App::new_in_memory(project, "midi-reattack.json".into()).unwrap();
+        app.open_rack(cadence_core::mixer::RackRef::Rack(1))
+            .unwrap();
+        let mut engine =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
+        let press = MidiMessage::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        };
+        let release = MidiMessage::NoteOff {
+            channel: 0,
+            note: 60,
+        };
+        let mut out = app.handle_midi(press).unwrap();
+        out.merge(app.handle_midi(release).unwrap());
+        out.merge(app.handle_midi(press).unwrap());
+        apply_outcome(&mut app, Some(&mut engine), &out).unwrap();
+        assert!(
+            settled_peak(&engine) > 0.01,
+            "reattacked key must still sound"
+        );
+        let out = app.handle_midi(release).unwrap();
+        apply_outcome(&mut app, Some(&mut engine), &out).unwrap();
+        assert!(
+            settled_peak(&engine) < 0.001,
+            "final release must close the gate"
+        );
+        engine.shutdown();
+    }
+
+    #[test]
     fn headless_hooks_reject_recording_arm_and_sync_runs_cleanup_after_error() {
         use cadence_app::{Action, AuditionCommand, RackNoteOff, RecordingMode};
         use cadence_core::material::Project;
@@ -827,7 +905,7 @@ mod tests {
         assert!(!app.recording().is_active());
         assert!(!app.live().playing);
 
-        // 2. sync_audio_runtime executes StopAudition, live_notes_off, and Recording Stop even
+        // 2. sync_audio_runtime executes StopAudition, key releases, and Recording Stop even
         //    when an earlier audio_input_reconfigure error occurs!
         struct RecordingStopSpy {
             stopped: bool,
@@ -854,7 +932,7 @@ mod tests {
                 buffer_frames: None,
             }),
             audition: Some(AuditionCommand::Stop),
-            live_notes_off: vec![RackNoteOff { rack_id, midi: 60 }],
+            live_notes: vec![LiveNoteEvent::Off(RackNoteOff { rack_id, midi: 60 })],
             recording_command: Some(RecordingHostCommand::Stop),
             ..Outcome::default()
         };

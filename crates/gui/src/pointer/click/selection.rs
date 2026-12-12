@@ -64,12 +64,9 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
 impl Click<'_> {
     pub(super) fn graph_pick(self, open: bool) -> Option<cadence_app::pointer::LensOp> {
         let op = match self.target {
-            HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
-                GraphOp::SelectGraphNode { col, row, open }
-            }
-            HitTarget::Graph(GraphHit::CompNode { col, row }) => {
-                GraphOp::SelectCompositionNode { col, row, open }
-            }
+            HitTarget::Graph(
+                GraphHit::SignalNode { col, row } | GraphHit::CompNode { col, row },
+            ) => GraphOp::SelectNode { col, row, open },
             HitTarget::Graph(GraphHit::SignalCable(index)) => GraphOp::SelectSignalCable { index },
             _ => return None,
         };
@@ -89,10 +86,7 @@ impl Click<'_> {
         };
         let op = match hit {
             RackHit::ModulePill(slot) => SoundOp::SelectRackModule(slot),
-            RackHit::ModuleBypass(module_id) => SoundOp::ToggleRackModuleBypass { module_id },
             RackHit::ZonePill(idx) => SoundOp::SelectRackZone(idx),
-            RackHit::ZoneMute(zone_index) => SoundOp::ToggleRackZoneMuted { zone_index },
-            RackHit::ZoneSolo(zone_index) => SoundOp::ToggleRackZoneSolo { zone_index },
             RackHit::ZoneBlock { zone_id } => {
                 SoundOp::SelectRackZone(voice()?.zones.iter().position(|z| z.id == zone_id)?)
             }
@@ -155,7 +149,7 @@ impl Click<'_> {
                 true
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
-                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], tile, frame) {
                     Some((step, Some((placement_id, start_step)))) => {
                         apply_op(
                             app,
@@ -306,7 +300,7 @@ impl Click<'_> {
                 true
             }
             HitTarget::Sample(SampleHit::SliceFlag(index)) => {
-                apply_op(app, SampleOp::SelectSampleSlice { index }, outcome, redraw);
+                self.apply_sample(SampleOp::SelectSampleSlice { index }, app, outcome, redraw);
                 true
             }
             HitTarget::Bank(BankHit::MaterialRow(index)) => {
@@ -364,12 +358,33 @@ impl Click<'_> {
             _ => false,
         }
     }
+    fn voice_module_slot(self, module: u16) -> Option<usize> {
+        let rack = find_rack_view_for_tile(self.frame, self.tile)?;
+        let RackLensVisualView::Voice(voice) = &rack.visual else {
+            return None;
+        };
+        voice
+            .modules
+            .iter()
+            .position(|m| m.module_id == Some(module))
+    }
+
     pub(super) fn select_for_radial(self, app: &mut App, outcome: &mut Outcome, redraw: &mut bool) {
         let Self { target, .. } = self;
         if self.select(app, outcome, redraw) {
             return;
         }
         match target {
+            HitTarget::Rack(
+                RackHit::ZoneMute(index) | RackHit::ZoneSolo(index) | RackHit::KitZoneCard(index),
+            ) => {
+                self.apply_voice(SoundOp::InspectZone(index), app, outcome, redraw);
+            }
+            HitTarget::Rack(RackHit::ModuleBypass(module)) => {
+                if let Some(slot) = self.voice_module_slot(module) {
+                    self.apply_voice(SoundOp::SelectRackModule(slot), app, outcome, redraw);
+                }
+            }
             HitTarget::Arrange(
                 ArrangeHit::LaneMute { lane_id } | ArrangeHit::LaneSolo { lane_id },
             ) => {

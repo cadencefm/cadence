@@ -343,6 +343,8 @@ pub(crate) fn draw_material_rack_mode_bar(
                 x += w + theme.scale_px(3.0);
             }
         }
+        let available = Rect::new(x + gap, py, (rx - x - gap).max(0.), pill_h);
+        super::sound_link::draw(dl, available, tile_id, mr.destination.as_ref(), theme);
     });
 }
 
@@ -1158,7 +1160,11 @@ pub(crate) fn draw_material_patchbay(
         .nodes
         .iter()
         .map(|n| {
-            let mut d = n.summary.clone();
+            let mut d = if n.activity.is_some() {
+                n.summary.clone()
+            } else {
+                format!("No reading · {}", n.summary)
+            };
             if n.pointer_count >= 2 {
                 d.push_str(&format!("  ·  ×{}", n.pointer_count));
             }
@@ -1200,9 +1206,9 @@ pub(crate) fn draw_material_patchbay(
                         sel_row = n.row;
                     }
                     let col = stream_accent(n.stream_kind, theme);
-                    let activity = n.mini_activity.iter().copied().fold(0.0_f32, f32::max);
                     let mut cn = CableNode::new(&n.name, n.kind_tag, &details[idx], col);
-                    cn.activity = activity;
+                    cn.activity = n.activity.unwrap_or_default();
+                    cn.dimmed = n.activity.is_none();
                     cn.selected = n.active;
                     cn.bypassed = n.bypassed;
                     cn.in_path = true;
@@ -1255,7 +1261,11 @@ pub(crate) fn draw_material_patchbay(
 
     // Center the selected stage when even minimum cable spacing overflows the tile.
     let graph = CableGraph::new(&columns, &edges, sel_col, sel_row)
-        .with_scroll(sel_col.or(Some(col_count - 1)), None);
+        .with_zoom(pb.viewport.horizontal, pb.viewport.vertical)
+        .with_scroll(
+            pb.viewport.column.or(sel_col).or(Some(col_count - 1)),
+            pb.viewport.row,
+        );
     draw_cable_graph(dl, area, &graph, theme);
 }
 

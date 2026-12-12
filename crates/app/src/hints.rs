@@ -355,7 +355,7 @@ impl HintList {
     }
 
     fn radial(&mut self, menu: &RadialMenuState) {
-        match menu.leader().filter(|_| menu.stack.len() == 1) {
+        match menu.leader().filter(|_| !menu.can_go_back()) {
             Some(leader @ (RadialLeader::Stage | RadialLeader::Interpolation)) => {
                 if let Some(ring) = menu.active_ring() {
                     for petal in &ring.petals {

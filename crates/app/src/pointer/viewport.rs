@@ -33,6 +33,13 @@ pub enum ViewportOp {
         delta_x: f32,
         delta_y: f32,
     },
+    ScrollGraph {
+        tile: TileId,
+        deck: DeckKind,
+        window: crate::layout::GraphWindow,
+        delta_x: f32,
+        delta_y: f32,
+    },
     ZoomDeckHorizontal {
         deck: DeckKind,
         factor: f32,
@@ -57,6 +64,13 @@ impl ViewportOp {
                 delta_y,
             } => app.scroll_deck(deck, delta_x, delta_y),
             _ if app.has_blocking_overlay() => {}
+            Self::ScrollGraph {
+                tile,
+                deck,
+                window,
+                delta_x,
+                delta_y,
+            } => app.scroll_at(deck, Some(tile), delta_x, delta_y, Some(window)),
             Self::ZoomDeckHorizontal {
                 deck,
                 factor,

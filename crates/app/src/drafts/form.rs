@@ -559,8 +559,7 @@ pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
     {
         return Ok(None);
     }
-    let bpm = ConductorSlotParam::Tempo.parse_native(trimmed)?;
-    Ok(Some(f64::from(bpm)))
+    Ok(Some(cadence_core::domain::Bpm::parse(trimmed)?.as_f64()))
 }
 
 /// Parse a section feel/swing override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, `"straight"` -> `Some(0.0)`, or `0%..45%`).

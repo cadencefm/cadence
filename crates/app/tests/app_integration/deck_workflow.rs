@@ -313,9 +313,12 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on[0].rack_id, one);
+    let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
+        panic!("expected a single note attack");
+    };
+    assert_eq!(note.rack_id, one);
     assert_eq!(
-        out.live_notes_on[0].lane_id, None,
+        note.lane_id, None,
         "the other lane must not drive this audition"
     );
     a.release_held();
@@ -377,8 +380,10 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
     assert!(!a.deck_zoomed());
     a.set_rack_tab(RackTab::Panel);
-    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(1))
-        .unwrap(); // focus VCO 1 module pill
+    a.apply_pointer_op(
+        crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
+    )
+    .unwrap(); // focus VCO 1 module pill
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.deck_zoomed());
@@ -798,8 +803,10 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert_eq!(a.rack_ui().tab, RackTab::Panel);
 
     // Select Sub module pill (slot 3) directly on Rack Panel.
-    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(3))
-        .unwrap();
+    a.apply_pointer_op(
+        crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(3)),
+    )
+    .unwrap();
     let sub_level_idx = a
         .control_descriptors()
         .iter()
@@ -867,8 +874,10 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
 
     // Select VCO A (pill 1) and verify cents snapping from -1.5 ct via modeless nudges.
-    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(1))
-        .unwrap();
+    a.apply_pointer_op(
+        crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
+    )
+    .unwrap();
     let fine_idx = a
         .control_descriptors()
         .iter()

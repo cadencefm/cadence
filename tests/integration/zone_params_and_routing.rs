@@ -483,17 +483,23 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .apply(Edit::PutMacro { macro_control: mac })
         .unwrap();
     let frame_macro_score = frame_macro_proj.compile().unwrap();
-    assert!(
-        frame_macro_score.mod_lanes.iter().any(|l| {
+    let frame_lane = frame_macro_score
+        .frame_lanes
+        .iter()
+        .find(|l| {
             l.target
                 == InstrumentParam::Module {
                     zone: 2,
                     module: 1,
                     param: ModuleParam::SampleStart,
                 }
-        }),
-        "static macro on frame-based ModuleParam::SampleStart must emit a constant ModLane"
-    );
+        })
+        .expect("static macro drives SampleStart at trigger time");
+    assert!(!frame_lane.values.is_empty());
+    assert!(frame_lane
+        .values
+        .iter()
+        .all(|&value| value == cadence_core::score::FrameValue::Normalized(0.55)));
     let (_, frame_macro_audio) =
         render_schedule_f32(&[(0, &frame_macro_score)], 0, 16, bank.clone(), 48_000).unwrap();
     let (base_smp_l, _) = rms_stereo(&base_audio[smp_first_half.clone()]);
@@ -939,8 +945,13 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Switch to Zones tab (`v r`), select SMP zone (`SelectRackZone`), switch to Panel (`v w`) on SMP zone!
     app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(cadence_app::pointer::SoundOp::SelectRackZone(1)),
+    )
+    .unwrap();
     app.press_keys(["v", "w"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
     assert_eq!(app.rack_ui().zone_cursor, 1);

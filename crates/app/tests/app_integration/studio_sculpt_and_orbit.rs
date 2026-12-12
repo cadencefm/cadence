@@ -153,7 +153,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     }
 
     // 3. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
-    //    `V` opens `LENS · ARRANGE`).
+    //    `V` opens `LENS · SCORE`).
     app.set_hovered_context(None);
     app.set_arrange_cursor(Some(lane0), 0);
     let muted_before = app.flags().lane_muted(lane0);
@@ -497,7 +497,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     }
 
     // 3. Opening placement 2 focuses Material Rack on its derived chain with stage chips,
-    //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Pattern` & `Bypass`.
+    //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Material` & `Bypass`.
     app.open_placement(2).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
     let (stage_node_id, pat_tile_id) = {
@@ -557,8 +557,8 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         stage_ring
             .petals
             .iter()
-            .any(|p| p.label.contains("Open Pattern")),
-        "ChainStage pie must offer Open Pattern: {:?}",
+            .any(|p| p.label.contains("Open Material")),
+        "ChainStage pie must offer Open Material: {:?}",
         stage_ring.petals
     );
     assert!(
@@ -583,7 +583,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         "`F` on Mixer must reset scroll without maximizing the pane or hiding split siblings"
     );
 
-    // 5. Action Palette indexes all project Material Nodes (`Open Pattern: <name>`) and Sections (`Open Section: ~<name>`),
+    // 5. Action Palette indexes all project Material Nodes (`Open Material: <name>`) and Sections (`Open Section: ~<name>`),
     //    even while Bank has a restrictive `/search` filter active!
     app.press_keys([
         "/", "z", "z", "z", "n", "o", "m", "a", "t", "c", "h", "Enter",
@@ -598,11 +598,11 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         .project()
         .nodes
         .iter()
-        .map(|n| format!("Open Pattern: {}", n.display_name()))
+        .map(|n| format!("Open Material: {}", n.display_name()))
         .collect();
-    // Querying `"Open Pattern:"` finds every project Material node regardless of Bank `/search` filter.
+    // Querying `"Open Material:"` finds every project Material node regardless of Bank `/search` filter.
     drop(pal);
-    for ch in "Open Pattern:".chars() {
+    for ch in "Open Material:".chars() {
         app.press_keys([ch.to_string()]).unwrap();
     }
     let pal_pat = match snap_view(&app).overlay {

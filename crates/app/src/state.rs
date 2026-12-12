@@ -76,6 +76,13 @@ pub(crate) enum OverlayCard {
     Assets,
 }
 
+pub(crate) enum CardMove {
+    By(isize),
+    To(usize),
+    Top,
+    Bottom,
+}
+
 /// Single authoritative overlay / modal / radial frame pushed onto [`OverlayStack`].
 pub(crate) enum ActiveOverlay {
     Confirm(ConfirmAction),
@@ -117,6 +124,7 @@ pub(crate) struct OverlayStack {
     pending_confirm: Option<ConfirmAction>,
     settings: SettingsUiState,
     help: HelpUiState,
+    inspection: crate::view::InspectionViewport,
 }
 
 /// Modal handlers may only borrow or consume their own topmost frame.
@@ -281,6 +289,37 @@ impl OverlayStack {
         take_palette
     );
 
+    pub(crate) fn inspection_viewport(&self) -> crate::view::InspectionViewport {
+        self.inspection
+    }
+
+    pub(crate) fn set_inspection_viewport(
+        &mut self,
+        viewport: crate::view::InspectionViewport,
+        lines: &[String],
+    ) {
+        if let Some(ActiveOverlay::Card {
+            kind: OverlayCard::Inspect | OverlayCard::Assets,
+            scroll,
+        }) = self.top()
+        {
+            self.scroll_card_to(viewport.reflow(lines, self.inspection, *scroll));
+        }
+        self.inspection = viewport;
+    }
+
+    pub(crate) fn move_card(&mut self, motion: CardMove, last: usize) {
+        if let Some(scroll) = self.card_scroll() {
+            self.scroll_card_to(match motion {
+                CardMove::By(delta) => scroll.min(last).saturating_add_signed(delta).min(last),
+                CardMove::To(row) if row <= last => row,
+                CardMove::To(_) => return,
+                CardMove::Top => 0,
+                CardMove::Bottom => last,
+            });
+        }
+    }
+
     pub(crate) fn card_scroll(&self) -> Option<usize> {
         match self.top()? {
             ActiveOverlay::Card { scroll, .. } => Some(*scroll),
@@ -288,7 +327,7 @@ impl OverlayStack {
         }
     }
 
-    pub(crate) fn scroll_card_to(&mut self, row: usize) {
+    fn scroll_card_to(&mut self, row: usize) {
         if let Some(ActiveOverlay::Card { scroll, .. }) = self.top_mut() {
             *scroll = row;
         }
@@ -770,6 +809,10 @@ impl TakeSession {
         if journal.len() != before && self.active_retention == TakeRetention::Saved {
             self.active_retention = TakeRetention::Unkept;
         }
+    }
+
+    pub(crate) fn has_material(&self) -> bool {
+        self.active.is_some() || self.last.is_some()
     }
 
     pub(crate) fn snapshot(&self, next_step: u64) -> Option<cadence_core::take::Take> {

@@ -462,7 +462,7 @@ impl App {
             }
             MidiPadMode::Notes => {
                 let note = profile.pad_notes[i];
-                let held = self.midi().holds(note);
+                let held = self.capture.midi_holds(note);
                 let rgb = if held {
                     (127, 127, 127)
                 } else {

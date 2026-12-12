@@ -4,9 +4,9 @@ use crate::midi::{MidiDeckRow, MidiLogEntry};
 use crate::{Id, RackNoteOff};
 use crate::{MidiConnectRequest, MidiPort};
 use cadence_core::midi_map::{MidiProfile, MidiSource, MidiTarget};
-use cadence_core::runtime::MidiMessage;
-use std::collections::BTreeMap;
+use cadence_core::runtime::{MidiMessage, MidiPortScan};
 use std::collections::{HashSet, VecDeque};
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 const LOG_CAPACITY: usize = 12;
@@ -17,9 +17,25 @@ struct Feedback {
     transport: [Option<bool>; 5],
 }
 
+/// The loss count belongs to one recording arm or input connection.
+struct InputLoss {
+    dropped: u64,
+    message: String,
+}
+
+/// A quantized chord belongs to one occurrence of a particular recording
+/// target. Losing controller messages interrupts gates, not accepted edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MidiRecordingStep {
+    pub document: u64,
+    pub node: Id,
+    pub transport: u64,
+    pub song: u64,
+}
+
 /// Read-only snapshot of connected MIDI devices, controller activity and recording arms.
 pub struct MidiState {
-    held: BTreeMap<u8, RackNoteOff>,
+    loss: Option<InputLoss>,
     port: MidiPort,
     out_port: MidiPort,
     in_ports: Vec<String>,
@@ -27,7 +43,7 @@ pub struct MidiState {
     custom_profile: Option<MidiProfile>,
     learn: Option<MidiTarget>,
     record: bool,
-    last_rec_step: Option<u64>,
+    last_rec_step: Option<MidiRecordingStep>,
     last_target_label: Option<String>,
     last_gesture_tick: Option<Instant>,
     cursor: usize,
@@ -43,7 +59,7 @@ pub struct MidiState {
 impl Default for MidiState {
     fn default() -> Self {
         Self {
-            held: BTreeMap::new(),
+            loss: None,
             port: MidiPort::Off,
             out_port: MidiPort::Off,
             in_ports: Vec::new(),
@@ -67,12 +83,12 @@ impl Default for MidiState {
 }
 
 impl MidiState {
-    pub(crate) fn held_pitches(&self) -> impl Iterator<Item = u8> + '_ {
-        self.held.keys().copied()
+    pub fn input_warning(&self) -> Option<&str> {
+        self.loss.as_ref().map(|loss| loss.message.as_str())
     }
 
-    pub(crate) fn holds(&self, midi: u8) -> bool {
-        self.held.contains_key(&midi)
+    pub(crate) fn recording_warning(&self) -> Option<&str> {
+        self.input_warning().filter(|_| self.record)
     }
 
     pub fn input_port(&self) -> Option<&str> {
@@ -117,7 +133,7 @@ impl MidiState {
     pub(crate) fn last_recorded_target(&self) -> Option<&str> {
         self.last_target_label.as_deref()
     }
-    pub(crate) fn recorded_step(&self) -> Option<u64> {
+    pub(crate) fn recorded_step(&self) -> Option<MidiRecordingStep> {
         self.last_rec_step
     }
     pub(crate) fn last_gesture_tick(&self) -> Option<Instant> {
@@ -138,24 +154,42 @@ impl CaptureSession {
     /// Each connection starts a new gesture, even on reopening the same port.
     pub(crate) fn replace_midi_input(&mut self, port: MidiPort) -> Vec<RackNoteOff> {
         self.midi.port = port;
+        if !self.midi.record {
+            self.midi.loss = None;
+        }
+        self.interrupt_midi_input()
+    }
+
+    pub(crate) fn lost_midi_events(&mut self, count: NonZeroU64) -> Vec<RackNoteOff> {
+        let released = self.interrupt_midi_input();
+        let dropped = self
+            .midi
+            .loss
+            .as_ref()
+            .map_or(0, |l| l.dropped)
+            .saturating_add(count.get());
+        let noun = if dropped == 1 { "event" } else { "events" };
+        let impact = if self.midi.record {
+            " · recording incomplete"
+        } else {
+            ""
+        };
+        let message = format!("MIDI IN lost {dropped} {noun}{impact}");
+        self.push_midi_log("MIDI IN".into(), format!("{count} lost"), message.clone());
+        self.midi.loss = Some(InputLoss { dropped, message });
+        released
+    }
+
+    /// An interrupted sequence cannot carry a held key, pick-up latch or
+    /// record gesture into the next sequence. Recording itself remains armed.
+    fn interrupt_midi_input(&mut self) -> Vec<RackNoteOff> {
         self.reset_midi_pickup();
         self.midi.cc_live.fill(None);
         self.midi.last = None;
+        self.midi.last_target_label = None;
         self.midi.tap_instants.clear();
         self.end_midi_gesture();
         self.release_midi_notes()
-    }
-
-    pub(crate) fn press_midi_note(&mut self, midi: u8, rack_id: Id) -> Option<RackNoteOff> {
-        self.midi.held.insert(midi, RackNoteOff { rack_id, midi })
-    }
-
-    pub(crate) fn release_midi_note(&mut self, midi: u8) -> Option<RackNoteOff> {
-        self.midi.held.remove(&midi)
-    }
-
-    pub(crate) fn release_midi_notes(&mut self) -> Vec<RackNoteOff> {
-        std::mem::take(&mut self.midi.held).into_values().collect()
     }
 
     pub(crate) fn connect_midi_output(&mut self, port: MidiPort) {
@@ -165,15 +199,16 @@ impl CaptureSession {
 
     pub(crate) fn discover_midi_ports(
         &mut self,
-        inputs: Vec<String>,
-        outputs: Vec<String>,
+        inputs: MidiPortScan,
+        outputs: MidiPortScan,
     ) -> MidiConnectRequest {
-        self.midi.in_ports = inputs;
-        self.midi.out_ports = outputs;
-        MidiConnectRequest {
-            input: self.midi.port.reconcile(&self.midi.in_ports),
-            output: self.midi.out_port.reconcile(&self.midi.out_ports),
-        }
+        let request = MidiConnectRequest {
+            input: self.midi.port.reconcile(&inputs),
+            output: self.midi.out_port.reconcile(&outputs),
+        };
+        self.midi.in_ports = inputs.names;
+        self.midi.out_ports = outputs.names;
+        request
     }
 
     pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
@@ -251,6 +286,9 @@ impl CaptureSession {
 
     pub(crate) fn toggle_midi_record(&mut self) -> bool {
         self.midi.record = !self.midi.record;
+        if self.midi.record {
+            self.midi.loss = None;
+        }
         self.midi.last_rec_step = None;
         self.midi.last_gesture_tick = None;
         self.midi.last_target_label = None;
@@ -266,7 +304,7 @@ impl CaptureSession {
             self.midi.last_target_label = target;
         }
     }
-    pub(crate) fn record_midi_step(&mut self, step: Option<u64>) {
+    pub(crate) fn record_midi_step(&mut self, step: Option<MidiRecordingStep>) {
         self.midi.last_rec_step = step;
     }
 

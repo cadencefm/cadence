@@ -252,13 +252,10 @@ impl App {
         })
     }
     pub(super) fn browse_samples(&mut self) -> Result<Outcome> {
-        let target = if let Some((rack, zone_id, module_id)) = self.focused_sample_target() {
-            BrowserTarget::AssignModule {
-                rack,
-                zone_id,
-                module_id: Some(module_id),
-            }
-        } else if let Some(rack_id) = self.active_voice_rack_id() {
+        if let Some(target) = self.focused_sample_target() {
+            return self.sample_deck_browse_assign(target);
+        }
+        let target = if let Some(rack_id) = self.active_voice_rack_id() {
             if let Some(voice) = self.voice_patch(rack_id) {
                 let z_idx = self.active_zone_index(rack_id, voice);
                 if let Some(zone) = voice.zones.get(z_idx) {

@@ -27,7 +27,7 @@ impl BindingTarget {
             return false;
         }
         match source {
-            BindingSource::Macro(_) => !matches!(address, ParamRef::Macro { .. }),
+            BindingSource::Macro(_) => cadence_core::macros::MacroBinding::accepts(address),
             BindingSource::Values(node) => {
                 !self.has_curve && !matches!(address,ParamRef::Node{node:target,..} if target==node)
             }

@@ -691,6 +691,58 @@ impl Project {
         Ok(stages)
     }
 
+    /// Inspect each participating stage at its own local step. A shared
+    /// node may have several readers at different phases. Equal clocks
+    /// share one reading and one evaluator cache for this traversal.
+    ///
+    /// Unlike source provenance, a meter ignores unchosen alternatives and
+    /// bypassed inputs. A sampled rest is still reported to the visitor.
+    pub fn visit_material_step(
+        &self,
+        ctx: &EvalContext<'_>,
+        root: Id,
+        time: i64,
+        mut visit: impl FnMut(Id, &NodeValue),
+    ) -> Result<()> {
+        let mut memo = EvalMemo::default();
+        let mut seen = HashSet::new();
+        let mut pending = vec![(root, time, 0usize)];
+        while let Some((source, at, depth)) = pending.pop() {
+            let (id, _) = self.resolve_node_override(ctx.override_scope, source);
+            if !seen.insert((id, at)) {
+                continue;
+            }
+            ensure!(
+                seen.len() <= MAX_NODES,
+                "Material step exceeds the graph limit"
+            );
+            ensure!(depth < MAX_DEPTH, "Material step exceeds the depth limit");
+            let node = self.node(id).context("Material stage missing")?;
+            let value = self.evaluate_memoized(ctx, id, at, 0, &mut memo)?;
+            visit(id, &value);
+            let children = self.resolve_stage_children_memoized(ctx, id, node, at, &mut memo)?;
+            if matches!(
+                node.body,
+                NodeBody::Apply {
+                    op: TransformOp::Every { .. } | TransformOp::Concat,
+                    ..
+                }
+            ) {
+                if let Some((chosen, step)) = children.chain_next {
+                    pending.push((chosen, step, depth + 1));
+                }
+            } else {
+                pending.extend(
+                    children
+                        .tree_children
+                        .into_iter()
+                        .map(|(child, _, step)| (child, step, depth + 1)),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Recursively trace the full retained source DAG behind `(root_node, time)` under `ctx`,
     /// sharing exact temporal clock-mapping and `override_scope` resolution with
     /// [`Project::trace_node_chain`].

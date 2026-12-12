@@ -108,10 +108,10 @@ pub use saturate::{
 pub use slice::{
     compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, default_zero_snap_radius,
     detect_grid_slices, detect_transient_slices, extract_trimmed_voice_buffers,
-    fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, slice_regions,
-    snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder, TrimmedVoiceBuffers,
-    DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS, MAX_TRANSIENT_GAP_MS,
-    MIN_NORMALIZE_TARGET_DBFS, MIN_TRANSIENT_GAP_MS,
+    fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, slice_markers,
+    slice_regions, snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder, SliceMarker,
+    TrimmedVoiceBuffers, DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS,
+    MAX_TRANSIENT_GAP_MS, MIN_NORMALIZE_TARGET_DBFS, MIN_TRANSIENT_GAP_MS,
 };
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all

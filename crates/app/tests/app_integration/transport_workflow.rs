@@ -89,10 +89,12 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         })
         .unwrap();
         a.set_jam_mode(true);
-        assert_eq!(
-            press(&mut a, 'z', KeyEventKind::Press).live_notes_on.len(),
-            1
-        );
+        assert!(matches!(
+            press(&mut a, 'z', KeyEventKind::Press)
+                .live_notes
+                .as_slice(),
+            [cadence_app::LiveNoteEvent::On(_)]
+        ));
         let out = match path {
             0 => a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap(),
             1 => a.apply(Action::Stop).unwrap(),
@@ -105,7 +107,10 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
                 TransportIntent::Seek { step: 0 }
             ]
         );
-        assert_eq!(out.live_notes_off.len(), 1);
+        assert!(matches!(
+            out.live_notes.as_slice(),
+            [cadence_app::LiveNoteEvent::Off(_)]
+        ));
         assert!(!a.is_auditioning());
         assert!(!a.playing());
         assert_eq!(a.playing_loop(), None);
@@ -113,7 +118,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         assert_eq!((a.arrange_ui().step, a.cursor()), (64, 3));
         assert_eq!(a.project(), &project);
         assert_eq!(a.revision(), revision);
-        assert!(a.release_held().live_notes_off.is_empty());
+        assert!(a.release_held().live_notes.is_empty());
     }
 }
 

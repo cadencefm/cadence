@@ -1863,17 +1863,18 @@ impl App {
         node: Id,
     ) -> Result<Outcome> {
         let id = self.doc.fresh_ids(1)?[0];
-        self.commit(
-            vec![Edit::PutModulation {
-                modulation: Modulation {
-                    id,
-                    name,
-                    target,
-                    node,
-                },
-            }],
-            "Created retained control relationship".into(),
-        )
+        let mut edits = Vec::new();
+        push_modulation(
+            self.project(),
+            Modulation {
+                id,
+                name,
+                target,
+                node,
+            },
+            &mut edits,
+        );
+        self.commit(edits, "Created retained control relationship".into())
     }
 
     pub(crate) fn apply_add_duck(
@@ -2445,6 +2446,20 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         filters,
         resets_cycle,
     }
+}
+
+/// Creating a driver for an empty Macro slot also materializes the slot.
+/// Commit both changes together so a rejected curve cannot leave a Macro.
+pub(crate) fn push_modulation(project: &Project, modulation: Modulation, edits: &mut Vec<Edit>) {
+    use cadence_core::macros::MacroControl;
+    if let ParamRef::Macro { index } = modulation.target {
+        if project.macro_control(index).is_none() {
+            edits.push(Edit::PutMacro {
+                macro_control: MacroControl::new(index, MacroControl::default_name(index)),
+            });
+        }
+    }
+    edits.push(Edit::PutModulation { modulation });
 }
 
 #[cfg(test)]

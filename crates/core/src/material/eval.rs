@@ -11,8 +11,8 @@ use crate::dsp::{sanitize_bpm, MAX_TEMPO_BPM, MIN_TEMPO_BPM};
 use crate::mixer::{EffectKind, OutParam, Rack, RackModTarget, RackRef, RackRole};
 use crate::music::{self, NoteEvent};
 use crate::params::{
-    ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamRef, ParamSpec, ValueMode,
-    VoiceSlotParam,
+    ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamContext, ParamRef, ParamSpec,
+    ValueMode, VoiceSlotParam,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -105,6 +105,12 @@ pub fn eval_value_points(
     let span = span_steps.max(1) as f64;
     let elapsed = (at - f64::from(a.step)).rem_euclid(period_f);
     Some(a.value + (b.value - a.value) * (elapsed / span).clamp(0.0, 1.0) as f32)
+}
+
+#[derive(Clone, Copy)]
+enum DynamicValue {
+    Normalized(f32),
+    Native(f32),
 }
 
 impl Project {
@@ -220,6 +226,12 @@ impl Project {
         };
         ensure!(period > 0, "Source period must be positive");
         Ok(period)
+    }
+
+    /// Map a source clock, including a pickup before zero, to the editor's local step.
+    pub fn editor_step(&self, id: Id, time: i64) -> Result<usize> {
+        let period = i64::try_from(self.editor_period(id)?)?;
+        Ok(time.rem_euclid(period) as usize)
     }
 
     /// Effective interpolation mode for a `Values` node, preserving `ValueMode::Ramp`
@@ -605,21 +617,84 @@ impl Project {
             }
             return None;
         }
+        match self.dynamic_value_at(address, song_step, live_values)? {
+            DynamicValue::Normalized(norm) => self.denormalize_param(address, norm),
+            DynamicValue::Native(native) => Some(native),
+        }
+    }
+
+    /// Keep native pins in their own units until a consumer knows its bounds.
+    fn dynamic_value_at(
+        &self,
+        address: ParamRef,
+        song_step: Option<u64>,
+        live_values: &[(ParamRef, f32)],
+    ) -> Option<DynamicValue> {
         if let Some(norm) = lookup_live_value(live_values, address) {
-            return self.denormalize_param(address, norm);
+            return Some(DynamicValue::Normalized(norm));
         }
         if let Some(step) = song_step {
             if let Some(norm) = self.direct_mod_at(address, step, live_values) {
-                return self.denormalize_param(address, norm);
+                return Some(DynamicValue::Normalized(norm));
             }
             if let Some(native) = self.section_value_at(address, step) {
-                return Some(native);
+                return Some(DynamicValue::Native(native));
             }
         }
-        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return self.denormalize_param(address, norm);
+        self.macro_fanout_at(address, song_step, live_values)
+            .map(DynamicValue::Normalized)
+    }
+
+    pub(super) fn frame_value_at(
+        &self,
+        address: ParamRef,
+        step: Option<u64>,
+        live: &[(ParamRef, f32)],
+    ) -> crate::score::FrameValue {
+        use crate::score::FrameValue;
+        match self.dynamic_value_at(address, step, live) {
+            Some(DynamicValue::Normalized(value)) => FrameValue::Normalized(value),
+            Some(DynamicValue::Native(frame)) => FrameValue::Native(frame.round() as usize),
+            None => FrameValue::Written,
         }
-        None
+    }
+
+    /// The same controls and interpolation used at trigger time, before per-note locks.
+    pub fn sampler_controls_at(
+        &self,
+        rack: Id,
+        zone: u16,
+        module: u16,
+        time: f64,
+        live: &[(ParamRef, f32)],
+    ) -> crate::score::FrameControls {
+        use crate::rack::ModuleParam;
+        let step = time.max(0.0).floor() as u64;
+        let frac = (time - step as f64).clamp(0.0, 1.0) as f32;
+        [
+            ModuleParam::SampleStart,
+            ModuleParam::SampleEnd,
+            ModuleParam::LoopStart,
+            ModuleParam::LoopEnd,
+        ]
+        .into_iter()
+        .map(|param| {
+            let address = ParamRef::Module {
+                rack,
+                zone,
+                module,
+                param,
+            };
+            let value = self.frame_value_at(address, Some(step), live);
+            let value = if frac > 0.0 && self.sound_lane_mode(address) == ValueMode::Ramp {
+                let next = (step.saturating_add(1)) % self.arrangement_steps().max(1) as u64;
+                value.interpolate(self.frame_value_at(address, Some(next), live), frac)
+            } else {
+                value
+            };
+            (param, value)
+        })
+        .collect()
     }
 
     /// Context for a chain sounding at `song_step` following conductor context by time.
@@ -928,37 +1003,51 @@ impl Project {
         }
     }
 
-    fn resolve_param_spec_context(
-        &self,
-        address: ParamRef,
-    ) -> (
-        Option<(crate::rack::ModuleKindTag, crate::rack::InPort)>,
-        Option<f32>,
-    ) {
-        let cable_target = if let ParamRef::Cable { rack, zone, cable } = address {
-            self.voice_rack(rack)
-                .and_then(Rack::voice_patch)
-                .and_then(|p| p.zone(zone))
-                .and_then(|z| {
-                    let c = z.cable(cable)?;
-                    let to_kind = z.module(c.to_module)?.kind.tag();
-                    Some((to_kind, c.to_port))
-                })
-        } else {
-            None
-        };
+    /// Resolve the authoritative descriptor for an existing project parameter.
+    pub fn param_spec(&self, address: ParamRef) -> Option<ParamSpec<'_>> {
+        self.param_address_exists(address)
+            .then(|| self.param_spec_or_fallback(address))
+    }
+
+    /// Detached addresses may still supply static display labels and hints.
+    pub fn param_spec_or_fallback(&self, address: ParamRef) -> ParamSpec<'_> {
         let default_override = match address {
+            ParamRef::Cable { rack, zone, cable } => {
+                let context = self
+                    .voice_patch(rack)
+                    .and_then(|patch| patch.zone(zone))
+                    .and_then(|z| {
+                        let c = z.cable(cable)?;
+                        Some(ParamContext::Cable(
+                            z.module(c.to_module)?.kind.tag(),
+                            c.to_port,
+                        ))
+                    });
+                return ParamSpec::from_address(address, context, None);
+            }
             ParamRef::Module {
                 rack,
                 zone,
                 module,
                 param,
-            } => self
-                .voice_rack(rack)
-                .and_then(Rack::voice_patch)
-                .and_then(|p| p.zone(zone))
-                .and_then(|z| z.module(module))
-                .and_then(|m| m.kind.tag().default_kind().read_native(param)),
+            } => {
+                let kind = self
+                    .voice_patch(rack)
+                    .and_then(|patch| patch.zone(zone))
+                    .and_then(|zone| zone.module(module))
+                    .map(|m| &m.kind);
+                let context = match kind {
+                    Some(crate::rack::ModuleKind::Sampler(smp))
+                        if param.is_frame_based()
+                            || param == crate::rack::ModuleParam::LoopMode =>
+                    {
+                        Some(ParamContext::Sampler(smp))
+                    }
+                    _ => None,
+                };
+                let default = kind.and_then(|kind| kind.tag().default_kind().read_native(param));
+                return ParamSpec::from_address(address, context, default);
+            }
             ParamRef::Effect { device, param } => self
                 .device(device)
                 .and_then(|(_, d)| d.kind.tag().default_device(0).read_normalized(param))
@@ -977,28 +1066,7 @@ impl Project {
             }),
             _ => None,
         };
-        (cable_target, default_override)
-    }
-
-    /// Resolve the authoritative [`ParamSpec`] for an existing `address` in this project.
-    /// Returns `None` if the addressed entity or parameter does not exist.
-    pub fn param_spec(&self, address: ParamRef) -> Option<ParamSpec> {
-        if !self.param_address_exists(address) {
-            return None;
-        }
-        let (cable_target, default_override) = self.resolve_param_spec_context(address);
-        Some(ParamSpec::from_address(
-            address,
-            cable_target,
-            default_override,
-        ))
-    }
-
-    /// Resolve a [`ParamSpec`] for `address`, falling back to static domain defaults if the
-    /// referenced entity is absent (e.g. formatting a stale/detached address or hint).
-    pub fn param_spec_or_fallback(&self, address: ParamRef) -> ParamSpec {
-        let (cable_target, default_override) = self.resolve_param_spec_context(address);
-        ParamSpec::from_address(address, cable_target, default_override)
+        ParamSpec::from_address(address, None, default_override)
     }
 
     /// Human-readable display name for any [`EntityRef`] in this project.
@@ -1405,27 +1473,33 @@ impl Project {
             .map(|v| v.clamp(0.0, 1.0))
     }
 
+    /// The last binding in macro application order determines this address.
+    pub fn controlling_macro(
+        &self,
+        address: ParamRef,
+    ) -> Option<(&crate::macros::MacroControl, &crate::macros::MacroBinding)> {
+        if matches!(address, ParamRef::Macro { .. }) {
+            return None;
+        }
+        self.macros
+            .iter()
+            .filter_map(|control| {
+                let binding = control
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.target == address)?;
+                Some((control, binding))
+            })
+            .max_by_key(|(control, _)| control.index)
+    }
+
     fn macro_fanout_at(
         &self,
         address: ParamRef,
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if self.macros.is_empty() || matches!(address, ParamRef::Macro { .. }) {
-            return None;
-        }
-        // Highest macro index wins when multiple macros bind the same target (matching
-        // ascending macro application order).
-        let (mac, binding) = self
-            .macros
-            .iter()
-            .filter_map(|mac| {
-                mac.bindings
-                    .iter()
-                    .find(|b| b.target == address)
-                    .map(|b| (mac, b))
-            })
-            .max_by_key(|(mac, _)| mac.index)?;
+        let (mac, binding) = self.controlling_macro(address)?;
         let x =
             self.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
         Some(binding.evaluate(x))
@@ -1451,19 +1525,11 @@ impl Project {
             let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
             return Some(OutParam::Gain.normalize(effective));
         }
-        if let Some(norm) = lookup_live_value(live_values, address) {
-            return Some(norm);
-        }
-        if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step, live_values) {
-                return Some(norm);
-            }
-            if let Some(native) = self.section_value_at(address, step) {
-                return self.normalize_param_native(address, native);
-            }
-        }
-        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return Some(norm);
+        if let Some(value) = self.dynamic_value_at(address, song_step, live_values) {
+            return match value {
+                DynamicValue::Normalized(norm) => Some(norm),
+                DynamicValue::Native(native) => self.normalize_param_native(address, native),
+            };
         }
         if let Some((rack_id, param)) = address.as_voice() {
             return self

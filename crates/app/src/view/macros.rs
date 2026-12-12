@@ -47,7 +47,7 @@ pub struct MacroSlotView {
     /// Live evaluated macro position (`0.0..=1.0`) when driven by a live value, modulation,
     /// or section value on `ParamRef::Macro`.
     pub effective_value: Option<f32>,
-    pub mod_pattern_name: Option<String>,
+    pub driver_label: Option<String>,
     /// True when a live value is heard in place of the curve.
     pub live_value: bool,
     pub midi_badge: Option<String>,
@@ -90,7 +90,7 @@ impl App {
             let live_mod = self.live_macro_modulation_at(index, query_time);
             let effective_value = live_mod.as_ref().map(|driven| driven.value);
             let live_value = live_mod.as_ref().is_some_and(|driven| driven.live);
-            let mod_pattern_name = live_mod.map(|driven| driven.curve);
+            let driver_label = live_mod.map(|driven| driven.driver_label);
             let midi_badge = self.midi_badge_for_macro(slot_i);
             let learning = self.is_macro_learning(slot_i);
             let active_edit = self.value_input_matches_control(&crate::ControlTarget::Macro(index));
@@ -129,7 +129,7 @@ impl App {
                     name: mac.name.clone(),
                     value: mac.value,
                     effective_value,
-                    mod_pattern_name,
+                    driver_label,
                     live_value,
                     midi_badge,
                     learning,
@@ -144,7 +144,7 @@ impl App {
                     name: MacroControl::default_name(index),
                     value: 0.0,
                     effective_value,
-                    mod_pattern_name,
+                    driver_label,
                     live_value,
                     midi_badge,
                     learning,

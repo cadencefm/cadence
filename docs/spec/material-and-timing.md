@@ -166,6 +166,8 @@ Both full song compilation and sliding-ring live compilation emit one flat, zero
 - **`mod_lanes` & `provenance`:** Sparse normalized automation lanes obeying the **Value Rule** (unmodulated parameters emit no lane and read native values directly), plus event provenance for inspection.
 - **Fast sound-only patch path:** Sound-only edits (`AddressClass::Sound`, uniform BPM) update compiled Rack parameters and graphs in place without re-evaluating musical nodes.
 
+The score stores each sampler marker in its native or normalized units. A frame lane distinguishes a written value from a pin in frames and a live, curve or Macro value in normalized units. Resolve the full crop and loop at trigger time against the decoded buffer. The same resolution supplies the Sound Rack readouts. A missing sample has no frame scale.
+
 ### Exact 5-Tier Parameter Precedence
 One pure resolver shared by compilation and live UI projection resolves every automatable `ParamRef` in strict descending order:
 

@@ -75,7 +75,7 @@ pub(crate) enum StaticPaletteOp {
 pub(crate) struct CommandSpec {
     pub id: &'static str,
     pub category: &'static str,
-    pub label: &'static str,
+    label: &'static str,
     pub detail: &'static str,
     pub keywords: &'static str,
     pub priority: i32,
@@ -101,7 +101,32 @@ const fn cmd(
     }
 }
 
-/// Authoritative catalog of static Cadence commands consumed by the Action Palette (`` ` `` / `:`).
+const fn lens(
+    id: &'static str,
+    kind: DeckKind,
+    detail: &'static str,
+    keywords: &'static str,
+) -> CommandSpec {
+    cmd(
+        id,
+        "LENS",
+        kind.lens_name(),
+        detail,
+        keywords,
+        StaticPaletteOp::GoDeck(kind),
+    )
+}
+
+impl CommandSpec {
+    pub(crate) fn title(&self) -> String {
+        match self.op {
+            StaticPaletteOp::GoDeck(_) => format!("Open {}", self.label),
+            _ => self.label.into(),
+        }
+    }
+}
+
+/// Static commands available to the Action Palette.
 pub(crate) const COMMANDS: &[CommandSpec] = &[
     // Sound & Sample Processing
     cmd(
@@ -496,77 +521,19 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     // Score and lens navigation
     cmd("score.form", "VIEW", "Toggle § Form Rail", "Show or hide section order above the Score",
         "form section overview arrange timeline", StaticPaletteOp::ToggleForm),
-    cmd("deck.rack", "DECK", "Open Sound Rack", "Inspect the selected voice or mix destination",
-        "instrument channel rack patchbay effects", StaticPaletteOp::GoDeck(DeckKind::Rack)),
-    cmd("deck.orbit", "DECK", "Open Orbit", "Compare the phases of parts in this section",
-        "orbit phase section cycles", StaticPaletteOp::GoDeck(DeckKind::Orbit)),
-    cmd(
-        "deck.arrange",
-        "DECK",
-        "Open Score",
-        "Focus workspace deck",
-        "deck arrange timeline song",
-        StaticPaletteOp::GoDeck(DeckKind::Arrange),
-    ),
-    cmd(
-        "deck.bank",
-        "DECK",
-        "Open Bank Launchpad",
-        "Focus workspace deck",
-        "deck bank clips launchpad material",
-        StaticPaletteOp::GoDeck(DeckKind::Bank),
-    ),
-    cmd(
-        "deck.pattern",
-        "DECK",
-        "Open Material Rack",
-        "Focus workspace deck",
-        "deck pattern piano roll notes values",
-        StaticPaletteOp::GoDeck(DeckKind::Pattern),
-    ),
-    cmd(
-        "deck.sample",
-        "DECK",
-        "Open Sample / Waveform Deck",
-        "Focus workspace deck",
-        "deck sample waveform slice chop cue riff loop crop",
-        StaticPaletteOp::GoDeck(DeckKind::Sample),
-    ),
-    cmd(
-        "deck.mixer",
-        "DECK",
-        "Open Mixer Deck",
-        "Focus workspace deck",
-        "deck mixer console faders strips",
-        StaticPaletteOp::GoDeck(DeckKind::Mixer),
-    ),
-    cmd(
-        "deck.take",
-        "DECK",
-        "Open Take Deck",
-        "Focus workspace deck",
-        "deck take performance recording",
-        StaticPaletteOp::GoDeck(DeckKind::Take),
-    ),
-    cmd(
-        "deck.graph",
-        "DECK",
-        "Open Signal Graph",
-        "Focus workspace deck",
-        "deck graph routing cables modular",
-        StaticPaletteOp::GoDeck(DeckKind::Graph),
-    ),
-    cmd(
-        "deck.macros",
-        "DECK",
-        "Open Macros Deck",
-        "Focus workspace deck",
-        "deck macros dials m1 m8",
-        StaticPaletteOp::GoDeck(DeckKind::Macros),
-    ),
+    lens("deck.rack", DeckKind::Rack, "Inspect the selected voice or mix destination", "instrument channel rack patchbay effects"),
+    lens("deck.orbit", DeckKind::Orbit, "Compare phases in the selected section", "orbit phase section cycles"),
+    lens("deck.arrange", DeckKind::Arrange, "Arrange placements and inspect events", "arrange timeline song"),
+    lens("deck.bank", DeckKind::Bank, "Launch parts and browse material", "bank clips launchpad material"),
+    lens("deck.pattern", DeckKind::Pattern, "Edit the phrase and its contributing stages", "pattern piano roll notes values"),
+    lens("deck.sample", DeckKind::Sample, "Inspect the waveform, crop and slices", "sample waveform slice chop cue riff loop crop"),
+    lens("deck.mixer", DeckKind::Mixer, "Balance levels and trace routing", "mixer console faders strips"),
+    lens("deck.take", DeckKind::Take, "Review a recorded performance", "take performance recording"),
+    lens("deck.graph", DeckKind::Graph, "Trace signal and composition paths", "graph routing cables modular signal composition"),
+    lens("deck.macros", DeckKind::Macros, "Perform with macros and edit bindings", "macros dials m1 m8"),
     cmd(
         "deck.devices_audio",
-        "DECK",
+        "LENS",
         "Devices · Audio",
         "Configure audio output, input, sample rate, buffer size & engine health",
         "deck devices audio interface output input cue sample rate buffer latency health cpu xruns",
@@ -574,9 +541,9 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         "deck.devices_midi",
-        "DECK",
-        "Open MIDI Deck",
-        "Focus Devices · MIDI controller deck",
+        "LENS",
+        "Devices · MIDI",
+        "Choose ports and configure a controller",
         "deck devices midi controller learn cc ports profile",
         StaticPaletteOp::GoDevices(DevicesTab::Midi),
     ),
@@ -622,7 +589,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         "deck.output_monitor",
-        "DECK",
+        "LENS",
         "Toggle Output Monitor Scope",
         "Show or hide final output waveform & peak meters",
         "output monitor scope meter",

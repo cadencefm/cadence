@@ -17,7 +17,7 @@ use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
     ValueMode,
 };
-use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
+use crate::score::{FrameValue, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -592,8 +592,8 @@ impl Project {
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreBuilder> {
         let mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
-        let mut mod_lanes = Vec::new();
-        let (racks, master) = build_score_racks(self, &mut mod_lanes, length, live_values)?;
+        let mut mod_lanes = VoiceAutomation::default();
+        let (racks, master) = build_score_racks(self, &mut mod_lanes, live_values)?;
         Ok(ScoreBuilder {
             title: self.title.to_string(),
             bpm: self.bpm.as_f64(),
@@ -638,8 +638,8 @@ impl Project {
         );
         let length = base.step_ranges.len().max(1);
         let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
-        let mut mod_lanes = Vec::new();
-        let (mut racks, master) = build_score_racks(self, &mut mod_lanes, length, &[])?;
+        let mut mod_lanes = VoiceAutomation::default();
+        let (mut racks, master) = build_score_racks(self, &mut mod_lanes, &[])?;
         write_sound_automation_into(
             self,
             &mut racks,
@@ -650,7 +650,8 @@ impl Project {
             |at| (self, Some(at as u64), &[]),
         )?;
         let mut next = base.with_sound_updates(self.bpm.as_f64(), racks, master, mixer);
-        next.mod_lanes = mod_lanes;
+        next.mod_lanes = mod_lanes.normalized;
+        next.frame_lanes = mod_lanes.frames;
         Ok(next)
     }
 
@@ -1043,7 +1044,7 @@ pub(super) struct ScoreBuilder {
     buckets: Vec<Vec<(usize, ScoreEvent)>>,
     pub(super) step_bpm: Vec<f64>,
     locks: Vec<ParamLock>,
-    mod_lanes: Vec<ModLane>,
+    mod_lanes: VoiceAutomation,
     provenance: Vec<EventOrigin>,
     required: HashSet<Id>,
     length: usize,
@@ -1216,7 +1217,8 @@ impl ScoreBuilder {
             step_ranges,
             step_bpm: self.step_bpm,
             locks: self.locks,
-            mod_lanes: self.mod_lanes,
+            mod_lanes: self.mod_lanes.normalized,
+            frame_lanes: self.mod_lanes.frames,
             required_rack_ids,
             provenance: self.provenance,
         };
@@ -1225,11 +1227,27 @@ impl ScoreBuilder {
     }
 }
 
+#[derive(Default)]
+struct VoiceAutomation {
+    normalized: Vec<ModLane>,
+    frames: Vec<ModLane<FrameValue>>,
+}
+
+impl VoiceAutomation {
+    fn set_frame_lane(&mut self, lane: ModLane<FrameValue>) {
+        upsert_mod_lane(&mut self.frames, lane);
+    }
+
+    fn group_samplers(&mut self) {
+        self.frames.sort_unstable_by_key(ModLane::sampler);
+    }
+}
+
 fn write_sound_automation_into<'a>(
     statics: &'a Project,
     racks: &mut [ScoreRack],
     mixer: &mut MixerState,
-    mod_lanes: &mut Vec<ModLane>,
+    mod_lanes: &mut VoiceAutomation,
     length: usize,
     live_addresses: &[ParamRef],
     mut slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
@@ -1395,7 +1413,22 @@ fn write_sound_automation_into<'a>(
 
     // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
     for addr in sound_targets {
-        let mode = resolve_sound_lane_mode(statics, addr);
+        let mode = statics.sound_lane_mode(addr);
+        if let Some((rack, target)) = addr.as_voice().filter(|(_, param)| param.is_frame_based()) {
+            if let Some(index) = racks.iter().position(|r| r.rack.id == rack) {
+                let values = slots
+                    .iter()
+                    .map(|&(song, step, live)| song.frame_value_at(addr, step, live))
+                    .collect();
+                mod_lanes.set_frame_lane(ModLane {
+                    rack_idx: index as u8,
+                    target,
+                    mode,
+                    values,
+                });
+            }
+            continue;
+        }
         let is_direct_gain = matches!(
             addr,
             ParamRef::Out {
@@ -1425,7 +1458,7 @@ fn write_sound_automation_into<'a>(
             if param.is_automatable() {
                 if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
                     upsert_mod_lane(
-                        mod_lanes,
+                        &mut mod_lanes.normalized,
                         ModLane {
                             rack_idx: rack_idx as u8,
                             target: param,
@@ -1531,29 +1564,20 @@ fn write_sound_automation_into<'a>(
             | ParamRef::Section { .. } => {}
         }
     }
+    mod_lanes.group_samplers();
     Ok(())
 }
 
-fn resolve_sound_lane_mode(project: &Project, target: ParamRef) -> ValueMode {
-    if let Some(m) = project.driver(target) {
-        return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
+impl Project {
+    pub(super) fn sound_lane_mode(&self, target: ParamRef) -> ValueMode {
+        self.driver(target)
+            .or_else(|| {
+                let (mac, _) = self.controlling_macro(target)?;
+                self.driver(ParamRef::Macro { index: mac.index })
+            })
+            .and_then(|m| self.value_mode(m.node).ok())
+            .unwrap_or(ValueMode::Hold)
     }
-    if let Some((mac, _)) = project
-        .macros
-        .iter()
-        .filter_map(|mac| {
-            mac.bindings
-                .iter()
-                .find(|b| b.target == target)
-                .map(|b| (mac, b))
-        })
-        .max_by_key(|(mac, _)| mac.index)
-    {
-        if let Some(m) = project.driver(ParamRef::Macro { index: mac.index }) {
-            return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
-        }
-    }
-    ValueMode::Hold
 }
 
 fn resolve_out_fader_only(
@@ -1574,16 +1598,7 @@ fn resolve_out_fader_only(
         }
     }
     let macro_val = |proj: &Project| -> Option<f32> {
-        let (mac, binding) = proj
-            .macros
-            .iter()
-            .filter_map(|mac| {
-                mac.bindings
-                    .iter()
-                    .find(|b| b.target == addr)
-                    .map(|b| (mac, b))
-            })
-            .max_by_key(|(mac, _)| mac.index)?;
+        let (mac, binding) = proj.controlling_macro(addr)?;
         let x =
             proj.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
         Some(binding.evaluate(x))
@@ -1603,21 +1618,14 @@ fn resolve_out_fader_only(
 
 fn build_score_racks(
     project: &Project,
-    mod_lanes: &mut Vec<ModLane>,
-    timeline_steps: usize,
+    mod_lanes: &mut VoiceAutomation,
     live_values: &[(ParamRef, f32)],
 ) -> Result<(Vec<ScoreRack>, Rack)> {
     let mut racks: Vec<ScoreRack> = project.racks.iter().cloned().map(ScoreRack::new).collect();
     let mut master = project.master.clone();
     if !project.macros.is_empty() {
-        apply_static_macros(
-            project,
-            live_values,
-            &mut racks,
-            &mut master,
-            mod_lanes,
-            timeline_steps,
-        );
+        apply_static_macros(project, live_values, &mut racks, &mut master, mod_lanes);
+        mod_lanes.group_samplers();
     }
     for sr in &mut racks {
         // Compile zone DAGs AFTER static macros mutate the voice patch so `CompiledCable.amount`
@@ -1670,8 +1678,7 @@ fn apply_static_macros(
     live_values: &[(ParamRef, f32)],
     racks: &mut [ScoreRack],
     master: &mut Rack,
-    mod_lanes: &mut Vec<ModLane>,
-    timeline_steps: usize,
+    mod_lanes: &mut VoiceAutomation,
 ) {
     let mut ordered: Vec<&MacroControl> = project.macros.iter().collect();
     ordered.sort_by_key(|m| m.index);
@@ -1690,15 +1697,12 @@ fn apply_static_macros(
                     // sample's real `sample.frames` on the audio engine, never `0`.
                     if !target_has_automation(project, live_values, binding.target) {
                         if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
-                            upsert_mod_lane(
-                                mod_lanes,
-                                ModLane {
-                                    rack_idx: rack_idx as u8,
-                                    target: param,
-                                    mode: ValueMode::Hold,
-                                    values: vec![norm.clamp(0.0, 1.0); timeline_steps.max(1)],
-                                },
-                            );
+                            mod_lanes.set_frame_lane(ModLane {
+                                rack_idx: rack_idx as u8,
+                                target: param,
+                                mode: ValueMode::Hold,
+                                values: vec![FrameValue::Normalized(norm.clamp(0.0, 1.0))],
+                            });
                         }
                     }
                 } else if let Some(voice) = racks
@@ -1809,7 +1813,7 @@ fn upsert_rack_send(
     }
 }
 
-fn upsert_mod_lane(lanes: &mut Vec<ModLane>, lane: ModLane) {
+fn upsert_mod_lane<T>(lanes: &mut Vec<ModLane<T>>, lane: ModLane<T>) {
     if let Some(existing) = lanes
         .iter_mut()
         .find(|l| l.rack_idx == lane.rack_idx && l.target == lane.target)
@@ -1836,6 +1840,105 @@ mod tests {
     use crate::mixer::Rack;
     use crate::music::{ChordTone, Pitch};
     use crate::rack::RackPatch;
+
+    #[test]
+    fn sampler_frame_drivers_keep_native_pins_between_normalized_sources() {
+        use crate::macros::MacroBinding;
+        use crate::material::{Modulation, ValuePoint};
+        use crate::rack::ModuleParam;
+        let mut project = Project::empty();
+        project
+            .racks
+            .push(Rack::voice(1, "Chop", RackPatch::default_sampler()));
+        let address = ParamRef::Module {
+            rack: 1,
+            zone: 1,
+            module: 1,
+            param: ModuleParam::SampleStart,
+        };
+        let mut section = Section::new(1, "Chorus", 4);
+        section.values.push((address, 343.0));
+        let mut second = SectionInstance::new(2, 1, 8);
+        second.values.push((address, 1_301.0));
+        project.sections.push(section);
+        project
+            .instances
+            .extend([SectionInstance::new(1, 1, 4), second]);
+
+        let at = |score: &ScoreWindow, pos: f64| {
+            score
+                .sampler_controls(0, 1, pos)
+                .next()
+                .unwrap()
+                .1
+                .sample_start
+        };
+        let plain = project.compile().unwrap();
+        assert_eq!(at(&plain, 3.5), FrameValue::Written);
+        assert_eq!(at(&plain, 4.0), FrameValue::Native(343));
+        assert_eq!(at(&plain, 8.0), FrameValue::Native(1_301));
+        assert_eq!(at(&plain, 12.0), FrameValue::Written);
+        assert!(plain.sampler_controls(0, 2, 4.0).next().is_none());
+
+        let mut mac = MacroControl::new(0, "Window");
+        mac.value = 0.25;
+        mac.bindings.push(MacroBinding::new(address, 0.0, 1.0));
+        project.macros.push(mac);
+        let flags = LiveFlags::default();
+        let patched = project.patch_score_sound(&plain, &flags).unwrap();
+        assert_eq!(patched.frame_lanes, project.compile().unwrap().frame_lanes);
+        assert_eq!(at(&patched, 3.5), FrameValue::Normalized(0.25));
+        assert_eq!(at(&patched, 4.0), FrameValue::Native(343));
+        assert_eq!(at(&patched, 12.0), FrameValue::Normalized(0.25));
+
+        project.nodes.push(Node::named(
+            1,
+            "Ramp",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                mode: ValueMode::Ramp,
+                period: 2,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    ValuePoint {
+                        step: 1,
+                        value: 1.0,
+                    },
+                ],
+            },
+        ));
+        project.modulations.push(Modulation {
+            id: 1,
+            name: "Sweep".into(),
+            target: ParamRef::Macro { index: 0 },
+            node: 1,
+        });
+        let curve = project.compile().unwrap();
+        for (position, expected) in [
+            (2.5, FrameValue::Normalized(0.5)),
+            (3.5, FrameValue::Normalized(1.0)),
+            (11.75, FrameValue::Native(1_301)),
+            (12.5, FrameValue::Normalized(0.5)),
+        ] {
+            assert_eq!(at(&curve, position), expected);
+            assert_eq!(
+                project
+                    .sampler_controls_at(1, 1, 1, position, &[])
+                    .sample_start,
+                expected
+            );
+        }
+        project.modulations[0].target = address;
+        let direct = project.compile().unwrap();
+        assert_eq!(at(&direct, 4.5), FrameValue::Normalized(0.5));
+        let riding = project
+            .compile_with_live(&flags, &[(address, 0.75)])
+            .unwrap();
+        assert_eq!(at(&riding, 4.5), FrameValue::Normalized(0.75));
+    }
 
     #[test]
     fn placement_notes_at_matches_compiler_with_local_exceptions_retrigger_and_swing_carry() {

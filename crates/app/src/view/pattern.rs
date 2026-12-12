@@ -178,7 +178,9 @@ pub struct MaterialPatchbayNodeView {
     pub is_output: bool,
     pub pinned_monitor: bool,
     pub inputs: Vec<MaterialPatchbayPortView>,
-    pub mini_activity: Vec<f32>,
+    /// Peak reading for this stage at the inspected output step. A missing
+    /// reading is distinct from a sampled rest (`Some(0.0)`).
+    pub activity: Option<f32>,
 }
 
 /// One typed cable connecting two upstream/downstream nodes inside the Material Patchbay.
@@ -201,15 +203,52 @@ pub struct MaterialPatchbayCableView {
 /// Topological left-to-right Patchbay DAG view of the Material Rack's upstream composition graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialPatchbayView {
+    pub viewport: crate::layout::GraphViewport,
     pub col_count: usize,
     pub nodes: Vec<MaterialPatchbayNodeView>,
     pub cables: Vec<MaterialPatchbayCableView>,
     pub output_node_id: Id,
 }
 
+impl MaterialPatchbayView {
+    /// Read each participating branch once per distinct source clock. A
+    /// shared motif reached at multiple phases shows the strongest onset.
+    fn sample(&mut self, project: &Project, ctx: &EvalContext<'_>, step: i64) {
+        let mut levels = HashMap::<Id, f32>::with_capacity(self.nodes.len());
+        let result = project.visit_material_step(ctx, self.output_node_id, step, |id, value| {
+            if let Some(level) = material_level(value) {
+                let peak = levels.entry(id).or_default();
+                *peak = peak.max(level);
+            }
+        });
+        if result.is_ok() {
+            for node in &mut self.nodes {
+                node.activity = levels.get(&node.id).copied();
+            }
+        }
+    }
+}
+
+fn material_level(value: &NodeValue) -> Option<f32> {
+    match value {
+        NodeValue::Notes(events) => Some(
+            events
+                .iter()
+                .flat_map(|event| {
+                    std::iter::once(event.velocity.as_f32())
+                        .chain(event.chord.iter().map(|tone| tone.velocity.as_f32()))
+                })
+                .fold(0.0, f32::max),
+        ),
+        NodeValue::Rhythm(hit) => Some(if *hit { 1.0 } else { 0.0 }),
+        NodeValue::Value(value) => value.is_finite().then(|| value.abs() / (1.0 + value.abs())),
+    }
+}
+
 /// Complete Material Rack Lens header, stage chain, provenance trace, live monitors, and Patchbay.
 #[derive(Clone, Debug)]
 pub struct MaterialRackView {
+    pub destination: Option<super::SoundDestination>,
     pub tab: MaterialRackTab,
     pub output_node_id: Id,
     pub output_name: String,
@@ -1017,10 +1056,10 @@ impl App {
                         self.collect_sibling_ghost_notes(
                             node.id,
                             scope,
+                            state.material.occurrence,
                             page_start,
                             page_steps,
-                            &mut min_midi,
-                            &mut max_midi,
+                            (&mut min_midi, &mut max_midi),
                         )
                     } else {
                         Vec::new()
@@ -1247,10 +1286,10 @@ impl App {
             let _ = self.collect_sibling_ghost_notes(
                 node_id,
                 scope,
+                self.workspace.material_state().occurrence,
                 page_start,
                 page_steps,
-                &mut min_midi,
-                &mut max_midi,
+                (&mut min_midi, &mut max_midi),
             );
         }
         let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
@@ -1272,21 +1311,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> MaterialRackView {
         let project = self.project();
-        let available_placement = match scope {
-            EditScope::Placement(pid) if self.placement(pid).is_some() => Some(pid),
-            _ => material
-                .occurrence
-                .map(|at| at.placement)
-                .filter(|&pid| self.placement(pid).is_some())
-                .or_else(|| {
-                    self.selected_placement().filter(|&pid| {
-                        self.placement(pid).is_some_and(|(_, p)| {
-                            project.contains_material(p.node, focused_id, None)
-                        })
-                    })
-                }),
-        };
-
+        let available_placement = self.available_pattern_placement(focused_id, scope, &material);
         let visit_inst_id = material
             .occurrence
             .and_then(|at| at.visit)
@@ -1323,12 +1348,8 @@ impl App {
         let override_scope = edit_scope.override_scope();
 
         let output_node_id = material
-            .output_node
-            .filter(|&out_id| {
-                self.node(out_id).is_some()
-                    && project.contains_material(out_id, focused_id, override_scope)
-            })
-            .unwrap_or(focused_id);
+            .with_scope(edit_scope)
+            .output_for(project, focused_id);
         let output_name = self
             .node(output_node_id)
             .map_or_else(|| "Material".into(), |n| n.display_name());
@@ -1399,8 +1420,12 @@ impl App {
                 None => None,
             };
             let pinned_monitor = material.monitor_pinned(effective, is_output);
-            let mini_activity =
-                self.evaluate_mini_activity(effective, page_start, page_steps, &eval_ctx);
+            let mini_activity = match material.tab {
+                MaterialRackTab::Panel => {
+                    self.evaluate_mini_activity(effective, page_start, page_steps, &eval_ctx)
+                }
+                MaterialRackTab::Patchbay => Vec::new(),
+            };
             MaterialStageChipView {
                 authored_id: authored,
                 id: effective,
@@ -1556,17 +1581,30 @@ impl App {
 
         // Material Patchbay DAG view (computed lazily only when `tab == Patchbay`).
         let patchbay = (material.tab == MaterialRackTab::Patchbay).then(|| {
-            self.build_material_patchbay_view(
+            let mut graph = self.build_material_patchbay_view(
                 output_node_id,
                 focused_id,
                 &stages,
                 material.with_scope(edit_scope),
                 pointer_counts,
                 &eval_ctx,
-            )
+            );
+            if let Some((ctx, step)) = self.patchbay_clock(
+                output_node_id,
+                material.occurrence,
+                cursor,
+                eval_ctx,
+                snapshot,
+            ) {
+                graph.sample(project, &ctx, step);
+            }
+            graph
         });
 
         MaterialRackView {
+            destination: material
+                .occurrence
+                .and_then(|at| super::SoundDestination::for_lane(project, at.lane)),
             tab: material.tab,
             output_node_id,
             output_name,
@@ -1757,26 +1795,18 @@ impl App {
         eval_ctx: &EvalContext<'_>,
     ) -> Vec<f32> {
         const BARS: usize = 8;
-        let project = self.project();
-        let stride = (page_steps.max(1) as f32 / BARS as f32).max(1.0);
-        let mut out = Vec::with_capacity(BARS);
-        for b in 0..BARS {
-            let step = page_start + ((b as f32 * stride).floor() as usize);
-            let mag = match project.evaluate_node_in(eval_ctx, node_id, step as i64) {
-                Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                    let avg_vel =
-                        evs.iter().map(|e| e.velocity.as_f32()).sum::<f32>() / evs.len() as f32;
-                    avg_vel.clamp(0.28, 1.0)
-                }
-                Ok(NodeValue::Rhythm(true)) => 0.85,
-                Ok(NodeValue::Value(v)) if v.is_finite() => {
-                    (v.abs() / (1.0 + v.abs())).clamp(0.12, 1.0)
-                }
-                _ => 0.0,
-            };
-            out.push(mag);
-        }
-        out
+        let count = page_steps.min(BARS);
+        (0..count)
+            .map(|bar| {
+                let step = page_start + bar * page_steps / count;
+                self.project()
+                    .evaluate_node_in(eval_ctx, node_id, step as i64)
+                    .ok()
+                    .as_ref()
+                    .and_then(material_level)
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     fn build_material_trace_ribbon<'a>(
@@ -1829,8 +1859,9 @@ impl App {
                 };
                 // The ribbon's header uses song time. Stage buttons navigate
                 // the editor's local period, including wrapped negative pickups.
-                let period = self.length_of(Some(id), EditScope::Definition).max(1);
-                let stage_step = stage.stage_time.rem_euclid(period as i64) as usize;
+                let stage_step = project
+                    .editor_step(id, stage.stage_time)
+                    .unwrap_or_default();
                 MaterialTraceStageView {
                     node_id: id,
                     name: stage.node_name,
@@ -1843,6 +1874,70 @@ impl App {
             })
             .collect();
         (Some(summary), ribbon)
+    }
+
+    /// A stopped rack inspects its bound use, or the definition cursor.
+    /// During playback only the original visit may drive a held occurrence.
+    fn patchbay_clock<'a>(
+        &'a self,
+        output: Id,
+        occurrence: Option<crate::layout::MaterialOccurrence>,
+        cursor: usize,
+        edit_context: EvalContext<'a>,
+        snapshot: &AudioSnapshot,
+    ) -> Option<(EvalContext<'a>, i64)> {
+        let project = self.project();
+        let (lane, placement, song_step, reading) = if snapshot.playing {
+            let observed = self.observed_transport_step(snapshot);
+            let request =
+                self.playback_request_of(Some(output), EditScope::Definition, observed)?;
+            let playback = playback::pattern_playback_live(
+                project,
+                self.flags(),
+                self.live_projection(observed),
+                request,
+            )
+            .ok()?;
+            let marker = playback.markers.iter().find(|marker| {
+                occurrence.is_none_or(|at| {
+                    marker.placement == Some(at.placement) && marker.lane == Some(at.lane)
+                })
+            })?;
+            if marker.local_exception {
+                return None;
+            }
+            let time = marker.source_time.floor() as i64;
+            let (Some(lane), Some(placement)) = (marker.lane, marker.placement) else {
+                return Some((edit_context, time));
+            };
+            (
+                lane,
+                placement,
+                self.song_position_opt(observed)?,
+                Some(time),
+            )
+        } else if let Some(at) = occurrence {
+            (at.lane, at.placement, u64::from(at.song_step), None)
+        } else {
+            return Some((edit_context, cursor as i64));
+        };
+        let sheets = project.sheets();
+        let played = sheets.at(lane, song_step)?;
+        let place = played.as_play()?;
+        let visit = played.instance.map(|owner| owner.id).or_else(|| {
+            project
+                .instance_at(song_step)
+                .map(|(instance, _)| instance.id)
+        });
+        if place.id != placement || occurrence.is_some_and(|at| at.visit != visit) {
+            return None;
+        }
+        let context =
+            project.placement_context(place, played.instance, song_step, edit_context.live_values);
+        Some((
+            context,
+            reading.unwrap_or_else(|| place.pattern_time(song_step as i64)),
+        ))
     }
 
     fn build_material_patchbay_view(
@@ -1861,106 +1956,73 @@ impl App {
         let editable = material.edit_scope.local_placement().is_none();
         let stages: HashMap<_, _> = stages.iter().map(|s| (s.id, s)).collect();
 
-        // Postorder visits the main input first, keeping the main chain on
-        // row zero. A shared source is projected once but keeps every port.
-        let mut stack = vec![(output, false)];
-        let mut dependencies = HashMap::new();
         let mut positions: HashMap<Id, usize> = HashMap::new();
         let mut nodes: Vec<MaterialPatchbayNodeView> = Vec::new();
         let mut cables = Vec::new();
-        let mut rows = Vec::new();
-        while let Some((id, expanded)) = stack.pop() {
-            if !expanded {
-                let std::collections::hash_map::Entry::Vacant(slot) = dependencies.entry(id) else {
-                    continue;
-                };
-                let Some(node) = project.node(id) else {
-                    continue;
-                };
-                let mut ports = node.body.source_roles();
-                for (source, _) in &mut ports {
-                    *source = resolve(*source);
+        let rows =
+            MaterialRackState::patchbay_columns(project, output, scope, |node, col, row, ports| {
+                let id = node.id;
+                let bypassed = node.body.is_bypassed();
+                let mut inputs = Vec::with_capacity(ports.len());
+                for (index, &(source, role_label)) in ports.iter().enumerate() {
+                    let Some(&source_index) = positions.get(&source) else {
+                        continue;
+                    };
+                    let from = &nodes[source_index];
+                    inputs.push(MaterialPatchbayPortView {
+                        role_label,
+                        stream_kind: from.stream_kind,
+                        side_index: index.checked_sub(1).filter(|_| editable),
+                    });
+                    cables.push(MaterialPatchbayCableView {
+                        from_node: source,
+                        to_node: id,
+                        from_col: from.col,
+                        from_row: from.row,
+                        to_col: col,
+                        to_row: row,
+                        to_input_index: index,
+                        is_side_input: index > 0,
+                        role_label,
+                        stream_kind: from.stream_kind,
+                        bypassed,
+                        highlighted: source == focused_id || id == focused_id,
+                    });
                 }
-                stack.push((id, true));
-                stack.extend(ports.iter().rev().map(|&(source, _)| (source, false)));
-                slot.insert((node, ports));
-                continue;
-            }
 
-            let (node, ports) = &dependencies[&id];
-            let col = ports
-                .iter()
-                .filter_map(|(source, _)| positions.get(source))
-                .map(|&index| nodes[index].col + 1)
-                .max()
-                .unwrap_or(0);
-            if col == rows.len() {
-                rows.push(0);
-            }
-            let row = rows[col];
-            rows[col] += 1;
-            let bypassed = node.body.is_bypassed();
-            let mut inputs = Vec::with_capacity(ports.len());
-            for (index, &(source, role_label)) in ports.iter().enumerate() {
-                let Some(&source_index) = positions.get(&source) else {
-                    continue;
-                };
-                let from = &nodes[source_index];
-                inputs.push(MaterialPatchbayPortView {
-                    role_label,
-                    stream_kind: from.stream_kind,
-                    side_index: index.checked_sub(1).filter(|_| editable),
-                });
-                cables.push(MaterialPatchbayCableView {
-                    from_node: source,
-                    to_node: id,
-                    from_col: from.col,
-                    from_row: from.row,
-                    to_col: col,
-                    to_row: row,
-                    to_input_index: index,
-                    is_side_input: index > 0,
-                    role_label,
-                    stream_kind: from.stream_kind,
+                let stage = stages.get(&id);
+                let stream_kind = stage.map_or_else(
+                    || {
+                        project
+                            .node_type_in(id, scope)
+                            .map(MaterialStreamKind::from_node_type)
+                            .unwrap_or(MaterialStreamKind::Notes)
+                    },
+                    |s| s.stream_kind,
+                );
+                let is_output = id == output;
+                positions.insert(id, nodes.len());
+                nodes.push(MaterialPatchbayNodeView {
+                    id,
+                    name: node.display_name(),
+                    kind_tag: stage_kind_tag(&node.body),
+                    summary: node.body.summary(),
+                    stream_kind,
+                    col,
+                    row,
+                    pointer_count: pointer_counts.get(&id).copied().unwrap_or(0),
                     bypassed,
-                    highlighted: source == focused_id || id == focused_id,
+                    can_bypass: editable && matches!(node.body, NodeBody::Apply { .. }),
+                    active: id == focused_id,
+                    is_output,
+                    pinned_monitor: material.monitor_pinned(id, is_output),
+                    inputs,
+                    activity: None,
                 });
-            }
-
-            // Reuse the sampled stage displays. Opening a patchbay must not
-            // evaluate a potentially wide dependency tree at every card.
-            let stage = stages.get(&id);
-            let stream_kind = stage.map_or_else(
-                || {
-                    project
-                        .node_type_in(id, scope)
-                        .map(MaterialStreamKind::from_node_type)
-                        .unwrap_or(MaterialStreamKind::Notes)
-                },
-                |s| s.stream_kind,
-            );
-            let is_output = id == output;
-            positions.insert(id, nodes.len());
-            nodes.push(MaterialPatchbayNodeView {
-                id,
-                name: node.display_name(),
-                kind_tag: stage_kind_tag(&node.body),
-                summary: node.body.summary(),
-                stream_kind,
-                col,
-                row,
-                pointer_count: pointer_counts.get(&id).copied().unwrap_or(0),
-                bypassed,
-                can_bypass: editable && matches!(node.body, NodeBody::Apply { .. }),
-                active: id == focused_id,
-                is_output,
-                pinned_monitor: material.monitor_pinned(id, is_output),
-                inputs,
-                mini_activity: stage.map_or_else(Vec::new, |s| s.mini_activity.clone()),
             });
-        }
 
         MaterialPatchbayView {
+            viewport: material.patchbay_viewport(),
             col_count: rows.len(),
             nodes,
             cables,
@@ -3206,6 +3268,101 @@ mod tests {
             .nodes
             .iter()
             .all(|n| !n.can_bypass && n.inputs.iter().all(|port| port.side_index.is_none())));
+    }
+
+    #[test]
+    fn patchbay_tracks_only_the_held_visit_and_its_own_phase() {
+        use crate::layout::MaterialOccurrence;
+        use cadence_core::material::{Item, Section, SectionInstance};
+        use cadence_core::mixer::Rack;
+
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+        project
+            .racks
+            .push(Rack::voice(1, "Pads", RackPatch::default_synth()));
+        project.lanes.push(Lane::new(2, "Chords", 1));
+        project.nodes.push(Node::new(
+            3,
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(1, 1)],
+            },
+        ));
+        let mut section = Section::new(4, "Verse", 16);
+        section.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::in_section(5, 3, 0, 16),
+        });
+        project.sections.push(section);
+        project.instances = vec![
+            SectionInstance::new(6, 4, 0),
+            SectionInstance::new(7, 4, 16),
+        ];
+        let mut app = App::new_in_memory(project, "visits.json".into()).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        let at = MaterialOccurrence {
+            visit: Some(7),
+            lane: 2,
+            placement: 5,
+            song_step: 17,
+        };
+        let context = app.project().definition_context();
+        let read = |playing, absolute_step| {
+            let snapshot = AudioSnapshot {
+                playing,
+                absolute_step,
+                ..Default::default()
+            };
+            app.patchbay_clock(3, Some(at), 0, context, &snapshot)
+                .map(|(_, step)| step)
+        };
+        assert_eq!(read(false, 0), Some(1));
+        assert_eq!(read(true, 1), None);
+        assert_eq!(read(true, 17), Some(1));
+        assert_eq!(read(true, 18), Some(2));
+    }
+
+    #[test]
+    fn patchbay_distinguishes_sampled_rests_from_unselected_concat_inputs() {
+        let mut project = Project::empty();
+        for (id, steps) in [(1, vec![true, false]), (2, vec![false, true, false])] {
+            project
+                .nodes
+                .push(Node::new(id, NodeBody::Rhythm { steps }));
+        }
+        project.nodes.push(Node::new(
+            3,
+            NodeBody::Apply {
+                main: 1,
+                side: vec![2],
+                op: TransformOp::Concat,
+                bypassed: false,
+            },
+        ));
+        let app = App::new_in_memory(project, "alternating.json".into()).unwrap();
+        let project = app.project();
+        let context = project.definition_context();
+        let mut graph = app.build_material_patchbay_view(
+            3,
+            3,
+            &[],
+            MaterialRackState::default(),
+            &project.pointer_counts(),
+            &context,
+        );
+        for (step, expected) in [
+            (0, [Some(1.0), None, Some(1.0)]),
+            (1, [Some(0.0), None, Some(0.0)]),
+            (2, [None, Some(0.0), Some(0.0)]),
+            (3, [None, Some(1.0), Some(1.0)]),
+        ] {
+            graph.sample(project, &context, step);
+            assert_eq!(
+                graph.nodes.iter().map(|n| n.activity).collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

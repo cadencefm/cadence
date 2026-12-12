@@ -1,9 +1,9 @@
-{"label": "Keep the placement grid, then reveal the evaluated song", "keys": ["Home", "1", "z", "s", "v", "e"], "expect": {"nodes": 12, "lanes": 4, "placements": 5, "revision": 0}}
-{"label": "Inspect scheduled note origin", "action": {"op": "inspect_arrangement_event"}, "expect": {"revision": 0}}
-{"label": "Follow the chain input at its own wrapped source position", "keys": ["Down", "s"], "expect": {"revision": 0}}
-{"label": "Return through provenance to the arrangement", "keys": ["Backspace"], "expect": {"revision": 0}}
-{"label": "Switch to the selected lane's song-time piano roll", "keys": ["v", "r"], "expect": {"revision": 0}}
-{"label": "Return to placements and remove a placement", "keys": ["v", "w", "x"], "expect": {"revision": 1}}
-{"label": "Undo the gesture; preserve the retained composition", "keys": ["Ctrl+z"], "expect": {"revision": 2, "nodes": 12, "placements": 5}}
+{"label": "Keep Score visible and open Evaluated Overview", "keys": ["Home", "1", "z", "s", "v", "e"], "expect": {"nodes": 12, "lanes": 4, "placements": 5, "revision": 0, "workspace": "arrange"}}
+{"label": "Open Event Provenance on the selected note", "keys": ["Enter"], "expect": {"mode": "EVENT PROVENANCE", "revision": 0}}
+{"label": "Follow the chain input at its own wrapped source position", "keys": ["Down", "s"], "expect": {"revision": 0, "workspace": "pattern", "dirty": false}}
+{"label": "Return to the same provenance row", "keys": ["Esc"], "expect": {"mode": "EVENT PROVENANCE", "revision": 0}}
+{"label": "Switch to the selected lane's song-time piano roll", "keys": ["Esc", "v", "r"], "expect": {"revision": 0, "mode": "STUDIO", "workspace": "arrange"}}
+{"label": "Return to placements and remove a placement", "keys": ["v", "w", "x"], "expect": {"revision": 1, "placements": 4}}
+{"label": "Undo the gesture; preserve the retained composition", "keys": ["Ctrl+z"], "expect": {"revision": 2, "nodes": 12, "placements": 5, "dirty": false}}
 {"label": "Follow playback across a song page", "keys": ["t", "w", "t", "g", "4", "Enter", "Space"], "expect": {"revision": 2, "playing": true}}
-{"label": "Toggle follow, then return the transport to Song start", "keys": ["t", "w", "t", "w", "Home"], "expect": {"revision": 2, "ready": true}}
+{"label": "Toggle follow, then return the transport to Song start", "keys": ["t", "w", "Home"], "expect": {"revision": 2, "ready": true, "playing": false, "dirty": false}}

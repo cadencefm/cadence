@@ -37,7 +37,7 @@ Check the target before starting, particularly when an existing sampler is focus
 
 Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Select an output if the controller accepts feedback. Try a profile before creating individual mappings.
 
-The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately.
+The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
 
 - **Generic MIDI** gives you a starting point for your own bindings.
 - **Standard CC** maps a common set of knobs, faders and transport controls.

@@ -335,11 +335,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             (inst_col, lanes_col, gv.columns[lanes_col].nodes.len())
         };
         graph_app
-            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                col: inst_col,
-                row: 0,
-                open: false,
-            })
+            .apply_pointer_op(crate::common::focused_source(&graph_app).graph(
+                cadence_app::pointer::GraphOp::SelectNode {
+                    col: inst_col,
+                    row: 0,
+                    open: false,
+                },
+            ))
             .unwrap();
         let px_graph_inst = render_checked(
             gpu,
@@ -349,11 +351,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
         graph_app
-            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                col: lanes_col,
-                row: lanes_count / 2,
-                open: false,
-            })
+            .apply_pointer_op(crate::common::focused_source(&graph_app).graph(
+                cadence_app::pointer::GraphOp::SelectNode {
+                    col: lanes_col,
+                    row: lanes_count / 2,
+                    open: false,
+                },
+            ))
             .unwrap();
         let px_graph_mid = render_checked(
             gpu,
@@ -474,11 +478,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             (ch_pos, macro_col)
         };
         fx_app
-            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                col: ch_pos.0,
-                row: ch_pos.1,
-                open: false,
-            })
+            .apply_pointer_op(crate::common::focused_source(&fx_app).graph(
+                cadence_app::pointer::GraphOp::SelectNode {
+                    col: ch_pos.0,
+                    row: ch_pos.1,
+                    open: false,
+                },
+            ))
             .unwrap();
         let px_fx_cables = render_checked(
             gpu,
@@ -489,11 +495,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
 
         fx_app
-            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                col: macro_col,
-                row: 0,
-                open: false,
-            })
+            .apply_pointer_op(crate::common::focused_source(&fx_app).graph(
+                cadence_app::pointer::GraphOp::SelectNode {
+                    col: macro_col,
+                    row: 0,
+                    open: false,
+                },
+            ))
             .unwrap();
         let px_macro_cables = render_checked(
             gpu,
@@ -823,11 +831,13 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Harmony")
             .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
-            col: 0,
-            row: harmony,
-            open: false,
-        })
+        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+            cadence_app::pointer::GraphOp::SelectNode {
+                col: 0,
+                row: harmony,
+                open: false,
+            },
+        ))
         .unwrap();
         let lit = view(&mut app);
         let in_path = |col: usize, name: &str| {
@@ -861,11 +871,13 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Lead Swing")
             .expect("Lead Swing in STAGE 2");
-        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
-            col: 2,
-            row: swing_row,
-            open: false,
-        })
+        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+            cadence_app::pointer::GraphOp::SelectNode {
+                col: 2,
+                row: swing_row,
+                open: false,
+            },
+        ))
         .unwrap();
         let before = view(&mut app);
         assert!(before.columns[2].nodes[swing_row].detail.contains("18%"));
@@ -2075,8 +2087,8 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
         let f_sig = app.frame_view(&snap, STATUS);
         render_checked(gpu, "song-map-follow-signal-dark.png", &f_sig, &dark, 0.12);
 
-        app.apply_pointer_op(cadence_app::pointer::GraphOp::SetGraphMode(
-            GraphMode::Composition,
+        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+            cadence_app::pointer::GraphOp::SetGraphMode(GraphMode::Composition),
         ))
         .unwrap();
         let f_comp = app.frame_view(&snap, STATUS);

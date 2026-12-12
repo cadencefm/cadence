@@ -440,11 +440,10 @@ impl App {
             self.feedback.show(self.patchbay_cable_summary(zone, cid));
             return;
         }
-        let col_title = PATCHBAY_COLUMNS[self
-            .workspace
-            .rack_ui()
-            .patchbay_col
-            .min(PATCHBAY_COLUMNS.len() - 1)];
+        let (column, _) = self
+            .rack_ui_for(rack_id)
+            .patchbay_position(&patchbay_columns(zone));
+        let col_title = PATCHBAY_COLUMNS[column];
         if let Some(mid) = self.focused_patchbay_module_in(zone) {
             if let Some(m) = zone.module(mid) {
                 let attached = module_attached_cables(zone, mid).len();
@@ -1341,8 +1340,11 @@ mod tests {
 
         // Panel tab: SelectRackModule selects VCO pill; Radial `ToggleRackPin` toggles Quick pin; `C` opens Add Module picker.
         let slot0 = app.workspace.rack_ui().panel_slot;
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackModule(slot0 + 1))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackModule(slot0 + 1)),
+        )
+        .unwrap();
         assert_eq!(app.workspace.rack_ui().panel_slot, slot0 + 1);
         let rv_panel = voice_rack_view(&app);
         assert!(matches!(rv_panel.visual, ModuleVisualView::Vco { .. }));
@@ -1375,11 +1377,13 @@ mod tests {
         // Switch to Patchbay with `V -> E`: select column 0 (SOURCES), patch with `d` -> picker -> ValueInput -> Enter.
         app.press_keys(["v", "e"]).unwrap();
         assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectPatchbayNode {
-            col: 0,
-            row: 0,
-            open: false,
-        })
+        app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
+            crate::pointer::SoundOp::SelectPatchbayNode {
+                col: 0,
+                row: 0,
+                open: false,
+            },
+        ))
         .unwrap();
         let cables_before = app.voice_patch(rack_id).unwrap().zones[0].cables.len();
         let rev_before_cancel = app.doc.revision();
@@ -1459,12 +1463,18 @@ mod tests {
         assert_eq!(app.voice_patch(rack_id).unwrap().zones.len(), 2);
         let z2_id = app.voice_patch(rack_id).unwrap().zones[1].id;
         assert_eq!(voice_rack_view(&app).active_zone_id, z2_id);
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackZone(0))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackZone(0)),
+        )
+        .unwrap();
         let z1_id = app.voice_patch(rack_id).unwrap().zones[0].id;
         assert_eq!(voice_rack_view(&app).active_zone_id, z1_id);
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackZone(1))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackZone(1)),
+        )
+        .unwrap();
         assert_eq!(voice_rack_view(&app).active_zone_id, z2_id);
         app.press_keys(["x"]).unwrap();
         assert_eq!(app.voice_patch(rack_id).unwrap().zones.len(), 1);
@@ -2233,8 +2243,11 @@ mod tests {
         assert_eq!(app.workspace.control_cursor(), 1);
 
         // Select a module pill (`SelectRackModule(1)`): pinned controls carry `ControlView.pinned == true`, and `r` renames module!
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackModule(1))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackModule(1)),
+        )
+        .unwrap();
         let rv_mod = voice_rack_view(&app);
         let focused_mid = rv_mod
             .modules
@@ -2326,8 +2339,11 @@ mod tests {
             },
         })
         .unwrap();
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackCable(existing_cable.id))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackCable(existing_cable.id)),
+        )
+        .unwrap();
         app.press_keys(["d"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         assert!(app.picker_view().unwrap().title.starts_with("RE-PATCH"));
@@ -2477,8 +2493,11 @@ mod tests {
 
         // Select an existing cable so `patchbay_cable_id` is populated.
         let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
-        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackCable(cable_id))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sound(crate::pointer::SoundOp::SelectRackCable(cable_id)),
+        )
+        .unwrap();
         let mod_ids_before: Vec<u16> = app.voice_patch(rack_id).unwrap().zones[0]
             .modules
             .iter()

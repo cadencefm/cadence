@@ -27,6 +27,18 @@ impl App {
     /// viewport along horizontal (`delta_x`) and vertical (`delta_y`) axes without mutating
     /// selection cursors or triggering live audio previews.
     pub fn scroll_deck(&mut self, deck: DeckKind, delta_x: f32, delta_y: f32) {
+        let tile = self.hovered_context().and_then(|h| h.tile);
+        self.scroll_at(deck, tile, delta_x, delta_y, None);
+    }
+
+    pub(super) fn scroll_at(
+        &mut self,
+        deck: DeckKind,
+        tile: Option<TileId>,
+        delta_x: f32,
+        delta_y: f32,
+        window: Option<crate::layout::GraphWindow>,
+    ) {
         // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
         if matches!(self.overlays.top(), Some(state::ActiveOverlay::Radial(_))) {
             return;
@@ -49,7 +61,6 @@ impl App {
 
         match deck {
             DeckKind::Arrange => {
-                let tile = self.hovered_context().and_then(|h| h.tile);
                 let Some(viewport) = self.workspace.score_at(tile) else {
                     return;
                 };
@@ -61,7 +72,13 @@ impl App {
                     .pan_score(self.doc.project(), tile, page, visible, dx, dy);
             }
             DeckKind::Pattern => {
-                let tile = self.hovered_context().and_then(|h| h.tile);
+                if self
+                    .workspace
+                    .pan_material_patchbay(self.doc.project(), tile, dx, dy, window)
+                    || window.is_some()
+                {
+                    return;
+                }
                 let (node, scope, len) = self.pattern_viewport_context(tile);
                 let state = self.workspace.pattern_at(tile);
                 let meter = self.material_meter(state.material.occurrence);
@@ -116,12 +133,10 @@ impl App {
                 self.scroll_sample_viewport(delta_x, delta_y);
             }
             DeckKind::Mixer => {
-                let tile = self.hovered_context().and_then(|h| h.tile);
                 self.workspace.pan_mixer(self.doc.project(), tile, dx, dy);
             }
             DeckKind::Bank => {
                 let delta = if dy != 0 { dy } else { dx };
-                let tile = self.hovered_context().and_then(|h| h.tile);
                 match self.workspace.bank_pane_at(tile) {
                     BankPane::Sections => self.workspace.pan_bank_sections(
                         tile,
@@ -148,12 +163,12 @@ impl App {
                 }
             }
             DeckKind::Graph => {
-                let tile = self.hovered_context().and_then(|h| h.tile);
-                self.workspace.pan_graph(self.doc.project(), tile, dx, dy);
+                self.workspace
+                    .pan_graph(self.doc.project(), tile, dx, dy, window);
             }
             DeckKind::Rack => {
-                let tile = self.hovered_context().and_then(|h| h.tile);
-                self.workspace.pan_rack(self.doc.project(), tile, dx, dy);
+                self.workspace
+                    .pan_rack(self.doc.project(), tile, dx, dy, window);
             }
             DeckKind::Macros => self.workspace.pan_macros(self.doc.project(), dx, dy),
             DeckKind::Take => {
@@ -205,11 +220,7 @@ impl App {
             ActiveOverlay::Radial(_) => {
                 // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
             }
-            ActiveOverlay::Card { kind, scroll } => {
-                let count = self.card_line_count(*kind);
-                self.overlays
-                    .scroll_card_to(step_clamped(*scroll, delta, count));
-            }
+            ActiveOverlay::Card { .. } => self.navigate_card(state::CardMove::By(delta)),
             ActiveOverlay::Settings => {
                 self.overlays.scroll_settings(self.preferences.get(), delta);
             }

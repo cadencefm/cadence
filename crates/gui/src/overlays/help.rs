@@ -100,7 +100,7 @@ fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayou
 
 /// Compute the clamped visible slice `start..end` for variable-height rows inside `viewport_h`.
 ///
-/// Pins the final page cleanly to the bottom (matching fixed-height `scroll_window_clamped`)
+/// Pins the final page cleanly to the bottom
 /// and only includes complete rows (always rendering at least 1 row on tiny viewports).
 fn compute_visible_window(
     rows: &[HelpRowLayout],

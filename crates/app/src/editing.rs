@@ -461,7 +461,96 @@ pub(crate) enum RhythmChange {
     Clear,
 }
 
+impl crate::radial::BranchPatternPreset {
+    pub(crate) fn branch(self, main: Id, kind: NodeType) -> Option<(&'static str, NodeBody)> {
+        use cadence_core::material::ArpMode;
+        let notes = kind == NodeType::Notes;
+        let (title, op) = match self {
+            Self::Variation if notes => {
+                return Some((
+                    "Var",
+                    NodeBody::Variation {
+                        base: main,
+                        changes: Vec::new(),
+                    },
+                ))
+            }
+            Self::TransposeUpOctave if notes => ("+12st", TransformOp::Transpose { semitones: 12 }),
+            Self::TransposeDownOctave if notes => {
+                ("-12st", TransformOp::Transpose { semitones: -12 })
+            }
+            Self::Arp if notes => (
+                "Arp",
+                TransformOp::Arp {
+                    mode: ArpMode::Up,
+                    rate: 2,
+                },
+            ),
+            Self::Swing if notes => ("Swing", TransformOp::Swing { amount: 0.18 }),
+            Self::Ratchet if notes => ("Ratchet", TransformOp::Ratchet { count: 2 }),
+            Self::Chance if notes || kind == NodeType::Rhythm => (
+                "Chance",
+                TransformOp::Chance {
+                    probability: 0.75,
+                    seed: 1,
+                },
+            ),
+            Self::Shift => ("Shift", TransformOp::Shift { steps: 2 }),
+            Self::Reverse => ("Rev", TransformOp::Reverse),
+            _ => return None,
+        };
+        Some((
+            title,
+            NodeBody::Apply {
+                op,
+                main,
+                side: Vec::new(),
+                bypassed: false,
+            },
+        ))
+    }
+}
+
+pub(crate) fn cleared_pattern_body(body: &NodeBody) -> Option<NodeBody> {
+    match body {
+        NodeBody::Notes {
+            length_steps,
+            events,
+        } if !events.is_empty() => Some(NodeBody::Notes {
+            length_steps: *length_steps,
+            events: Vec::new(),
+        }),
+        NodeBody::Rhythm { steps } if steps.iter().any(|&hit| hit) => Some(NodeBody::Rhythm {
+            steps: vec![false; steps.len()],
+        }),
+        NodeBody::Variation { base, changes } if !changes.is_empty() => Some(NodeBody::Variation {
+            base: *base,
+            changes: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
 impl App {
+    pub(crate) fn available_pattern_placement(
+        &self,
+        focused_id: Id,
+        scope: EditScope,
+        material: &layout::MaterialRackState,
+    ) -> Option<Id> {
+        if let EditScope::Placement(pid) = scope {
+            return self.placement(pid).map(|_| pid);
+        }
+        if let Some(at) = material.occurrence {
+            let (lane, _) = self.placement(at.placement)?;
+            return (lane.id == at.lane).then_some(at.placement);
+        }
+        self.selected_placement().filter(|&pid| {
+            self.placement(pid)
+                .is_some_and(|(_, p)| self.project().contains_material(p.node, focused_id, None))
+        })
+    }
+
     pub(crate) fn edit_rhythm_step(
         &mut self,
         node: Id,
@@ -1397,100 +1486,13 @@ impl App {
         node_id: Id,
         preset: crate::radial::BranchPatternPreset,
     ) -> Result<Outcome> {
-        use crate::radial::BranchPatternPreset;
-        use cadence_core::material::{ArpMode, NodeBody, TransformOp};
-
         let parent_name = self
             .node(node_id)
             .context("Source pattern missing")?
             .display_name();
-        let (suffix, body) = match preset {
-            BranchPatternPreset::Variation => (
-                "Var",
-                NodeBody::Variation {
-                    base: node_id,
-                    changes: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::TransposeUpOctave => (
-                "+12st",
-                NodeBody::Apply {
-                    op: TransformOp::Transpose { semitones: 12 },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::TransposeDownOctave => (
-                "-12st",
-                NodeBody::Apply {
-                    op: TransformOp::Transpose { semitones: -12 },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Arp => (
-                "Arp",
-                NodeBody::Apply {
-                    op: TransformOp::Arp {
-                        mode: ArpMode::Up,
-                        rate: 2,
-                    },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Shift => (
-                "Shift",
-                NodeBody::Apply {
-                    op: TransformOp::Shift { steps: 2 },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Swing => (
-                "Swing",
-                NodeBody::Apply {
-                    op: TransformOp::Swing { amount: 0.18 },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Chance => (
-                "Chance",
-                NodeBody::Apply {
-                    op: TransformOp::Chance {
-                        probability: 0.75,
-                        seed: 1,
-                    },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Reverse => (
-                "Rev",
-                NodeBody::Apply {
-                    op: TransformOp::Reverse,
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-            BranchPatternPreset::Ratchet => (
-                "Ratchet",
-                NodeBody::Apply {
-                    op: TransformOp::Ratchet { count: 2 },
-                    bypassed: false,
-                    main: node_id,
-                    side: Vec::new(),
-                },
-            ),
-        };
+        let (suffix, body) = preset
+            .branch(node_id, self.project().node_type(node_id)?)
+            .context("Branch is unavailable for this source type")?;
         let name = format!("{parent_name} · {suffix}");
         let out = self.apply_create_node(Some(name.clone()), body, tile)?;
         self.feedback
@@ -1671,43 +1673,21 @@ impl App {
         Ok(out)
     }
 
-    /// Clear all authored notes/hits/breakpoints (or `Variation` step overrides) in one Undo step.
+    /// Clear authored notes, hits or step overrides. A curve must retain a point.
     pub(crate) fn clear_pattern_node(&mut self, node_id: Id) -> Result<Outcome> {
-        let Some(mut node) = self.node(node_id).cloned() else {
+        let Some(source) = self.node(node_id) else {
             return Ok(Outcome::default());
         };
-        let name = node.display_name();
-        let changed = match &mut node.body {
-            NodeBody::Notes { events, .. } => {
-                let had = !events.is_empty();
-                events.clear();
-                had
-            }
-            NodeBody::Rhythm { steps } => {
-                let had = steps.iter().any(|&on| on);
-                steps.fill(false);
-                had
-            }
-            NodeBody::Values { points, .. } => {
-                let had = !points.is_empty();
-                points.clear();
-                had
-            }
-            NodeBody::Variation { changes, .. } => {
-                let had = !changes.is_empty();
-                changes.clear();
-                had
-            }
-            _ => {
-                self.feedback
-                    .show("Derived transform cannot be cleared directly · edit its source".into());
-                return Ok(Outcome::default());
-            }
-        };
-        if !changed {
-            self.feedback.show(format!("{name} is already empty"));
+        let Some(body) = cleared_pattern_body(&source.body) else {
+            self.feedback
+                .show("No authored notes, hits or overrides to clear".into());
             return Ok(Outcome::default());
-        }
+        };
+        let name = source.display_name();
+        let node = Node {
+            body,
+            ..source.clone()
+        };
         let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.clear_pattern_multi_selection();
         self.feedback.show(format!("Cleared {name}"));

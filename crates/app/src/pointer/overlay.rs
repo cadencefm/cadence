@@ -14,26 +14,12 @@ pub enum OverlayOp {
         anchor_x: f32,
         anchor_y: f32,
     },
-    HoverRadialPetal {
-        index: usize,
-    },
-    ClearRadialHover,
-    ActivateRadialPetal {
-        index: usize,
-    },
-    OpenRadialPetalBind {
-        index: usize,
-    },
-    ResetRadialPetal {
-        index: usize,
-    },
-    PopRadial,
-    CloseRadial,
 }
 
 /// Sheet actions require the projection from which the hit originated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SheetOp {
+    Ring(RingOp),
     Dismiss,
     BrowserAction(crate::BrowserAction),
     SelectRow(usize),
@@ -44,6 +30,65 @@ pub enum SheetOp {
     SelectTab(usize),
     ActivateButton(usize),
     FocusSearch,
+}
+
+/// Petals are meaningful only in the displayed ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingOp {
+    Hover { index: usize },
+    ClearHover,
+    Activate { index: usize },
+    Bind { index: usize },
+    Reset { index: usize },
+    Back,
+    Close,
+}
+
+impl RingOp {
+    fn dispatch(self, app: &mut App) -> Result<Outcome> {
+        if !matches!(app.overlays.top(), Some(ActiveOverlay::Radial(_))) {
+            return Ok(Outcome::default());
+        }
+        match self {
+            Self::Hover { index } => {
+                app.radial_hover_petal(index);
+                Ok(Outcome::default())
+            }
+            Self::ClearHover => {
+                app.radial_clear_hover();
+                Ok(Outcome::default())
+            }
+            Self::Activate { index } => app.activate_radial_petal(index),
+            Self::Bind { index } => app.radial_open_petal_bind(index),
+            Self::Reset { index } => app.radial_reset_petal_param(index),
+            Self::Back => {
+                app.radial_pop_or_close();
+                Ok(Outcome::default())
+            }
+            Self::Close => {
+                app.close_radial();
+                Ok(Outcome::default())
+            }
+        }
+    }
+}
+
+impl App {
+    /// A marking gesture starts before its first menu frame. Return the
+    /// identity of the ring that accepted the press with the opening outcome.
+    pub fn begin_pointer_radial(
+        &mut self,
+        target: RadialTarget,
+        [anchor_x, anchor_y]: [f32; 2],
+    ) -> Result<(Outcome, OverlayStamp)> {
+        let out = self.apply_pointer_op(OverlayOp::OpenRadial {
+            target,
+            anchor_x,
+            anchor_y,
+        })?;
+        let stamp = self.overlay_stamp().context("Radial menu did not open")?;
+        Ok((out, stamp))
+    }
 }
 
 impl OverlayStamp {
@@ -95,25 +140,6 @@ impl OverlayOp {
                 );
                 Ok(Outcome::default())
             }
-            Self::HoverRadialPetal { index } => {
-                app.radial_hover_petal(index);
-                Ok(Outcome::default())
-            }
-            Self::ClearRadialHover => {
-                app.radial_clear_hover();
-                Ok(Outcome::default())
-            }
-            Self::ActivateRadialPetal { index } => app.activate_radial_petal(index),
-            Self::OpenRadialPetalBind { index } => app.radial_open_petal_bind(index),
-            Self::ResetRadialPetal { index } => app.radial_reset_petal_param(index),
-            Self::PopRadial => {
-                app.radial_pop_or_close();
-                Ok(Outcome::default())
-            }
-            Self::CloseRadial => {
-                app.close_radial();
-                Ok(Outcome::default())
-            }
         }
     }
 }
@@ -128,6 +154,7 @@ enum RowIntent {
 impl SheetOp {
     fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
+            Self::Ring(action) => action.dispatch(app),
             Self::Dismiss => app.dismiss_active_overlay(),
             Self::BrowserAction(action) => app.activate_browser_action(action),
             Self::SelectRow(row) => Self::select_overlay_row(app, row, RowIntent::Select),
@@ -239,10 +266,8 @@ impl SheetOp {
                     Ok(Outcome::default())
                 }
             }
-            ActiveOverlay::Card { kind, .. } => {
-                if row < app.card_line_count(*kind) {
-                    app.overlays.scroll_card_to(row);
-                }
+            ActiveOverlay::Card { .. } => {
+                app.navigate_card(crate::state::CardMove::To(row));
                 Ok(Outcome::default())
             }
             ActiveOverlay::ArrangementInspect => {

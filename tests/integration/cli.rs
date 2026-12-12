@@ -1,7 +1,7 @@
 use crate::common;
 use cadence_core::domain::Velocity;
 use cadence_core::material::{NodeBody, Project, TransformOp};
-use cadence_formats::project::load_project;
+use cadence_formats::project::{load_document, load_project};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -29,6 +29,17 @@ fn cadence(directory: &Path) -> Command {
         .env("XDG_CONFIG_HOME", directory.join(".config"))
         .env_remove("CADENCE_CTL_SOCK")
         .stdin(Stdio::null());
+    command
+}
+
+/// Run checked-in scripts from a private working directory. Relative take
+/// paths, settings, and newly created projects all stay under the test root.
+fn example_command(directory: &Path) -> Command {
+    let mut command = cadence(directory);
+    command
+        .env("CADENCE_CONFIG_PATH", directory.join("example-config.json"))
+        .args(["--silent", "--sample-roots-only", "--preset-dir"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("presets"));
     command
 }
 
@@ -318,9 +329,9 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
         &script,
         &[
             json!({
-                "label": "Create a 5-step motif via modal keys",
-                "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "voice_racks": 0}
+                "label": "Create a five-step motif with Phrase Bloom",
+                "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", "c", "1", "a", "r", "d", "r", "w", "Esc"],
+                "expect": {"nodes": 1, "voice_racks": 0, "/nodes/0/body/events/4/degree": 8}
             }),
             json!({
                 "label": "Add independent 64-step harmony and retained Follow transform",
@@ -365,7 +376,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
             }),
         ],
     );
-    let output = cadence(directory.path())
+    let output = example_command(directory.path())
         .arg("--empty")
         .arg("--key-script")
         .arg(&script)
@@ -390,7 +401,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
             "expect": {"nodes": 99}
         })],
     );
-    let output = cadence(directory.path())
+    let output = example_command(directory.path())
         .arg("--empty")
         .arg("--key-script")
         .arg(&script)
@@ -427,142 +438,29 @@ fn unknown_actions_and_fields_do_not_mutate_state() {
 }
 
 #[test]
-fn modal_journeys_replay_with_an_isolated_sample_catalog() {
+fn shipped_material_sessions_render_audible_notes_and_keep_the_selected_sample() {
     let directory = tempdir().unwrap();
-    let catalog = directory.path().join("catalog");
-    common::write_sine_wav(&catalog.join("bass-tone.wav"), 1, 24_000, 4_800, 110.0, 0.7);
-    common::write_decay_wav(&catalog.join("pad-tone.wav"), 1, 24_000, 4_800, 330.0, 0.6);
-
-    let authoring_script = directory.path().join("authoring.keys.jsonl");
-    write_script(
-        &authoring_script,
-        &[
-            json!({
-                "label": "Configure song properties via modal overlay",
-                "keys": ["Ctrl+i", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "Down", "Enter", {"text": "136"}, "Enter", "Down", "Down", "Down", "Down", "Down", "Down", "Enter", "4", "Enter", "Esc"],
-                "expect": {"nodes": 0, "/title": "Modal Workshop", "/bpm": 136.0, "active_bpm": 136.0, "active_time_signature": "4/4", "/bars": 4}
-            }),
-            json!({
-                "label": "Create a 5-step Notes node and enter scale degrees",
-                "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "voice_racks": 0}
-            }),
-            json!({
-                "label": "Create a 64-step Degrees curve with breakpoints",
-                "keys": ["Ctrl+n", {"text": "dHarmony"}, "Enter", "6", "4", "Enter"],
-                "expect": {"nodes": 2, "/nodes/1/body/period": 64}
-            }),
-            json!({
-                "label": "Enter exact degree offsets across steps",
-                "actions": [
-                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 24, "value": -2.0}},
-                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 32, "value": 2.0}},
-                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 56, "value": -1.0}}
-                ],
-                "expect": {"/nodes/1/body/points/1/step": 24, "/nodes/1/body/points/1/value": -2.0, "/nodes/1/body/points/3/step": 56}
-            }),
-            json!({
-                "label": "Fit zoom does not create new breakpoints",
-                "keys": ["f"],
-                "expect": {"nodes": 2, "/nodes/1/body/points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}
-            }),
-            json!({
-                "label": "Derive a retained Follow node reading Motif and Harmony",
-                "keys": ["D", {"text": "Moving"}, "Enter", "l", "Enter", "Enter"],
-                "expect": {"nodes": 3, "/nodes/2/body/type": "apply", "/nodes/2/body/op/op": "follow"}
-            }),
-            json!({
-                "label": "Create and shape a normalized Ramp Values curve",
-                "keys": ["Ctrl+n", {"text": "vSweep"}, "Enter", "1", "6", "Enter", "r", "e", "3", "0", "%", "Enter"],
-                "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp"}
-            }),
-            json!({
-                "label": "Add second Ramp breakpoint at step 8",
-                "action": {"op": "edit", "edit": {"op": "set_value", "node": 4, "step": 8, "value": 0.8}},
-                "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp", "/nodes/3/body/points/1/step": 8}
-            }),
-            json!({
-                "label": "Stage a Synth preset Voice Rack and audition before commit",
-                "keys": ["Ctrl+n", {"text": "iLead"}, "Enter", {"text": "s/pulse"}, "Tab", "A"],
-                "expect": {"voice_racks": 0, "draft_open": true}
-            }),
-            json!({
-                "label": "Commit Lead Voice Rack",
-                "keys": ["Enter", "Enter"],
-                "expect": {"racks": 1, "voice_racks": 1, "draft_open": false}
-            }),
-            json!({
-                "label": "Create a lane naming Lead and place Moving across 4 bars",
-                "keys": ["Ctrl+n", {"text": "lLeadLane"}, "Enter", "Enter", "Enter", "Enter", "Ctrl+n", {"text": "o/Moving"}, "Enter", "Enter", {"text": "/LeadLane"}, "Enter", "Enter", "1", "Enter", "4", "Enter", "s", "0", "Enter"],
-                "expect": {"lanes": 1, "placements": 1}
-            }),
-            json!({
-                "label": "Wrap placement in an inline Control transform driven by Sweep",
-                "action": {
-                    "op": "wrap",
-                    "site": {"placement": 7},
-                    "transform": {"op": "control", "target": "pan"},
-                    "side": [4]
-                },
-                "expect": {"nodes": 5, "ready": true, "/nodes/4/body/op/op": "control"}
-            }),
-            json!({
-                "label": "Adjust channel fader in vertical Mixer and audition playback",
-                "keys": ["4", "e", "-", "3", "Enter", "Home", "Space"],
-                "expect": {"ready": true, "playing": true}
-            }),
-            json!({
-                "label": "Home stops playback while material remains editable",
-                "keys": ["Home"],
-                "expect": {"nodes": 5, "lanes": 1, "ready": true, "draft_open": false, "value_entry_open": false}
-            }),
-        ],
+    let root = directory.path();
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/material-lab");
+    let catalog = root.join("catalog");
+    common::write_sine_wav(
+        &catalog.join("reese-bass.wav"),
+        1,
+        24_000,
+        4_800,
+        110.0,
+        0.7,
     );
+    common::write_decay_wav(&catalog.join("brass-pad.wav"), 1, 24_000, 4_800, 330.0, 0.6);
 
-    let sounds_script = directory.path().join("sounds.keys.jsonl");
-    write_script(
-        &sounds_script,
-        &[
-            json!({
-                "label": "Start a Sampler Voice Rack draft and open Sample Browser",
-                "keys": ["Ctrl+n", {"text": "iTexture"}, "Enter", "m", "b"],
-                "expect": {"voice_racks": 0}
-            }),
-            json!({
-                "label": "Search synthetic catalog and audition selected sample",
-                "keys": [{"text": "/bass-tone"}, "Tab", "A"],
-                "expect": {"voice_racks": 0}
-            }),
-            json!({
-                "label": "Commit Sampler Voice Rack",
-                "keys": ["Enter", "Enter"],
-                "expect": {"racks": 1, "voice_racks": 1, "ready": true, "draft_open": false}
-            }),
-            json!({
-                "label": "Browse replacement sample and cancel without mutating rack",
-                "keys": ["Ctrl+b", "/", "Ctrl+u", {"text": "pad-tone"}, "Tab", "A", "Esc", "Esc"],
-                "expect": {"voice_racks": 1, "ready": true}
-            }),
-            json!({
-                "label": "Create Notes, Lane, and Placement for the Sampler",
-                "keys": ["Ctrl+n", {"text": "nPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", "Ctrl+n", {"text": "lSequence"}, "Enter", "Enter", "Enter", "Enter", "Ctrl+n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"],
-                "expect": {"nodes": 1, "lanes": 1, "placements": 1, "ready": true}
-            }),
-            json!({
-                "label": "Toggle follow playback, then toggle again and stop",
-                "keys": ["2", "t", "w", "Space", "t", "w", "t", "w", "Home"],
-                "expect": {"ready": true, "playing": false}
-            }),
-        ],
-    );
-
-    for (name, script) in [("authoring", &authoring_script), ("sounds", &sounds_script)] {
-        let output = directory.path().join(format!("{name}.json"));
-        let result = cadence(directory.path())
-            .args(["--empty", "--sample-roots-only", "--sample-dir"])
+    for name in ["authoring", "sounds"] {
+        let output = root.join(format!("{name}.json"));
+        let wav = root.join(format!("{name}.wav"));
+        let result = example_command(root)
+            .args(["--empty", "--sample-dir"])
             .arg(&catalog)
             .arg("--key-script")
-            .arg(script)
+            .arg(scripts.join(format!("{name}.keys.jsonl")))
             .arg("--output")
             .arg(&output)
             .output()
@@ -572,13 +470,29 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         assert_eq!(project.voice_rack_count(), 1);
         assert_eq!(project.lanes.len(), 1);
         assert_eq!(project.lanes[0].placements.len(), 1);
-        assert!(project.compile().is_ok());
-        let reopened = cadence(directory.path())
+        if name == "sounds" {
+            let voice = project.voice_racks().next().unwrap().voice_patch().unwrap();
+            let (_, _, _, sampler) = voice.sampler_modules().next().unwrap();
+            let sample = Path::new(sampler.path.as_ref().unwrap());
+            assert!(
+                sample.ends_with("reese-bass.wav"),
+                "unexpected sample {sample:?}"
+            );
+        } else {
+            let NodeBody::Values { points, .. } = &project.nodes[3].body else {
+                panic!("Sweep must be a control curve")
+            };
+            assert_eq!((points[0].value, points[1].value), (0.3, 0.8));
+        }
+
+        let reopened = example_command(root)
             .arg("--project")
             .arg(&output)
-            .args(["--sample-roots-only", "--sample-dir"])
+            .arg("--sample-dir")
             .arg(&catalog)
-            .arg("--check")
+            .args(["--check", "--render"])
+            .arg(wav.as_path())
+            .args(["--bars", "1", "--sample-rate", "24000"])
             .output()
             .unwrap();
         assert_success(&reopened);
@@ -591,7 +505,55 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         assert_eq!(summary["lanes"], 1);
         assert!(summary.get("patterns").is_none());
         assert!(summary.get("parts").is_none());
+        let mut reader = hound::WavReader::open(wav).unwrap();
+        assert!(
+            reader.samples::<i16>().any(|sample| sample.unwrap() != 0),
+            "{name} rendered silence"
+        );
     }
+}
+
+#[test]
+fn shipped_agent_session_routes_the_derived_phrase_to_a_reverb_return() {
+    use cadence_core::mixer::EffectKindTag;
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/agent-session");
+    let session = root.join("lead.json");
+    let mix = root.join("mix.json");
+    for (name, destination) in [("session", &session), ("mixer", &mix)] {
+        let mut command = example_command(root);
+        if name == "session" {
+            command.arg("--empty");
+        } else {
+            command.arg("--project").arg(&session);
+        }
+        let output = command
+            .arg("--script")
+            .arg(scripts.join(format!("{name}.jsonl")))
+            .arg("--output")
+            .arg(destination)
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert_success(&output);
+        assert_eq!(responses(&output).last().unwrap()["ready"], true);
+    }
+    let project = load_project(&mix).unwrap();
+    let lane = &project.lanes[0];
+    let node = project.node(lane.placements[0].node).unwrap();
+    assert!(matches!(
+        &node.body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            ..
+        }
+    ));
+    let send = &project.rack(lane.rack).unwrap().out.sends[0];
+    assert_eq!(send.amount, 0.2);
+    let room = project.rack(send.target).unwrap();
+    assert!(room.role().is_return());
+    assert_eq!(room.chain[0].kind.tag(), EffectKindTag::Reverb);
 }
 
 #[test]
@@ -623,134 +585,82 @@ fn empty_project_resolves_relative_samples_at_its_save_origin() {
 }
 
 #[test]
-fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
-    let folder = tempdir().unwrap();
-    let source = folder.path().join("project.json");
-    save(&exported_demo(), &source);
-    let output = folder.path().join("inspected.json");
-
-    let perf_script = folder.path().join("performance.keys.jsonl");
-    write_script(
-        &perf_script,
-        &[
-            json!({
-                "label": "Open Arrange evaluated overview",
-                "keys": ["Home", "1", "z", "s", "v", "e"],
-                "expect": {"nodes": 9, "lanes": 3, "placements": 4, "sections": 2, "instances": 2, "ducks": 1, "launchables": 4, "revision": 0}
-            }),
-            json!({
-                "label": "Inspect scheduled note provenance",
-                "action": {"op": "inspect_arrangement_event"},
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Follow the source input and return through provenance",
-                "keys": ["Down", "s", "Backspace"],
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Switch to lane piano roll, return to placements, and remove placement",
-                "keys": ["v", "r", "v", "w", "x"],
-                "expect": {"revision": 1}
-            }),
-            json!({
-                "label": "Undo local edit to preserve the authored project",
-                "keys": ["Ctrl+z"],
-                "expect": {"revision": 2, "nodes": 9, "placements": 4}
-            }),
-            json!({
-                "label": "Follow playback across bars, cue bar 4, and play",
-                "keys": ["t", "w", "t", "g", "4", "Enter", "Space"],
-                "expect": {"revision": 2, "playing": true}
-            }),
-            json!({
-                "label": "Toggle follow and return to Song start",
-                "keys": ["t", "w", "t", "w", "Home"],
-                "expect": {"revision": 2, "ready": true, "playing": false}
-            }),
-        ],
-    );
-
-    let result = cadence(folder.path())
-        .arg("--project")
-        .arg(&source)
-        .arg("--sample-roots-only")
-        .arg("--key-script")
-        .arg(&perf_script)
-        .arg("--output")
-        .arg(&output)
-        .arg("--check")
-        .output()
-        .unwrap();
-    assert_success(&result);
-    assert_eq!(
-        load_project(&source).unwrap(),
-        load_project(&output).unwrap()
-    );
-    assert_eq!(responses(&result).last().unwrap()["ready"], true);
-
-    let deck_script = folder.path().join("deck.keys.jsonl");
-    write_script(
-        &deck_script,
-        &[
-            json!({
-                "label": "Pin Sound Rack beside node definition and play",
-                "actions": [
-                    {"op": "select_node", "node": 1},
-                    {"op": "select_rack", "rack": {"kind": "rack", "id": 1}}
-                ],
-                "keys": ["z", "w", "2", "Home", "Space"],
-                "expect": {"revision": 0, "dirty": false, "playing": true}
-            }),
-            json!({
-                "label": "Switch node while pinned instrument remains visible",
-                "action": {"op": "select_node", "node": 2},
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Fit zoom preserves node and pinned layout",
-                "action": {"op": "select_node", "node": 1},
-                "keys": ["f"],
-                "expect": {"revision": 0, "dirty": false}
-            }),
-            json!({
-                "label": "Close, restore, zoom, and stop cleanly",
-                "keys": ["3", "z", "w", "z", "x", "3", "z", "w", "z", "z", "z", "z", "Home"],
-                "expect": {"revision": 0, "dirty": false, "playing": false}
-            }),
-        ],
-    );
-
-    let transport_script = folder.path().join("transport.keys.jsonl");
-    write_script(
-        &transport_script,
-        &[
-            json!({
-                "label": "Play from song bar three",
-                "keys": ["t", "g", "3", "Enter", "Space"],
-                "expect": {"revision": 0, "dirty": false, "playing": true}
-            }),
-            json!({
-                "label": "Inspect Sound Rack and toggle output scope cleanly",
-                "action": {"op": "select_rack", "rack": {"kind": "rack", "id": 1}},
-                "keys": ["3", "g", "e", "5", "g", "e", "5", "Home"],
-                "expect": {"revision": 0, "dirty": false, "playing": false}
-            }),
-        ],
-    );
-
-    for script in [&deck_script, &transport_script] {
-        let replay = cadence(folder.path())
+fn shipped_score_navigation_and_undo_restore_both_song_and_live_flags() {
+    let temp = tempdir().unwrap();
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/material-lab");
+    let source = temp.path().join("project.json");
+    fs::copy(scripts.join("project.json"), &source).unwrap();
+    let original = load_document(&source).unwrap();
+    for name in ["performance", "deck", "transport"] {
+        let output = temp.path().join(format!("{name}.json"));
+        let replay = example_command(temp.path())
             .arg("--project")
             .arg(&source)
-            .arg("--sample-roots-only")
             .arg("--key-script")
-            .arg(script)
+            .arg(scripts.join(format!("{name}.keys.jsonl")))
+            .arg("--output")
+            .arg(&output)
             .arg("--check")
             .output()
             .unwrap();
         assert_success(&replay);
         assert_eq!(responses(&replay).last().unwrap()["ready"], true);
+        assert_eq!(
+            load_document(&output).unwrap(),
+            original,
+            "{name} changed the song or live flags"
+        );
+    }
+}
+
+#[test]
+fn shipped_fivefold_performance_replays_the_same_musical_changes_on_the_same_steps() {
+    let temp = tempdir().unwrap();
+    let example = Path::new("examples/fivefold-live");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+    let destination = temp.path().join(example);
+    fs::create_dir_all(destination.join("samples")).unwrap();
+    fs::create_dir_all(destination.join("takes")).unwrap();
+    for asset in ["project.json", "samples/clap.wav"] {
+        fs::copy(source.join(asset), destination.join(asset)).unwrap();
+    }
+    let setup = destination.join("setup.json");
+    for (name, project) in [
+        ("setup", destination.join("project.json")),
+        ("perform", setup.clone()),
+    ] {
+        let mut command = example_command(temp.path());
+        if name == "setup" {
+            command.arg("--output").arg(&setup);
+        }
+        let replay = command
+            .arg("--project")
+            .arg(project)
+            .arg("--key-script")
+            .arg(source.join(format!("{name}.keys.jsonl")))
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert_success(&replay);
+        assert_eq!(responses(&replay).last().unwrap()["ready"], true);
+    }
+    assert_eq!(
+        load_document(&setup).unwrap(),
+        load_document(&source.join("project.json")).unwrap()
+    );
+    let read =
+        |dir: &Path| cadence_formats::take::load_take(&dir.join("takes/set.take.jsonl")).unwrap();
+    let actual = read(&destination);
+    let expected = read(&source);
+    assert_eq!(actual.header.project, expected.header.project);
+    assert_eq!(actual.header.flags, expected.header.flags);
+    assert_eq!(
+        (actual.header.start_step, actual.end_step),
+        (expected.header.start_step, expected.end_step)
+    );
+    assert_eq!(actual.events.len(), expected.events.len());
+    for (actual, expected) in actual.events.iter().zip(&expected.events) {
+        assert_eq!((actual.at, &actual.change), (expected.at, &expected.change));
     }
 }
 

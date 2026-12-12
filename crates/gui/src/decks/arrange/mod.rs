@@ -736,7 +736,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
 
         // 7. Sleek inline contextual bar (`Placement` | `Section` | `Lane`) anchored at Score bottom.
         if let (Some(bar_r), Some(inline)) = (inline_bar_rect, &view.inline_bar) {
-            draw_score_inline_bar(dl, bar_r, inline, theme);
+            draw_score_inline_bar(dl, bar_r, tile_id, inline, theme);
         }
     });
 }
@@ -966,6 +966,7 @@ impl ScoreInlineBarGeometry {
 fn draw_score_inline_bar(
     dl: &mut DisplayList,
     bar: Rect,
+    tile_id: TileId,
     inline: &cadence_app::view::ScoreInlineBarView,
     theme: &Theme,
 ) {
@@ -1099,7 +1100,7 @@ fn draw_score_inline_bar(
             } => {
                 // Right-aligned primary jump button: `Material Rack ↗`
                 let mut rx = inner.right();
-                {
+                if !*is_silence {
                     let jump_lbl = "Material Rack ↗";
                     let jw = geometry.pill_width(jump_lbl, theme.scale_px(96.0));
                     if rx - jw >= x + gap {
@@ -1120,6 +1121,11 @@ fn draw_score_inline_bar(
                     }
                 }
 
+                // Keep the placement name and timing legible in narrow tiles.
+                let available = Rect::new(x + theme.scale_px(320.), inner.y, (rx - x - theme.scale_px(320.)).max(0.), inner.h);
+                if let Some(left) = super::sound_link::draw(dl, available, tile_id, inline.destination.as_ref(), theme) {
+                    rx = left - gap;
+                }
                 let meta = format!("{node_name}  @ {start_label} · {length_label}");
                 let meta_w = geometry.text_width(&meta, (rx - x) * 0.48);
                 if meta_w >= theme.scale_px(40.0) {
@@ -1297,7 +1303,6 @@ fn draw_score_inline_bar(
             ScoreInlineBarKind::Lane {
                 lane_id,
                 name,
-                rack_name,
                 transpose_label,
                 dynamics_label,
                 feel_label,
@@ -1306,26 +1311,8 @@ fn draw_score_inline_bar(
                 ..
             } => {
                 let mut rx = inner.right();
-                let rack_lbl = format!("Sound Rack: {rack_name} ↗");
-                let rw = geometry.pill_width(&rack_lbl,theme.scale_px(92.)).min(theme.scale_px(190.));
-                if rx - rw >= x + gap {
-                    rx -= rw;
-                    let rr = Rect::new(rx, inner.y, rw, inner.h);
-                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, true);
-                    dl.panel(rr, bg, bdr, theme.radii.badge, theme.stroke.hairline, theme.glow.subtle);
-                    dl.text(
-                        rr.inset(theme.scale_px(4.0), 0.0),
-                        trim_label(&rack_lbl, ((rr.w - theme.scale_px(8.0)) / cw).max(6.0) as usize),
-                        font,
-                        true,
-                        fg,
-                        TextAlign::Center,
-                    );
-                    dl.push_hit_rect(
-                        rr,
-                        HitTarget::Arrange(ArrangeHit::InlineLaneOpenRack { lane_id: *lane_id }),
-                    );
-                    rx -= gap;
+                if let Some(left) = super::sound_link::draw(dl, Rect::new(x, inner.y, (rx-x).max(0.), inner.h), tile_id, inline.destination.as_ref(), theme) {
+                    rx = left - gap;
                 }
                 let swap_lbl = "Swap…";
                 let sw = geometry.pill_width(swap_lbl, theme.scale_px(48.0));

@@ -349,6 +349,15 @@ impl App {
                 ));
             }
             DeckKind::Pattern => {
+                if let Some(zoom) = self
+                    .workspace
+                    .material_viewport_mut(tile)
+                    .and_then(|state| state.material.zoom_patchbay(change.into()))
+                {
+                    self.feedback
+                        .show(format!("Patchbay horizontal zoom {:.0}%", zoom * 100.0));
+                    return;
+                }
                 let length = self.pattern_viewport_context(tile).2;
                 let occurrence = self.workspace.pattern_at(tile).material.occurrence;
                 let meter = self.material_meter(occurrence);
@@ -405,15 +414,15 @@ impl App {
                 }
             }
             DeckKind::Graph => {
-                if let Some(zoom) = self.workspace.zoom_graph_horizontal(tile, change) {
+                if let Some(zoom) = self.workspace.zoom_graph(tile, change.into()) {
                     self.feedback
                         .show(format!("Graph horizontal zoom {:.0}%", zoom * 100.0));
                 }
             }
             DeckKind::Rack => {
-                if let Some(zoom) = self
-                    .workspace
-                    .zoom_patchbay(self.doc.project(), tile, change)
+                if let Some(zoom) =
+                    self.workspace
+                        .zoom_patchbay(self.doc.project(), tile, change.into())
                 {
                     self.feedback
                         .show(format!("Patchbay horizontal zoom {:.0}%", zoom * 100.0));
@@ -479,6 +488,19 @@ impl App {
                     .show(format!("Score vertical zoom {:.0}%", next * 100.0));
             }
             DeckKind::Pattern => {
+                if let Some(zoom) = self
+                    .workspace
+                    .material_viewport_mut(tile)
+                    .and_then(|state| {
+                        state
+                            .material
+                            .zoom_patchbay(super::GraphZoom::Vertical(factor))
+                    })
+                {
+                    self.feedback
+                        .show(format!("Patchbay vertical zoom {:.0}%", zoom * 100.0));
+                    return;
+                }
                 let next = state::scaled_zoom(
                     self.workspace.pattern_at(tile).pattern_v_zoom(),
                     factor,
@@ -506,16 +528,20 @@ impl App {
                 }
             }
             DeckKind::Graph => {
-                if let Some(zoom) = self.workspace.zoom_graph_vertical(tile, factor) {
+                if let Some(zoom) = self
+                    .workspace
+                    .zoom_graph(tile, super::GraphZoom::Vertical(factor))
+                {
                     self.feedback
                         .show(format!("Graph vertical zoom {:.0}%", zoom * 100.0));
                 }
             }
             DeckKind::Rack => {
-                if let Some(zoom) =
-                    self.workspace
-                        .zoom_patchbay_vertical(self.doc.project(), tile, factor)
-                {
+                if let Some(zoom) = self.workspace.zoom_patchbay(
+                    self.doc.project(),
+                    tile,
+                    super::GraphZoom::Vertical(factor),
+                ) {
                     self.feedback
                         .show(format!("Patchbay vertical zoom {:.0}%", zoom * 100.0));
                 }

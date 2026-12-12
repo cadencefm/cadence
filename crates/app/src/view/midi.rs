@@ -527,10 +527,14 @@ impl App {
                 kind: MidiDeviceRowKind::Input,
                 label: "IN",
                 value: in_value,
-                detail: "Choose the MIDI port".into(),
+                detail: self
+                    .midi()
+                    .input_warning()
+                    .unwrap_or("Choose the MIDI port")
+                    .to_owned(),
                 active: self.midi().input_port().is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
-                alert: false,
+                alert: self.midi().input_warning().is_some(),
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Output,

@@ -1,6 +1,6 @@
-{"label": "A live source beside a pinned Rack Synth", "actions": [{"op": "select_node", "node": 1}, {"op": "select_rack", "rack": {"kind": "rack", "id": 4}}], "keys": ["z", "w", "2", "Home", "Space"], "expect": {"revision": 0, "dirty": false, "playing": true}}
+{"label": "Pin the Lead rack beside the five-step motif", "actions": [{"op": "select_node", "node": 1}, {"op": "select_rack", "rack": {"kind": "rack", "id": 4}}], "keys": ["z", "w", "2", "Home", "Space"], "expect": {"revision": 0, "dirty": false, "playing": true}}
 {"label": "Follow the independent harmonic source while the sound stays pinned", "action": {"op": "select_node", "node": 2}, "expect": {"revision": 0}}
 {"label": "Fit zoom preserves the source and pinned layout", "action": {"op": "select_node", "node": 1}, "keys": ["f"], "expect": {"revision": 0, "dirty": false}}
 {"label": "Close and restore the context instrument deck", "keys": ["3", "z", "w", "z", "x", "3", "z", "w"]}
 {"label": "Zoom the active deck, then restore the split view", "keys": ["z", "z", "Backspace"], "expect": {"revision": 0}}
-{"label": "Home returns to song start without moving the editor", "keys": ["Home"], "expect": {"revision": 0, "dirty": false}}
+{"label": "Home returns to song start without moving the editor", "keys": ["Home"], "expect": {"revision": 0, "dirty": false, "playing": false}}

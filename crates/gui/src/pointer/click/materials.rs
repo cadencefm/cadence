@@ -97,7 +97,7 @@ impl Click<'_> {
             ArrangeHit::InlineSectionDup { section_id } => {
                 apply_op(
                     app,
-                    ScoreOp::DuplicateSection { section_id },
+                    ScoreOp::AppendSectionPass { section_id },
                     outcome,
                     redraw,
                 );
@@ -107,9 +107,6 @@ impl Click<'_> {
             }
             ArrangeHit::InlineOpenOrbit { instance_id } => {
                 apply_op(app, ScoreOp::OpenOrbitLens { instance_id }, outcome, redraw);
-            }
-            ArrangeHit::InlineLaneOpenRack { lane_id } => {
-                apply_op(app, ScoreOp::OpenLaneRack { lane_id }, outcome, redraw);
             }
             ArrangeHit::InlineLaneReplaceRack { lane_id } => {
                 apply_op(

@@ -591,11 +591,13 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     assert!(graph.edges.iter().any(|e| e.highlighted));
 
     // Select Voice Racks column (col 3) via PointerOp and open -> opens Sound Rack lens!
-    app.apply_pointer_op(crate::pointer::GraphOp::SelectGraphNode {
-        col: 3,
-        row: 0,
-        open: true,
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).graph(
+        crate::pointer::GraphOp::SelectNode {
+            col: 3,
+            row: 0,
+            open: true,
+        },
+    ))
     .unwrap();
     assert!(app
         .layout()
@@ -2095,11 +2097,11 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     app.zoom_deck_vertical(DeckKind::Rack, 1.4);
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.workspace.rack_ui().patchbay_zoom > 1.0);
+    assert!(app.workspace.rack_ui().patchbay_viewport().horizontal > 1.0);
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.workspace.rack_ui().patchbay_zoom - 1.0).abs() < 1e-6);
-    assert!((app.workspace.rack_ui().patchbay_v_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_viewport().vertical - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -3151,14 +3153,163 @@ fn sample_window_app() -> (App, cadence_core::rack::ModuleSampleKey) {
 }
 
 #[test]
+fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
+    use cadence_core::material::{Section, SectionInstance};
+    use cadence_core::params::ParamRef;
+    use cadence_core::rack::{ModuleKind, ModuleParam};
+
+    let (fixture, key) = sample_window_app();
+    let mut project = fixture.project().clone();
+    project.sections.clear();
+    project.instances.clear();
+    let sampler = project
+        .racks
+        .iter_mut()
+        .find(|rack| rack.id == key.rack_id)
+        .unwrap()
+        .voice_patch_mut()
+        .unwrap()
+        .zone_mut(key.zone_id)
+        .unwrap()
+        .module_mut(key.module_id)
+        .unwrap();
+    let ModuleKind::Sampler(source) = &mut sampler.kind else {
+        unreachable!()
+    };
+    source.sample_start = 120;
+    source.sample_end = 800;
+    let target = |param| ParamRef::Module {
+        rack: key.rack_id,
+        zone: key.zone_id,
+        module: key.module_id,
+        param,
+    };
+    let mut section = Section::new(1, "Verse", 4);
+    section
+        .values
+        .push((target(ModuleParam::SampleStart), 1_271.0));
+    section
+        .values
+        .push((target(ModuleParam::SampleEnd), 2_371.0));
+    project.sections.push(section);
+    project.instances.push(SectionInstance::new(1, 1, 4));
+    let mut app = App::new_in_memory(project, "frame-controls.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(key.rack_id)).unwrap();
+    app.focus_rack_module_panel(key.rack_id, key.module_id);
+    let rack_at = |app: &App, step| {
+        let snapshot = AudioSnapshot {
+            playing: true,
+            absolute_step: step,
+            ..Default::default()
+        };
+        app.frame_view(&snapshot, "silent")
+            .decks
+            .into_iter()
+            .find_map(|deck| match deck.view {
+                DeckView::Rack(rack) => Some(rack),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let unloaded = rack_at(&app, 4);
+    assert!(unloaded
+        .controls
+        .iter()
+        .filter(|c| c.address.is_some_and(ParamRef::is_frame_based))
+        .all(|c| c.normalized.is_none()));
+    app.assets
+        .install_decoded(key, fixture.rack_sample(key).unwrap().clone());
+    let revision = app.revision();
+    for (step, first, last) in [(3, 120, 800), (4, 1_271, 2_371), (8, 120, 800)] {
+        let rack = rack_at(&app, step);
+        let RackLensVisualView::Voice(voice) = rack.visual else {
+            panic!("Voice")
+        };
+        let ModuleVisualView::Sampler {
+            sample_start,
+            sample_end,
+            frames,
+            ..
+        } = voice.visual
+        else {
+            panic!("Sampler")
+        };
+        assert_eq!(sample_start, first as f32 / frames as f32);
+        assert_eq!(sample_end, last as f32 / frames as f32);
+        for (param, position) in [
+            (ModuleParam::SampleStart, first),
+            (ModuleParam::SampleEnd, last),
+        ] {
+            let control = rack
+                .controls
+                .iter()
+                .find(|c| c.address == Some(target(param)))
+                .unwrap();
+            assert_eq!(control.normalized, Some(position as f32 / frames as f32));
+            assert!(
+                control.display.ends_with(&position.to_string()),
+                "{}",
+                control.display
+            );
+            assert_eq!(
+                control.compact_dial,
+                app.format_param_compact_dial(target(param), position as f32)
+            );
+        }
+    }
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn sample_cursor_exact_entry_rejects_the_exclusive_end_and_seeks_without_editing() {
+    let (mut app, key) = sample_window_app();
+    let revision = app.revision();
+    let frames = app.rack_sample(key).unwrap().frames;
+    app.press_keys(["e"]).unwrap();
+    app.press_keys([
+        crate::KeyStep::text(frames.to_string()),
+        crate::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert!(app.value_input_view().unwrap().error.is_some());
+    app.press_keys(["Esc", "e", "1", "2", "3", "Enter"])
+        .unwrap();
+    assert_eq!(app.sample_ui().cursor_frame(), 123);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
+    let (mut app, key) = sample_window_app();
+    let (other, _) = sample_window_app();
+    let replacement = std::sync::Arc::clone(other.rack_sample(key).unwrap());
+    let revision = app.revision();
+    let before = app.sample_ui().grid_divisions();
+    app.begin_sample_toolbar_value_input(crate::SampleToolbarField::GridDivisions)
+        .unwrap();
+    app.press_keys([crate::KeyStep::text("12")]).unwrap();
+    assert!(app.value_input_view().unwrap().live_preview.is_some());
+    app.assets.install_decoded(key, replacement);
+    let prompt = app.value_input_view().unwrap();
+    assert!(prompt.error.is_some());
+    assert!(prompt.live_preview.is_none());
+    app.press_keys(["Enter"]).unwrap();
+    assert!(app.is_value_input());
+    assert_eq!(app.sample_ui().grid_divisions(), before);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
 fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     use crate::layout::{DeckKind, SplitAxis};
     use crate::pointer::{SampleOp, ViewportOp, WorkspaceOp};
     let (mut app, _) = sample_window_app();
     let first = app.layout().focus();
     let configure = |app: &mut App, frame, horizontal, vertical, pan| {
-        app.apply_pointer_op(SampleOp::SetSampleCursor { frame })
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(app).sample(SampleOp::SetSampleCursor { frame }),
+        )
+        .unwrap();
         app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
             anchor: None,
             deck: DeckKind::Sample,

@@ -187,10 +187,6 @@ impl App {
         let Some((semitone, accent)) = note_key(c) else {
             return Ok(None);
         };
-        let held = c.to_ascii_lowercase();
-        if self.input.holding(held) {
-            return Ok(Some(Outcome::default()));
-        }
         let midi = midi_note(self.input.octave(), semitone);
         let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
         let Some(rack) = self.jam_rack() else {
@@ -199,27 +195,16 @@ impl App {
             return Ok(Some(out));
         };
         self.rack_samples_ready(rack)?;
-        if sustain_notes {
-            self.input.hold(
-                held,
-                RackNoteOff {
-                    rack_id: rack,
-                    midi,
-                },
-            );
-        }
-        Ok(Some(Outcome {
-            live_notes_on: vec![RackNoteOn {
-                rack_id: rack,
-                midi,
-                velocity,
-                sustain: sustain_notes,
-                lane_id: self
-                    .focused_lane()
-                    .filter(|lane| self.lane(*lane).is_some_and(|l| l.rack == rack)),
-            }],
-            ..Outcome::default()
-        }))
+        let attack = RackNoteOn {
+            rack_id: rack,
+            midi,
+            velocity,
+            sustain: sustain_notes,
+            lane_id: self
+                .focused_lane()
+                .filter(|lane| self.lane(*lane).is_some_and(|l| l.rack == rack)),
+        };
+        Ok(Some(self.capture.press_jam_key(c, attack)))
     }
 }
 

@@ -66,27 +66,12 @@ pub enum DragOp {
         rack: RackRef,
         norm: f32,
     },
-    SetSampleCrop {
-        start: Option<usize>,
-        end: Option<usize>,
-    },
-    SetSampleLoop {
-        start: Option<usize>,
-        end: Option<usize>,
-    },
-    MoveSampleSlice {
-        index: usize,
-        frame: usize,
-    },
-    NudgeSampleToolbar {
-        field_idx: usize,
-        delta: i8,
-    },
     SetMacroValue {
         index: u8,
         value: f32,
     },
     ScrubRadialPetal {
+        stamp: OverlayStamp,
         index: usize,
         norm: f32,
     },
@@ -244,19 +229,6 @@ impl DragOp {
                     norm,
                 )
             }
-            Self::SetSampleCrop { start, end } => {
-                Self::drag_sample_region(app, crate::sample_deck::SampleRegion::Crop, start, end)
-            }
-            Self::SetSampleLoop { start, end } => {
-                Self::drag_sample_region(app, crate::sample_deck::SampleRegion::Loop, start, end)
-            }
-            Self::MoveSampleSlice { index, frame } => Self::move_sample_slice(app, index, frame),
-            Self::NudgeSampleToolbar { field_idx, delta } => {
-                if app.workspace.select_sample_field(field_idx).is_some() {
-                    return app.nudge_sample_deck(delta, false, app.input.drag().is_active());
-                }
-                Ok(Outcome::default())
-            }
             Self::SetMacroValue { index, value } => {
                 app.workspace
                     .focus_macro(app.doc.project(), usize::from(index), None);
@@ -264,29 +236,13 @@ impl DragOp {
                 let key = app.input.drag().param_key(target);
                 app.set_macro_normalized_with_key(index, value, Some(key))
             }
-            Self::ScrubRadialPetal { index, norm } => {
-                let kind = app
-                    .radial()
-                    .and_then(crate::radial::RadialMenuState::active_ring)
-                    .and_then(|r| r.petals.get(index))
-                    .map(|p| p.kind.clone());
-                let key = match kind {
-                    Some(crate::radial::RadialPetalKind::Sculpt { address, .. }) => {
-                        app.input.drag().param_key(address)
-                    }
-                    Some(crate::radial::RadialPetalKind::NoteSculpt {
-                        node_id,
-                        step,
-                        field,
-                    }) => app.input.drag().key(CoalesceKey::NoteSculpt {
-                        node: node_id,
-                        scope: app.workspace.pattern_scope(),
-                        step,
-                        field,
-                    }),
-                    _ => app.input.drag().group_key(),
-                };
-                app.scrub_radial_petal_norm(index, norm, key)
+            Self::ScrubRadialPetal { stamp, index, norm } => {
+                if !app.overlay_stamp().is_some_and(|current| {
+                    stamp.accepts_scrub(&current, app.pointer_drag_session())
+                }) {
+                    return Ok(Outcome::default());
+                }
+                app.scrub_radial_petal_norm(index, norm)
             }
             Self::SetPlacementOffset {
                 placement_id,
@@ -344,44 +300,5 @@ impl DragOp {
     ) -> Result<Outcome> {
         let key = app.input.drag().pair_key(a.0, b.0);
         app.set_param_pair_normalized_with_key(a, b, key)
-    }
-
-    fn drag_sample_region(
-        app: &mut App,
-        region: crate::sample_deck::SampleRegion,
-        start: Option<usize>,
-        end: Option<usize>,
-    ) -> Result<Outcome> {
-        let (rack, zone, module) = app
-            .focused_sample_target()
-            .context("No active Sampler target")?;
-        let key = app
-            .input
-            .drag()
-            .key(CoalesceKey::SampleRegion { rack, zone, module });
-        app.adjust_sample_region((rack, zone, module), region, start, end, key)
-    }
-
-    fn move_sample_slice(app: &mut App, index: usize, frame: usize) -> Result<Outcome> {
-        let (inst, zone, module) = app
-            .focused_sample_target()
-            .context("No active Sampler target")?;
-        let snap_zero = !app.input.drag().is_active();
-        let key = app.input.drag().key(CoalesceKey::SampleSliceMove {
-            rack: inst,
-            zone,
-            module,
-            index,
-        });
-        app.move_sample_slice_to_frame(
-            inst,
-            zone,
-            module,
-            index,
-            frame,
-            snap_zero,
-            false,
-            Some((key, true)),
-        )
     }
 }

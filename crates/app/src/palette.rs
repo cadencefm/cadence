@@ -438,7 +438,7 @@ impl App {
         for spec in crate::commands::COMMANDS {
             entries.push(PaletteEntry {
                 category: spec.category,
-                label: spec.label.to_owned(),
+                label: spec.title(),
                 detail: spec.detail.to_owned(),
                 keywords: format!("{} {}", spec.id, spec.keywords),
                 shortcut: String::new(),
@@ -1039,8 +1039,8 @@ impl App {
             let lbl = node.body.label();
             push(
                 &mut entries,
-                "PATTERN",
-                format!("Open Pattern: {name}"),
+                "MATERIAL",
+                format!("Open Material: {name}"),
                 format!("{} · {}", lbl, node.body.summary()),
                 format!("open pattern node material {name} {lbl}"),
                 PaletteAction::OpenNode(node.id),

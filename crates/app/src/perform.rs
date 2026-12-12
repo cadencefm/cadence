@@ -617,7 +617,7 @@ impl App {
     pub(super) fn ride_label(&self, target: ParamRef, name: &str, value: f32) -> String {
         let formatted = self.format_param_normalized_value(target, value);
         match self.driven_now(target) {
-            Some(driven) => format!("{name} live at {formatted} over {}", driven.curve),
+            Some(driven) => format!("{name} live at {formatted} over {}", driven.driver_label),
             None => format!("{name} live at {formatted}"),
         }
     }
@@ -655,7 +655,7 @@ impl App {
             return Ok(None);
         }
         let label = match self.driven_now(target) {
-            Some(driven) => format!("{name} released · follows {}", driven.curve),
+            Some(driven) => format!("{name} released · {}", driven.driver_label),
             None => format!("{name} released · restored written value"),
         };
         self.set_live_value(target, None, label).map(Some)
@@ -1614,6 +1614,42 @@ mod tests {
                 _ => None,
             })
             .expect("the Macros deck is open")
+    }
+
+    #[test]
+    fn manual_macro_ride_displays_the_written_value_it_will_restore() {
+        let mut app = App::new_in_memory(Project::demo(), "macro.json".into()).unwrap();
+        let target = ParamRef::Macro { index: 0 };
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.46,
+        })
+        .unwrap();
+        app.open_deck(DeckKind::Macros).unwrap();
+        let revision = app.revision();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.37),
+        })
+        .unwrap();
+        app.apply_pointer_op(crate::pointer::DragOp::SetMacroValue {
+            index: 0,
+            value: 0.62,
+        })
+        .unwrap();
+        assert_eq!(
+            macro_slot(&app, 0).driver_label.as_deref(),
+            Some("Base 46%")
+        );
+        assert!(
+            app.status().contains("62% over Base 46%"),
+            "{}",
+            app.status()
+        );
+        app.press_keys(["0"]).unwrap();
+        assert!(app.status().contains("Base 46%"), "{}", app.status());
+        assert_eq!(app.live().live_value(target), None);
+        assert_eq!(app.revision(), revision);
     }
 
     #[test]

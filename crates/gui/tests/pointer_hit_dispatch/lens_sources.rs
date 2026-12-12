@@ -69,10 +69,12 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
         app.open_rack(RackRef::Rack(rack)).unwrap();
         app.set_rack_tab(RackTab::Panel);
         let hit = if zone {
-            app.apply_pointer_op(SoundOp::ToggleRackKitGrid).unwrap();
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+                .unwrap();
             RackHit::ZoneMute(0)
         } else {
-            app.apply_pointer_op(SoundOp::SelectRackKitZone(0)).unwrap();
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+                .unwrap();
             RackHit::ModulePill(1)
         };
         let (frame, dl) = render_frame(&app);
@@ -139,5 +141,144 @@ fn sample_scrub_stops_when_the_pressed_tile_disappears() {
         );
         assert_eq!(app.sample_ui().cursor_frame(), cursor);
         assert!(!ctrl.is_dragging());
+    }
+}
+
+#[test]
+fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step() {
+    for scale in [0.85, 1.0, 1.5] {
+        let mut app = demo_app("sound-destination");
+        let mut pointer = PointerController::new();
+        let (frame, dl) = render_frame_at_scale(&app, scale);
+        let placement = dl
+            .hits()
+            .entries()
+            .iter()
+            .find_map(|e| {
+                matches!(e.target, HitTarget::Arrange(ArrangeHit::Placement { .. }))
+                    .then_some(e.target)
+            })
+            .unwrap();
+        click_target(&mut pointer, &mut app, &frame, &dl, placement);
+        let lane = app.selected_lane().unwrap();
+        let rack = app.project().lane(lane).unwrap().rack;
+        let occurrence = app.selected_placement().unwrap();
+        let before = app.project().clone();
+        for kind in [DeckKind::Arrange, DeckKind::Pattern] {
+            app.open_deck(kind).unwrap();
+            let tile = app.layout().focus();
+            let (frame, dl) = render_frame_at_scale(&app, scale);
+            let step = find_arrange_view(&frame).cursor_step;
+            let hit = HitTarget::Chrome(ChromeHit::SoundRack { tile, lane, rack });
+            click_target(&mut pointer, &mut app, &frame, &dl, hit);
+            assert_eq!(app.detail_voice_rack_id(), Some(rack));
+            app.press_keys(["Esc"]).unwrap();
+            assert_eq!(app.layout().focus(), tile);
+            assert_eq!(app.selected_placement(), Some(occurrence));
+            assert_eq!(find_arrange_view(&render_frame(&app).0).cursor_step, step);
+            assert!(!app.status().starts_with("Rack '"));
+            assert_eq!(app.project(), &before);
+        }
+    }
+}
+
+#[test]
+fn replacing_a_lens_in_the_same_tile_retires_its_stationary_hover() {
+    let mut app = demo_app("lens-switch");
+    app.open_deck(DeckKind::Pattern).unwrap();
+    let tile = app.layout().focus();
+    let (frame, dl) = render_frame(&app);
+    let mut pointer = PointerController::new();
+    let hit = HitTarget::Chrome(ChromeHit::DeckBody {
+        tile,
+        kind: DeckKind::Pattern,
+    });
+    let [x, y] = dl.hits().find_target(hit).unwrap().bounds.center();
+    pointer.handle_event(
+        PointerEvent::Move {
+            x,
+            y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(app.hovered_context().unwrap().deck, Some(DeckKind::Pattern));
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.layout().focus(), tile);
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+    assert!(app.hovered_context().is_none());
+    let (frame, dl) = render_frame(&app);
+    pointer.sync_hover_with_app(&mut app, &frame, dl.hits());
+    assert!(app.hovered_context().is_none());
+    app.press_keys(["v", "e"]).unwrap();
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
+    app.press_keys(["q"]).unwrap();
+    assert!(!matches!(
+        app.radial().unwrap().target,
+        cadence_app::RadialTarget::MaterialNode { .. }
+    ));
+}
+
+#[test]
+fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_once() {
+    for switch in [
+        RackHit::ZoneMute(0),
+        RackHit::ZoneSolo(0),
+        RackHit::ModuleBypass(1),
+    ] {
+        let mut app = demo_app("rack-switches");
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.apply(Action::SetRackPatch {
+            rack,
+            patch: RackPatch::default_synth_kit(),
+        })
+        .unwrap();
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.set_zoomed(true);
+        let mut ctrl = PointerController::new();
+        let switch = if matches!(switch, RackHit::ModuleBypass(_)) {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+                .unwrap();
+            app.set_rack_panel_slot(1);
+            let (_, dl) = render_frame(&app);
+            dl.hits()
+                .entries()
+                .iter()
+                .find(|e| matches!(e.target, HitTarget::Rack(RackHit::ModuleBypass(_))))
+                .unwrap()
+                .target
+        } else {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+                .unwrap();
+            HitTarget::Rack(switch)
+        };
+        let initial = app.project().clone();
+        let flags = app.flags().clone();
+        let revision = app.revision();
+        let (frame, dl) = render_frame(&app);
+        let [x, y] = visible_hit_point(&dl, switch);
+        ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::RightClick {
+                x,
+                y,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+        assert!(app.radial().is_some());
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.flags(), &flags);
+        assert_eq!(app.project(), &initial);
+        app.close_radial();
+        for step in 1..=2 {
+            let (frame, dl) = render_frame(&app);
+            click_target(&mut ctrl, &mut app, &frame, &dl, switch);
+            assert_eq!(app.revision(), revision + step);
+        }
+        assert_eq!(app.project(), &initial);
     }
 }

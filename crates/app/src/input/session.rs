@@ -1,13 +1,11 @@
 //! Keyboard session, Jam layers and the live pointer gesture.
 use super::{keyboard, WorkspaceMode};
 use crate::navigation::KitZoneLayout;
-use crate::{Id, PointerDragSession, RackNoteOff};
+use crate::{Id, PointerDragSession};
 
 pub(crate) struct Input {
     drag: PointerDragSession,
     workspace_mode: WorkspaceMode,
-    /// The original destination stays bound to the key until release.
-    held: std::collections::BTreeMap<char, RackNoteOff>,
     /// The octave of the Jam keyboard.
     octave: i8,
     /// The lane whose layer is open after a lane key: the next key chooses
@@ -25,7 +23,6 @@ impl Default for Input {
         Self {
             drag: Default::default(),
             workspace_mode: WorkspaceMode::Normal,
-            held: Default::default(),
             octave: 4,
             lane_layer: None,
             focused_lane: None,
@@ -95,18 +92,11 @@ impl Input {
         }
     }
 
-    pub(super) fn holding(&self, key: char) -> bool {
-        self.held.contains_key(&key.to_ascii_lowercase())
-    }
-    pub(super) fn hold(&mut self, key: char, note: RackNoteOff) {
-        self.held.insert(key.to_ascii_lowercase(), note);
-    }
-
     pub(crate) fn drag(&self) -> PointerDragSession {
         self.drag
     }
-    pub(crate) fn begin_drag(&mut self) {
-        self.drag.begin();
+    pub(crate) fn begin_drag(&mut self, revision: u64) {
+        self.drag.begin(revision);
     }
     pub(crate) fn end_drag(&mut self) {
         self.drag.end();
@@ -115,20 +105,7 @@ impl Input {
         self.drag.observe(before, after);
     }
 
-    pub(crate) fn held_pitches(&self) -> impl Iterator<Item = u8> + '_ {
-        self.held.values().map(|n| n.midi)
-    }
-
-    pub(super) fn release_key(&mut self, key: char) -> Option<RackNoteOff> {
-        self.held.remove(&key.to_ascii_lowercase())
-    }
-
-    pub(super) fn release_notes(&mut self) -> Vec<RackNoteOff> {
-        std::mem::take(&mut self.held).into_values().collect()
-    }
-
-    /// Drop project-specific input targets. Keep held notes until the controller
-    /// drains their note-offs to the host, and preserve the player's octave.
+    /// Drop project-specific input targets and preserve the player's octave.
     pub(crate) fn reset_document_context(&mut self) {
         self.enter_studio();
         self.focused_lane = None;

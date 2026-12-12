@@ -8,7 +8,7 @@ use crate::mixer::{
 };
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES};
 use crate::params::{InstrumentParam, ValueMode};
-use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
+use crate::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
 use anyhow::{ensure, Context, Result};
 
 pub use crate::mixer::MAX_VOICE_RACKS;
@@ -150,50 +150,130 @@ impl ScoreEvent {
     }
 }
 
-/// Active continuous modulation lane targeting one Voice Rack parameter.
-/// Enforces the Value Rule structurally: only modulated targets exist here.
+/// A sampler marker may follow a normalized source, an absolute section pin,
+/// or the module's authored window. Only the trigger knows the decoded bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum FrameValue {
+    #[default]
+    Written,
+    Native(usize),
+    Normalized(f32),
+}
+
+/// All four markers are sampled before moving either edge of a region.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameControls {
+    pub sample_start: FrameValue,
+    pub sample_end: FrameValue,
+    pub loop_start: FrameValue,
+    pub loop_end: FrameValue,
+}
+
+impl FrameControls {
+    pub fn get(&self, param: ModuleParam) -> FrameValue {
+        match param {
+            ModuleParam::SampleStart => self.sample_start,
+            ModuleParam::SampleEnd => self.sample_end,
+            ModuleParam::LoopStart => self.loop_start,
+            ModuleParam::LoopEnd => self.loop_end,
+            _ => FrameValue::Written,
+        }
+    }
+}
+
+impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
+    fn from_iter<I: IntoIterator<Item = (ModuleParam, FrameValue)>>(iter: I) -> Self {
+        let mut frames = Self::default();
+        for (param, value) in iter {
+            match param {
+                ModuleParam::SampleStart => frames.sample_start = value,
+                ModuleParam::SampleEnd => frames.sample_end = value,
+                ModuleParam::LoopStart => frames.loop_start = value,
+                ModuleParam::LoopEnd => frames.loop_end = value,
+                _ => {}
+            }
+        }
+        frames
+    }
+}
+
+/// One modulation lane targeting a Voice Rack parameter.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ModLane {
-    /// Dense index into [`ScoreWindow::racks`] (always targeting a `RackRole::Voice` Rack).
+pub struct ModLane<T = f32> {
+    /// Dense index into [`ScoreWindow::racks`] (always targeting a Voice Rack).
     pub rack_idx: u8,
     pub target: InstrumentParam,
     pub mode: ValueMode,
-    /// Normalized `0.0..=1.0` value sampled at each step `0..timeline_steps`.
-    pub values: Vec<f32>,
+    pub values: Vec<T>,
 }
 
-impl ModLane {
-    /// Evaluate this modulation lane at fractional step position `pos` (in `[0, len)`).
+impl<T: Copy> ModLane<T> {
     #[inline]
-    pub fn evaluate(&self, pos: f64) -> f32 {
+    fn sample(&self, pos: f64, ramp: impl FnOnce(T, T, f32) -> T) -> Option<T> {
         let len = self.values.len();
-        if len == 0 {
-            return 0.0;
-        }
-        let sanitize = |v: f32| {
-            if v.is_finite() {
-                v.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-        if !pos.is_finite() {
-            return sanitize(self.values[0]);
+        if len == 0 || !pos.is_finite() {
+            return self.values.first().copied();
         }
         let wrapped = pos.rem_euclid(len as f64);
         let cur = (wrapped.floor() as usize) % len;
-        match self.mode {
-            ValueMode::Hold => sanitize(self.values[cur]),
-            ValueMode::Ramp => {
-                if len == 1 {
-                    return sanitize(self.values[0]);
-                }
-                let next = (cur + 1) % len;
-                let frac = ((wrapped - wrapped.floor()) as f32).clamp(0.0, 1.0);
-                let a = sanitize(self.values[cur]);
-                let b = sanitize(self.values[next]);
-                (a + (b - a) * frac).clamp(0.0, 1.0)
-            }
+        let first = self.values[cur];
+        if self.mode == ValueMode::Hold || len == 1 {
+            return Some(first);
+        }
+        let frac = ((wrapped - wrapped.floor()) as f32).clamp(0.0, 1.0);
+        Some(ramp(first, self.values[(cur + 1) % len], frac))
+    }
+}
+
+#[inline]
+fn normalized(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn interpolate(a: f32, b: f32, frac: f32) -> f32 {
+    let a = normalized(a);
+    (a + (normalized(b) - a) * frac).clamp(0.0, 1.0)
+}
+
+impl ModLane {
+    /// Evaluate a normalized control at a fractional step position.
+    #[inline]
+    pub fn evaluate(&self, pos: f64) -> f32 {
+        normalized(self.sample(pos, interpolate).unwrap_or_default())
+    }
+}
+
+impl FrameValue {
+    /// Pins and gaps change at boundaries, even beside a ramped Macro.
+    #[inline]
+    pub(crate) fn interpolate(self, next: Self, frac: f32) -> Self {
+        match (self, next) {
+            (Self::Normalized(a), Self::Normalized(b)) => Self::Normalized(interpolate(a, b, frac)),
+            _ => self,
+        }
+    }
+}
+
+impl ModLane<FrameValue> {
+    #[inline]
+    pub fn trigger_value(&self, pos: f64) -> FrameValue {
+        self.sample(pos, FrameValue::interpolate)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn sampler(&self) -> Option<(u8, u16, u16)> {
+        match self.target {
+            InstrumentParam::Module {
+                zone,
+                module,
+                param,
+            } if param.is_frame_based() => Some((self.rack_idx, zone, module)),
+            _ => None,
         }
     }
 }
@@ -225,6 +305,8 @@ pub struct ScoreWindow {
     pub locks: Vec<ParamLock>,
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
+    /// Grouped by rack, zone and sampler. Read at note-on only.
+    pub frame_lanes: Vec<ModLane<FrameValue>>,
     /// Sorted unique Voice Rack IDs that emit at least one event in this window.
     pub required_rack_ids: Vec<Id>,
     /// Provenance records linking emitted events back to source lanes, placements, and nodes.
@@ -232,6 +314,35 @@ pub struct ScoreWindow {
 }
 
 impl ScoreWindow {
+    /// Yield only samplers on the triggered zone, with both bounds resolved together.
+    pub fn sampler_controls(
+        &self,
+        rack: u8,
+        zone: u16,
+        pos: f64,
+    ) -> impl Iterator<Item = (u16, FrameControls)> + '_ {
+        let lanes = &self.frame_lanes;
+        let start = lanes.partition_point(|l| l.sampler() < Some((rack, zone, 0)));
+        lanes[start..]
+            .chunk_by(|a, b| a.sampler() == b.sampler())
+            .map_while(move |group| {
+                let (r, z, module) = group.first()?.sampler()?;
+                if (r, z) != (rack, zone) {
+                    return None;
+                }
+                let controls = group
+                    .iter()
+                    .filter_map(|lane| {
+                        let InstrumentParam::Module { param, .. } = lane.target else {
+                            return None;
+                        };
+                        Some((param, lane.trigger_value(pos)))
+                    })
+                    .collect();
+                Some((module, controls))
+            })
+    }
+
     pub fn bars(&self) -> usize {
         self.bars.max(1)
     }
@@ -605,7 +716,34 @@ impl ScoreWindow {
                 lock.value
             );
         }
+        let mut previous = None;
+        for lane in &self.frame_lanes {
+            let key = lane
+                .sampler()
+                .context("Frame automation requires a sampler marker")?;
+            ensure!(
+                previous.is_none_or(|prev| prev <= key),
+                "Sampler lanes must be grouped by module"
+            );
+            previous = Some(key);
+            let rack = self
+                .racks
+                .get(usize::from(lane.rack_idx))
+                .context("Sampler lane rack missing")?;
+            rack.rack.validate_voice_param(lane.target)?;
+            ensure!(
+                !lane.values.is_empty()
+                    && lane.values.iter().all(
+                        |v| !matches!(v, FrameValue::Normalized(n) if !(0.0..=1.0).contains(n))
+                    ),
+                "Invalid sampler automation"
+            );
+        }
         for lane in &self.mod_lanes {
+            ensure!(
+                !lane.target.is_frame_based(),
+                "Sampler markers require frame automation"
+            );
             let rack = self
                 .racks
                 .get(usize::from(lane.rack_idx))
@@ -677,6 +815,7 @@ mod tests {
             step_bpm: Vec::new(),
             locks: Vec::new(),
             mod_lanes: Vec::new(),
+            frame_lanes: Vec::new(),
             required_rack_ids: Vec::new(),
             provenance: Vec::new(),
         };

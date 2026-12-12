@@ -542,25 +542,41 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
     // Tabs, modules, zones, control rows
-    app.apply_pointer_op(SoundOp::SelectRackTab(RackTab::Patchbay))
-        .unwrap();
-    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
-    app.apply_pointer_op(SoundOp::SelectPatchbayNode {
-        col: 0,
-        row: 0,
-        open: false,
-    })
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
+    )
     .unwrap();
-    assert_eq!(app.workspace.rack_ui().patchbay_col, 0);
-    app.apply_pointer_op(SoundOp::SelectPatchbayNode {
-        col: 0,
-        row: 0,
-        open: true,
-    })
+    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::SelectPatchbayNode {
+            col: 0,
+            row: 0,
+            open: false,
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        app.workspace
+            .rack_ui()
+            .patchbay_position(&crate::rack::patchbay_columns(
+                app.active_rack_zone(rack_id).unwrap()
+            ))
+            .0,
+        0
+    );
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::SelectPatchbayNode {
+            col: 0,
+            row: 0,
+            open: true,
+        },
+    ))
     .unwrap();
     assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
-    app.apply_pointer_op(SoundOp::SelectRackTab(RackTab::Patchbay))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
+    )
+    .unwrap();
 
     // Ensure an LFO and Filter exist in active zone to test intelligent InPort selection
     let zone_id = app.active_rack_zone(rack_id).unwrap().id;
@@ -589,11 +605,13 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .id;
 
     let cables_before = app.active_rack_zone(rack_id).unwrap().cables.len();
-    app.apply_pointer_op(SoundOp::ConnectRackCable {
-        from_module: lfo_id,
-        to_module: filter_id,
-        to_port_index: None,
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::ConnectRackCable {
+            from_module: lfo_id,
+            to_module: filter_id,
+            to_port_index: None,
+        },
+    ))
     .unwrap();
     let new_cable = app
         .active_rack_zone(rack_id)
@@ -610,28 +628,40 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         "LFO -> Filter must choose CV port automatically"
     );
 
-    app.apply_pointer_op(SoundOp::SelectRackCable(new_cable.id))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(new_cable.id)),
+    )
+    .unwrap();
     assert_eq!(
         app.workspace.rack_ui().patchbay_cable_id,
         Some(new_cable.id)
     );
-    app.apply_pointer_op(SoundOp::DisconnectRackCable {
-        cable_id: new_cable.id,
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::DisconnectRackCable {
+            cable_id: new_cable.id,
+        },
+    ))
     .unwrap();
     assert_eq!(
         app.active_rack_zone(rack_id).unwrap().cables.len(),
         cables_before
     );
 
-    app.apply_pointer_op(SoundOp::SelectRackTab(RackTab::Panel))
-        .unwrap();
-    app.apply_pointer_op(SoundOp::SelectRackModule(1)).unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Panel)),
+    )
+    .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackModule(1)),
+    )
+    .unwrap();
     assert_eq!(app.workspace.rack_ui().panel_slot, 1);
     app.apply_pointer_op(ControlOp::SelectControlRow(2))
         .unwrap();
-    app.apply_pointer_op(SoundOp::SelectRackZone(0)).unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)),
+    )
+    .unwrap();
 
     // Mixer rack select, pan, mute, solo, effect open, and effect bypass
     let r = RackRef::Rack(app.project().racks[0].id);
@@ -665,7 +695,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     })
     .unwrap();
     assert_eq!(app.detail(), Detail::Effect(dev_id));
-    app.apply_pointer_op(SoundOp::ToggleFocusedEffectBypass)
+    app.apply_pointer_op(ChainOp::ToggleFocusedEffectBypass)
         .unwrap();
     assert!(app.effect(dev_id).unwrap().1.bypassed);
 }
@@ -684,12 +714,16 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     app.open_deck(DeckKind::Sample).unwrap();
     let (rack, zone, module) = app.focused_sample_target().expect("sample target");
 
-    app.apply_pointer_op(SampleOp::SetSampleCursor { frame: 512 })
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCursor { frame: 512 }),
+    )
+    .unwrap();
     assert_eq!(app.workspace.sample().cursor_frame(), 512);
 
-    app.apply_pointer_op(SampleOp::SelectSampleToolbar(2))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleToolbar(2)),
+    )
+    .unwrap();
     assert_eq!(
         app.workspace.sample().toolbar_field(),
         SampleToolbarField::MinGap
@@ -698,10 +732,12 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     // Coalesced crop & loop drags collapse cleanly
     app.begin_pointer_drag();
     for start in [100usize, 200, 300] {
-        app.apply_pointer_op(DragOp::SetSampleCrop {
-            start: Some(start),
-            end: Some(2000),
-        })
+        app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+            SampleOp::SetSampleCrop {
+                start: Some(start),
+                end: Some(2000),
+            },
+        ))
         .unwrap();
     }
     app.end_pointer_drag();
@@ -718,10 +754,12 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
 
     app.begin_pointer_drag();
     for ls in [120usize, 240, 360] {
-        app.apply_pointer_op(DragOp::SetSampleLoop {
-            start: Some(ls),
-            end: Some(1500),
-        })
+        app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+            SampleOp::SetSampleLoop {
+                start: Some(ls),
+                end: Some(1500),
+            },
+        ))
         .unwrap();
     }
     app.end_pointer_drag();
@@ -743,14 +781,19 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         slices: vec![SampleSlice::new(0, None), SampleSlice::new(400, None)],
     })
     .unwrap();
-    app.apply_pointer_op(SampleOp::SelectSampleSlice { index: 1 })
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleSlice { index: 1 }),
+    )
+    .unwrap();
     assert_eq!(app.workspace.sample().cursor_frame(), 400);
 
     app.begin_pointer_drag();
     for f in [450usize, 520, 600] {
-        app.apply_pointer_op(DragOp::MoveSampleSlice { index: 1, frame: f })
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .sample(SampleOp::MoveSampleSlice { index: 1, frame: f }),
+        )
+        .unwrap();
     }
     app.end_pointer_drag();
     assert_eq!(
@@ -815,23 +858,35 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     assert_eq!(app.macro_ui().binding(), Some(0));
 
-    // Signal & Composition Graphs select, cable select, & open
-    app.apply_pointer_op(GraphOp::SelectGraphNode {
-        col: 2,
-        row: 0,
-        open: false,
-    })
+    app.open_deck(DeckKind::Graph).unwrap();
+    let map = app.layout().focus();
+    if !app.layout().is_pinned(map) {
+        app.toggle_tile_pin(map).unwrap();
+    }
+    app.set_graph_mode(GraphMode::Signal);
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
+            col: 2,
+            row: 0,
+            open: false,
+        }),
+    )
     .unwrap();
     assert_eq!(app.workspace.graph().mode(), GraphMode::Signal);
     assert_eq!(app.workspace.graph().signal().position().0, 2);
-    app.apply_pointer_op(GraphOp::SelectSignalCable { index: 0 })
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).graph(GraphOp::SelectSignalCable { index: 0 }),
+    )
+    .unwrap();
     assert!(app.status().contains("cable"));
-    app.apply_pointer_op(GraphOp::SelectCompositionNode {
-        col: 0,
-        row: 0,
-        open: true,
-    })
+    app.set_graph_mode(GraphMode::Composition);
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
+            col: 0,
+            row: 0,
+            open: true,
+        }),
+    )
     .unwrap();
     assert_eq!(app.workspace.graph().mode(), GraphMode::Composition);
 
@@ -1023,25 +1078,31 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         }),
     );
     app.open_sample_deck_for(rack_id, zone_id, mod_id).unwrap();
-    app.apply_pointer_op(DragOp::SetSampleCrop {
-        start: Some(100),
-        end: Some(800),
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+        SampleOp::SetSampleCrop {
+            start: Some(100),
+            end: Some(800),
+        },
+    ))
     .unwrap();
     app.begin_pointer_drag();
-    app.apply_pointer_op(DragOp::SetSampleCrop {
-        start: None,
-        end: Some(0),
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+        SampleOp::SetSampleCrop {
+            start: None,
+            end: Some(0),
+        },
+    ))
     .unwrap();
     app.end_pointer_drag();
     let smp = app.sampler_module_at(rack_id, zone_id, mod_id).unwrap();
     assert_eq!(smp.sample_end, 116);
     app.begin_pointer_drag();
-    app.apply_pointer_op(DragOp::SetSampleLoop {
-        start: Some(100),
-        end: Some(0),
-    })
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+        SampleOp::SetSampleLoop {
+            start: Some(100),
+            end: Some(0),
+        },
+    ))
     .unwrap();
     app.end_pointer_drag();
     let smp = app.sampler_module_at(rack_id, zone_id, mod_id).unwrap();
@@ -1090,11 +1151,13 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     .unwrap();
     let rev_before = app.doc.revision();
     app.apply_pointer_op(DragOp::ScrubRadialPetal {
+        stamp: app.overlay_stamp().unwrap(),
         index: 0,
         norm: 0.40,
     })
     .unwrap();
     app.apply_pointer_op(DragOp::ScrubRadialPetal {
+        stamp: app.overlay_stamp().unwrap(),
         index: 1,
         norm: 0.75,
     })
@@ -1140,7 +1203,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     .unwrap();
     assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
     assert_eq!(app.workspace.arrange().step, step_before);
-    app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
+    app.close_radial();
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
     app.zoom_deck_vertical(DeckKind::Arrange, f32::NAN);
@@ -1156,7 +1219,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!((app.workspace.pattern_state().pattern_v_zoom() - 1.0).abs() < 1e-6);
     assert_eq!(app.workspace.pattern_state().pattern_pitch_scroll, 0);
-    assert!((app.workspace.rack_ui().patchbay_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1428,4 +1491,57 @@ fn score_view(frame: &crate::view::FrameView) -> &crate::view::ArrangeDeckView {
             _ => None,
         })
         .expect("visible score")
+}
+
+#[test]
+fn graph_hover_and_open_require_the_original_page() {
+    let mut app = demo_app();
+    app.open_deck(DeckKind::Graph).unwrap();
+    app.set_graph_mode(GraphMode::Signal);
+    let frame = app.frame_view(&AudioSnapshot::default(), "test");
+    let source = frame.focused_lens_source().unwrap();
+    for item in [
+        HoverItem::GraphNode { col: 0, row: 0 },
+        HoverItem::SignalCable(0),
+    ] {
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [10.0, 30.0],
+            tile: Some(frame.focused),
+            deck: Some(DeckKind::Graph),
+            entity: Some(frame.lens_hover(frame.focused, item).unwrap()),
+            param: None,
+            radial_target: None,
+        }));
+        app.set_graph_mode(GraphMode::Composition);
+        let before = app.graph_position();
+        app.open_radial_from_focus().unwrap();
+        assert!(app.radial().is_none());
+        app.apply_pointer_op(source.clone().graph(GraphOp::SelectNode {
+            col: 0,
+            row: 0,
+            open: true,
+        }))
+        .unwrap();
+        assert_eq!(app.graph_mode(), GraphMode::Composition);
+        assert_eq!(app.graph_position(), before);
+        app.set_graph_mode(GraphMode::Signal);
+    }
+    let mut changed = app.project().clone();
+    changed.racks.reverse();
+    app.restore_recovered_snapshot(changed, LiveFlags::default())
+        .unwrap();
+    app.set_hovered_context(Some(HoveredContext {
+        cursor_pos: [10.0, 30.0],
+        tile: Some(frame.focused),
+        deck: Some(DeckKind::Graph),
+        entity: frame.lens_hover(frame.focused, HoverItem::GraphNode { col: 0, row: 0 }),
+        param: None,
+        radial_target: None,
+    }));
+    app.open_radial_from_focus().unwrap();
+    assert!(app.radial().is_none());
+    let before = app.revision();
+    app.press_keys(["w"]).unwrap();
+    assert_eq!(app.revision(), before);
+    assert!(app.doc.flags().muted_racks.is_empty());
 }

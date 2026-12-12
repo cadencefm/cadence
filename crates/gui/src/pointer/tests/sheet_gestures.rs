@@ -182,3 +182,50 @@ fn a_keyboard_launched_sheet_starts_a_new_click_sequence() {
         "an explicit keyboard launch starts an independent click"
     );
 }
+
+#[test]
+fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
+    for reopen in [true, false] {
+        let mut app = demo_app();
+        app.open_deck(DeckKind::Mixer).unwrap();
+        let mut ctrl = PointerController::new();
+        let (frame, dl) = scene(&app);
+        ctrl.begin_key_pie(
+            app.workspace_pie_for_key('g').unwrap(),
+            &mut app,
+            &frame,
+            dl.hits(),
+            [720.0, 450.0],
+        );
+        let (original, target) = scene(&app);
+        ctrl.handle_event(
+            PointerEvent::Move {
+                x: 720.0,
+                y: 360.0,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &original,
+            target.hits(),
+        );
+        let old_stamp = original.overlay_stamp.as_ref().unwrap();
+        if reopen {
+            app.close_radial();
+            app.open_leader_radial(cadence_app::RadialLeader::Go);
+        } else {
+            app.press_keys(["f"]).unwrap();
+            assert!(app.radial().unwrap().can_go_back());
+        }
+        let current = snapshot_frame(&app);
+        assert_ne!(current.overlay_stamp.as_ref(), Some(old_stamp));
+        let active = app.radial().unwrap().clone();
+        let focused = app.layout().focus();
+        ctrl.finish_key_pie('g', &mut app, &current);
+        assert_eq!(app.radial(), Some(&active));
+        app.apply_pointer_op(old_stamp.respond(SheetOp::Ring(RingOp::Activate { index: 0 })))
+            .unwrap();
+        assert_eq!(app.radial(), Some(&active));
+        assert_eq!(app.layout().focus(), focused);
+        assert_eq!(ctrl.active_pie_key(), None);
+    }
+}

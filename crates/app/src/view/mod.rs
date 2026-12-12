@@ -12,7 +12,7 @@ mod graph;
 mod instrument;
 mod interaction;
 pub use crate::workspace::WHEEL_ZOOM_BASE_FACTOR;
-pub use interaction::InteractionView;
+pub use interaction::{InteractionView, TimelineStamp};
 pub(crate) mod live_params;
 mod macros;
 mod midi;
@@ -22,8 +22,29 @@ mod overlays;
 mod pattern;
 mod sample;
 mod take;
+mod text;
+pub use text::{for_each_wrapped_mono_line, InspectionViewport};
 #[cfg(test)]
 mod tests;
+
+/// A playable lane and its Sound Rack as seen from the score or a material occurrence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundDestination {
+    pub lane: cadence_core::material::Id,
+    pub rack: cadence_core::material::Id,
+    pub name: String,
+}
+
+impl SoundDestination {
+    fn for_lane(
+        project: &cadence_core::material::Project,
+        lane: cadence_core::material::Id,
+    ) -> Option<Self> {
+        let rack = project.lane(lane)?.rack;
+        let name = project.voice_rack(rack)?.name.clone();
+        Some(Self { lane, rack, name })
+    }
+}
 
 pub use crate::workspace::ListZoom;
 pub use crate::{DevicesTab, MixerSlot, RackChainFocus, RackTab};
@@ -63,7 +84,7 @@ pub use cadence_core::playback::PlaybackUse;
 pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
 pub use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
-    InputMonitorMode, MidiMessage,
+    InputMonitorMode, MidiInputEvent, MidiMessage,
 };
 pub use composition::{
     CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
@@ -267,11 +288,6 @@ pub struct DeckZoomView {
     pub pattern_v: f32,
     pub pattern_pitch_scroll: isize,
     pub sample_v: f32,
-    pub patchbay_h: f32,
-    pub patchbay_v: f32,
-    pub patchbay_col_scroll: Option<usize>,
-    pub patchbay_row_scroll: Option<usize>,
-    pub rack_strip_scroll: usize,
     pub take_bar_scroll: Option<usize>,
     pub devices_scroll: Option<usize>,
 }
@@ -404,11 +420,6 @@ pub struct DeckSlot {
     pub show_form: bool,
     pub pattern_v_zoom: f32,
     pub pattern_pitch_scroll: isize,
-    pub rack_strip_scroll: usize,
-    pub patchbay_h: f32,
-    pub patchbay_v: f32,
-    pub patchbay_col_scroll: Option<usize>,
-    pub patchbay_row_scroll: Option<usize>,
     pub title: String,
     pub view: DeckView,
 }
@@ -549,7 +560,6 @@ impl App {
                 crate::state::PATTERN_V_ZOOM_MAX,
             );
             let pattern_pitch_scroll = tile.deck.state.pattern_pitch_scroll;
-            let tile_rack_ui = &tile.deck.state.rack;
             decks.push(DeckSlot {
                 lens_source: crate::pointer::LensSource::project(self, tile.id, &view),
                 id: tile.id,
@@ -559,19 +569,6 @@ impl App {
                 show_form: tile.show_form,
                 pattern_v_zoom,
                 pattern_pitch_scroll,
-                rack_strip_scroll: tile_rack_ui.strip_scroll,
-                patchbay_h: crate::state::sanitize_zoom(
-                    tile_rack_ui.patchbay_zoom,
-                    crate::state::GRAPH_ZOOM_MIN,
-                    crate::state::GRAPH_ZOOM_MAX,
-                ),
-                patchbay_v: crate::state::sanitize_zoom(
-                    tile_rack_ui.patchbay_v_zoom,
-                    crate::state::GRAPH_V_ZOOM_MIN,
-                    crate::state::GRAPH_V_ZOOM_MAX,
-                ),
-                patchbay_col_scroll: tile_rack_ui.patchbay_col_scroll,
-                patchbay_row_scroll: tile_rack_ui.patchbay_row_scroll,
                 title,
                 view,
             });
@@ -586,7 +583,6 @@ impl App {
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
         let active_pat = self.workspace.pattern_state();
-        let active_rack = self.workspace.rack_ui();
         let deck_zoom = DeckZoomView {
             pattern_v: crate::state::sanitize_zoom(
                 active_pat.pattern_v_zoom(),
@@ -595,19 +591,6 @@ impl App {
             ),
             pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
             sample_v: self.workspace.sample().v_zoom(),
-            patchbay_h: crate::state::sanitize_zoom(
-                active_rack.patchbay_zoom,
-                crate::state::GRAPH_ZOOM_MIN,
-                crate::state::GRAPH_ZOOM_MAX,
-            ),
-            patchbay_v: crate::state::sanitize_zoom(
-                active_rack.patchbay_v_zoom,
-                crate::state::GRAPH_V_ZOOM_MIN,
-                crate::state::GRAPH_V_ZOOM_MAX,
-            ),
-            patchbay_col_scroll: active_rack.patchbay_col_scroll,
-            patchbay_row_scroll: active_rack.patchbay_row_scroll,
-            rack_strip_scroll: active_rack.strip_scroll,
             take_bar_scroll: self.session.takes().bar_scroll_offset,
             devices_scroll: match self.capture.devices().tab {
                 crate::DevicesTab::Audio => self.capture.devices().scroll_offset,
@@ -802,11 +785,9 @@ impl App {
         let master_meter = snapshot.rack_meter(RackRef::Master);
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
-        let status = if !self.ready() {
-            format!("REQUIRED SAMPLE UNAVAILABLE · {}", self.status())
-        } else {
-            self.status().to_owned()
-        };
+        let status = self
+            .feedback
+            .projected_status(&self.capture, self.takes(), self.ready());
         let timing = self.project().timing;
         let live_timing_label = timing.launch.label(self.project());
         let live_timing_cycle = matches!(

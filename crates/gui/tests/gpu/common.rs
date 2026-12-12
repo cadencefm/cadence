@@ -709,3 +709,9 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
     )));
     assert!(project.macros[0].bindings.is_empty());
 }
+
+pub(crate) fn focused_source(app: &cadence_app::App) -> cadence_app::pointer::LensSource {
+    app.frame_view(&Default::default(), "test")
+        .focused_lens_source()
+        .expect("a projected graph, voice or sampler")
+}

@@ -1514,3 +1514,40 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         );
     });
 }
+
+#[test]
+fn gpu_inspect_last_page_fits_narrow_cards_across_text_scales() {
+    with_gpu(500, 300, |gpu| {
+        let viewport = cadence_gui::display::Rect::new(0., 0., 500., 300.);
+        for (id, name) in [
+            (ThemeId::CadenceDark, "dark"),
+            (ThemeId::StudioLight, "light"),
+        ] {
+            for percent in [85, 100, 150] {
+                let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
+                app.apply_config(cadence_core::config::UserConfig {
+                    theme: id,
+                    ui_scale: percent as f32 / 100.,
+                    ..Default::default()
+                })
+                .unwrap();
+                app.apply(Action::SelectNode { node: 4 }).unwrap();
+                app.open_palette_view("Inspect Node Dependencies");
+                app.press_keys(["Enter"]).unwrap();
+                cadence_gui::layout::apply_pane_metrics(&mut app, viewport);
+                app.press_keys(["End"]).unwrap();
+                let frame = app.frame_view(&AudioSnapshot::default(), STATUS);
+                assert!(
+                    matches!(frame.overlay, Some(OverlayView::Inspect {scroll, ..}) if scroll > 0)
+                );
+                render_checked(
+                    gpu,
+                    &format!("inspect-end-{name}-{percent}.png"),
+                    &frame,
+                    &Theme::from_id(id),
+                    0.2,
+                );
+            }
+        }
+    });
+}

@@ -27,6 +27,11 @@ pub struct MacroBinding {
 }
 
 impl MacroBinding {
+    /// A macro may drive an automatable parameter, excluding macro controls themselves.
+    pub fn accepts(address: ParamRef) -> bool {
+        !matches!(address, ParamRef::Macro { .. }) && address.is_automatable()
+    }
+
     pub fn new(target: ParamRef, min: f32, max: f32) -> Self {
         Self { target, min, max }
     }
@@ -49,6 +54,10 @@ impl MacroBinding {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            Self::accepts(self.target),
+            "Macro bindings require an automatable non-Macro parameter"
+        );
         ensure!(
             self.min.is_finite() && (0.0..=1.0).contains(&self.min),
             "Macro binding min must be finite and within 0.0..=1.0"

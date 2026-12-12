@@ -7,7 +7,8 @@
 
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
-use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId};
+use cadence_app::layout::{DeckKind, GraphWindow, SplitAxis, SplitId, TileId};
+use cadence_app::pointer::LensSource;
 use cadence_app::view::{DevicesTab, MixerSlot, NodeParam, RackRef, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
@@ -31,6 +32,7 @@ pub enum HitLayer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChromeHit {
     PlayToggle,
+    SoundRack { tile: TileId, lane: u64, rack: u64 },
     ModeToggle,
     ClipClear,
     FollowToggle,
@@ -123,9 +125,6 @@ pub enum ArrangeHit {
     },
     InlineOpenOrbit {
         instance_id: Option<u64>,
-    },
-    InlineLaneOpenRack {
-        lane_id: u64,
     },
     InlineLaneReplaceRack {
         lane_id: u64,
@@ -868,6 +867,8 @@ impl HitEntry {
 pub struct HitMap {
     viewport: Rect,
     overlay_stamp: Option<cadence_app::pointer::OverlayStamp>,
+    lens_sources: Vec<LensSource>,
+    graph_windows: Vec<(TileId, GraphWindow)>,
     frame_scale: Option<f32>,
     entries: Vec<HitEntry>,
 }
@@ -878,6 +879,8 @@ impl HitMap {
         Self {
             viewport: Rect::ZERO,
             overlay_stamp: None,
+            lens_sources: Vec::new(),
+            graph_windows: Vec::new(),
             frame_scale: None,
             entries: Vec::with_capacity(cap),
         }
@@ -899,6 +902,8 @@ impl HitMap {
     #[inline]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.graph_windows.clear();
+        self.lens_sources.clear();
         self.overlay_stamp = None;
         self.frame_scale = None;
     }
@@ -906,7 +911,47 @@ impl HitMap {
     #[inline]
     pub(crate) fn record_frame(&mut self, frame: &cadence_app::view::FrameView, scale: f32) {
         self.overlay_stamp = frame.overlay_stamp.clone();
+        self.lens_sources.clear();
+        if frame.overlay.is_none() {
+            self.lens_sources.extend(frame.lens_sources().cloned());
+        }
         self.frame_scale = Some(scale);
+    }
+
+    /// One handle per uncovered lens guards the geometry emitted for all its rows.
+    pub(crate) fn lens_source(&self, tile: TileId) -> Option<&LensSource> {
+        self.lens_sources
+            .iter()
+            .find(|source| source.tile() == tile)
+    }
+
+    pub(crate) fn lens_matches(&self, frame: &cadence_app::view::FrameView, tile: TileId) -> bool {
+        self.lens_source(tile).is_some_and(|source| {
+            frame.overlay.is_none() && frame.lens_sources().any(|current| current == source)
+        })
+    }
+
+    /// Each pane emits its DeckBody before its controls. Keep the graph's
+    /// measured window with that pane even if several show the same patch.
+    pub(crate) fn record_graph_window(&mut self, window: GraphWindow) {
+        if let Some(tile) = self
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry.target {
+                HitTarget::Chrome(ChromeHit::DeckBody { tile, .. }) => Some(tile),
+                _ => None,
+            })
+        {
+            self.graph_windows.push((tile, window));
+        }
+    }
+
+    pub(crate) fn graph_window(&self, tile: TileId) -> Option<GraphWindow> {
+        self.graph_windows
+            .iter()
+            .find(|(id, _)| *id == tile)
+            .map(|(_, window)| *window)
     }
 
     pub(crate) fn frame_scale(&self) -> Option<f32> {

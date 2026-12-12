@@ -1,12 +1,13 @@
 use super::*;
 
-/// Sound commands dispatched through [`App::apply_pointer_op`].
+/// Voice operations require the rack and zone captured by [`LensSource`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum SoundOp {
     SelectRackTab(RackTab),
     SelectRackModule(usize),
     BrowseRackModule(usize),
     SelectRackZone(usize),
+    InspectZone(usize),
     ToggleRackModuleBypass {
         module_id: u16,
     },
@@ -18,6 +19,176 @@ pub enum SoundOp {
     },
     ToggleRackKitGrid,
     SelectRackKitZone(usize),
+    OpenRackSampleDeck {
+        module_id: u16,
+    },
+    SetRackStripScroll(usize),
+    SelectRackCable(u16),
+    SelectPatchbayNode {
+        col: usize,
+        row: usize,
+        open: bool,
+    },
+    ConnectRackCable {
+        from_module: u16,
+        to_module: u16,
+        to_port_index: Option<u8>,
+    },
+    DisconnectRackCable {
+        cable_id: u16,
+    },
+}
+impl SoundOp {
+    pub(super) fn dispatch(self, app: &mut App, rack: Id, zone: u16) -> Result<Outcome> {
+        match self {
+            Self::SelectRackTab(tab) => {
+                app.set_rack_tab(tab);
+                Ok(Outcome::default())
+            }
+            Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
+                app.set_rack_panel_slot(slot);
+                if matches!(self, Self::BrowseRackModule(_)) {
+                    return app.browse_samples();
+                }
+                Ok(Outcome::default())
+            }
+            Self::InspectZone(index) => {
+                app.workspace.select_zone(
+                    app.doc.project(),
+                    rack,
+                    crate::workspace::ZoneChoice::Inspect(index),
+                    None,
+                );
+                Ok(Outcome::default())
+            }
+            Self::SelectRackZone(index) | Self::SelectRackKitZone(index) => {
+                let tab = matches!(self, Self::SelectRackKitZone(_)).then_some(RackTab::Panel);
+                app.select_zone_index(rack, index, tab);
+                app.update_zone_tab_status(rack);
+                Ok(Outcome::default())
+            }
+            Self::ToggleRackModuleBypass { module_id } => {
+                let Some(module) = app
+                    .voice_patch(rack)
+                    .and_then(|v| v.zone(zone)?.module(module_id))
+                else {
+                    return Ok(Outcome::default());
+                };
+                if !module.kind.tag().is_bypassable() {
+                    let rack = RackRef::Rack(rack);
+                    return app.set_rack_muted(rack, !app.doc.flags().rack_muted(rack));
+                }
+                app.apply_rack_set_module_bypass(rack, zone, module_id, !module.bypassed)
+            }
+            Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
+                let Some(target) = app
+                    .voice_patch(rack)
+                    .and_then(|patch| patch.zones.get(zone_index))
+                else {
+                    return Ok(Outcome::default());
+                };
+                if matches!(self, Self::ToggleRackZoneMuted { .. }) {
+                    app.apply_rack_set_zone_muted(rack, target.id, !target.muted)
+                } else {
+                    app.apply_rack_set_zone_solo(rack, target.id, !target.solo)
+                }
+            }
+            Self::ToggleRackKitGrid => {
+                if let Some(show) = app.workspace.toggle_kit_grid(app.doc.project()) {
+                    app.feedback.show(if show {
+                        "Kit Zone Grid · click any voice to inspect its circuit".into()
+                    } else {
+                        "Rack Macro Circuit".into()
+                    });
+                }
+                Ok(Outcome::default())
+            }
+            Self::OpenRackSampleDeck { module_id } => {
+                app.open_sample_deck_for(rack, zone, module_id)
+            }
+            Self::SetRackStripScroll(first) => {
+                app.workspace.set_rack_strip(app.doc.project(), first);
+                Ok(Outcome::default())
+            }
+            Self::SelectRackCable(cable_id) => {
+                if app
+                    .workspace
+                    .select_patchbay_cable(app.doc.project(), rack, zone, cable_id)
+                {
+                    app.update_patchbay_status(rack);
+                }
+                Ok(Outcome::default())
+            }
+            Self::SelectPatchbayNode { col, row, open } => {
+                if let Some(module) =
+                    app.workspace
+                        .select_patchbay_node(app.doc.project(), rack, col, row)
+                {
+                    if open {
+                        app.focus_rack_module_panel(rack, module);
+                    } else {
+                        app.update_patchbay_status(rack);
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            Self::ConnectRackCable {
+                from_module,
+                to_module,
+                to_port_index,
+            } => Self::connect_rack_cable(app, rack, zone, from_module, to_module, to_port_index),
+            Self::DisconnectRackCable { cable_id } => {
+                app.apply_rack_disconnect_cable(rack, zone, cable_id)
+            }
+        }
+    }
+
+    fn connect_rack_cable(
+        app: &mut App,
+        rack_id: Id,
+        zone_id: u16,
+        from_module: u16,
+        to_module: u16,
+        to_port_index: Option<u8>,
+    ) -> Result<Outcome> {
+        ensure!(from_module != to_module, "Cannot patch a module to itself");
+        let zone = app
+            .voice_patch(rack_id)
+            .and_then(|v| v.zone(zone_id))
+            .context("Active rack zone missing")?;
+        let from_kind = zone
+            .module(from_module)
+            .with_context(|| format!("Source module m{from_module} missing"))?
+            .kind
+            .tag();
+        let to_kind = zone
+            .module(to_module)
+            .with_context(|| format!("Target module m{to_module} missing"))?
+            .kind
+            .tag();
+        ensure!(
+            from_kind.has_output(),
+            "Module '{}' has no patchable output",
+            from_kind.label()
+        );
+        let to_port = match to_port_index {
+            Some(index) => to_kind
+                .in_ports()
+                .get(usize::from(index))
+                .copied()
+                .with_context(|| format!("Input {index} missing on {}", to_kind.label()))?,
+            None => to_kind.default_in_port(from_kind).with_context(|| {
+                format!("Module '{}' has no patchable input ports", to_kind.label())
+            })?,
+        };
+        let amount = cable_default_amount(to_kind, to_port);
+        app.apply_rack_connect_cable(rack_id, zone.id, from_module, to_module, to_port, amount)
+    }
+}
+
+/// Operations on the rack processor chain and its effect controls.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChainOp {
     FocusRackChain {
         rack: RackRef,
         focus: crate::RackChainFocus,
@@ -42,104 +213,12 @@ pub enum SoundOp {
         device_id: Id,
     },
     OpenEffectDevice(Id),
-    OpenRackSampleDeck {
-        module_id: u16,
-    },
-    SetRackStripScroll(usize),
-    SelectRackCable(u16),
-    SelectPatchbayNode {
-        col: usize,
-        row: usize,
-        open: bool,
-    },
-    ConnectRackCable {
-        from_module: u16,
-        to_module: u16,
-        to_port_index: Option<u8>,
-    },
-    DisconnectRackCable {
-        cable_id: u16,
-    },
     ToggleFocusedEffectBypass,
 }
 
-impl SoundOp {
+impl ChainOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
-            Self::SelectRackTab(tab) => {
-                app.set_rack_tab(tab);
-                Ok(Outcome::default())
-            }
-            Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
-                app.set_rack_panel_slot(slot);
-                if matches!(self, Self::BrowseRackModule(_)) {
-                    return app.browse_samples();
-                }
-                Ok(Outcome::default())
-            }
-            Self::SelectRackZone(index) | Self::SelectRackKitZone(index) => {
-                if let Some(rack_id) = app.active_voice_rack_id() {
-                    let tab = matches!(self, Self::SelectRackKitZone(_)).then_some(RackTab::Panel);
-                    app.select_zone_index(rack_id, index, tab);
-                    app.update_zone_tab_status(rack_id);
-                }
-                Ok(Outcome::default())
-            }
-            Self::ToggleRackModuleBypass { module_id } => {
-                let Some(rack_id) = app.active_voice_rack_id() else {
-                    return Ok(Outcome::default());
-                };
-                let target = app.voice_patch(rack_id).and_then(|patch| {
-                    let z_idx = app.active_zone_index(rack_id, patch);
-                    let z = patch.zones.get(z_idx)?;
-                    let m = z.module(module_id)?;
-                    Some((z.id, m.bypassed, m.kind.tag().is_bypassable()))
-                });
-                let Some((zone_id, bypassed, bypassable)) = target else {
-                    return Ok(Outcome::default());
-                };
-                if !bypassable {
-                    let rack = RackRef::Rack(rack_id);
-                    return app.set_rack_muted(rack, !app.doc.flags().rack_muted(rack));
-                }
-                app.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed)
-            }
-            Self::ToggleRackZoneMuted { zone_index } => {
-                let Some(rack_id) = app.active_voice_rack_id() else {
-                    return Ok(Outcome::default());
-                };
-                let target = app
-                    .voice_patch(rack_id)
-                    .and_then(|patch| patch.zones.get(zone_index))
-                    .map(|z| (z.id, z.muted));
-                let Some((zone_id, muted)) = target else {
-                    return Ok(Outcome::default());
-                };
-                app.apply_rack_set_zone_muted(rack_id, zone_id, !muted)
-            }
-            Self::ToggleRackZoneSolo { zone_index } => {
-                let Some(rack_id) = app.active_voice_rack_id() else {
-                    return Ok(Outcome::default());
-                };
-                let target = app
-                    .voice_patch(rack_id)
-                    .and_then(|patch| patch.zones.get(zone_index))
-                    .map(|z| (z.id, z.solo));
-                let Some((zone_id, solo)) = target else {
-                    return Ok(Outcome::default());
-                };
-                app.apply_rack_set_zone_solo(rack_id, zone_id, !solo)
-            }
-            Self::ToggleRackKitGrid => {
-                if let Some(show) = app.workspace.toggle_kit_grid(app.doc.project()) {
-                    app.feedback.show(if show {
-                        "Kit Zone Grid · click any voice to inspect its circuit".into()
-                    } else {
-                        "Rack Macro Circuit".into()
-                    });
-                }
-                Ok(Outcome::default())
-            }
             Self::FocusRackChain { rack, focus } => {
                 if !app.set_rack_chain_focus(rack, focus) {
                     return Ok(Outcome::default());
@@ -196,60 +275,6 @@ impl SoundOp {
                 }
                 Ok(Outcome::default())
             }
-            Self::OpenRackSampleDeck { module_id } => {
-                if let Some(rack_id) = app.active_voice_rack_id() {
-                    if let Some(zone_id) = app.active_rack_zone(rack_id).map(|z| z.id) {
-                        return app.open_sample_deck_for(rack_id, zone_id, module_id);
-                    }
-                }
-                Ok(Outcome::default())
-            }
-            Self::SetRackStripScroll(first) => {
-                app.workspace.set_rack_strip(app.doc.project(), first);
-                Ok(Outcome::default())
-            }
-            Self::SelectRackCable(cable_id) => {
-                if let Some((rack, zone)) = app
-                    .active_voice_rack_id()
-                    .and_then(|rack| app.active_rack_zone(rack).map(|z| (rack, z.id)))
-                {
-                    if app
-                        .workspace
-                        .select_patchbay_cable(app.doc.project(), rack, zone, cable_id)
-                    {
-                        app.update_patchbay_status(rack);
-                    }
-                }
-                Ok(Outcome::default())
-            }
-            Self::SelectPatchbayNode { col, row, open } => {
-                if let Some(rack) = app.active_voice_rack_id() {
-                    if let Some(module) =
-                        app.workspace
-                            .select_patchbay_node(app.doc.project(), rack, col, row)
-                    {
-                        if open {
-                            app.focus_rack_module_panel(rack, module);
-                        } else {
-                            app.update_patchbay_status(rack);
-                        }
-                    }
-                }
-                Ok(Outcome::default())
-            }
-            Self::ConnectRackCable {
-                from_module,
-                to_module,
-                to_port_index,
-            } => Self::connect_rack_cable(app, from_module, to_module, to_port_index),
-            Self::DisconnectRackCable { cable_id } => {
-                let rack_id = app.active_voice_rack_id().context("Select a Voice Rack")?;
-                let zone_id = app
-                    .active_rack_zone(rack_id)
-                    .context("Active rack zone missing")?
-                    .id;
-                app.apply_rack_disconnect_cable(rack_id, zone_id, cable_id)
-            }
             Self::ToggleFocusedEffectBypass => {
                 if let Detail::Effect(device) = app.detail() {
                     return app.toggle_effect_bypass(device);
@@ -270,41 +295,5 @@ impl SoundOp {
                 Ok(Outcome::default())
             }
         }
-    }
-    fn connect_rack_cable(
-        app: &mut App,
-        from_module: u16,
-        to_module: u16,
-        to_port_index: Option<u8>,
-    ) -> Result<Outcome> {
-        ensure!(from_module != to_module, "Cannot patch a module to itself");
-        let rack_id = app.active_voice_rack_id().context("Select a Voice Rack")?;
-        let zone = app
-            .active_rack_zone(rack_id)
-            .context("Active rack zone missing")?
-            .clone();
-        let from_kind = zone
-            .module(from_module)
-            .with_context(|| format!("Source module m{from_module} missing"))?
-            .kind
-            .tag();
-        let to_kind = zone
-            .module(to_module)
-            .with_context(|| format!("Target module m{to_module} missing"))?
-            .kind
-            .tag();
-        ensure!(
-            from_kind.has_output(),
-            "Module '{}' has no patchable output",
-            from_kind.label()
-        );
-        let to_port = to_port_index
-            .and_then(|idx| to_kind.in_ports().get(usize::from(idx)).copied())
-            .or_else(|| to_kind.default_in_port(from_kind))
-            .with_context(|| {
-                format!("Module '{}' has no patchable input ports", to_kind.label())
-            })?;
-        let amount = cable_default_amount(to_kind, to_port);
-        app.apply_rack_connect_cable(rack_id, zone.id, from_module, to_module, to_port, amount)
     }
 }

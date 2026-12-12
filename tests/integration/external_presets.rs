@@ -1445,6 +1445,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let jam_ok = app
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(jam_ok.live_notes_on.len(), 1);
-    assert_eq!(jam_ok.live_notes_on[0].rack_id, unloaded_kit);
+    assert!(
+        matches!(jam_ok.live_notes.as_slice(), [cadence_app::LiveNoteEvent::On(note)] if note.rack_id == unloaded_kit)
+    );
 }

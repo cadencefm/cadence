@@ -269,9 +269,11 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
         app.staging().is_none(),
         "Jam Shift+S must play accented C#, NOT shadow NOTE_KEYS with staging"
     );
-    assert_eq!(accented_cs.live_notes_on.len(), 1);
-    assert_eq!(accented_cs.live_notes_on[0].midi % 12, 1); // C#
-    assert!((accented_cs.live_notes_on[0].velocity - 1.0).abs() < 1e-6);
+    let [cadence_app::LiveNoteEvent::On(note)] = accented_cs.live_notes.as_slice() else {
+        panic!("expected an accented note")
+    };
+    assert_eq!(note.midi % 12, 1); // C#
+    assert!((note.velocity - 1.0).abs() < 1e-6);
 
     keys(&mut app, ["Alt+Enter", "2", "q", "1"]);
     assert!(app.is_jam());

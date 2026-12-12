@@ -112,6 +112,8 @@ Every widget below is implemented **once** in `crates/gui/src/widgets/` and comp
   - **Modulation / Macro indication:** Live modulation draws as a violet arc overlay along the ring; active macro/MIDI/curve bindings display a **`4px` violet corner dot** in the top-right of the dial cell — never prepending binding tags into narrow label slots. Full binding details appear in the bottom echo bar on hover and in the `Q` / `Right-Click` Bind Pie.
 - **Hero Dial (`r = 22–30px` at `1.0×` — Macros Lens, Expanded Module Stage):** Same geometry scaled up with full formatted value inside and parameter name + binding subtitle cleanly below.
 
+A placed phrase links to the instrument that plays it. The Score inline bar and the Material Rack mode bar share one Sound Rack link. Include the instrument name when it fits. Keep the navigation arrow visible with a long name. At narrow widths retain the lens label before hiding the link. Keep the existing timing and authorship controls reachable.
+
 ### 4.2 Unified Rack Shell — Sound Rack & Material Rack
 Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Patchbay` header, clickable horizontal stage strip, bypass/uses indicators, typed-port `Patchbay`, and terminal `Out` strip):
 

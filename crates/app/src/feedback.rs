@@ -43,6 +43,26 @@ impl Feedback {
         }
     }
 
+    /// A subsequent CC can replace the interaction line in the same drain.
+    /// Keep an incomplete recording visible until the user disarms it.
+    pub(crate) fn projected_status(
+        &self,
+        capture: &CaptureSession,
+        take: &crate::TakeSession,
+        ready: bool,
+    ) -> String {
+        let text = self.status(capture, take);
+        let status = match capture.midi().recording_warning() {
+            Some(warning) if warning != text && !text.is_empty() => format!("{warning} · {text}"),
+            _ => text.to_owned(),
+        };
+        if ready {
+            status
+        } else {
+            format!("REQUIRED SAMPLE UNAVAILABLE · {status}")
+        }
+    }
+
     pub(crate) fn show(&mut self, message: String) {
         self.radial = None;
         self.line = Line::Message(message);

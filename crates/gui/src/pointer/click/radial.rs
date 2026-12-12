@@ -38,7 +38,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 start_step,
             }),
             ArrangeHit::LaneTimelineRow { lane_id } => {
-                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], tile, frame) {
                     Some((_, Some((placement_id, start_step)))) => {
                         Some(RadialTarget::ArrangePlacement {
                             lane_id,
@@ -72,7 +72,6 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
             | ArrangeHit::InlineSectionDup { .. }
             | ArrangeHit::InlineSectionEdit { .. }
             | ArrangeHit::InlineOpenOrbit { .. }
-            | ArrangeHit::InlineLaneOpenRack { .. }
             | ArrangeHit::InlineLaneReplaceRack { .. }
             | ArrangeHit::InlineLaneTranspose { .. } => Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Arrange,

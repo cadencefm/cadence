@@ -215,6 +215,60 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     assert_eq!(recorded.chord.len(), 1);
 }
 
+#[test]
+fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step() {
+    use cadence_core::runtime::MidiInputEvent;
+    use std::num::NonZeroU64;
+    let mut app = App::new_in_memory(Project::demo(), "live-chord.json".into()).unwrap();
+    let node = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.select_node(node).unwrap();
+    app.toggle_midi_record();
+    app.apply(Action::Play { playing: true }).unwrap();
+    let press = |note, velocity| MidiMessage::NoteOn {
+        channel: 0,
+        note,
+        velocity,
+    };
+    app.handle_midi(press(60, 100)).unwrap();
+    app.handle_midi(MidiInputEvent::Lost(NonZeroU64::new(1).unwrap()))
+        .unwrap();
+    app.handle_midi(press(64, 100)).unwrap();
+    assert_eq!(
+        app.replace_midi_input(MidiPort::Connected("Keys".into()))
+            .len(),
+        1
+    );
+    app.handle_midi(press(67, 100)).unwrap();
+    app.handle_midi(press(60, 85)).unwrap();
+    app.handle_midi(press(64, 70)).unwrap();
+    let step = app.song_step_heard() as u32;
+    let events = app
+        .material_context()
+        .authored_notes_at(node, step)
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].chord.len(), 2);
+    assert_eq!(
+        events[0].velocity,
+        cadence_core::domain::Velocity::from_midi_u7(85)
+    );
+    assert_eq!(
+        events[0].chord[0].velocity,
+        cadence_core::domain::Velocity::from_midi_u7(70)
+    );
+    assert!(app
+        .midi()
+        .input_warning()
+        .unwrap()
+        .contains("recording incomplete"));
+}
+
 fn armed_cc_recording(mut project: Project) -> (App, [(ParamRef, MidiMessage); 2]) {
     use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
     use cadence_core::mixer::OutParam;
@@ -646,8 +700,11 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(RackTab::Patchbay);
     let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
-    app.apply_pointer_op(crate::pointer::SoundOp::SelectRackCable(cable_id))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::pointer::focused_test_source(&app)
+            .sound(crate::pointer::SoundOp::SelectRackCable(cable_id)),
+    )
+    .unwrap();
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -863,7 +920,10 @@ fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
             velocity: 94,
         })
         .unwrap();
-    let rack = played.live_notes_on[0].rack_id;
+    let [LiveNoteEvent::On(attack)] = played.live_notes.as_slice() else {
+        panic!("expected a held note")
+    };
+    let rack = attack.rack_id;
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
@@ -893,4 +953,290 @@ fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
     );
     assert!(app.replace_midi_input(MidiPort::Off).is_empty());
     assert!(app.observe_midi_ports(keys.clone(), keys).is_empty());
+}
+
+#[test]
+fn midi_loss_releases_the_original_notes_and_marks_the_recording_incomplete() {
+    use cadence_core::runtime::{AudioSnapshot, MidiInputEvent};
+    use std::num::NonZeroU64;
+
+    let mut app = App::new_in_memory(Project::demo(), "midi-input.json".into()).unwrap();
+    let node = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.select_node(node).unwrap();
+    assert!(app
+        .replace_midi_input(MidiPort::Connected("Keys".into()))
+        .is_empty());
+    app.toggle_midi_record();
+    let play = |note| MidiMessage::NoteOn {
+        channel: 0,
+        note,
+        velocity: 95,
+    };
+    let played = app.handle_midi(play(61)).unwrap();
+    let [LiveNoteEvent::On(attack)] = played.live_notes.as_slice() else {
+        panic!("expected a held note")
+    };
+    let first = attack.rack_id;
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 77,
+        value: 43,
+    })
+    .unwrap();
+    assert_eq!(app.midi().cc_value(77), Some(43));
+    let revision = app.revision();
+    let gap = MidiInputEvent::Lost(NonZeroU64::new(3).unwrap());
+    let recovery = app.handle_midi(gap).unwrap();
+    let [LiveNoteEvent::Off(off)] = recovery.live_notes.as_slice() else {
+        panic!("expected a release")
+    };
+    assert_eq!((off.rack_id, off.midi), (first, 61));
+    assert!(app.held_midi_notes().is_empty());
+    assert_eq!(app.midi().cc_value(77), None);
+    assert_eq!(app.midi().input_port(), Some("Keys"));
+    assert!(app.midi().recording());
+    assert_eq!(app.revision(), revision);
+    assert!(app.status().contains("3 events"));
+    let second = app.handle_midi(play(63)).unwrap();
+    assert!(second.changed);
+    assert!(app.held_midi_notes().contains(&63));
+    app.set_status("Next step");
+    let frame = app.frame_view(&AudioSnapshot::default(), "");
+    assert!(frame.chrome.status_alert);
+    assert!(frame.chrome.status.contains("recording incomplete"));
+    assert!(frame.chrome.status.contains("Next step"));
+    assert!(matches!(
+        app.handle_midi(gap).unwrap().live_notes.as_slice(),
+        [LiveNoteEvent::Off(_)]
+    ));
+    assert!(app.midi().input_warning().unwrap().contains("6 events"));
+    app.toggle_midi_record();
+    assert!(app.status().contains("6 events"));
+    app.toggle_midi_record();
+    assert_eq!(app.midi().input_warning(), None);
+    assert!(
+        !app.frame_view(&AudioSnapshot::default(), "")
+            .chrome
+            .status_alert
+    );
+}
+
+#[test]
+fn replacing_an_endpoint_between_scans_reconnects_only_the_interrupted_direction() {
+    use cadence_core::runtime::MidiPortScan;
+    let mut app = App::new_in_memory(Project::demo(), "midi-ports.json".into()).unwrap();
+    let port = MidiPort::Connected("Keys".into());
+    assert!(app.replace_midi_input(port.clone()).is_empty());
+    app.set_midi_out_port(port.clone());
+    let names = vec!["Keys".to_owned()];
+    let replacement = MidiPortScan {
+        names: names.clone(),
+        connection_lost: true,
+    };
+    assert!(app
+        .observe_midi_ports(names.clone(), names.clone())
+        .is_empty());
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 62,
+        velocity: 95,
+    })
+    .unwrap();
+    let change = app.observe_midi_ports(names.clone(), replacement.clone());
+    assert_eq!(change.output, Some(port.clone()));
+    assert_eq!(change.input, None);
+    assert!(app.held_midi_notes().contains(&62));
+    let change = app.observe_midi_ports(replacement, names.clone());
+    assert_eq!(change.output, None);
+    assert_eq!(change.input, Some(port.clone()));
+    assert_eq!(app.replace_midi_input(change.input.unwrap()).len(), 1);
+    assert!(app.held_midi_notes().is_empty());
+    assert!(app
+        .observe_midi_ports(names.clone(), names.clone())
+        .is_empty());
+    let ambiguous = MidiPortScan {
+        names: vec!["Keys".into(), "Keys".into()],
+        connection_lost: true,
+    };
+    assert_eq!(
+        app.observe_midi_ports(ambiguous, names).input,
+        Some(MidiPort::Missing("Keys".into()))
+    );
+}
+
+fn performance() -> App {
+    let mut project = Project::empty();
+    for id in [1, 2] {
+        project.racks.push(Rack::voice(
+            id,
+            format!("Synth {id}"),
+            RackPatch::default_synth(),
+        ));
+    }
+    let mut app = App::new_in_memory(project, "held-keys.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(1)).unwrap();
+    app
+}
+
+fn note_on(channel: u8) -> MidiMessage {
+    MidiMessage::NoteOn {
+        channel,
+        note: 60,
+        velocity: 98,
+    }
+}
+
+fn note_off(channel: u8) -> MidiMessage {
+    MidiMessage::NoteOff { channel, note: 60 }
+}
+
+#[test]
+fn held_midi_keys_retrigger_one_gate_and_release_only_its_last_owner() {
+    use LiveNoteEvent::{Off, On};
+    for (first, last) in [(0, 1), (1, 0)] {
+        let mut app = performance();
+        for channel in [0, 0, 1] {
+            let out = app.handle_midi(note_on(channel)).unwrap();
+            assert!(
+                matches!(out.live_notes.as_slice(), [On(note)] if note.rack_id == 1 && note.midi == 60)
+            );
+        }
+        assert_eq!(app.held_midi_notes(), [60]);
+        for channel in [2, first, first] {
+            assert!(app
+                .handle_midi(note_off(channel))
+                .unwrap()
+                .live_notes
+                .is_empty());
+            assert_eq!(app.held_midi_notes(), [60]);
+        }
+        let out = app.handle_midi(note_off(last)).unwrap();
+        assert_eq!(
+            out.live_notes,
+            [Off(RackNoteOff {
+                rack_id: 1,
+                midi: 60
+            })]
+        );
+        assert!(app.held_midi_notes().is_empty());
+    }
+}
+
+#[test]
+fn each_midi_channel_keeps_its_rack_until_release_or_reattack() {
+    use LiveNoteEvent::{Off, On};
+    let mut app = performance();
+    app.handle_midi(note_on(0)).unwrap();
+    app.open_rack(RackRef::Rack(2)).unwrap();
+    let attack = app.handle_midi(note_on(1)).unwrap();
+    assert!(matches!(attack.live_notes.as_slice(), [On(note)] if note.rack_id == 2));
+    assert_eq!(
+        app.handle_midi(note_off(0)).unwrap().live_notes,
+        [Off(RackNoteOff {
+            rack_id: 1,
+            midi: 60
+        })]
+    );
+    app.open_rack(RackRef::Rack(1)).unwrap();
+    let moved = app.handle_midi(note_on(1)).unwrap();
+    assert!(
+        matches!(moved.live_notes.as_slice(), [Off(old), On(new)] if old.rack_id==2 && new.rack_id==1)
+    );
+    app.handle_midi(note_on(0)).unwrap();
+    app.open_rack(RackRef::Rack(2)).unwrap();
+    let shared = app.handle_midi(note_on(0)).unwrap();
+    assert!(matches!(shared.live_notes.as_slice(), [On(note)] if note.rack_id==2));
+    assert_eq!(
+        app.handle_midi(note_off(1)).unwrap().live_notes,
+        [Off(RackNoteOff {
+            rack_id: 1,
+            midi: 60
+        })]
+    );
+    assert_eq!(
+        app.handle_midi(note_off(0)).unwrap().live_notes,
+        [Off(RackNoteOff {
+            rack_id: 2,
+            midi: 60
+        })]
+    );
+}
+
+#[test]
+fn a_jam_key_and_midi_channels_keep_the_other_source_sounding_on_interruption() {
+    use cadence_core::runtime::MidiInputEvent;
+    use std::num::NonZeroU64;
+    use LiveNoteEvent::{Off, On};
+
+    let mut app = performance();
+    app.set_jam_mode(true);
+    let jam = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE);
+    let release = Off(RackNoteOff {
+        rack_id: 1,
+        midi: 60,
+    });
+    assert!(
+        matches!(app.handle_key(jam).unwrap().live_notes.as_slice(), [On(note)] if note.midi == 60)
+    );
+    app.handle_midi(note_on(0)).unwrap();
+    app.handle_midi(note_on(1)).unwrap();
+    assert!(app.replace_midi_input(MidiPort::Off).is_empty());
+    assert!(!app.capture.midi_holds(60));
+    assert_eq!(app.held_midi_notes(), [60]);
+    assert_eq!(app.release_held().live_notes, [release]);
+
+    app.handle_midi(note_on(0)).unwrap();
+    app.handle_midi(note_on(1)).unwrap();
+    app.handle_key(jam).unwrap();
+    assert!(app.release_held().live_notes.is_empty());
+    assert_eq!(app.held_midi_notes(), [60]);
+    let dropped = MidiInputEvent::Lost(NonZeroU64::new(1).unwrap());
+    assert_eq!(app.handle_midi(dropped).unwrap().live_notes, [release]);
+    assert!(app.held_midi_notes().is_empty());
+
+    app.handle_key(jam).unwrap();
+    app.handle_midi(note_on(0)).unwrap();
+    assert!(app.handle_midi(dropped).unwrap().live_notes.is_empty());
+    assert_eq!(app.release_held().live_notes, [release]);
+
+    app.handle_key(jam).unwrap();
+    app.handle_midi(note_on(0)).unwrap();
+    app.handle_midi(note_on(1)).unwrap();
+    assert_eq!(app.shutdown().live_notes, [release]);
+    assert!(app.held_midi_notes().is_empty());
+}
+
+#[test]
+fn merged_midi_outcomes_preserve_unrelated_attacks_and_releases() {
+    use LiveNoteEvent::{Off, On};
+    let mut app = performance();
+    let mut batch = app.handle_midi(note_on(0)).unwrap();
+    batch.merge(
+        app.handle_midi(MidiMessage::NoteOn {
+            channel: 1,
+            note: 67,
+            velocity: 108,
+        })
+        .unwrap(),
+    );
+    batch.merge(app.handle_midi(note_off(0)).unwrap());
+    batch.merge(app.handle_midi(note_on(0)).unwrap());
+    batch.merge(
+        app.handle_midi(MidiMessage::NoteOff {
+            channel: 1,
+            note: 67,
+        })
+        .unwrap(),
+    );
+    assert!(
+        matches!(batch.live_notes.as_slice(), [On(a),On(b),Off(c),On(d),Off(e)]
+        if [a.midi,b.midi,c.midi,d.midi,e.midi] == [60,67,60,60,67])
+    );
+    assert_eq!(app.held_midi_notes(), [60]);
 }

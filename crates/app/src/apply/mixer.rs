@@ -274,39 +274,8 @@ impl App {
         target: Id,
         amount: Option<f32>,
     ) -> Result<Outcome> {
-        let mut sends = self.rack(rack).context("Rack missing")?.out.sends.clone();
         let mut edits = Vec::new();
-        if let Some(amount) = amount {
-            if let Some(s) = sends.iter_mut().find(|s| s.target == target) {
-                s.amount = amount;
-            } else {
-                sends.push(RackSend { target, amount });
-            }
-        } else {
-            sends.retain(|s| s.target != target);
-            let matches_send = |addr: ParamRef| {
-                matches!(
-                    addr,
-                    ParamRef::Send {
-                        rack: RackRef::Rack(r),
-                        target: send_target,
-                    } if r == rack && send_target == target
-                )
-            };
-            let project = self.doc.project();
-            for m in &project.modulations {
-                if matches_send(m.target) {
-                    edits.push(Edit::RemoveModulation { id: m.id });
-                }
-            }
-            push_clear_pinned_values(project, matches_send, &mut edits);
-        }
-        edits.push(Edit::UpdateRackMeta {
-            id: rack,
-            name: None,
-            output: None,
-            sends: Some(sends),
-        });
+        push_rack_send(self.project(), rack, target, amount, &mut edits)?;
         self.commit(edits, "Updated Rack send".into())
     }
 
@@ -474,7 +443,7 @@ impl App {
             vec![Edit::AddRackModLink { rack, link }],
             format!(
                 "Linked {mod_name} → {} ({:+.0}%)",
-                target.label(),
+                self.project().format_rack_mod_target(rack, target),
                 clamped * 100.0
             ),
         )
@@ -809,4 +778,52 @@ pub(super) fn push_clear_pinned_values(
             }
         }
     }
+}
+
+/// A send and its dependent values change together. The return may be
+/// created earlier in the same transaction.
+pub(crate) fn push_rack_send(
+    project: &Project,
+    rack: Id,
+    target: Id,
+    amount: Option<f32>,
+    edits: &mut Vec<Edit>,
+) -> Result<()> {
+    let mut sends = project
+        .rack(rack)
+        .context("Rack missing")?
+        .out
+        .sends
+        .clone();
+    if let Some(amount) = amount {
+        if let Some(s) = sends.iter_mut().find(|s| s.target == target) {
+            s.amount = amount;
+        } else {
+            sends.push(RackSend { target, amount });
+        }
+    } else {
+        sends.retain(|s| s.target != target);
+        let matches_send = |addr: ParamRef| {
+            matches!(
+                addr,
+                ParamRef::Send {
+                    rack: RackRef::Rack(r),
+                    target: send_target,
+                } if r == rack && send_target == target
+            )
+        };
+        for m in &project.modulations {
+            if matches_send(m.target) {
+                edits.push(Edit::RemoveModulation { id: m.id });
+            }
+        }
+        push_clear_pinned_values(project, matches_send, edits);
+    }
+    edits.push(Edit::UpdateRackMeta {
+        id: rack,
+        name: None,
+        output: None,
+        sends: Some(sends),
+    });
+    Ok(())
 }

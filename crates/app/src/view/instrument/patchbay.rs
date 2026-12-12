@@ -34,6 +34,7 @@ fn port_y_for(target_tag: ModuleKindTag, port: InPort) -> f32 {
 
 pub(super) fn empty_patchbay_view(live_waveform: Vec<f32>) -> PatchbayDeckView {
     PatchbayDeckView {
+        viewport: Default::default(),
         columns: PATCHBAY_COLUMNS
             .iter()
             .map(|&title| PatchbayColumnView {
@@ -218,6 +219,7 @@ impl App {
             format_patchbay_summary(zone, &flat_nodes, &cables, selected_cable, selected_module);
 
         PatchbayDeckView {
+            viewport: rack_ui.patchbay_viewport(),
             columns,
             nodes: flat_nodes,
             cables,

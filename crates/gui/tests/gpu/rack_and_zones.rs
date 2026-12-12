@@ -451,8 +451,11 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
 
         // 3. Eurorack Patchbay with live module/cable activity + selected dashed `z-1` feedback cable (Dark & Light).
         app.set_rack_tab(RackTab::Patchbay);
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackCable(13))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::SelectRackCable(13)),
+        )
+        .unwrap();
         let mut pb_snap = snap.clone();
         if let Some((rack_id, zone_id)) = app.active_patchbay_target() {
             let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(rack_id, zone_id);
@@ -740,8 +743,11 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
 
         // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid (with M/S states) -> 1-click Zone Circuit (with BYP module).
         app.set_rack_tab(RackTab::Panel);
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackKitGrid)
-            .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid),
+        )
+        .unwrap();
         let fv_kit_grid = app.frame_view(&kit_snap, STATUS);
         render_checked(
             gpu,
@@ -750,10 +756,16 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 })
-            .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 })
-            .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 }),
+        )
+        .unwrap();
         let fv_kit_ms_dark = app.frame_view(&kit_snap, STATUS);
         let px_kit_ms_dark = render_checked(
             gpu,
@@ -773,16 +785,27 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
         assert_ne!(px_kit_ms_dark, px_kit_ms_light);
         // Reset mute/solo and drill into zone 0 circuit with one bypassed module for inspection.
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 })
-            .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 })
-            .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackKitZone(0))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::SelectRackKitZone(0)),
+        )
+        .unwrap();
         let first_mod_id = app.voice_patch(fk_id).unwrap().zones[0].modules[0].id;
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
-            module_id: first_mod_id,
-        })
+        app.apply_pointer_op(crate::common::focused_source(&app).sound(
+            cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
+                module_id: first_mod_id,
+            },
+        ))
         .unwrap();
         let fv_kit_circuit = app.frame_view(&kit_snap, STATUS);
         render_checked(
@@ -792,9 +815,11 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
-            module_id: first_mod_id,
-        })
+        app.apply_pointer_op(crate::common::focused_source(&app).sound(
+            cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
+                module_id: first_mod_id,
+            },
+        ))
         .unwrap();
 
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
@@ -1075,7 +1100,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         assert_ne!(px_bus_dark, px_bus_light);
 
         // 1b. In-place Effect editing inside the Bus Sound Rack (`RackChainFocus::Effect`).
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::FocusRackChain {
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
             rack: RackRef::Rack(bus_id),
             focus: cadence_app::RackChainFocus::Effect(bus_eq_id),
         })
@@ -1091,7 +1116,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         assert_ne!(px_bus_fx, px_bus_dark);
 
         // 1c. In-place Rack Modulator editing inside the Bus Sound Rack (`RackChainFocus::Modulator`).
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::FocusRackChain {
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
             rack: RackRef::Rack(bus_id),
             focus: cadence_app::RackChainFocus::Modulator(1),
         })
@@ -1116,7 +1141,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         assert_ne!(px_bus_mod_dark, px_bus_mod_light);
 
         // 1d. Expanded `[OUT]` stage inside the Bus Sound Rack (`RackChainFocus::Out`).
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::FocusRackChain {
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
             rack: RackRef::Rack(bus_id),
             focus: cadence_app::RackChainFocus::Out,
         })

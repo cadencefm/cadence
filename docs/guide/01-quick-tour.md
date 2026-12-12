@@ -34,7 +34,7 @@ Use **+ Tile** in the header to add another lens, **Follow** to track playback a
 2. Press `Space` to play. Watch the position display and the playhead. Press `Home` to stop and return to the start.
 3. Find the **Lead** lane. Select one of its colored spans, called a **placement**. Its name identifies the material it plays. Look at the stage strip in the Material Rack. A single source might be the whole phrase. A longer strip shows the operations that produce it.
 4. Select a source stage, then select a later stage. Compare the notes that enter and leave the operation. Use the monitor pin on a stage to keep its result visible while you inspect another.
-5. Choose **Sound Design** with `Z` → `D` → `2`. The Sound Rack shows the instrument that receives those notes. Select a module to see its controls. Try a small dial movement and undo it with `Cmd/Ctrl+Z`.
+5. Click **Sound Rack** beside the placement or in the Material Rack. The button names the instrument when space allows. Press `Esc` to return to the stage and step you were inspecting. To work on music and sound side by side, use `Z` → `D` → `2` for **Sound Design**. Select a module, move a dial and undo with `Cmd/Ctrl+Z`.
 
 If playback is silent, click the audio device in the upper row. Choose a working output. If a sampler alone is silent, search for **Inspect Sample Assets & Readiness**. See [Devices and settings](06-devices-audio-and-midi.md).
 

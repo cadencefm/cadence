@@ -64,7 +64,7 @@ A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and
 
 Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. The destination is shown in the browser. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.
 
-Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. Move the crop and loop handles to set the playable region. Listen across the loop seam and try zero-crossing snap where available.
+Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 
 ![Sample lens with waveform, overview, crop, loop and slice markers](../screenshots/18-sample-deck.png)
 

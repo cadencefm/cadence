@@ -469,7 +469,7 @@ mod tests {
         workspace.select_score_range(&project, super::super::ScoreRange::All);
         assert!(workspace.arrange().selection().has_multi_selection());
         workspace.update_bank_viewport(None, crate::view::BankCapacity::new(8, 8, 1, 1, 1, 0));
-        workspace.pan_graph(&project, None, 4, 0);
+        workspace.pan_graph(&project, None, 4, 0, None);
         workspace.open_sample((1, 1, 1), 24_000, 120);
         workspace.reset_for_document(&Project::empty());
         assert_eq!(workspace.selection().node(), None);

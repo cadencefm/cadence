@@ -33,6 +33,9 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
+        if self.cancel_stale_drag(app, frame, hits) {
+            return self.idle_result(frame, true);
+        }
         let Some(drag) = self.active_drag.take() else {
             return self.idle_result(frame, hover_changed);
         };
@@ -55,14 +58,15 @@ impl PointerController {
                 let release_hit = hits.hit_test(x, y).map(|e| e.target);
                 let tile = resolve_tile_at(x, y, target, frame, hits);
                 if !hits.overlay_matches(frame)
-                    || !identity.matches(tile, target, frame)
+                    || !identity.matches(tile, target, frame, hits)
                     || (matches!(identity, PressIdentity::Overlay(_))
                         && release_hit != Some(target))
                 {
                     self.last_click = None;
                     return self.idle_result(frame, true);
                 }
-                if release_hit == Some(target) || dist <= DRAG_START_SLOP_PX {
+                if release_hit == Some(target) || dist <= DRAG_START_SLOP_PX * frame.chrome.ui_scale
+                {
                     if matches!(target, HitTarget::Radial(RadialHit::Backdrop)) {
                         // Sibling re-anchoring: single left-click on an uncovered sibling entity
                         // re-anchors the open Capsule Radial directly to that sibling!
@@ -113,11 +117,11 @@ impl PointerController {
                                 self.last_radial_request = Some(req);
                                 radial_req = Some(req);
                             } else {
-                                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                                act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
                                 self.last_radial_request = None;
                             }
                         } else {
-                            apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                            act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
                             self.last_radial_request = None;
                         }
                         redraw = true;
@@ -142,32 +146,24 @@ impl PointerController {
                     }
                 }
             }
-            ActiveDrag::PatchCable { from_module, .. } => {
+            ActiveDrag::PatchCable(cable) => {
                 redraw = true;
-                if let Some((to_module, to_port_index, _)) =
-                    find_nearest_input_port(from_module, [x, y], hits, frame.chrome.ui_scale)
-                {
-                    apply_op(
-                        app,
-                        SoundOp::ConnectRackCable {
-                            from_module,
-                            to_module,
-                            to_port_index,
-                        },
-                        &mut outcome,
-                        &mut redraw,
-                    );
+                if let Some(op) = cable.finish(frame, hits, [x, y]) {
+                    apply_op(app, op, &mut outcome, &mut redraw);
                 }
             }
-            ActiveDrag::ArrangePlacement {
-                lane_id,
-                placement_id,
-                resize: false,
-                duplicate_on_drop: true,
-                origin_step,
-                last_sent,
-                ..
-            } => {
+            ActiveDrag::Score(
+                _,
+                ScoreDrag::Placement {
+                    lane_id,
+                    placement_id,
+                    resize: false,
+                    duplicate_on_drop: true,
+                    origin_step,
+                    last_sent,
+                    ..
+                },
+            ) => {
                 redraw = true;
                 if last_sent != origin_step {
                     apply_op(
@@ -182,15 +178,18 @@ impl PointerController {
                     );
                 }
             }
-            ActiveDrag::PatternNote {
-                source,
-                cur_step,
-                cur_midi,
-                origin_step,
-                origin_midi,
-                duplicate_on_drop: true,
-                ..
-            } => {
+            ActiveDrag::Material(
+                _,
+                MaterialDrag::Note {
+                    source,
+                    cur_step,
+                    cur_midi,
+                    origin_step,
+                    origin_midi,
+                    duplicate_on_drop: true,
+                    ..
+                },
+            ) => {
                 redraw = true;
                 if (cur_step, cur_midi) != (origin_step, origin_midi) {
                     apply_op(
@@ -205,11 +204,14 @@ impl PointerController {
                     );
                 }
             }
-            ActiveDrag::PatternMultiNote {
-                applied_delta: (ds, dm),
-                duplicate_on_drop: true,
-                ..
-            } => {
+            ActiveDrag::Material(
+                _,
+                MaterialDrag::MultiNote {
+                    applied_delta: (ds, dm),
+                    duplicate_on_drop: true,
+                    ..
+                },
+            ) => {
                 redraw = true;
                 if (ds, dm) != (0, 0) {
                     apply_op(
@@ -223,12 +225,15 @@ impl PointerController {
                     );
                 }
             }
-            ActiveDrag::ArrangeMultiPlacement {
-                items,
-                last_delta: (dl, ds),
-                duplicate_on_drop: true,
-                ..
-            } => {
+            ActiveDrag::Score(
+                _,
+                ScoreDrag::MultiPlacement {
+                    items,
+                    last_delta: (dl, ds),
+                    duplicate_on_drop: true,
+                    ..
+                },
+            ) => {
                 redraw = true;
                 if (dl, ds) != (0, 0) {
                     apply_op(
@@ -243,7 +248,7 @@ impl PointerController {
                     );
                 }
             }
-            ActiveDrag::TileHeaderDock { src, .. } => {
+            ActiveDrag::Workspace(WorkspaceDrag::TileHeaderDock { src, .. }) => {
                 redraw = true;
                 if let Some((dst, _, zone)) =
                     super::drag::resolve_tile_drop_target(src, [x, y], hits)
@@ -256,7 +261,7 @@ impl PointerController {
                     );
                 }
             }
-            ActiveDrag::BindControl { source, .. } => {
+            ActiveDrag::Workspace(WorkspaceDrag::BindControl { source, .. }) => {
                 redraw = true;
                 if let Some((address, _, _)) = binding::drop_target(source, [x, y], frame, hits) {
                     apply_op(
@@ -297,6 +302,11 @@ impl PointerController {
         outcome: &mut Outcome,
         redraw: &mut bool,
     ) {
+        // Re-anchoring transfers selection only after the previous ring
+        // releases its claim on input to the underlying lens.
+        if radial(frame).is_some() {
+            act_on_ring(frame, RingOp::Close, app, outcome, redraw);
+        }
         match effective_target {
             HitTarget::Chrome(
                 ChromeHit::DeckBody { tile, .. }
@@ -341,6 +351,9 @@ impl PointerController {
         hits: &HitMap,
     ) -> PointerResult {
         self.cancel_active_drag(app);
+        if !hits.overlay_matches(frame) {
+            return self.idle_result(frame, true);
+        }
         let Some(entry) = hits.hit_test(x, y).copied() else {
             return self.idle_result(frame, false);
         };
@@ -354,9 +367,10 @@ impl PointerController {
                 .and_then(|r| r.petals.get(index))
                 .is_some_and(|p| p.bindable)
             {
-                apply_op(
+                act_on_ring(
+                    frame,
+                    RingOp::Bind { index },
                     app,
-                    OverlayOp::OpenRadialPetalBind { index },
                     &mut outcome,
                     &mut redraw,
                 );
@@ -374,7 +388,7 @@ impl PointerController {
         if matches!(entry.target, HitTarget::Radial(_))
             && radial(frame).is_some_and(|r| r.can_go_back)
         {
-            apply_op(app, OverlayOp::PopRadial, &mut outcome, &mut redraw);
+            act_on_ring(frame, RingOp::Back, app, &mut outcome, &mut redraw);
             return PointerResult {
                 outcome,
                 redraw,
@@ -409,7 +423,7 @@ impl PointerController {
                 if let Some(under) = underlying {
                     (under.target, under.bounds)
                 } else {
-                    apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                    act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
                     self.last_radial_request = None;
                     return PointerResult {
                         outcome,
@@ -421,7 +435,7 @@ impl PointerController {
                 }
             }
             HitTarget::Radial(_) => {
-                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
                 self.last_radial_request = None;
                 return PointerResult {
                     outcome,
@@ -455,7 +469,7 @@ impl PointerController {
             frame,
         ) else {
             if matches!(frame.overlay, Some(OverlayView::Radial(_))) {
-                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
             }
             self.last_radial_request = None;
             return PointerResult {
@@ -467,25 +481,13 @@ impl PointerController {
             };
         };
 
-        apply_op(
+        self.right_ray = RadialRayGesture::begin(
             app,
-            OverlayOp::OpenRadial {
-                target: rad_target,
-                anchor_x: x,
-                anchor_y: y,
-            },
             &mut outcome,
-            &mut redraw,
+            rad_target,
+            RayTrigger::RightButton,
+            [x, y],
         );
-
-        // Arm dwell-free `0ms` Marking-Menu ray from `[x, y]` immediately on Right-Down!
-        self.right_ray = Some(RadialRayGesture::Aiming {
-            trigger: RayTrigger::RightButton,
-            center: [x, y],
-            current: [x, y],
-            aimed_petal: None,
-            left_center: false,
-        });
 
         let req = RadialRequest {
             target: effective_target,
@@ -570,41 +572,13 @@ impl PointerController {
         let mut radial_req = None;
 
         let cross_deck_suppressed = frame.interaction.hover_suppressed;
-        if let Some(leader) = pie.leader() {
-            if leader == cadence_app::RadialLeader::Lens && !cross_deck_suppressed {
-                if let Some([cx, cy]) = self.cursor_pos {
-                    if let Some(entry) = hits.hit_test(cx, cy).copied() {
-                        if let Some(tile) = resolve_tile_at(cx, cy, entry.target, frame, hits) {
-                            if tile != frame.focused {
-                                apply_op(
-                                    app,
-                                    WorkspaceOp::FocusTile(tile),
-                                    &mut outcome,
-                                    &mut redraw,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            apply_op(
-                app,
-                OverlayOp::OpenRadial {
-                    target: RadialTarget::Leader(leader),
-                    anchor_x: x,
-                    anchor_y: y,
-                },
-                &mut outcome,
-                &mut redraw,
-            );
+        let target = if let Some(leader) = pie.leader() {
+            RadialTarget::Leader(leader)
         } else if let Some(entry) = self
             .cursor_pos
             .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
             .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
-            .filter(|e| {
-                !cross_deck_suppressed
-                    || resolve_tile_at(x, y, e.target, frame, hits) == Some(frame.focused)
-            })
+            .filter(|_| !cross_deck_suppressed)
         {
             self.focus_and_select_entity(
                 x,
@@ -620,16 +594,6 @@ impl PointerController {
             let tile = resolve_tile_at(x, y, entry.target, frame, hits);
             let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)
                 .unwrap_or(frame.interaction.focus);
-            apply_op(
-                app,
-                OverlayOp::OpenRadial {
-                    target: rad_target,
-                    anchor_x: x,
-                    anchor_y: y,
-                },
-                &mut outcome,
-                &mut redraw,
-            );
             let req = RadialRequest {
                 target: entry.target,
                 anchor_x: x,
@@ -637,27 +601,17 @@ impl PointerController {
             };
             self.last_radial_request = Some(req);
             radial_req = Some(req);
+            rad_target
         } else {
-            let target = frame.interaction.focus;
-            apply_op(
-                app,
-                OverlayOp::OpenRadial {
-                    target,
-                    anchor_x: x,
-                    anchor_y: y,
-                },
-                &mut outcome,
-                &mut redraw,
-            );
-        }
-
-        self.right_ray = Some(RadialRayGesture::Aiming {
-            trigger: RayTrigger::PieKey(pie.key()),
-            center: [x, y],
-            current: [x, y],
-            aimed_petal: None,
-            left_center: false,
-        });
+            frame.interaction.focus
+        };
+        self.right_ray = RadialRayGesture::begin(
+            app,
+            &mut outcome,
+            target,
+            RayTrigger::PieKey(pie.key()),
+            [x, y],
+        );
 
         PointerResult {
             outcome,
@@ -683,7 +637,7 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
         let [x, y] = match self.right_ray {
-            Some(RadialRayGesture::Aiming { current, .. }) => current,
+            Some(RadialRayGesture { current, .. }) => current,
             None => self.cursor_pos.unwrap_or([0.0, 0.0]),
         };
         self.handle_right_up(x, y, false, app, frame)
@@ -700,14 +654,17 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        if let Some(RadialRayGesture::Aiming {
-            trigger,
-            center,
-            aimed_petal,
-            mut left_center,
-            ..
-        }) = self.right_ray
-        {
+        if let Some(ray) = &mut self.right_ray {
+            if !ray.matches(frame) || !hits.overlay_matches(frame) {
+                self.right_ray = None;
+                return self.idle_result(frame, true);
+            }
+            let RadialRayGesture {
+                center,
+                aimed_petal,
+                mut left_center,
+                ..
+            } = *ray;
             let petal_count = radial(frame).map_or(0, |ring| ring.petals.len());
             let dist = (x - center[0]).hypot(y - center[1]);
             let hit_target = hits.hit_test(x, y).map(|e| e.target);
@@ -734,23 +691,20 @@ impl PointerController {
 
             if hit_petal != aimed_petal {
                 match hit_petal {
-                    Some(idx) => apply_op(
+                    Some(idx) => act_on_ring(
+                        frame,
+                        RingOp::Hover { index: idx },
                         app,
-                        OverlayOp::HoverRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     ),
-                    None => apply_op(app, OverlayOp::ClearRadialHover, &mut outcome, &mut redraw),
+                    None => act_on_ring(frame, RingOp::ClearHover, app, &mut outcome, &mut redraw),
                 }
             }
 
-            self.right_ray = Some(RadialRayGesture::Aiming {
-                trigger,
-                center,
-                current: [x, y],
-                aimed_petal: hit_petal,
-                left_center,
-            });
+            ray.current = [x, y];
+            ray.aimed_petal = hit_petal;
+            ray.left_center = left_center;
         }
 
         PointerResult {
@@ -770,15 +724,15 @@ impl PointerController {
         app: &mut App,
         frame: &FrameView,
     ) -> PointerResult {
-        let Some(RadialRayGesture::Aiming {
+        let Some(ray) = self.right_ray.take().filter(|ray| ray.matches(frame)) else {
+            return self.idle_result(frame, hover_changed);
+        };
+        let RadialRayGesture {
             center,
             aimed_petal,
             left_center,
             ..
-        }) = self.right_ray.take()
-        else {
-            return self.idle_result(frame, hover_changed);
-        };
+        } = ray;
 
         let mut outcome = Outcome::default();
         let mut redraw = true;
@@ -798,9 +752,9 @@ impl PointerController {
         if dist < marking_ray_deadzone(frame.chrome.ui_scale) || on_center_back || on_center_cancel
         {
             if can_go_back && (left_center || on_center_back) {
-                apply_op(app, OverlayOp::PopRadial, &mut outcome, &mut redraw);
+                act_on_ring(frame, RingOp::Back, app, &mut outcome, &mut redraw);
             } else if !can_go_back && left_center {
-                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
+                act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
             }
         } else {
             let petal_count = radial(frame).map_or(0, |ring| ring.petals.len());
@@ -812,17 +766,19 @@ impl PointerController {
                     .is_some_and(|p| matches!(p.kind, RadialPetalKindView::Sculpt { .. }));
                 if is_sculpt {
                     // Release on a Sculpt parameter petal parks the pie open without mutating value!
-                    apply_op(
+                    act_on_ring(
+                        frame,
+                        RingOp::Hover { index: idx },
                         app,
-                        OverlayOp::HoverRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     );
                 } else {
                     // Release on an Action fires & closes; release on a SubRing transitions into it & keeps pie open.
-                    apply_op(
+                    act_on_ring(
+                        frame,
+                        RingOp::Activate { index: idx },
                         app,
-                        OverlayOp::ActivateRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -847,6 +803,10 @@ impl PointerController {
         identity: PressIdentity,
         scale: f32,
     ) -> bool {
+        if matches!(target, HitTarget::Rack(hit) if hit.voice_toggle().is_some()) {
+            self.last_click = None;
+            return false;
+        }
         if self.last_click.take().is_some_and(|prev| {
             prev.target == target
                 && prev.identity.same_target(&identity, target)
@@ -951,7 +911,7 @@ impl Click<'_> {
             HitTarget::Pattern(h) => self.pattern(h, app, outcome, redraw),
             HitTarget::Rack(h) => self.rack(h, app, outcome, redraw),
             HitTarget::Effect(EffectHit::BypassToggle) => {
-                apply_op(app, SoundOp::ToggleFocusedEffectBypass, outcome, redraw);
+                apply_op(app, ChainOp::ToggleFocusedEffectBypass, outcome, redraw);
             }
             HitTarget::Mixer(MixerHit::Mute(rack)) => {
                 apply_op(app, MixerOp::ToggleRackMute(rack), outcome, redraw);
@@ -993,7 +953,14 @@ impl Click<'_> {
                 _ => {}
             },
             HitTarget::Graph(GraphHit::ModeToggle(mode)) => {
-                apply_op(app, GraphOp::SetGraphMode(mode), outcome, redraw);
+                if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
+                    apply_op(
+                        app,
+                        source.graph(GraphOp::SetGraphMode(mode)),
+                        outcome,
+                        redraw,
+                    );
+                }
             }
             HitTarget::Macros(MacroHit::AssignHandle(index)) => {
                 apply_op(
@@ -1062,17 +1029,17 @@ impl Click<'_> {
             }
             HitTarget::Radial(h) => match h {
                 RadialHit::Backdrop | RadialHit::CenterCancel => {
-                    apply_op(app, OverlayOp::CloseRadial, outcome, redraw);
+                    act_on_ring(frame, RingOp::Close, app, outcome, redraw);
                 }
                 RadialHit::CenterBack => {
-                    apply_op(app, OverlayOp::PopRadial, outcome, redraw);
+                    act_on_ring(frame, RingOp::Back, app, outcome, redraw);
                 }
                 RadialHit::Crown => {
                     if matches!(
                         frame.overlay.as_ref(),
                         Some(OverlayView::Radial(r)) if r.can_go_back && r.value_input_text.is_none()
                     ) {
-                        apply_op(app, OverlayOp::PopRadial, outcome, redraw);
+                        act_on_ring(frame, RingOp::Back, app, outcome, redraw);
                     }
                 }
                 RadialHit::Petal(index) => {
@@ -1086,22 +1053,12 @@ impl Click<'_> {
                     );
                     if is_sculpt {
                         if is_double_click {
-                            apply_op(
-                                app,
-                                OverlayOp::ActivateRadialPetal { index },
-                                outcome,
-                                redraw,
-                            );
+                            act_on_ring(frame, RingOp::Activate { index }, app, outcome, redraw);
                         } else {
-                            apply_op(app, OverlayOp::HoverRadialPetal { index }, outcome, redraw);
+                            act_on_ring(frame, RingOp::Hover { index }, app, outcome, redraw);
                         }
                     } else {
-                        apply_op(
-                            app,
-                            OverlayOp::ActivateRadialPetal { index },
-                            outcome,
-                            redraw,
-                        );
+                        act_on_ring(frame, RingOp::Activate { index }, app, outcome, redraw);
                     }
                 }
             },
@@ -1109,6 +1066,16 @@ impl Click<'_> {
         }
     }
 }
+pub(super) fn act_on_ring(
+    frame: &FrameView,
+    action: RingOp,
+    app: &mut App,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) {
+    act_on_sheet(frame, SheetOp::Ring(action), app, outcome, redraw);
+}
+
 fn act_on_sheet(
     frame: &FrameView,
     action: SheetOp,

@@ -30,16 +30,13 @@ pub enum ScoreOp {
     OpenPlacementLocalSteps {
         placement_id: Id,
     },
-    OpenLaneRack {
-        lane_id: Id,
-    },
     OpenLaneReplaceRack {
         lane_id: Id,
     },
     LoopSection {
         section_id: Id,
     },
-    DuplicateSection {
+    AppendSectionPass {
         section_id: Id,
     },
     EditSection {
@@ -256,18 +253,9 @@ impl ScoreOp {
             Self::OpenPlacementLocalSteps { placement_id } => {
                 app.apply_open_local_scope(Some(placement_id))
             }
-            Self::OpenLaneRack { lane_id } => {
-                app.open_lane(lane_id)?;
-                Ok(Outcome::default())
-            }
             Self::OpenLaneReplaceRack { lane_id } => app.open_replace_lane_rack(lane_id),
             Self::LoopSection { section_id } => app.apply_loop_section(section_id),
-            Self::DuplicateSection { section_id } => app.nudge_score_control(
-                crate::ScoreControl::SectionRepeat(section_id),
-                1,
-                false,
-                false,
-            ),
+            Self::AppendSectionPass { section_id } => app.append_section_pass(section_id),
             Self::EditSection { section_id } => {
                 app.begin_workflow(WorkflowKind::EditSection(section_id))
             }

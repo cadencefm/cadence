@@ -21,7 +21,7 @@ pub mod widgets;
 
 use anyhow::{Context, Result};
 use cadence_app::view::{
-    AudioInputStatus, AudioSnapshot, MidiMessage, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    AudioInputStatus, AudioSnapshot, MidiInputEvent, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use cadence_app::{App, Outcome};
@@ -92,7 +92,7 @@ pub trait FrameCapture {
 pub trait HostBridge {
     fn snapshot(&self) -> AudioSnapshot;
     fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()>;
-    fn poll_midi(&mut self) -> Vec<MidiMessage>;
+    fn poll_midi(&mut self) -> Vec<MidiInputEvent>;
     fn audio_status(&self) -> &str;
     /// Register an immediate event-loop wakeup callback invoked by off-GUI threads (such as `--ctl`).
     fn set_wake_callback(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
@@ -104,6 +104,35 @@ pub trait HostBridge {
     ) -> HostPollResult {
         HostPollResult::default()
     }
+}
+
+/// Dispatch in arrival order. A gap can release a key that the very next
+/// event plays again, so combining note lists across the batch is unsafe.
+pub fn dispatch_midi_events(
+    app: &mut App,
+    events: impl IntoIterator<Item = MidiInputEvent>,
+    mut apply: impl FnMut(&mut App, &Outcome) -> Result<()>,
+) -> HostPollResult {
+    let mut result = HostPollResult::default();
+    for event in events {
+        match app.handle_midi(event) {
+            Ok(out) => {
+                if let Err(err) = apply(app, &out) {
+                    app.set_status(format!("Audio: {err:#}"));
+                }
+                result.quit |= out.quit;
+            }
+            Err(err) => app.set_status(format!("{err:#}")),
+        }
+        result.redraw = true;
+    }
+    result
+}
+
+fn drain_midi(app: &mut App, host: &mut dyn HostBridge) -> HostPollResult {
+    dispatch_midi_events(app, host.poll_midi(), |app, out| {
+        host.apply_outcome(app, out)
+    })
 }
 
 /// Interactive GUI launch options.
@@ -709,20 +738,8 @@ impl GuiApp<'_> {
     }
 
     fn poll_background(&mut self) -> HostPollResult {
-        let mut result = HostPollResult::default();
-        for msg in self.host.poll_midi() {
-            match self.app.handle_midi(msg) {
-                Ok(out) => {
-                    if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                        self.app.set_status(format!("Audio: {err:#}"));
-                    }
-                    result.quit |= out.quit;
-                }
-                Err(err) => self.app.set_status(format!("{err:#}")),
-            }
-            self.redraw_needed = true;
-            result.redraw = true;
-        }
+        let mut result = drain_midi(self.app, self.host);
+        self.redraw_needed |= result.redraw;
         match self.app.poll_browser_updates() {
             Ok(out) => {
                 if let Err(err) = self.host.apply_outcome(self.app, &out) {
@@ -1619,13 +1636,61 @@ mod tests {
             Ok(())
         }
 
-        fn poll_midi(&mut self) -> Vec<MidiMessage> {
+        fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
             Vec::new()
         }
 
         fn audio_status(&self) -> &str {
             "Test · 48 kHz"
         }
+    }
+
+    #[test]
+    fn a_midi_gap_releases_a_key_before_a_new_attack_on_the_same_pitch() {
+        use cadence_app::view::MidiMessage;
+        use std::num::NonZeroU64;
+        struct InputBridge {
+            events: Vec<MidiInputEvent>,
+            dispatched: Vec<cadence_app::LiveNoteEvent>,
+        }
+        impl HostBridge for InputBridge {
+            fn snapshot(&self) -> AudioSnapshot {
+                AudioSnapshot::default()
+            }
+            fn audio_status(&self) -> &str {
+                "Test"
+            }
+            fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
+                std::mem::take(&mut self.events)
+            }
+            fn apply_outcome(&mut self, _app: &mut App, out: &Outcome) -> Result<()> {
+                self.dispatched.extend_from_slice(&out.live_notes);
+                Ok(())
+            }
+        }
+
+        let mut app = App::new_in_memory(Project::demo(), "midi-input.json".into()).unwrap();
+        let key = MidiMessage::NoteOn {
+            channel: 0,
+            note: 64,
+            velocity: 98,
+        };
+        let mut bridge = InputBridge {
+            events: vec![
+                key.into(),
+                MidiInputEvent::Lost(NonZeroU64::new(2).unwrap()),
+                key.into(),
+            ],
+            dispatched: Vec::new(),
+        };
+        assert!(drain_midi(&mut app, &mut bridge).redraw);
+        use cadence_app::LiveNoteEvent::{Off, On};
+        assert!(
+            matches!(bridge.dispatched.as_slice(), [On(first), Off(released), On(second)]
+            if first == second && first.rack_id == released.rack_id && first.midi == released.midi)
+        );
+        assert_eq!(app.held_midi_notes(), [64]);
+        assert!(!drain_midi(&mut app, &mut bridge).redraw);
     }
 
     #[test]

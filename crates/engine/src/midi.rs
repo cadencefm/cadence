@@ -4,7 +4,7 @@
 //! pure and work without hardware dependencies; OS device access (`midir`) is gated
 //! behind the `midi` feature.
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, TransportLedKind};
-pub use cadence_core::runtime::MidiMessage;
+pub use cadence_core::runtime::{MidiInputEvent, MidiMessage};
 
 #[cfg(all(feature = "midi", unix))]
 mod controller;
@@ -13,8 +13,10 @@ pub use controller::VirtualController;
 
 #[cfg(any(feature = "midi", test))]
 mod ring {
-    use super::MidiMessage;
+    use super::{MidiInputEvent, MidiMessage};
+    use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     pub(super) const MIDI_RING_CAP: usize = 512; // power of two
 
@@ -90,12 +92,18 @@ mod ring {
     #[repr(align(128))]
     struct CacheLineAlign;
 
+    #[derive(Default)]
+    struct Slot {
+        message: AtomicU64,
+        dropped_before: AtomicU64,
+    }
+
     /// Bounded lock-free SPSC MIDI ring buffer (zero heap allocation
     /// in the real-time OS MIDI callback). Producer (`tail`/`dropped`) and consumer
     /// (`head`) cursors sit on separate 128-byte cache lines to eliminate false sharing.
     #[repr(C)]
-    pub(super) struct MidiRing {
-        slots: Box<[AtomicU64]>,
+    struct MidiRing {
+        slots: Box<[Slot]>,
         _pad_head: CacheLineAlign,
         head: AtomicUsize,
         _pad_tail: CacheLineAlign,
@@ -112,56 +120,82 @@ mod ring {
         );
     };
 
-    impl MidiRing {
-        pub(super) fn new() -> Self {
-            let slots = (0..MIDI_RING_CAP)
-                .map(|_| AtomicU64::new(0))
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-            Self {
-                slots,
-                _pad_head: CacheLineAlign,
-                head: AtomicUsize::new(0),
-                _pad_tail: CacheLineAlign,
-                tail: AtomicUsize::new(0),
-                dropped: AtomicU64::new(0),
-                _pad_end: CacheLineAlign,
-            }
-        }
+    pub(super) struct Sender(Arc<MidiRing>);
 
-        /// Producer-only push from the OS MIDI callback. Never allocates or blocks.
+    pub(super) struct Receiver {
+        ring: Arc<MidiRing>,
+        reported: u64,
+    }
+
+    pub(super) fn channel() -> (Sender, Receiver) {
+        let ring = Arc::new(MidiRing {
+            slots: (0..MIDI_RING_CAP).map(|_| Slot::default()).collect(),
+            _pad_head: CacheLineAlign,
+            head: AtomicUsize::new(0),
+            _pad_tail: CacheLineAlign,
+            tail: AtomicUsize::new(0),
+            dropped: AtomicU64::new(0),
+            _pad_end: CacheLineAlign,
+        });
+        (Sender(Arc::clone(&ring)), Receiver { ring, reported: 0 })
+    }
+
+    impl Sender {
+        /// Only the OS callback owns this end. It never allocates or waits.
         #[inline]
-        pub(super) fn push(&self, msg: MidiMessage) -> bool {
-            let tail = self.tail.load(Ordering::Relaxed);
-            let head = self.head.load(Ordering::Acquire);
+        pub(super) fn push(&mut self, msg: MidiMessage) -> bool {
+            let ring = &self.0;
+            let tail = ring.tail.load(Ordering::Relaxed);
+            let head = ring.head.load(Ordering::Acquire);
             if tail.wrapping_sub(head) >= MIDI_RING_CAP {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+                ring.dropped.fetch_add(1, Ordering::Release);
                 return false;
             }
-            self.slots[tail & (MIDI_RING_CAP - 1)].store(pack(msg), Ordering::Relaxed);
-            self.tail.store(tail.wrapping_add(1), Ordering::Release);
+            let slot = &ring.slots[tail & (MIDI_RING_CAP - 1)];
+            slot.message.store(pack(msg), Ordering::Relaxed);
+            slot.dropped_before
+                .store(ring.dropped.load(Ordering::Relaxed), Ordering::Relaxed);
+            ring.tail.store(tail.wrapping_add(1), Ordering::Release);
             true
         }
+    }
 
-        /// Consumer-only bounded drain on the UI/host thread.
-        pub(super) fn drain(&self, max: usize) -> Vec<MidiMessage> {
-            let mut head = self.head.load(Ordering::Relaxed);
-            let tail = self.tail.load(Ordering::Acquire);
+    impl Receiver {
+        /// Consume the final snapshot after the producer has stopped.
+        pub(super) fn finish(mut self) -> Vec<MidiInputEvent> {
+            self.drain(MIDI_RING_CAP)
+        }
+
+        /// Each slot carries the cumulative loss before that message. This
+        /// preserves the recovery point across partial drains and refills.
+        pub(super) fn drain(&mut self, max: usize) -> Vec<MidiInputEvent> {
+            let ring = &self.ring;
+            let mut head = ring.head.load(Ordering::Relaxed);
+            // Reading this first ensures that the tail includes every message
+            // accepted before a trailing gap, even when the input falls silent.
+            let dropped = ring.dropped.load(Ordering::Acquire);
+            let tail = ring.tail.load(Ordering::Acquire);
             let available = tail.wrapping_sub(head).min(max);
-            let mut out = Vec::with_capacity(available);
+            let mut events = Vec::with_capacity(available);
+            let mut report_gap = |total: u64, events: &mut Vec<MidiInputEvent>| {
+                if let Some(count) = NonZeroU64::new(total.saturating_sub(self.reported)) {
+                    events.push(MidiInputEvent::Lost(count));
+                    self.reported = total;
+                }
+            };
             for _ in 0..available {
-                let packed = self.slots[head & (MIDI_RING_CAP - 1)].load(Ordering::Relaxed);
-                if let Some(msg) = unpack(packed) {
-                    out.push(msg);
+                let slot = &ring.slots[head & (MIDI_RING_CAP - 1)];
+                report_gap(slot.dropped_before.load(Ordering::Relaxed), &mut events);
+                if let Some(msg) = unpack(slot.message.load(Ordering::Relaxed)) {
+                    events.push(MidiInputEvent::Message(msg));
                 }
                 head = head.wrapping_add(1);
             }
-            self.head.store(head, Ordering::Release);
-            out
-        }
-
-        pub(super) fn dropped_count(&self) -> u64 {
-            self.dropped.load(Ordering::Relaxed)
+            if head == tail {
+                report_gap(dropped, &mut events);
+            }
+            ring.head.store(head, Ordering::Release);
+            events
         }
     }
 }
@@ -295,20 +329,22 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 
 #[cfg(feature = "midi")]
 mod device {
-    use super::ring::MidiRing;
-    use super::{encode_feedback, MidiMessage};
+    use super::ring;
+    use super::{encode_feedback, MidiInputEvent, MidiMessage};
     use anyhow::{anyhow, ensure, Context, Result};
     use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback};
-    use std::sync::Arc;
+    use cadence_core::runtime::MidiPortScan;
 
     pub struct MidiInput {
-        _connection: midir::MidiInputConnection<()>,
-        ring: Arc<MidiRing>,
+        connection: midir::MidiInputConnection<()>,
+        endpoint: midir::MidiInputPort,
+        events: ring::Receiver,
         pub port: String,
     }
 
     pub struct MidiOutput {
         connection: midir::MidiOutputConnection,
+        endpoint: midir::MidiOutputPort,
         last_error: Option<String>,
         pub port: String,
     }
@@ -322,14 +358,52 @@ mod device {
             .collect()
     }
 
+    fn scan<M: midir::MidiIO>(device: &M, active: Option<&M::Port>) -> Result<MidiPortScan>
+    where
+        M::Port: PartialEq,
+    {
+        let ports = device.ports();
+        let names = port_names(device, &ports)?;
+        let connection_lost = active.is_some_and(|endpoint| !ports.contains(endpoint));
+        Ok(MidiPortScan {
+            names,
+            connection_lost,
+        })
+    }
+
+    /// Opaque backend endpoint handles captured when scheduling a scan.
+    /// Enumeration and endpoint comparison run on the probe worker.
+    #[derive(Default)]
+    pub struct MidiPortWatch {
+        input: Option<midir::MidiInputPort>,
+        output: Option<midir::MidiOutputPort>,
+    }
+
+    impl MidiPortWatch {
+        pub fn new(input: Option<&MidiInput>, output: Option<&MidiOutput>) -> Self {
+            Self {
+                input: input.map(|input| input.endpoint.clone()),
+                output: output.map(|output| output.endpoint.clone()),
+            }
+        }
+
+        pub fn inputs(&self) -> Result<MidiPortScan> {
+            let device = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
+            scan(&device, self.input.as_ref())
+        }
+
+        pub fn outputs(&self) -> Result<MidiPortScan> {
+            let device = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
+            scan(&device, self.output.as_ref())
+        }
+    }
+
     pub fn list_ports() -> Result<Vec<String>> {
-        let input = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
-        port_names(&input, &input.ports())
+        Ok(MidiPortWatch::default().inputs()?.names)
     }
 
     pub fn list_output_ports() -> Result<Vec<String>> {
-        let output = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-        port_names(&output, &output.ports())
+        Ok(MidiPortWatch::default().outputs()?.names)
     }
 
     enum PortChoice<'a> {
@@ -381,23 +455,23 @@ mod device {
         // Keep SysEx enabled so universal MMC transport messages arrive cleanly.
         input.ignore(midir::Ignore::Time | midir::Ignore::ActiveSense);
         let (port, name) = choice.select(&input).context("Selecting MIDI input")?;
-        let ring = Arc::new(MidiRing::new());
-        let cb_ring = Arc::clone(&ring);
+        let (mut sender, events) = ring::channel();
         let connection = input
             .connect(
                 &port,
                 "cadence-in",
                 move |_, bytes, _| {
                     if let Some(message) = MidiMessage::parse(bytes) {
-                        let _ = cb_ring.push(message);
+                        sender.push(message);
                     }
                 },
                 (),
             )
             .map_err(|error| anyhow!("Connecting to MIDI input {name}: {error}"))?;
         Ok(MidiInput {
-            _connection: connection,
-            ring,
+            connection,
+            endpoint: port,
+            events,
             port: name,
         })
     }
@@ -420,18 +494,23 @@ mod device {
             .map_err(|error| anyhow!("Connecting to MIDI output {name}: {error}"))?;
         Ok(MidiOutput {
             connection,
+            endpoint: port,
             last_error: None,
             port: name,
         })
     }
 
     impl MidiInput {
-        pub fn drain(&self) -> Vec<MidiMessage> {
-            self.ring.drain(256)
+        /// Retire a hardware input off the callback thread, then collect the
+        /// remaining ordered messages and any unreported loss exactly once.
+        pub fn close_and_drain(self) -> Vec<MidiInputEvent> {
+            drop(self.connection);
+            self.events.finish()
         }
 
-        pub fn dropped_count(&self) -> u64 {
-            self.ring.dropped_count()
+        pub fn drain(&mut self) -> Vec<MidiInputEvent> {
+            const MAX_MESSAGES_PER_POLL: usize = 256;
+            self.events.drain(MAX_MESSAGES_PER_POLL)
         }
     }
 
@@ -467,7 +546,7 @@ mod device {
 
     #[cfg(test)]
     mod tests {
-        use super::{port_names, PortChoice};
+        use super::{port_names, scan, PortChoice};
         use midir::{MidiIO, PortInfoError};
 
         struct Ports(&'static [Option<&'static str>]);
@@ -485,6 +564,18 @@ mod device {
                     .map(str::to_owned)
                     .ok_or(PortInfoError::InvalidPort)
             }
+        }
+
+        #[test]
+        fn a_same_name_replacement_is_distinct_from_a_surviving_endpoint() {
+            let ports = Ports(&[Some("Keys")]);
+            let original = scan(&ports, Some(&0)).unwrap();
+            let replacement = scan(&ports, Some(&9)).unwrap();
+            assert_eq!(original.names, replacement.names);
+            assert!(!original.connection_lost);
+            assert!(replacement.connection_lost);
+            assert!(!scan(&ports, None).unwrap().connection_lost);
+            assert!(scan(&Ports(&[Some("Keys"), None]), Some(&0)).is_err());
         }
 
         #[test]
@@ -512,12 +603,12 @@ mod device {
 #[cfg(feature = "midi")]
 pub use device::{
     connect, connect_exact, connect_output, connect_output_exact, list_output_ports, list_ports,
-    MidiInput, MidiOutput,
+    MidiInput, MidiOutput, MidiPortWatch,
 };
 
 #[cfg(test)]
 mod tests {
-    use super::ring::{MidiRing, MIDI_RING_CAP};
+    use super::ring::{channel, MIDI_RING_CAP};
     use super::*;
 
     #[test]
@@ -569,7 +660,7 @@ mod tests {
 
     #[test]
     fn lock_free_midi_ring_roundtrips_all_variants_and_bounds_overflow() {
-        let ring = MidiRing::new();
+        let (mut sender, mut receiver) = channel();
         let samples = [
             MidiMessage::NoteOn {
                 channel: 15,
@@ -600,24 +691,131 @@ mod tests {
             MidiMessage::Mmc { command: 0x02 },
         ];
         for msg in samples {
-            assert!(ring.push(msg));
+            assert!(sender.push(msg));
         }
-        assert_eq!(ring.drain(64), samples);
-        assert_eq!(ring.dropped_count(), 0);
+        assert_eq!(receiver.drain(64), samples.map(MidiInputEvent::Message));
 
         // Overflow drops cleanly with accurate counter and zero panic/alloc.
         for i in 0..(MIDI_RING_CAP + 17) {
-            let ok = ring.push(MidiMessage::Control {
+            let ok = sender.push(MidiMessage::Control {
                 channel: 0,
                 controller: 1,
                 value: (i & 0x7F) as u8,
             });
             assert_eq!(ok, i < MIDI_RING_CAP);
         }
-        assert_eq!(ring.dropped_count(), 17);
-        let first_half = ring.drain(256);
-        let second_half = ring.drain(512);
-        assert_eq!(first_half.len() + second_half.len(), MIDI_RING_CAP);
+        let first_half = receiver.drain(MIDI_RING_CAP / 2);
+        let second_half = receiver.drain(MIDI_RING_CAP);
+        assert_eq!(first_half.len() + second_half.len(), MIDI_RING_CAP + 1);
+        assert!(matches!(second_half.last(), Some(MidiInputEvent::Lost(n)) if n.get()==17));
+        assert!(receiver.drain(MIDI_RING_CAP).is_empty());
+    }
+
+    #[test]
+    fn midi_overflow_recovery_precedes_new_keys_even_when_the_ring_refills() {
+        let (mut sender, mut receiver) = channel();
+        let first = MidiMessage::NoteOn {
+            channel: 1,
+            note: 60,
+            velocity: 100,
+        };
+        let release = MidiMessage::NoteOff {
+            channel: 1,
+            note: 60,
+        };
+        let second = MidiMessage::NoteOn {
+            channel: 1,
+            note: 67,
+            velocity: 120,
+        };
+        for _ in 0..MIDI_RING_CAP {
+            assert!(sender.push(first));
+        }
+        assert!(!sender.push(release));
+        assert_eq!(receiver.drain(MIDI_RING_CAP - 1).len(), MIDI_RING_CAP - 1);
+        assert!(sender.push(second));
+        let events = receiver.drain(MIDI_RING_CAP);
+        assert!(matches!(events.as_slice(),
+            [MidiInputEvent::Message(a), MidiInputEvent::Lost(n), MidiInputEvent::Message(b)]
+            if *a == first && n.get() == 1 && *b == second));
+        assert!(receiver.drain(MIDI_RING_CAP).is_empty());
+    }
+
+    #[test]
+    fn retiring_midi_drains_the_unread_tail_and_both_interior_and_trailing_gaps() {
+        let (mut sender, mut receiver) = channel();
+        let press = MidiMessage::NoteOn {
+            channel: 1,
+            note: 60,
+            velocity: 92,
+        };
+        let release = MidiMessage::NoteOff {
+            channel: 1,
+            note: 60,
+        };
+        for _ in 0..MIDI_RING_CAP {
+            assert!(sender.push(press));
+        }
+        assert!(!sender.push(release));
+        let half = MIDI_RING_CAP / 2;
+        assert_eq!(receiver.drain(half).len(), half);
+        for _ in 0..half {
+            assert!(sender.push(release));
+        }
+        assert!(!sender.push(press));
+        assert!(!sender.push(release));
+        drop(sender);
+        let tail = receiver.finish();
+        assert_eq!(tail.len(), MIDI_RING_CAP + 2);
+        assert_eq!(
+            &tail[..half],
+            &[MidiInputEvent::Message(press); MIDI_RING_CAP / 2]
+        );
+        assert!(matches!(tail[half], MidiInputEvent::Lost(n) if n.get() == 1));
+        assert_eq!(
+            &tail[half + 1..=MIDI_RING_CAP],
+            &[MidiInputEvent::Message(release); MIDI_RING_CAP / 2]
+        );
+        assert!(matches!(tail.last(), Some(MidiInputEvent::Lost(n)) if n.get() == 2));
+    }
+
+    #[test]
+    fn concurrent_midi_bursts_account_for_every_accepted_or_lost_message_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const ATTEMPTS: usize = 65_536;
+        let (mut sender, mut receiver) = channel();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for seq in 0..ATTEMPTS {
+                    sender.push(MidiMessage::PitchBend {
+                        channel: (seq >> 14) as u8,
+                        value: (seq & 0x3fff) as i16 - 8192,
+                    });
+                }
+                done.store(true, Ordering::Release);
+            });
+            let mut next = 0;
+            loop {
+                let complete = done.load(Ordering::Acquire);
+                let batch = receiver.drain(17);
+                if complete && batch.is_empty() {
+                    break;
+                }
+                for event in batch {
+                    match event {
+                        MidiInputEvent::Lost(n) => next += n.get() as usize,
+                        MidiInputEvent::Message(MidiMessage::PitchBend { channel, value }) => {
+                            let seq = (usize::from(channel) << 14) + (value + 8192) as usize;
+                            assert_eq!(seq, next);
+                            next += 1;
+                        }
+                        _ => panic!("unexpected message"),
+                    }
+                }
+            }
+            assert_eq!(next, ATTEMPTS);
+        });
     }
 
     #[test]

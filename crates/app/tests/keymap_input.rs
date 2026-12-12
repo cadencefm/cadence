@@ -584,9 +584,9 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
     app.press_keys(["g"]).unwrap();
     assert_eq!(app.mode_name(), "GO");
     app.press_keys(["e"]).unwrap(); // `More Decks ▸`
-    assert_eq!(app.radial().unwrap().stack.len(), 2);
+    assert_eq!(app.radial().unwrap().depth(), 2);
     app.press_keys(["Backspace"]).unwrap();
-    assert_eq!(app.radial().unwrap().stack.len(), 1);
+    assert_eq!(app.radial().unwrap().depth(), 1);
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.status(), status_before);

@@ -1795,23 +1795,19 @@ impl RackPatch {
             source.path.is_some() && frames > 0,
             "Cannot slice to Rack kit without a loaded sample"
         );
-        let start = source.sample_start.min(frames.saturating_sub(1));
-        let end = if source.sample_end == 0 {
-            frames
-        } else {
-            source.sample_end.clamp(start + 1, frames)
-        };
-        let regions = crate::dsp::slice_regions(&source.slices, start, end);
-        ensure!(
-            !regions.is_empty(),
-            "Sample has no playable slice regions inside start..end"
-        );
-        let pad_count = regions.len().min(MAX_ZONES);
+        let regions = source.kit_markers(frames)?;
+        let pad_count = regions.clone().count();
         let choke = choke_group.map(|g| g.clamp(1, MAX_CHOKE_GROUPS));
         let mut used_names: Vec<String> = Vec::with_capacity(pad_count);
         let mut zones = Vec::with_capacity(pad_count);
 
-        for (i, &(r_start, r_end, label)) in regions.iter().take(pad_count).enumerate() {
+        for (i, marker) in regions.enumerate() {
+            let crate::dsp::SliceMarker {
+                start_frame: r_start,
+                end_frame: r_end,
+                label,
+                ..
+            } = marker;
             let zone_id = (i + 1) as u16;
             let midi = (36usize + i).min(127) as u8;
             let zone_name = unique_zone_name(

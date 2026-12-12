@@ -1866,18 +1866,10 @@ impl App {
         let smp = self
             .sampler_module_at(rack, zone, module)
             .context("Sampler module missing")?;
-        ensure!(
-            !smp.slices.is_empty(),
-            "No slice markers yet · split the sample, detect transients or use Equal Grid"
-        );
         let sample = self
             .loaded_sample_for(rack, zone, module)
             .context("Load a sample before slicing to a Rack kit")?;
-        let (crop_start, crop_end) =
-            crate::sample_deck::effective_sampler_bounds(smp, sample.frames);
-        let region_count =
-            cadence_core::dsp::slice_regions(&smp.slices, crop_start, crop_end).len();
-        let pad_count = region_count.min(cadence_core::rack::MAX_ZONES);
+        let pad_count = smp.kit_markers(sample.frames)?.count();
         let items = vec![
             (
                 0,
@@ -1918,7 +1910,7 @@ impl App {
             .with_context(|| self.sample_required())?;
         let total = sample.frames;
         let sr = sample.sample_rate.max(8_000);
-        let (crop_start, crop_end) = crate::sample_deck::effective_sampler_bounds(smp, total);
+        let (crop_start, crop_end) = smp.crop_bounds(total);
         let has_crop = crop_start > 0 || crop_end < total;
         let trim_desc = if has_crop {
             let dur = crate::sample_deck::format_sample_time(crop_end - crop_start, sr);

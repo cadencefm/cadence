@@ -5,7 +5,10 @@ impl App {
     /// Apply one typed [`PointerOp`] through the session's authoritative controller paths.
     pub fn apply_pointer_op(&mut self, op: impl Into<PointerOp>) -> Result<Outcome> {
         let op = op.into();
-        let is_scroll = matches!(op, PointerOp::Viewport(ViewportOp::ScrollDeck { .. }));
+        let is_scroll = matches!(
+            op,
+            PointerOp::Viewport(ViewportOp::ScrollDeck { .. } | ViewportOp::ScrollGraph { .. })
+        );
         let before = (!is_scroll).then(|| self.capture_cursor_follow_snapshot());
         // Typed continuous writes may share an address key even when a
         // caller has not bracketed them with an explicit drag generation.

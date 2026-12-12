@@ -278,7 +278,7 @@ impl WorkflowDraft {
             }
             WorkflowKind::Effect => format!(
                 "Add {} onto {}",
-                self.mixer().map_or("eq", |m| m.effect_kind),
+                self.mixer().map_or("EQ", |m| m.effect_kind.label()),
                 rack_display_name(
                     project,
                     self.mixer().map_or(RackRef::Master, |m| m.effect_rack)
@@ -587,10 +587,7 @@ impl WorkflowDraft {
             DraftField::RackOutput => {
                 rack_display_name(project, self.output().copied().unwrap_or(RackRef::Master))
             }
-            DraftField::EffectKind => self
-                .mixer()
-                .map_or("eq", |m| m.effect_kind)
-                .to_ascii_uppercase(),
+            DraftField::EffectKind => self.mixer().map_or("EQ", |m| m.effect_kind.label()).into(),
             DraftField::EffectRack => rack_display_name(
                 project,
                 self.mixer().map_or(RackRef::Master, |m| m.effect_rack),

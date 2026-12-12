@@ -12,7 +12,7 @@ use crate::{
     Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Launchable, Node, TransformOp, MAX_BARS};
+use cadence_core::material::{Id, Launchable, Node, TransformOp};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
@@ -32,7 +32,9 @@ impl App {
     /// is hovered under the cursor and falling back cleanly to the active deck's selection.
     pub fn open_radial_from_focus(&mut self) -> Result<Outcome> {
         let (target, origin) = self.radial_target_from_hover_or_focus();
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         self.open_radial(target, origin);
         Ok(Outcome::default())
     }
@@ -40,11 +42,6 @@ impl App {
     /// Summon a global Cursor Pie (`G` Go, `T` Transport, `Z` Layout/Zoom, `V` Lens, `Alt+Enter` Stage)
     /// anchored at the current mouse cursor when present (falling back to focused deck/window center).
     pub fn open_leader_radial(&mut self, leader: RadialLeader) {
-        if leader == RadialLeader::Lens {
-            if let Some(tile_id) = self.hovered_context().and_then(|h| h.tile) {
-                self.focus_tile(tile_id);
-            }
-        }
         let origin =
             self.hovered_context()
                 .map_or(RadialOrigin::Keyboard, |h| RadialOrigin::Pointer {
@@ -56,6 +53,11 @@ impl App {
 
     /// Open a Capsule Radial for an explicit [`RadialTarget`] and [`RadialOrigin`].
     pub fn open_radial(&mut self, target: RadialTarget, origin: RadialOrigin) {
+        if target == RadialTarget::Leader(RadialLeader::Lens) {
+            if let Some(tile_id) = self.hovered_context().and_then(|h| h.tile) {
+                self.focus_tile(tile_id);
+            }
+        }
         let mut ring = self.build_radial_ring(target);
         ring.hover_active = matches!(origin, RadialOrigin::Keyboard);
         // If opened on a deck with an active focused parameter control row, pre-focus its petal!
@@ -82,11 +84,7 @@ impl App {
             None if has_sculpt => format!("{title} · Drag to adjust"),
             _ => title,
         };
-        let state = RadialMenuState {
-            target,
-            origin,
-            stack: vec![ring],
-        };
+        let state = RadialMenuState::new(target, origin, ring);
         self.overlays.open_radial(state);
         self.feedback.show_radial(prompt);
     }
@@ -98,15 +96,10 @@ impl App {
 
     /// Pop one sub-ring up when nested (`Backspace`), or close the radial if at the root ring.
     pub fn radial_pop_or_close(&mut self) -> bool {
-        let should_close = match self.radial_mut() {
-            Some(state) if state.stack.len() > 1 => {
-                state.stack.pop();
-                false
-            }
-            Some(_) => true,
-            None => return false,
+        let Some(menu) = self.radial_mut() else {
+            return false;
         };
-        if should_close {
+        if !menu.pop() {
             self.close_radial();
         }
         true
@@ -189,7 +182,7 @@ impl App {
             bind_ring.hover_active = hover_active;
             let prompt = format!("BIND · {label}");
             if let Some(state) = self.radial_mut() {
-                state.stack.push(bind_ring);
+                state.push(bind_ring);
             }
             self.feedback.show_radial(prompt);
         }
@@ -414,12 +407,7 @@ impl App {
 
     /// Directly scrub the `Sculpt` or `NoteSculpt` petal at `index` on the active ring to
     /// normalized `norm` (`0.0..=1.0`), coalescing pointer drags into a single Undo transaction.
-    pub(crate) fn scrub_radial_petal_norm(
-        &mut self,
-        index: usize,
-        norm: f32,
-        coalesce_key: CoalesceKey,
-    ) -> Result<Outcome> {
+    pub(crate) fn scrub_radial_petal_norm(&mut self, index: usize, norm: f32) -> Result<Outcome> {
         let kind = {
             let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) else {
                 return Ok(Outcome::default());
@@ -440,10 +428,21 @@ impl App {
                         .show("Load a sample first before scrubbing sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
-                self.set_param_normalized_with_key(address, norm, Some(coalesce_key))
+                let key = self.pointer_drag_session().param_key(address);
+                self.set_param_normalized_with_key(address, norm, Some(key))
             }
-            RadialPetalKind::NoteSculpt { step, field, .. } => {
-                self.set_note_sculpt_field_norm(step, field, norm, coalesce_key)
+            RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            } => {
+                let key = self.pointer_drag_session().key(CoalesceKey::NoteSculpt {
+                    node: node_id,
+                    scope: self.workspace.pattern_scope(),
+                    step,
+                    field,
+                });
+                self.set_note_sculpt_field_norm(step, field, norm, key)
             }
             _ => Ok(Outcome::default()),
         }
@@ -471,7 +470,7 @@ impl App {
                 if let Some(state) = self.radial_mut() {
                     let mut child = RadialRing::new(title, None, petals);
                     child.hover_active = matches!(state.origin, RadialOrigin::Keyboard);
-                    state.stack.push(child);
+                    state.push(child);
                 }
                 Ok(Outcome::default())
             }
@@ -612,9 +611,7 @@ impl App {
             RadialCommand::EditSection { section_id } => {
                 self.begin_workflow(WorkflowKind::EditSection(section_id))
             }
-            RadialCommand::DuplicateSection { instance_id } => {
-                self.duplicate_section_instance(instance_id)
-            }
+            RadialCommand::AppendSectionPass { section_id } => self.append_section_pass(section_id),
 
             // ── Pattern ──
             RadialCommand::CreateRootMaterial { tile, kind } => {
@@ -784,7 +781,7 @@ impl App {
                 self.apply_rack_add_modulator(rack, kind, None)
             }
             RadialCommand::CycleRackModulatorTriggerLane { rack, modulator } => self
-                .apply_pointer_op(crate::pointer::SoundOp::CycleRackModulatorTriggerLane {
+                .apply_pointer_op(crate::pointer::ChainOp::CycleRackModulatorTriggerLane {
                     rack,
                     modulator,
                 }),
@@ -794,7 +791,7 @@ impl App {
                 target,
             } => self.apply_rack_add_mod_link(rack, from_mod, target, 0.5),
             RadialCommand::FocusRackChain { rack, focus } => {
-                self.apply_pointer_op(crate::pointer::SoundOp::FocusRackChain { rack, focus })
+                self.apply_pointer_op(crate::pointer::ChainOp::FocusRackChain { rack, focus })
             }
 
             // ── Mixer Rack ──
@@ -835,8 +832,8 @@ impl App {
                 rack_id,
                 zone_id,
                 module_id,
-                slice_index: _,
-            } => self.begin_rename_active_slice(rack_id, zone_id, module_id),
+                slice_index,
+            } => self.begin_rename_sample_slice(rack_id, zone_id, module_id, slice_index),
             RadialCommand::SampleClearSlices {
                 rack_id,
                 zone_id,
@@ -858,7 +855,7 @@ impl App {
                 zone_id,
                 module_id,
             } => self.apply_write_sample_riff_metadata(rack_id, zone_id, module_id),
-            RadialCommand::SampleBrowseAssign => self.sample_deck_browse_assign(),
+            RadialCommand::SampleBrowseAssign => self.browse_samples(),
 
             // ── Bank ──
             RadialCommand::BankOpenPattern { lane_idx, slot_idx } => {
@@ -890,27 +887,7 @@ impl App {
             }
 
             // ── Graph ──
-            RadialCommand::GraphOpenNode {
-                is_composition,
-                col,
-                row,
-            } => {
-                use crate::pointer::GraphOp;
-                let op = if is_composition {
-                    GraphOp::SelectCompositionNode {
-                        col,
-                        row,
-                        open: true,
-                    }
-                } else {
-                    GraphOp::SelectGraphNode {
-                        col,
-                        row,
-                        open: true,
-                    }
-                };
-                self.apply_pointer_op(op)
-            }
+            RadialCommand::GraphOpenNode(target) => self.open_graph_target(target),
 
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::MacroAddBinding { index } => {
@@ -1028,15 +1005,14 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::TogglePhraseBloom => self.toggle_phrase_bloom_halo(None),
-            RadialCommand::TogglePatternEditScope => match self.workspace.pattern_scope() {
-                crate::EditScope::Placement(_) => {
+            RadialCommand::TogglePatternEditScope => match self.next_pattern_scope() {
+                Some(crate::EditScope::Definition) => {
                     self.set_scope(crate::EditScope::Definition);
                     self.feedback.show("Scope · Node Definition".into());
                     Ok(Outcome::default())
                 }
-                crate::EditScope::Definition => {
-                    self.apply_open_local_scope(self.selected_placement())
-                }
+                Some(crate::EditScope::Placement(id)) => self.apply_open_local_scope(Some(id)),
+                None => Ok(Outcome::default()),
             },
             RadialCommand::OpenSectionDetail { instance_id } => {
                 self.open_section_detail(instance_id, true);
@@ -1100,27 +1076,6 @@ impl App {
         }
     }
 
-    fn duplicate_section_instance(&mut self, instance_id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
-        let inst = project
-            .instance(instance_id)
-            .context("Section instance missing")?;
-        let sec = project.section(inst.section).context("Section missing")?;
-        let next_start = inst
-            .start_step
-            .checked_add(sec.length_steps)
-            .context("Duplicated section exceeds timeline range")?;
-        let next_end = next_start
-            .checked_add(sec.length_steps)
-            .context("Duplicated section exceeds timeline range")?;
-        let end_bar = project.bar_map().bars_covering(u64::from(next_end));
-        ensure!(
-            end_bar <= MAX_BARS,
-            "Duplicated section exceeds the {MAX_BARS}-bar arrangement limit"
-        );
-        self.apply_place_section(inst.section, next_start)
-    }
-
     fn radial_toggle_pin_module(
         &mut self,
         rack_id: Id,
@@ -1172,6 +1127,33 @@ mod tests {
     use cadence_core::mixer::OutParam;
     use cadence_core::runtime::AudioSnapshot;
     use std::path::PathBuf;
+
+    #[test]
+    fn macro_and_take_menus_only_offer_valid_destinations() {
+        let app = App::new_in_memory(Project::demo(), "destinations.json".into()).unwrap();
+        let target = ParamRef::Macro { index: 0 };
+        let ring = app.build_param_bind_ring(target, "Master tone");
+        assert!(ring.petals.iter().any(|petal| matches!(
+            petal.kind,
+            RadialPetalKind::Action {
+                command: RadialCommand::MidiLearnParam { .. },
+                ..
+            }
+        )));
+        assert!(!ring.petals.iter().any(|petal|
+            matches!(&petal.kind, RadialPetalKind::SubRing { petals, .. } if petals.iter().any(|child|
+                matches!(child.kind,RadialPetalKind::Action {command:RadialCommand::BindParamToMacro{..},..})))));
+        let take = app.build_radial_ring(RadialTarget::DeckGeneric {
+            deck: DeckKind::Take,
+        });
+        assert!(!take.petals.iter().any(|petal| matches!(
+            petal.kind,
+            RadialPetalKind::Action {
+                command: RadialCommand::KeepTakeSelection | RadialCommand::DiscardTake,
+                ..
+            }
+        )));
+    }
 
     fn verify_ring_invariants(ring: &RadialRing, enforce_safe_tags: bool) {
         assert!(
@@ -1300,7 +1282,7 @@ mod tests {
             "Shift+Left must coarse-scrub parameter down"
         );
         assert_eq!(
-            app.radial().unwrap().stack.len(),
+            app.radial().unwrap().depth(),
             1,
             "Left/Shift+Left must never pop or push rings"
         );
@@ -1329,7 +1311,7 @@ mod tests {
 
         // `[1]` on focused Sculpt petal pushes `BIND ·` sub-ring; `Backspace` pops back to root ring.
         app.press_keys(["1"]).unwrap();
-        assert_eq!(app.radial().unwrap().stack.len(), 2);
+        assert_eq!(app.radial().unwrap().depth(), 2);
         assert!(app
             .radial()
             .unwrap()
@@ -1338,7 +1320,7 @@ mod tests {
             .title
             .starts_with("BIND ·"));
         app.press_keys(["Backspace"]).unwrap();
-        assert_eq!(app.radial().unwrap().stack.len(), 1);
+        assert_eq!(app.radial().unwrap().depth(), 1);
 
         // `Esc` cancels the entire radial and returns to modeless `STUDIO`.
         app.press_keys(["Esc"]).unwrap();
@@ -1436,7 +1418,7 @@ mod tests {
 
         // 4. Nested sub-ring inside `Go` Pie (`g -> e` More Decks) displays `← Center / R-Click` sub-ring navigation hints.
         app.press_keys(["g", "e"]).unwrap();
-        assert!(app.radial().unwrap().stack.len() > 1);
+        assert!(app.radial().unwrap().depth() > 1);
         let hints = app.hints();
         assert!(
             hints.iter().any(|(k, _)| k == "← Center / R-Click"),

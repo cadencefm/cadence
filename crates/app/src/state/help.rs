@@ -1,5 +1,5 @@
 //! Help tabs and keyboard search. The tab survives dismissal, the filter does not.
-use super::OverlayStack;
+use super::{CardMove, OverlayStack};
 use crate::commands::{resolve_help_binding, HelpVerb};
 use crate::preview_browser::{FilterCommand, FilterInput};
 use crate::view::{HelpEntry, HelpTab, HelpView};
@@ -156,12 +156,12 @@ impl OverlayStack {
             HelpVerb::PrevTab => self.select_help_tab((self.help.tab + tabs - 1) % tabs),
             HelpVerb::NextTab => self.select_help_tab((self.help.tab + 1) % tabs),
             HelpVerb::TogglePlay => return HelpAction::ToggleTransport,
-            HelpVerb::ScrollDown => self.scroll_card_to((scroll + 1).min(last)),
-            HelpVerb::ScrollUp => self.scroll_card_to(scroll.saturating_sub(1)),
-            HelpVerb::ScrollTop => self.scroll_card_to(0),
-            HelpVerb::ScrollBottom => self.scroll_card_to(last),
-            HelpVerb::PageUp => self.scroll_card_to(scroll.saturating_sub(PAGE)),
-            HelpVerb::PageDown => self.scroll_card_to((scroll + PAGE).min(last)),
+            HelpVerb::ScrollDown => self.move_card(CardMove::By(1), last),
+            HelpVerb::ScrollUp => self.move_card(CardMove::By(-1), last),
+            HelpVerb::ScrollTop => self.move_card(CardMove::Top, last),
+            HelpVerb::ScrollBottom => self.move_card(CardMove::Bottom, last),
+            HelpVerb::PageUp => self.move_card(CardMove::By(-(PAGE as isize)), last),
+            HelpVerb::PageDown => self.move_card(CardMove::By(PAGE as isize), last),
         }
         HelpAction::Handled
     }

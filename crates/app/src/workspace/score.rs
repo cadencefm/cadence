@@ -565,11 +565,10 @@ impl Workspace {
             song_step: step,
         };
         let time = place.pattern_time(i64::from(step));
-        let period = project.editor_period(place.node).ok()?.max(1);
         Some((
             occurrence,
             place.node,
-            time.rem_euclid(period as i64) as usize,
+            project.editor_step(place.node, time).ok()?,
         ))
     }
 

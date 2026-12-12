@@ -34,6 +34,13 @@ dialog_actions! {
     Exact => EXACT = KeyCode::Char('='),
 }
 
+/// Non-numeric alternatives remain available where digits select a choice
+/// or reset the active control. Text editors claim printable input first.
+pub(crate) const FIRST_ROW: KeyCode = KeyCode::Char('g');
+pub(crate) const LAST_ROW: KeyCode = KeyCode::End;
+pub(crate) const LAST_ROW_ALIAS: KeyCode = KeyCode::Char('G');
+pub(crate) const SCROLL_TOP: KeyCode = KeyCode::Char('0');
+
 impl DialogAction {
     pub(crate) fn rows() -> String {
         format!("{}/{}", Self::Previous.label(), Self::Next.label())

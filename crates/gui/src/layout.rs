@@ -205,6 +205,7 @@ fn pane_metrics(
 
 /// Native redraws and control-socket pointer frames use the same tile geometry.
 pub fn apply_pane_metrics(app: &mut cadence_app::App, viewport: Rect) {
+    crate::overlays::update_inspection_viewport(app, viewport);
     for (tile, width, height) in pane_metrics(app.layout(), viewport, app.config().ui_scale) {
         match app.layout().deck(tile).map(|d| d.kind) {
             Some(DeckKind::Mixer) => {

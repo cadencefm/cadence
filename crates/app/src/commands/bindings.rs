@@ -1,6 +1,7 @@
 //! Declarative scoped keybinding tables for the Modeless Bimanual Left-Hand Cluster,
 //! Full CUA shortcuts (`Cmd` on macOS & `Ctrl` cross-platform), and Modal Sheets.
 
+use super::dialog;
 use super::{
     resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ChordVerb, ConfirmVerb,
     FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalSpec, NormalVerb,
@@ -554,9 +555,8 @@ pub(crate) const HELP_BINDINGS: &[ScopedBinding<Unscoped, HelpVerb>] = &[
     ubind(ch(' '), HelpVerb::TogglePlay, false),
     ubind(KeyCode::Down, HelpVerb::ScrollDown, true),
     ubind(KeyCode::Up, HelpVerb::ScrollUp, true),
-    ubind(ch('0'), HelpVerb::ScrollTop, true),
-    ubind(KeyCode::Home, HelpVerb::ScrollTop, true),
-    ubind(KeyCode::End, HelpVerb::ScrollBottom, true),
+    ubind(dialog::SCROLL_TOP, HelpVerb::ScrollTop, true),
+    ubind(dialog::LAST_ROW, HelpVerb::ScrollBottom, true),
     ubind(KeyCode::PageUp, HelpVerb::PageUp, true),
     ubind(KeyCode::PageDown, HelpVerb::PageDown, true),
 ];
@@ -666,13 +666,19 @@ pub(crate) const PROPERTY_BINDINGS: &[ScopedBinding<OverlayModeSet, PropertyVerb
     ),
     sbind(
         OverlayModeSet::Both,
-        KeyCode::Home,
+        dialog::FIRST_ROW,
         PropertyVerb::Navigate(PropertyMove::FirstRow),
         true,
     ),
     sbind(
         OverlayModeSet::Both,
-        KeyCode::End,
+        dialog::LAST_ROW,
+        PropertyVerb::Navigate(PropertyMove::LastRow),
+        true,
+    ),
+    sbind(
+        OverlayModeSet::Both,
+        dialog::LAST_ROW_ALIAS,
         PropertyVerb::Navigate(PropertyMove::LastRow),
         true,
     ),
@@ -713,9 +719,8 @@ pub(crate) const INSPECT_BINDINGS: &[ScopedBinding<Unscoped, InspectVerb>] = &[
     ubind(ch('r'), InspectVerb::ReloadSamples, false),
     ubind(KeyCode::Down, InspectVerb::ScrollDown, true),
     ubind(KeyCode::Up, InspectVerb::ScrollUp, true),
-    ubind(ch('0'), InspectVerb::ScrollTop, true),
-    ubind(KeyCode::Home, InspectVerb::ScrollTop, true),
-    ubind(KeyCode::End, InspectVerb::ScrollBottom, true),
+    ubind(dialog::SCROLL_TOP, InspectVerb::ScrollTop, true),
+    ubind(dialog::LAST_ROW, InspectVerb::ScrollBottom, true),
     ubind(KeyCode::PageUp, InspectVerb::PageUp, true),
     ubind(KeyCode::PageDown, InspectVerb::PageDown, true),
 ];

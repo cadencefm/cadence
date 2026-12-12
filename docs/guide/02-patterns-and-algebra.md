@@ -12,7 +12,7 @@ On the Score, select a placement. The inline controls let you change its positio
 
 **Try unequal lengths.** Use `Cmd/Ctrl+N` → **Notes**, give the phrase a name and set its length to five steps. Draw a strong first hit and a softer third hit. Right-click an empty lane and use **Place Existing…** to schedule the phrase across several bars. In 4/4, the second bar begins sixteen steps into the first pass through the song. The five-step loop has already turned three times, so its second step now lands on the downbeat.
 
-Three phase choices control where the pattern starts counting. The offset then shifts the read position.
+Phase controls where the pattern starts counting. A song placement offers **Song** and **Restart**. A section placement or launch slot can also use **Section**. The offset then shifts the read position.
 
 | Phase | Origin | Useful for |
 |---|---|---|
@@ -43,6 +43,10 @@ For circular patterns try **Open Orbit** in the Action Palette. Read the rings c
 3. Select **Patchbay** to see branches and side inputs. A side input can be shared. Changing the curve itself affects its other readers, while replacing one connection changes the chosen operation.
 4. Pin a stage monitor and select another stage. Compare the inputs and result. Try **Trace** to follow the relationship to the Score. For a project-wide view choose **Song Map** with `Z` → `D` → `4`, then select the composition view.
 5. Use **Inspect Node Dependencies** in the palette to check where the selected material is used. A name keeps unused material in the Bank. An unnamed stage may be folded into its single reader and is removed when its last reference goes away.
+
+Try this in Afterglow. Select **Arp Shimmer**, open **Chord Cell** in its Material Rack and pin the tile. Select **Lush Pad** on the Score. Both parts use the same source. The Score’s Sound Rack link takes you to **Supersaw**, while the pinned tile still takes you to **Glass Arp**. Selecting an upstream stage follows the clock of the inspected occurrence, so a fourteen-step source can open at step nine when its output is on step 37.
+
+To hear another pass after the current form, open **Orbit**, press `Q` on the section and choose **Append Pass**. This adds a shared visit at the end, leaving the next section in place.
 
 ## Choose the scope before editing
 

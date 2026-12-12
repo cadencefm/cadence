@@ -50,7 +50,7 @@ impl Click<'_> {
                 return true;
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
-                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], tile, frame) {
                     Some((start_step, Some((placement_id, _)))) => {
                         apply_op(
                             app,
@@ -374,9 +374,9 @@ impl Click<'_> {
                 return true;
             }
             HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
-                apply_op(
-                    app,
+                self.apply_sample(
                     SampleOp::OpenSampleToolbarValueInput { field_idx },
+                    app,
                     outcome,
                     redraw,
                 );
@@ -500,7 +500,7 @@ impl Click<'_> {
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
                 if let Some((step, pl)) =
-                    resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame)
+                    resolve_arrange_lane_row_at(lane_id, bounds, pos[0], tile, frame)
                 {
                     let (s0, s1) = match pl {
                         Some((pid, pstart)) => {

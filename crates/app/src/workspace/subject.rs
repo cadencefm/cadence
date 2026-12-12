@@ -77,6 +77,25 @@ impl Workspace {
         project.voice_rack(rack).map(|_| RackRef::Rack(rack))
     }
 
+    /// A displayed destination may outlive its tile, visit or routing.
+    pub(crate) fn is_sound_destination(
+        &self,
+        project: &Project,
+        tile: crate::layout::TileId,
+        lane: Id,
+        rack: Id,
+    ) -> bool {
+        let Some(deck) = self.layout.deck(tile) else {
+            return false;
+        };
+        let origin = match deck.kind {
+            DeckKind::Arrange => deck.state.score.position.lane(),
+            DeckKind::Pattern => deck.state.material.occurrence.map(|at| at.lane),
+            _ => None,
+        };
+        origin == Some(lane) && project.lane(lane).is_some_and(|l| l.rack == rack)
+    }
+
     /// An explicit occurrence determines the lane even when the same upstream
     /// node feeds several instruments. Only unplaced inspection ranks readers.
     pub(crate) fn material_rack_destination(

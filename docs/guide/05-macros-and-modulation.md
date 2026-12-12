@@ -57,7 +57,7 @@ Rack output gain has an additional rule. Its direct modulation scales the fader 
 
 ## Ride, release or keep
 
-Moving a driven control can create a temporary **live value**. Listen over the existing automation before deciding what to write. Look for the live indicator on the affected control.
+Moving a driven control can create a temporary **live value**. Listen over the existing automation before deciding what to write. Look for the live indicator on the affected control. If **Air** reads 62% live over **Base 46%**, the written value is still 46%. Press `0` on that dial to release the ride.
 
 | Action Palette command | What happens |
 |---|---|

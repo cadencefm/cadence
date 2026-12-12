@@ -7,7 +7,8 @@ mod rack;
 mod session;
 mod transport;
 
-pub(crate) use material::UpdatePlacementSpec;
+pub(crate) use material::{push_modulation, UpdatePlacementSpec};
+pub(crate) use mixer::push_rack_send;
 
 #[cfg(test)]
 mod tests;

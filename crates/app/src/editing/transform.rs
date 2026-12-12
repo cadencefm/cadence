@@ -65,6 +65,23 @@ impl<'a> TryFrom<&'a mut NodeBody> for Literal<'a> {
 }
 
 impl PatternQuickTransform {
+    pub(crate) fn resized_length(self, old: usize) -> Result<(&'static str, usize)> {
+        match self {
+            Self::DoubleLength => {
+                ensure!(
+                    old <= MAX_LITERAL_STEPS / 2,
+                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
+                );
+                Ok(("Doubled", old * 2))
+            }
+            Self::HalveLength => {
+                ensure!(old > 1, "A pattern needs at least one step");
+                Ok(("Halved", old / 2))
+            }
+            _ => bail!("Choose a length transform"),
+        }
+    }
+
     pub(super) fn prepare(
         self,
         project: &Project,
@@ -159,15 +176,7 @@ impl PatternQuickTransform {
             }
             Self::DoubleLength | Self::HalveLength => {
                 let old = project.editor_period(id)?;
-                let (verb, len) = if self == Self::DoubleLength {
-                    ensure!(
-                        old <= MAX_LITERAL_STEPS / 2,
-                        "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
-                    );
-                    ("Doubled", old * 2)
-                } else {
-                    ("Halved", (old / 2).max(1))
-                };
+                let (verb, len) = self.resized_length(old)?;
                 match literal {
                     Literal::Rhythm { steps } => {
                         if len > old {

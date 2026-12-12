@@ -650,9 +650,11 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     keys(&mut app, ["w"]);
     let out = press(&mut app, 'z');
     let bass = app.project().lane(lane(&app, "Bass")).map(|l| l.rack);
-    assert_eq!(out.live_notes_on.len(), 1);
-    assert_eq!(Some(out.live_notes_on[0].rack_id), bass);
-    assert!(out.live_notes_on[0].velocity < 1.0);
+    let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
+        panic!("expected a bass note")
+    };
+    assert_eq!(Some(note.rack_id), bass);
+    assert!(note.velocity < 1.0);
     assert_eq!(
         app.selected_lane(),
         selected,
@@ -663,9 +665,12 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     keys(&mut app, ["E"]);
     assert_eq!(app.lane_layer(), Some(lane(&app, "Drums")));
     let out = press(&mut app, 'Z');
-    assert_eq!(out.live_notes_on[0].velocity, 1.0);
+    let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
+        panic!("expected an accented drum note")
+    };
+    assert_eq!(note.velocity, 1.0);
     assert_eq!(
-        Some(out.live_notes_on[0].rack_id),
+        Some(note.rack_id),
         app.project().lane(lane(&app, "Drums")).map(|l| l.rack)
     );
     keys(&mut app, ["Ctrl+Shift+J"]);

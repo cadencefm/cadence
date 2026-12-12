@@ -15,7 +15,7 @@ pub use super::plan::{
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit, MAX_NAME_LEN};
-use cadence_core::mixer::{RackRef, RackRole, MAX_MIXER_NAME_LEN};
+use cadence_core::mixer::{EffectKindTag, RackRef, RackRole, MAX_MIXER_NAME_LEN};
 use cadence_core::music::{note_name, scale_label, scale_spec};
 use cadence_core::params::ParamRef;
 use cadence_core::presets::PresetCatalog;
@@ -138,6 +138,8 @@ pub(super) enum BounceTargetKind {
 }
 
 mod choices;
+#[cfg(test)]
+mod selection_tests;
 use choices::{Candidate, Choice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +181,8 @@ pub(super) struct PlacementForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SectionForm {
+    /// Capture the visit once. A moved or removed visit cannot redirect the edit.
+    pub(super) instance: Option<Id>,
     pub(super) start: String,
     pub(super) duration: String,
     pub(super) key: String,
@@ -193,7 +197,7 @@ pub(super) struct SectionForm {
 pub(super) struct MixerForm {
     pub(super) rack_role: RackRole,
     pub(super) rack_output: RackRef,
-    pub(super) effect_kind: &'static str,
+    pub(super) effect_kind: EffectKindTag,
     pub(super) effect_rack: RackRef,
     pub(super) send_source: Option<Id>,
     pub(super) send_target: Option<RefChoice>,
@@ -249,7 +253,6 @@ pub(super) enum WorkflowForm {
 pub struct WorkflowDraft {
     pub(super) kind: WorkflowKind,
     pub(super) field: DraftField,
-    pub(super) context: WorkflowContext,
     pub(super) name: String,
     pub(super) form: WorkflowForm,
     pub(super) input: FormInputState,
@@ -327,12 +330,24 @@ fn lane_routes_to_rack(project: &Project, lane_id: Id, target: RackRef) -> bool 
     false
 }
 
-fn format_tempo_input(bpm: f64) -> String {
-    if (bpm - bpm.round()).abs() < 0.05 {
-        format!("{:.0}", bpm.round())
+/// Preserve exact floating-point input when scaling to percent would round.
+fn percent_input(value: f32) -> String {
+    let percent = format!("{}%", value * 100.0);
+    if crate::param_ops::parse_percent(&percent).is_ok_and(|parsed| parsed == value) {
+        percent
     } else {
-        format!("{bpm:.1}")
+        value.to_string()
     }
+}
+
+fn send_amount_input(project: &Project, source: Option<Id>, target: Option<RefChoice>) -> String {
+    let existing = match (source, target) {
+        (Some(source), Some(RefChoice::Existing(target))) => project
+            .rack(source)
+            .and_then(|r| r.out.sends.iter().find(|send| send.target == target)),
+        _ => None,
+    };
+    existing.map_or_else(|| "30%".into(), |send| percent_input(send.amount))
 }
 
 impl WorkflowDraft {
@@ -422,6 +437,20 @@ impl WorkflowDraft {
         let bar_map = project.bar_map();
         let snap_bar = |step: u32| (bar_map.snap_bar_down(u64::from(step)) as u32).min(horizon - 1);
         let bar_len_at = |step: u32| bar_map.bar_at_step(u64::from(step)).length_steps;
+        let selected_visit = match kind {
+            WorkflowKind::EditSection(id) => project
+                .instance_at(u64::from(start))
+                .filter(|(_, section)| section.id == id)
+                .map(|(instance, _)| instance)
+                .or_else(|| {
+                    project
+                        .instances
+                        .iter()
+                        .filter(|instance| instance.section == id)
+                        .min_by_key(|instance| instance.start_step)
+                }),
+            _ => None,
+        };
         let (init_start, init_duration) = match kind {
             WorkflowKind::EditSection(id) => {
                 let fallback_bar = bar_len_at(start);
@@ -429,8 +458,7 @@ impl WorkflowDraft {
                     .section(id)
                     .map_or((start, fallback_bar.min(horizon - start)), |section| {
                         (
-                            super::plan::edited_instance(project, id, start)
-                                .map_or(start, |instance| instance.start_step),
+                            selected_visit.map_or(start, |instance| instance.start_step),
                             section.length_steps,
                         )
                     })
@@ -485,13 +513,9 @@ impl WorkflowDraft {
                     let tempo_str = s
                         .conductor
                         .tempo
-                        .map(format_tempo_input)
+                        .map(|bpm| bpm.to_string())
                         .unwrap_or_default();
-                    let feel_str = s
-                        .conductor
-                        .feel
-                        .map(|f| format!("{:.0}%", f * 100.0))
-                        .unwrap_or_default();
+                    let feel_str = s.conductor.feel.map(percent_input).unwrap_or_default();
                     let meter_str = s
                         .conductor
                         .time_signature
@@ -541,13 +565,7 @@ impl WorkflowDraft {
                     .map(|r| RefChoice::Existing(r.id))
             })
             .or(Some(RefChoice::New));
-        let init_send_amount = match (init_send_source, init_send_target) {
-            (Some(src), Some(RefChoice::Existing(ret))) => project
-                .rack(src)
-                .and_then(|r| r.out.sends.iter().find(|s| s.target == ret))
-                .map_or_else(|| "30%".into(), |s| format!("{:.0}%", s.amount * 100.0)),
-            _ => "30%".into(),
-        };
+        let init_send_amount = send_amount_input(project, init_send_source, init_send_target);
 
         let (init_mod_node_ref, init_mod_target_node, init_mod_target) = match kind {
             WorkflowKind::EditModulation(id) => project
@@ -645,8 +663,8 @@ impl WorkflowDraft {
                     (
                         Some(d.source_lane),
                         d.target,
-                        format!("{:.0}%", d.depth * 100.0),
-                        format!("{:.0}ms", d.recovery_ms),
+                        percent_input(d.depth),
+                        format!("{}ms", d.recovery_ms),
                     )
                 },
             ),
@@ -809,6 +827,7 @@ impl WorkflowDraft {
             }
             WorkflowKind::Section | WorkflowKind::EditSection(_) => {
                 WorkflowForm::Section(SectionForm {
+                    instance: selected_visit.map(|visit| visit.id),
                     start: init_start_str,
                     duration: init_duration_str,
                     key: init_section_key,
@@ -826,7 +845,7 @@ impl WorkflowDraft {
             | WorkflowKind::EditDuck(_) => WorkflowForm::Mixer(MixerForm {
                 rack_role: RackRole::Bus,
                 rack_output: RackRef::Master,
-                effect_kind: "eq",
+                effect_kind: EffectKindTag::Eq,
                 effect_rack: default_rack_ref,
                 send_source: init_send_source,
                 send_target: init_send_target,
@@ -872,7 +891,6 @@ impl WorkflowDraft {
         let mut draft = Self {
             kind,
             field: initial_field,
-            context,
             name,
             form,
             input: FormInputState {
@@ -1244,9 +1262,13 @@ impl WorkflowDraft {
                 crate::commands::dialog::NEXT => self.move_choice(project, 1),
                 crate::commands::dialog::PREVIOUS => self.move_choice(project, -1),
                 KeyCode::Char('A') if self.field == DraftField::Preset => {
+                    if let Err(error) = self.validate_field(project, self.field) {
+                        self.input.error = Some(error.to_string());
+                        return WorkflowOutcome::Continue;
+                    }
                     return WorkflowOutcome::AuditionPreset(
                         self.sound().and_then(|s| s.preset.clone()),
-                    )
+                    );
                 }
                 crate::commands::dialog::ACCEPT => return self.advance(project),
                 KeyCode::Backspace => self.previous(project),
@@ -1577,22 +1599,6 @@ impl WorkflowDraft {
                 }
             }
         }
-        if matches!(self.field, DraftField::SendSource | DraftField::SendTarget)
-            && self.kind == WorkflowKind::Send
-        {
-            if let Some(mixer) = self.form.mixer_mut() {
-                if let (Some(src), Some(RefChoice::Existing(ret))) =
-                    (mixer.send_source, mixer.send_target)
-                {
-                    if let Some(existing) = project
-                        .rack(src)
-                        .and_then(|r| r.out.sends.iter().find(|s| s.target == ret))
-                    {
-                        mixer.send_amount = format!("{:.0}%", existing.amount * 100.0);
-                    }
-                }
-            }
-        }
         if matches!(self.field, DraftField::ModTarget | DraftField::ModParam)
             && self.kind == WorkflowKind::Modulation
             && !self.input.name_edited
@@ -1726,12 +1732,19 @@ impl WorkflowDraft {
 
     /// Store the typed selection before refreshing fields whose choices depend on it.
     fn set_choice(&mut self, project: &Project, choice: Choice) -> bool {
-        let Some(field) = self.store(choice) else {
+        let Some((field, changed)) = self.store(choice) else {
             self.input.error = Some("This field is no longer available".into());
             return false;
         };
+        self.input.error = None;
+        if !changed {
+            return true;
+        }
         match field {
-            DraftField::ModTarget => self.ensure_reference(project, DraftField::ModParam),
+            DraftField::ModTarget => {
+                self.clear_selection(DraftField::ModParam);
+                self.ensure_reference(project, DraftField::ModParam);
+            }
             DraftField::Sample => {
                 if let Some(sound) = self.form.sound_mut() {
                     if matches!(
@@ -1753,7 +1766,16 @@ impl WorkflowDraft {
                     );
                 }
             }
-            DraftField::BounceZoneRack => self.ensure_reference(project, DraftField::BounceZone),
+            DraftField::SendSource | DraftField::SendTarget => {
+                if let Some(mixer) = self.form.mixer_mut() {
+                    mixer.send_amount =
+                        send_amount_input(project, mixer.send_source, mixer.send_target);
+                }
+            }
+            DraftField::BounceZoneRack => {
+                self.clear_selection(DraftField::BounceZone);
+                self.ensure_reference(project, DraftField::BounceZone);
+            }
             DraftField::RecordMode => {
                 if let Some(c) = self.form.capture_mut() {
                     if c.record_mode == crate::recording::RecordingMode::Free {
@@ -1765,7 +1787,6 @@ impl WorkflowDraft {
             }
             _ => {}
         }
-        self.input.error = None;
         true
     }
 
@@ -1785,8 +1806,9 @@ impl WorkflowDraft {
         if choices.is_empty() {
             return;
         }
-        let at = self.selected_index(self.field, &choices).unwrap_or(0);
-        let next = (at as isize + delta).clamp(0, choices.len() as isize - 1) as usize;
+        let next = self.selected_index(self.field, &choices).map_or(0, |at| {
+            (at as isize + delta).clamp(0, choices.len() as isize - 1) as usize
+        });
         self.set_choice(project, choices[next].choice.clone());
     }
 
@@ -2287,6 +2309,12 @@ mod tests {
             );
             forms.push(form);
         }
+        let mut reordered = project.clone();
+        reordered.racks.reverse();
+        reordered.lanes.reverse();
+        reordered.nodes.reverse();
+        reordered.sections.reverse();
+        let mut exercised = std::collections::HashSet::new();
         for mut draft in forms {
             for field in draft.fields().into_iter().filter(|field| is_picker(*field)) {
                 draft.enter(&project, field);
@@ -2303,6 +2331,7 @@ mod tests {
                         .label
                 );
                 for (row, candidate) in visible.iter().enumerate() {
+                    exercised.insert(field);
                     assert_eq!(projected.candidates[row], candidate.view);
                     let mut picked = draft.clone();
                     assert!(picked.select_candidate_row(&project, row));
@@ -2323,12 +2352,30 @@ mod tests {
                         .unwrap_or_else(|error| {
                             panic!("{field:?}: {:?} - {error}", candidate.choice)
                         });
+                    let rows = picked.choices(&reordered, field);
+                    let index = picked.selected_index(field, &rows).unwrap();
+                    assert_eq!(rows[index].choice, candidate.choice);
+                    picked.input.query = "no matching candidate".into();
+                    assert!(picked.view(&reordered).selected.is_none());
+                    assert!(matches!(
+                        ctrl_enter(&mut picked, &reordered),
+                        WorkflowOutcome::Continue
+                    ));
+                    assert_eq!(picked.field, field);
+                    assert!(picked.input.error.is_some());
                 }
                 let before = draft.clone();
                 assert!(!draft.select_candidate_row(&project, visible.len()));
                 assert_eq!(draft, before);
             }
         }
+        assert_eq!(
+            exercised,
+            DraftField::ALL
+                .into_iter()
+                .filter(|field| field.picker_input().is_some())
+                .collect()
+        );
     }
 
     #[test]

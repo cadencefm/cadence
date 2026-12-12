@@ -11,10 +11,7 @@ impl App {
     }
 
     pub fn release_held(&mut self) -> Outcome {
-        Outcome {
-            live_notes_off: self.input.release_notes(),
-            ..Outcome::default()
-        }
+        self.capture.release_jam_notes()
     }
 
     /// Handle an interactive keyboard event where `KeyEventKind::Release` follows `Press`,
@@ -41,10 +38,7 @@ impl App {
         }
         if key.kind == KeyEventKind::Release {
             if let KeyCode::Char(c) = key.code {
-                return Ok(Outcome {
-                    live_notes_off: self.input.release_key(c).into_iter().collect(),
-                    ..Outcome::default()
-                });
+                return Ok(self.capture.release_jam_key(c));
             }
             return Ok(Outcome::default());
         }

@@ -154,6 +154,22 @@ impl App {
         }
     }
 
+    /// Append a shared visit after the last section in the form.
+    pub(crate) fn append_section_pass(&mut self, section: Id) -> Result<Outcome> {
+        let project = self.project();
+        let end = project
+            .instances
+            .iter()
+            .filter_map(|i| {
+                project
+                    .section(i.section)
+                    .map(|s| i.start_step.saturating_add(s.length_steps))
+            })
+            .max()
+            .unwrap_or(0);
+        self.apply_place_section(section, end)
+    }
+
     pub(crate) fn nudge_score_control(
         &mut self,
         target: ScoreControl,
@@ -188,17 +204,7 @@ impl App {
             ScoreControl::SectionRepeat(section) => {
                 project.section(section).context("Section missing")?;
                 if sign > 0 {
-                    let end = project
-                        .instances
-                        .iter()
-                        .filter_map(|i| {
-                            project
-                                .section(i.section)
-                                .map(|s| i.start_step.saturating_add(s.length_steps))
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    self.apply_place_section(section, end)
+                    self.append_section_pass(section)
                 } else {
                     let visits = project.instances_of(section);
                     match visits.as_slice() {

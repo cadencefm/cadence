@@ -62,7 +62,9 @@ impl App {
     }
 
     pub(crate) fn cut_selection(&mut self) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         if self.on_placements() && self.has_arrange_multi_selection() {
             if self.arrange_selection().has_placements() {
                 let (span_steps, items) = self.build_selected_placements_clip()?;
@@ -81,12 +83,16 @@ impl App {
     }
 
     pub fn copy_span(&mut self, count: usize) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         self.yank(count.max(1))
     }
 
     pub(crate) fn copy_selection(&mut self) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         if self.on_placements() && self.arrange_selection().has_placements() {
             let (span_steps, items) = self.build_selected_placements_clip()?;
             let count = items.len();
@@ -136,7 +142,9 @@ impl App {
     }
 
     pub(crate) fn select_all_context(&mut self) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         if self.take_focused() {
             let total = self.current_take().map_or(0, |t| t.bars() as usize);
             if total > 0 {

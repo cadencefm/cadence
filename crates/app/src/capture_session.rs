@@ -5,8 +5,10 @@
 
 mod audio;
 mod midi;
+mod notes;
 
 use crate::{AudioDevicesState, RecordingState};
+pub(crate) use midi::MidiRecordingStep;
 pub use midi::MidiState;
 
 /// Hardware capture, audio device inventory, and MIDI I/O sub-controller.
@@ -16,4 +18,5 @@ pub(crate) struct CaptureSession {
     recording: RecordingState,
     recording_failure: Option<String>,
     midi: MidiState,
+    notes: notes::HeldNotes,
 }

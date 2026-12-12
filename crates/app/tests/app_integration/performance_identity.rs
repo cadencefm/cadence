@@ -36,7 +36,10 @@ fn hold_note(a: &mut App) {
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on.len(), 1);
+    assert!(matches!(
+        out.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::On(_)]
+    ));
 }
 
 fn create_node() -> Action {
@@ -103,8 +106,11 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     hold_note(&mut a);
     let load = a.apply(Action::Load { path: path.clone() }).unwrap();
     assert!(load.changed && load.project_boundary);
-    assert_eq!(load.live_notes_off.len(), 1);
-    assert!(a.release_held().live_notes_off.is_empty());
+    assert!(matches!(
+        load.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
+    assert!(a.release_held().live_notes.is_empty());
     assert!(load
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
@@ -114,7 +120,10 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     hold_note(&mut a);
     let across = a.apply(Action::Undo).unwrap();
     assert!(across.project_boundary);
-    assert_eq!(across.live_notes_off.len(), 1);
+    assert!(matches!(
+        across.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
     assert!(across
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
@@ -134,7 +143,10 @@ fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
     assert!(a.apply(Action::Load { path }).is_err());
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    assert_eq!(a.release_held().live_notes_off.len(), 1);
+    assert!(matches!(
+        a.release_held().live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
     let mut p = Project::empty();
     p.nodes.push(Node::named(
         u64::MAX,

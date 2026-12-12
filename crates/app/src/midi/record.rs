@@ -1,4 +1,5 @@
 //! Live MIDI Note + CC + Project Macro automation recording (`R`).
+use crate::capture_session::MidiRecordingStep;
 use crate::*;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::midi_map::MidiFeedback;
@@ -42,7 +43,10 @@ impl App {
                 "● MIDI STEP REC ON · play notes for step entry · start playback to record automation".into()
             }
         } else {
-            "MIDI Record off".into()
+            self.midi().input_warning().map_or_else(
+                || "MIDI Record off".into(),
+                |warning| format!("MIDI Record off · {warning}"),
+            )
         });
         let mut out = Outcome::default();
         out.midi_feedback.push(MidiFeedback::Display {
@@ -326,18 +330,32 @@ impl App {
             let pitch = self.pitch_sounding_at(midi, song_step, node_id);
             let idx = ((song_step as usize) % node_len) as u32;
             let mut step_events = self.material_context().authored_notes_at(node_id, idx)?;
-            let same_live_step =
-                self.midi().recorded_step() == Some(song_step) && !step_events.is_empty();
-            if same_live_step
-                && step_events[0].pitch != pitch
-                && !step_events[0].chord.iter().any(|c| c.pitch == pitch)
-                && step_events[0].chord.len() < MAX_CHORD_TONES
+            let step = MidiRecordingStep {
+                document: self.doc.identity(),
+                node: node_id,
+                transport: self.transport_step(),
+                song: song_step,
+            };
+            if let Some(root) = step_events
+                .first_mut()
+                .filter(|_| self.midi().recorded_step() == Some(step))
             {
-                step_events[0].chord.push(ChordTone {
-                    pitch,
-                    velocity: vel,
-                    gate: NoteGate::DEFAULT,
-                });
+                if root.pitch == pitch {
+                    root.velocity = vel;
+                } else if let Some(tone) = root.chord.iter_mut().find(|tone| tone.pitch == pitch) {
+                    tone.velocity = vel;
+                } else {
+                    ensure!(
+                        root.chord.len() < MAX_CHORD_TONES,
+                        "Chord is full at step {}",
+                        idx + 1
+                    );
+                    root.chord.push(ChordTone {
+                        pitch,
+                        velocity: vel,
+                        gate: NoteGate::DEFAULT,
+                    });
+                }
             } else {
                 step_events = vec![NoteEvent::note(idx, pitch).with_velocity(vel)];
             }
@@ -345,7 +363,7 @@ impl App {
                 idx,
                 step_events,
                 format!("Rec step {} ← {}", idx + 1, note_name(midi)),
-                Some(song_step),
+                Some(step),
             )
         };
 

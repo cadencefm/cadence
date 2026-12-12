@@ -1116,7 +1116,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Rename Lane",
         "Rename Sound Rack",
         "Rename Effect",
-        "Open Pattern:",
+        "Open Material:",
         "Open Rack:",
         "Open Effect: WarmthDrive",
         "Open Lane:",

@@ -1,6 +1,31 @@
 use super::*;
 
+impl RackHit {
+    /// Each primary click changes the switch once. Selection and menu
+    /// activation can inspect the same control without changing its value.
+    pub(super) fn voice_toggle(self) -> Option<SoundOp> {
+        match self {
+            Self::ModuleBypass(module_id) => Some(SoundOp::ToggleRackModuleBypass { module_id }),
+            Self::ZoneMute(zone_index) => Some(SoundOp::ToggleRackZoneMuted { zone_index }),
+            Self::ZoneSolo(zone_index) => Some(SoundOp::ToggleRackZoneSolo { zone_index }),
+            _ => None,
+        }
+    }
+}
+
 impl Click<'_> {
+    pub(super) fn apply_sample(
+        self,
+        action: SampleOp,
+        app: &mut App,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) {
+        if let Some(source) = self.tile.and_then(|id| self.frame.lens_source(id)) {
+            apply_op(app, source.sample(action), outcome, redraw);
+        }
+    }
+
     pub(super) fn sample(
         self,
         h: SampleHit,
@@ -15,63 +40,41 @@ impl Click<'_> {
             frame,
             ..
         } = self;
-        match h {
+        let action = match h {
             SampleHit::WaveformCanvas | SampleHit::MinimapCanvas => {
-                if let (Some(source), Some(smp)) = (
-                    tile.and_then(|id| frame.lens_source(id)),
-                    find_sample_view_for_tile(frame, tile),
-                ) {
-                    let frame =
-                        sample_frame_at_x(bounds, pos[0], smp, h == SampleHit::MinimapCanvas);
-                    apply_op(
-                        app,
-                        source.sample(SampleOp::SetSampleCursor { frame }),
-                        outcome,
-                        redraw,
-                    );
+                let Some(smp) = find_sample_view_for_tile(frame, tile) else {
+                    return;
+                };
+                SampleOp::SetSampleCursor {
+                    frame: sample_frame_at_x(bounds, pos[0], smp, h == SampleHit::MinimapCanvas),
                 }
             }
-            SampleHit::ToolbarField(idx) => {
-                apply_op(app, SampleOp::SelectSampleToolbar(idx), outcome, redraw);
-            }
-            SampleHit::ToggleLoop => {
-                apply_op(app, SampleOp::CycleSampleLoopMode, outcome, redraw);
-            }
-            SampleHit::ToggleSnapZero => {
-                apply_op(app, SampleOp::ToggleSampleSnapZero, outcome, redraw);
-            }
-            SampleHit::RiffSyncButton => {
-                apply_op(app, SampleOp::WriteSampleRiffMetadata, outcome, redraw);
-            }
+            SampleHit::ToolbarField(idx) => SampleOp::SelectSampleToolbar(idx),
+            SampleHit::ToggleLoop => SampleOp::CycleSampleLoopMode,
+            SampleHit::ToggleSnapZero => SampleOp::ToggleSampleSnapZero,
+            SampleHit::RiffSyncButton => SampleOp::WriteSampleRiffMetadata,
             SampleHit::WavEditButton => {
-                if let Some(smp) = find_sample_view_for_tile(frame, tile) {
-                    let center = bounds.center();
-                    apply_op(
-                        app,
-                        OverlayOp::OpenRadial {
-                            target: RadialTarget::Sample {
-                                rack_id: smp.rack_id,
-                                zone_id: smp.zone_id,
-                                module_id: smp.module_id,
-                                slice_index: None,
-                            },
-                            anchor_x: center[0],
-                            anchor_y: center[1],
-                        },
-                        outcome,
-                        redraw,
-                    );
-                }
+                let [x, y] = bounds.center();
+                SampleOp::OpenWaveEditor { x, y }
             }
-            SampleHit::SliceActionButton => {
-                apply_op(app, SampleOp::SampleSliceOrKitAction, outcome, redraw);
-            }
-            SampleHit::Browse => {
-                apply_op(app, SampleOp::BrowseSamples, outcome, redraw);
-            }
-            _ => {}
+            SampleHit::SliceActionButton => SampleOp::SampleSliceOrKitAction,
+            SampleHit::Browse => SampleOp::BrowseSamples,
+            _ => return,
+        };
+        self.apply_sample(action, app, outcome, redraw);
+    }
+    pub(super) fn apply_voice(
+        self,
+        action: SoundOp,
+        app: &mut App,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) {
+        if let Some(source) = self.tile.and_then(|id| self.frame.lens_source(id)) {
+            apply_op(app, source.sound(action), outcome, redraw);
         }
     }
+
     pub(super) fn rack(self, h: RackHit, app: &mut App, outcome: &mut Outcome, redraw: &mut bool) {
         let Self {
             bounds,
@@ -80,28 +83,25 @@ impl Click<'_> {
             frame,
             ..
         } = self;
+        if let Some(action) = h.voice_toggle() {
+            self.apply_voice(action, app, outcome, redraw);
+            return;
+        }
         match h {
             RackHit::Tab(tab) => {
-                apply_op(app, SoundOp::SelectRackTab(tab), outcome, redraw);
+                self.apply_voice(SoundOp::SelectRackTab(tab), app, outcome, redraw)
             }
             RackHit::ToggleKitGrid => {
-                apply_op(app, SoundOp::ToggleRackKitGrid, outcome, redraw);
+                self.apply_voice(SoundOp::ToggleRackKitGrid, app, outcome, redraw)
             }
             RackHit::KitZoneCard(idx) => {
-                if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
-                    apply_op(
-                        app,
-                        source.sound(SoundOp::SelectRackKitZone(idx)),
-                        outcome,
-                        redraw,
-                    );
-                }
+                self.apply_voice(SoundOp::SelectRackKitZone(idx), app, outcome, redraw)
             }
             RackHit::ChainOverview => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::FocusRackChain {
+                        ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Overview,
                         },
@@ -114,7 +114,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::FocusRackChain {
+                        ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Out,
                         },
@@ -127,7 +127,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::FocusRackChain {
+                        ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Effect(device_id),
                         },
@@ -135,13 +135,13 @@ impl Click<'_> {
                         redraw,
                     );
                 } else {
-                    apply_op(app, SoundOp::OpenEffectDevice(device_id), outcome, redraw);
+                    apply_op(app, ChainOp::OpenEffectDevice(device_id), outcome, redraw);
                 }
             }
             RackHit::ChainEffectBypass(device_id) => {
                 apply_op(
                     app,
-                    SoundOp::ToggleEffectBypass { device_id },
+                    ChainOp::ToggleEffectBypass { device_id },
                     outcome,
                     redraw,
                 );
@@ -166,7 +166,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::FocusRackChain {
+                        ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Modulator(mod_id),
                         },
@@ -179,7 +179,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::ToggleRackModulatorBypass {
+                        ChainOp::ToggleRackModulatorBypass {
                             rack: inst.rack_ref,
                             modulator,
                         },
@@ -192,7 +192,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::CycleRackModulatorTriggerLane {
+                        ChainOp::CycleRackModulatorTriggerLane {
                             rack: inst.rack_ref,
                             modulator,
                         },
@@ -238,7 +238,7 @@ impl Click<'_> {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
                     apply_op(
                         app,
-                        SoundOp::RemoveRackModLink {
+                        ChainOp::RemoveRackModLink {
                             rack: inst.rack_ref,
                             link,
                         },
@@ -284,9 +284,9 @@ impl Click<'_> {
                 }
             }
             RackHit::ScrollQuickStrip { target_first } => {
-                apply_op(
-                    app,
+                self.apply_voice(
                     SoundOp::SetRackStripScroll(target_first),
+                    app,
                     outcome,
                     redraw,
                 );
@@ -450,9 +450,9 @@ impl Click<'_> {
                 false
             }
             HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
-                apply_op(
-                    app,
+                self.apply_sample(
                     SampleOp::ResetSampleToolbar { field_idx },
+                    app,
                     outcome,
                     redraw,
                 );
@@ -519,7 +519,7 @@ impl Click<'_> {
                         )
                 );
                 if is_sculpt {
-                    apply_op(app, OverlayOp::ResetRadialPetal { index }, outcome, redraw);
+                    act_on_ring(frame, RingOp::Reset { index }, app, outcome, redraw);
                     true
                 } else {
                     false

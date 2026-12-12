@@ -1,8 +1,7 @@
 //! Sound Rack tile transitions and port selection.
-use super::{zoom::Zoom, Workspace, WHEEL_ZOOM_BASE_FACTOR};
+use super::{GraphPage, GraphViewport, GraphZoom, Workspace};
 use crate::layout::{DeckKind, Target, TileId};
 use crate::rack::patchbay_columns;
-use crate::state;
 use crate::{Id, Project, RackTab};
 use cadence_core::mixer::RackRef;
 use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
@@ -17,13 +16,8 @@ pub struct RackUiState {
     pub zone_cursor: usize,
     /// Multi-zone kits on `Panel`: show Zone Macro Card Grid instead of the active Zone's Macro Circuit.
     pub kit_grid: bool,
-    pub patchbay_col: usize,
-    pub patchbay_row: usize,
-    pub patchbay_col_scroll: Option<usize>,
-    pub patchbay_row_scroll: Option<usize>,
+    patchbay: GraphPage,
     pub patchbay_cable_id: Option<u16>,
-    pub patchbay_zoom: f32,
-    pub patchbay_v_zoom: f32,
 }
 
 impl RackUiState {
@@ -73,8 +67,7 @@ impl RackUiState {
     pub(crate) fn reset_for_retarget(&mut self) {
         *self = Self {
             tab: self.tab,
-            patchbay_zoom: self.patchbay_zoom,
-            patchbay_v_zoom: self.patchbay_v_zoom,
+            patchbay: self.patchbay.retarget(),
             ..Self::EMPTY
         };
     }
@@ -85,25 +78,16 @@ impl RackUiState {
         strip_scroll: 0,
         zone_cursor: 0,
         kit_grid: false,
-        patchbay_col: 0,
-        patchbay_row: 0,
-        patchbay_col_scroll: None,
-        patchbay_row_scroll: None,
+        patchbay: GraphPage::EMPTY,
         patchbay_cable_id: None,
-        patchbay_zoom: 1.0,
-        patchbay_v_zoom: 1.0,
     };
 
+    pub fn patchbay_viewport(&self) -> GraphViewport {
+        self.patchbay.viewport()
+    }
+
     pub(crate) fn patchbay_position(&self, columns: &[Vec<u16>]) -> (usize, usize) {
-        let mut col = self.patchbay_col.min(columns.len().saturating_sub(1));
-        if columns.get(col).is_none_or(Vec::is_empty) {
-            col = columns.iter().position(|c| !c.is_empty()).unwrap_or(0);
-        }
-        (
-            col,
-            self.patchbay_row
-                .min(columns.get(col).map_or(0, Vec::len).saturating_sub(1)),
-        )
+        self.patchbay.resolve(columns)
     }
 
     pub(crate) fn focused_module(&self, zone: &RackZone) -> Option<u16> {
@@ -123,23 +107,12 @@ impl RackUiState {
         columns[col].get(row).copied()
     }
 
-    fn position_patchbay(&mut self, col: usize, row: usize) {
-        if self.patchbay_col != col {
-            self.patchbay_col_scroll = None;
-        }
-        if self.patchbay_row != row {
-            self.patchbay_row_scroll = None;
-        }
-        self.patchbay_col = col;
-        self.patchbay_row = row;
-    }
-
     fn reveal_module(&mut self, zone: &RackZone, module: u16) -> bool {
         let columns = patchbay_columns(zone);
-        let Some((col, row)) = super::GraphPage::locate(&columns, module) else {
+        let Some((col, row)) = GraphPage::locate(&columns, module) else {
             return false;
         };
-        self.position_patchbay(col, row);
+        self.patchbay.reveal(col, row);
         self.patchbay_cable_id = None;
         true
     }
@@ -147,7 +120,7 @@ impl RackUiState {
     fn repair_patchbay(&mut self, zone: &RackZone) -> Option<u16> {
         let columns = patchbay_columns(zone);
         let (col, row) = self.patchbay_position(&columns);
-        self.position_patchbay(col, row);
+        self.patchbay.reveal(col, row);
         self.patchbay_cable_id = self
             .patchbay_cable_id
             .filter(|&id| zone.cable(id).is_some());
@@ -167,12 +140,16 @@ impl RackUiState {
     }
 
     fn select_zone(&mut self, patch: &RackPatch, index: usize, tab: Option<RackTab>) {
-        self.zone_cursor = patch.clamp_zone_index(index);
         if let Some(tab) = tab {
             self.select_tab(tab);
         }
         self.select_panel_slot(0);
-        self.position_patchbay(0, 0);
+        self.focus_zone(patch, index);
+    }
+
+    fn focus_zone(&mut self, patch: &RackPatch, index: usize) {
+        self.zone_cursor = patch.clamp_zone_index(index);
+        self.patchbay = self.patchbay.retarget();
         self.repair_voice(patch);
     }
 
@@ -225,6 +202,7 @@ pub(crate) struct RackCheckpoint {
 
 pub(crate) enum ZoneChoice {
     Index(usize),
+    Inspect(usize),
     Id(u16),
     Step(isize),
 }
@@ -401,6 +379,16 @@ impl Workspace {
         }
         let index = match choice {
             ZoneChoice::Index(index) => patch.clamp_zone_index(index),
+            ZoneChoice::Inspect(index) => {
+                patch.zones.get(index)?;
+                let ui = self.addressed_rack(rack);
+                if ui.kit_grid {
+                    // Inspecting a card in place keeps the remaining pads visible.
+                    ui.focus_zone(patch, index);
+                    return Some(index);
+                }
+                index
+            }
             ZoneChoice::Id(id) => patch.zones.iter().position(|z| z.id == id)?,
             ZoneChoice::Step(delta) => {
                 let count = patch.zones.len() as isize;
@@ -512,7 +500,7 @@ impl Workspace {
         let ui = self.addressed_rack(rack);
         let zone = patch.zones.get(patch.clamp_zone_index(ui.zone_cursor))?;
         let module = *patchbay_columns(zone).get(col)?.get(row)?;
-        ui.position_patchbay(col, row);
+        ui.patchbay.reveal(col, row);
         ui.patchbay_cable_id = None;
         Some(module)
     }
@@ -527,7 +515,7 @@ impl Workspace {
         };
         let cols = patchbay_columns(zone);
         let (col, _) = ui.patchbay_position(&cols);
-        ui.position_patchbay(
+        ui.patchbay.reveal(
             col,
             if end {
                 cols[col].len().saturating_sub(1)
@@ -619,6 +607,7 @@ impl Workspace {
         tile: Option<TileId>,
         dx: isize,
         dy: isize,
+        window: Option<super::GraphWindow>,
     ) {
         let Some((patch, ui)) = self.voice_viewport(project, tile) else {
             return;
@@ -628,24 +617,9 @@ impl Workspace {
                 return;
             };
             let cols = patchbay_columns(zone);
-            if dx != 0 {
-                ui.patchbay_col_scroll = Some(
-                    ui.patchbay_col_scroll
-                        .unwrap_or(ui.patchbay_col)
-                        .saturating_add_signed(dx)
-                        .min(cols.len() - 1),
-                );
-            }
-            if dy != 0 {
-                let rows = cols.iter().map(Vec::len).max().unwrap_or(0);
-                ui.patchbay_row_scroll = Some(
-                    ui.patchbay_row_scroll
-                        .unwrap_or(ui.patchbay_row)
-                        .saturating_add_signed(dy)
-                        .min(rows.saturating_sub(1)),
-                );
-            }
-        } else {
+            ui.patchbay
+                .pan(dx, dy, &cols.each_ref().map(Vec::len), window);
+        } else if window.is_none() {
             let delta = if dx != 0 { dx } else { dy };
             ui.strip_scroll = ui
                 .strip_scroll
@@ -658,46 +632,12 @@ impl Workspace {
         &mut self,
         project: &Project,
         tile: Option<TileId>,
-        change: Zoom,
+        change: GraphZoom,
     ) -> Option<f32> {
         let (_, ui) = self
             .voice_viewport(project, tile)
             .filter(|(_, ui)| ui.tab == RackTab::Patchbay)?;
-        match change {
-            Zoom::Fit | Zoom::Reset => {
-                ui.patchbay_zoom = 1.0;
-                ui.patchbay_v_zoom = 1.0;
-                ui.patchbay_col_scroll = None;
-                ui.patchbay_row_scroll = None;
-            }
-            Zoom::In | Zoom::Out | Zoom::Scale(..) => {
-                ui.patchbay_zoom = state::scaled_zoom(
-                    ui.patchbay_zoom,
-                    change.factor(WHEEL_ZOOM_BASE_FACTOR),
-                    state::GRAPH_ZOOM_MIN,
-                    state::GRAPH_ZOOM_MAX,
-                )
-            }
-        }
-        Some(ui.patchbay_zoom)
-    }
-
-    pub(super) fn zoom_patchbay_vertical(
-        &mut self,
-        project: &Project,
-        tile: Option<TileId>,
-        factor: f32,
-    ) -> Option<f32> {
-        let (_, ui) = self
-            .voice_viewport(project, tile)
-            .filter(|(_, ui)| ui.tab == RackTab::Patchbay)?;
-        ui.patchbay_v_zoom = state::scaled_zoom(
-            ui.patchbay_v_zoom,
-            factor,
-            state::GRAPH_V_ZOOM_MIN,
-            state::GRAPH_V_ZOOM_MAX,
-        );
-        Some(ui.patchbay_v_zoom)
+        Some(ui.patchbay.zoom(change))
     }
 }
 
@@ -744,13 +684,19 @@ mod tests {
         .unwrap();
         let first = app.layout().focus();
         app.set_rack_tab(RackTab::Zones);
-        app.apply_pointer_op(SoundOp::SelectRackZone(0)).unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)),
+        )
+        .unwrap();
         app.toggle_tile_pin(first).unwrap();
         app.split_tile(first, SplitAxis::Vertical, Some(DeckKind::Rack))
             .unwrap();
         let second = app.layout().focus();
         app.set_rack_tab(RackTab::Zones);
-        app.apply_pointer_op(SoundOp::SelectRackZone(1)).unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)),
+        )
+        .unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         for (tile, index) in [(first, 0), (second, 1)] {
             let DeckView::Rack(view) = &frame.decks.iter().find(|d| d.id == tile).unwrap().view
@@ -779,8 +725,10 @@ mod tests {
         app.open_rack(RackRef::Rack(rack)).unwrap();
         app.set_rack_tab(RackTab::Patchbay);
         let cable = app.voice_patch(rack).unwrap().zones[0].cables[0].id;
-        app.apply_pointer_op(SoundOp::SelectRackCable(cable))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)),
+        )
+        .unwrap();
         app.toggle_tile_pin(app.layout().focus()).unwrap();
         let before = *app.rack_ui();
         assert_eq!(before.patchbay_cable_id, Some(cable));

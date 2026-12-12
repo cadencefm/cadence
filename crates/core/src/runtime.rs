@@ -1029,6 +1029,37 @@ impl AudioSnapshot {
     }
 }
 
+/// A complete scan of one MIDI direction. The previous endpoint may have
+/// disappeared even if another device now has the very same display name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiPortScan {
+    pub names: Vec<String>,
+    pub connection_lost: bool,
+}
+
+impl From<Vec<String>> for MidiPortScan {
+    fn from(names: Vec<String>) -> Self {
+        Self {
+            names,
+            connection_lost: false,
+        }
+    }
+}
+
+/// A transport gap is ordered between accepted events. It also arrives
+/// when the lost event was the last key release before the input went idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidiInputEvent {
+    Message(MidiMessage),
+    Lost(std::num::NonZeroU64),
+}
+
+impl From<MidiMessage> for MidiInputEvent {
+    fn from(message: MidiMessage) -> Self {
+        Self::Message(message)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MidiMessage {
     NoteOn {

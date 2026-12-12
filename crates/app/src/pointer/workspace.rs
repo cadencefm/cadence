@@ -8,6 +8,11 @@ pub enum WorkspaceOp {
     CycleFollow,
     FocusTile(TileId),
     OpenDeck(DeckKind),
+    OpenSoundRack {
+        tile: TileId,
+        lane: Id,
+        rack: Id,
+    },
     ApplyWorkspacePreset(WorkspacePreset),
     ResizeSplit {
         split: SplitId,
@@ -46,6 +51,19 @@ impl WorkspaceOp {
                 Ok(Outcome::default())
             }
             Self::OpenDeck(kind) => app.open_deck(kind),
+            Self::OpenSoundRack { tile, lane, rack } => {
+                if app.has_blocking_overlay()
+                    || !app
+                        .workspace
+                        .is_sound_destination(app.project(), tile, lane, rack)
+                {
+                    return Ok(Outcome::default());
+                }
+                if !app.focus_tile(tile) {
+                    return Ok(Outcome::default());
+                }
+                app.open_deck(DeckKind::Rack)
+            }
             Self::ApplyWorkspacePreset(preset) => {
                 app.apply_workspace_preset(preset);
                 Ok(Outcome::default())

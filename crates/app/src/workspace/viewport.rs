@@ -59,7 +59,7 @@ impl Workspace {
     }
 
     pub(crate) fn hovered_context(&self) -> Option<HoveredContext> {
-        self.hover.context
+        self.hover.context.clone()
     }
 
     pub(crate) fn hover_suppressed(&self) -> bool {
@@ -78,11 +78,8 @@ impl Workspace {
     }
 
     pub(crate) fn suppress_cross_deck_hover(&mut self) {
-        let focused_tile = self.layout.focus();
-        let focused_kind = self.layout.focused().map(|deck| deck.kind);
-        self.hover.context = self.hover.context.filter(|hover| {
-            hover.tile == Some(focused_tile) || (hover.tile.is_none() && hover.deck == focused_kind)
-        });
+        // The same tile ID can now display another lens, occurrence or rack.
+        self.hover.context = None;
         self.hover.suppressed_until_move = true;
     }
 }

@@ -900,11 +900,6 @@ impl Project {
                     mac.index + 1
                 );
                 for binding in &mac.bindings {
-                    ensure!(
-                        !matches!(binding.target, ParamRef::Macro { .. }),
-                        "Macro {} cannot bind to another Macro",
-                        mac.index + 1
-                    );
                     self.validate_address(binding.target)
                         .with_context(|| format!("Macro {} binding", mac.index + 1))?;
                 }

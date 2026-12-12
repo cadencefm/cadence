@@ -50,6 +50,10 @@ Every module supports per-module `bypassed: bool` (click-free bypass crossfade),
 | **Modular Processors & Utility** | `Filter`, `Drive`, `LoFi`, `Resonator`, `Vca`, `Out` | 5-mode ZDF/Acid filter; 2× oversampled 3-mode Drive; bit/rate LoFi; 32-mode physical ModalResonator; 4-quadrant VCA / RingMod; mandatory terminal `Out` with DC blocker and `voice_guard`. |
 | **Studio Stereo Processors (`StereoEffect`)** | `Eq`, `Filter` (rhythmic), `Compressor`, `Limiter`, `Drive`, `Chorus`, `Delay`, `Reverb` | Zero-alloc stereo rack-chain processors implementing one cohesive `StereoEffect` trait (`process_block`, `process_block_with_gr`, `reset`, `is_quiet`, `advance_silent_frames`) with click-free `BypassFader` and smooth parameter transitions. |
 
+Sampler crop and loop controls are evaluated together when a note starts. Written bounds, native frame pins and normalized automation remain distinct in the compiled score. Resolve them against the decoded sample length before applying note locks. A cell with no override leaves the written marker intact. Passing through an unpinned bar must preserve both the original crop and its end-of-file sentinel.
+
+A repeated live attack on the same pitch retargets matching mono zones without restarting their legato envelopes. Retire the previous layers when a velocity or key split excludes them. This transition uses the same bounded matching pass as the trigger.
+
 ### 2.2 Ports, Bipolar Cables & Deterministic DAG Compilation
 - Every `PatchCable { id, from_module, to_module, to_port, amount }` carries a first-class automatable bipolar attenuverter depth typed to the target port (`In` audio, `PitchCv` semitones, `FmIn` linear FM, `PwCv` pulse width, `TrigIn` gate, `Cv` octaves/depth).
 - **Kahn topological compilation with `z-1` feedback:** Both voice-zone graphs and rack-chain graphs compile off-RT into flat, zero-allocation topological programs. Cycles and self-loops never deadlock; back-edges flag `feedback: true`, read `prev_slots[from_slot]` with 1-sample delay, and stay bounded via `voice_guard`.

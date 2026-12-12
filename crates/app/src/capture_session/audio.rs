@@ -42,6 +42,7 @@ impl CaptureSession {
                 )
             })
             .or(devices.midi_out_error.as_deref())
+            .or_else(|| self.midi.recording_warning())
     }
 
     pub(crate) fn devices(&self) -> &AudioDevicesState {

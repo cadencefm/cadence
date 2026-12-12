@@ -16,6 +16,25 @@ pub(super) struct OverlaySheet {
 }
 
 impl OverlaySheet {
+    fn shell(theme: &Theme) -> CardShell {
+        CardShell::stage_glass(theme.radii.panel, 1.5, 1.5).with_border(theme.border.subtle)
+    }
+
+    fn split_frame(frame: Rect, theme: &Theme) -> (Rect, Self) {
+        let (header, body) = frame.split_top(theme.space.row_h + theme.space.xs);
+        (
+            header,
+            Self {
+                body: body.inset(theme.space.md, theme.space.sm),
+            },
+        )
+    }
+
+    pub(super) fn measure(rect: Rect, theme: &Theme) -> Self {
+        let shell = Self::shell(theme);
+        Self::split_frame(rect.inset(shell.pad_x, shell.pad_y), theme).1
+    }
+
     pub fn open(
         dl: &mut DisplayList,
         rect: Rect,
@@ -23,12 +42,9 @@ impl OverlaySheet {
         accent: Color,
         theme: &Theme,
     ) -> Self {
-        let shell =
-            CardShell::stage_glass(theme.radii.panel, 1.5, 1.5).with_border(theme.border.subtle);
-
-        let frame = shell.draw_sheet(dl, rect, theme);
+        let frame = Self::shell(theme).draw_sheet(dl, rect, theme);
         dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::Card));
-        let (header, body) = frame.split_top(theme.space.row_h + theme.space.xs);
+        let (header, sheet) = Self::split_frame(frame, theme);
         dl.quad_full(
             header,
             QuadStyle::gradient(
@@ -67,9 +83,7 @@ impl OverlaySheet {
             TextAlign::Center,
         );
         dl.push_hit_rect(close, HitTarget::Overlay(OverlayHit::Backdrop));
-        Self {
-            body: body.inset(theme.space.md, theme.space.sm),
-        }
+        sheet
     }
 
     /// Give the inspector its desired width while leaving at least half of a

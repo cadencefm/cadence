@@ -19,10 +19,11 @@ use crate::widgets::radial_halo::{
 };
 use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::{
-    BindingSource, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp, PatternNoteSource,
-    PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp, WorkspaceOp,
+    BindingSource, ChainOp, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp,
+    PatternNoteSource, PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp,
+    WorkspaceOp,
 };
-use cadence_app::pointer::{OverlayStamp, SheetOp};
+use cadence_app::pointer::{OverlayStamp, RingOp, SheetOp};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -46,6 +47,8 @@ mod geometry;
 mod lens_hit;
 mod marquee;
 mod motion;
+use motion::{ControlDrag, MaterialDrag, SampleDrag, ScoreDrag, TimelineOrigin, WorkspaceDrag};
+mod patch;
 mod promote;
 mod scroll;
 #[cfg(test)]
@@ -322,24 +325,38 @@ pub enum RayTrigger {
     PieKey(char),
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RadialRayGesture {
-    /// Aiming a dwell-free `0ms` Marking-Menu ray from `center`; `< 18px` is center cancel/park deadzone.
-    Aiming {
-        trigger: RayTrigger,
-        center: [f32; 2],
-        current: [f32; 2],
-        aimed_petal: Option<usize>,
-        left_center: bool,
-    },
+#[derive(Clone, Debug)]
+struct RadialRayGesture {
+    stamp: OverlayStamp,
+    trigger: RayTrigger,
+    center: [f32; 2],
+    current: [f32; 2],
+    aimed_petal: Option<usize>,
+    left_center: bool,
 }
 
 impl RadialRayGesture {
-    #[inline]
-    const fn trigger(self) -> RayTrigger {
-        match self {
-            Self::Aiming { trigger, .. } => trigger,
-        }
+    fn begin(
+        app: &mut App,
+        outcome: &mut Outcome,
+        target: RadialTarget,
+        trigger: RayTrigger,
+        center: [f32; 2],
+    ) -> Option<Self> {
+        let (opened, stamp) = app.begin_pointer_radial(target, center).ok()?;
+        outcome.merge(opened);
+        Some(Self {
+            stamp,
+            trigger,
+            center,
+            current: center,
+            aimed_petal: None,
+            left_center: false,
+        })
+    }
+
+    fn matches(&self, frame: &FrameView) -> bool {
+        frame.overlay_stamp.as_ref() == Some(&self.stamp)
     }
 }
 
@@ -354,6 +371,7 @@ enum MiddleGesture {
     /// Promoted (`>= 4.0 px`) into 2D canvas grab-panning across the hovered deck.
     Panning {
         deck: DeckKind,
+        tile: Option<TileId>,
         last_pos: [f32; 2],
         accum: [f32; 2],
     },
@@ -448,10 +466,13 @@ enum DragAxis {
     Dial,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum SteppedControlKind {
     ControlRow(usize),
-    SampleToolbar(usize),
+    SampleToolbar {
+        source: cadence_app::pointer::LensSource,
+        field_idx: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,22 +482,45 @@ pub(super) enum MarqueeKind {
         tile: Option<TileId>,
         origin_step: usize,
     },
-    Arrange,
+    Arrange(TileId),
     Take,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum PressIdentity {
+    Timeline(TimelineOrigin),
     Overlay(OverlayStamp),
     Lens(Option<lens_hit::LensHit>),
 }
 
 impl PressIdentity {
-    fn capture(tile: Option<TileId>, target: HitTarget, frame: &FrameView) -> Self {
-        if let (HitTarget::Overlay(_), Some(stamp)) = (target, &frame.overlay_stamp) {
+    fn capture(tile: Option<TileId>, target: HitTarget, frame: &FrameView, hits: &HitMap) -> Self {
+        if let (HitTarget::Overlay(_) | HitTarget::Radial(_), Some(stamp)) =
+            (target, &frame.overlay_stamp)
+        {
             return Self::Overlay(stamp.clone());
         }
-        Self::Lens(lens_hit::LensHit::capture(tile, target, frame))
+        if matches!(
+            target,
+            HitTarget::Arrange(
+                ArrangeHit::Ruler
+                    | ArrangeHit::Placement { .. }
+                    | ArrangeHit::PlacementResizeRight { .. }
+            ) | HitTarget::Pattern(
+                PatternHit::PianoRollBody
+                    | PatternHit::StepRuler
+                    | PatternHit::NoteBar { .. }
+                    | PatternHit::NoteResizeRight { .. }
+                    | PatternHit::VelocityStem { .. }
+                    | PatternHit::ValuePoint { .. }
+                    | PatternHit::ValueCanvas
+            ) | HitTarget::Orbit(OrbitHit::PhaseHandle { .. })
+        ) {
+            if let Some(source) = tile.and_then(|id| TimelineOrigin::capture(id, frame, hits)) {
+                return Self::Timeline(source);
+            }
+        }
+        Self::Lens(lens_hit::LensHit::capture(tile, target, frame, hits))
     }
 
     fn same_target(&self, other: &Self, target: HitTarget) -> bool {
@@ -488,9 +532,24 @@ impl PressIdentity {
         }
     }
 
-    fn matches(&self, tile: Option<TileId>, target: HitTarget, frame: &FrameView) -> bool {
-        !matches!(self, Self::Lens(Some(lens_hit::LensHit::Missing)))
-            && self.same_target(&Self::capture(tile, target, frame), target)
+    fn on_map(&self, hits: &HitMap) -> bool {
+        match self {
+            Self::Lens(Some(lens_hit::LensHit::Resolved(source, _))) => {
+                hits.lens_source(source.tile()) == Some(source)
+            }
+            Self::Lens(Some(lens_hit::LensHit::Missing)) => false,
+            Self::Timeline(_) | Self::Lens(None) | Self::Overlay(_) => true,
+        }
+    }
+
+    fn matches(
+        &self,
+        tile: Option<TileId>,
+        target: HitTarget,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> bool {
+        self.on_map(hits) && self.same_target(&Self::capture(tile, target, frame, hits), target)
     }
 }
 
@@ -516,143 +575,18 @@ enum ActiveDrag {
         target: HitTarget,
         identity: PressIdentity,
         bounds: Rect,
-        shape: HitShape,
         clip: Rect,
         origin: [f32; 2],
         press_mods: PointerMods,
         draggable: bool,
     },
-    /// Continuous 1D parameter drag (`SetRackFader`, `SetRackPan`, `SetMacroValue`, `SetParamNormalized`).
-    Param1D {
-        kind: Param1DKind,
-        axis: DragAxis,
-        span_px: f32,
-        last_pos: [f32; 2],
-        norm: f32,
-    },
-    /// Stepped discrete selector switch / Sample toolbar drag (`NudgeControlRow`, `NudgeSampleToolbar`).
-    SteppedControl {
-        kind: SteppedControlKind,
-        last_pos: [f32; 2],
-        accum_px: f32,
-    },
-    /// Continuous 2D parameter pair drag (`SetParamPairNormalized`).
-    Param2D {
-        addr_x: ParamRef,
-        addr_y: ParamRef,
-        span_x_px: f32,
-        span_y_px: f32,
-        last_pos: [f32; 2],
-        norm_x: f32,
-        norm_y: f32,
-    },
-    /// Arrange timeline playhead ruler scrub.
-    ArrangeRulerScrub {
-        bounds: Rect,
-        last_step: Option<u32>,
-    },
-    /// Arrange placement horizontal move, `Alt+Drag` duplicate, or right-edge resize.
-    ArrangePlacement {
-        lane_id: u64,
-        placement_id: u64,
-        resize: bool,
-        duplicate_on_drop: bool,
-        origin_step: u32,
-        px_per_step: f32,
-        last_pos: [f32; 2],
-        accum_steps: f64,
-        last_sent: u32,
-    },
-    /// Pattern step ruler scrub.
-    PatternRulerScrub {
-        tile: Option<TileId>,
-        bounds: Rect,
-        last_step: Option<usize>,
-    },
-    /// Pattern piano-roll note 2D move or `Alt+Drag` duplicate.
-    PatternNote {
-        tile: Option<TileId>,
-        source: PatternNoteSource,
-        grab_step: isize,
-        cur_step: usize,
-        cur_midi: u8,
-        origin_step: usize,
-        origin_midi: u8,
-        step_w: f32,
-        row_h: f32,
-        duplicate_on_drop: bool,
-        body_bounds: Rect,
-    },
-    /// Pattern piano-roll free polyphonic click-drag-to-paint note & duration sweep.
-    PatternPaintNote {
-        step: usize,
-        midi: u8,
-        origin_x: f32,
-        step_w: f32,
-        last_gate: f32,
-    },
-    /// Pattern note gate drag (`NoteResizeRight`).
-    PatternNoteGate {
-        step: usize,
-        voice: usize,
-        px_per_step: f32,
-        last_pos: [f32; 2],
-        raw_gate: f32,
-        last_emitted_gate: f32,
-    },
-    /// Pattern velocity stem vertical drag (`VelocityStem`).
-    PatternVelocity {
-        step: usize,
-        voice: usize,
-        span_px: f32,
-        last_pos: [f32; 2],
-        velocity: f32,
-    },
-    /// Pattern single breakpoint vertical drag (`ValuePoint`).
-    PatternValuePoint {
-        index: usize,
-        unit: ValueUnit,
-        range: (f32, f32),
-        span_px: f32,
-        last_pos: [f32; 2],
-        value: f32,
-    },
-    /// Pattern freehand value curve paint (`ValueCanvas`).
-    PatternValueCanvas {
-        tile: Option<TileId>,
-        bounds: Rect,
-        last_painted: Option<(usize, u32)>,
-    },
-    /// Sample waveform / minimap cursor scrub.
-    SampleCursorScrub {
-        source: cadence_app::pointer::LensSource,
-        bounds: Rect,
-        full_range: bool,
-        last_frame: Option<usize>,
-    },
-    /// Sample crop / loop / slice marker horizontal drag.
-    SampleMarker {
-        kind: SampleMarkerKind,
-        frames_per_px: f64,
-        total_frames: usize,
-        last_pos: [f32; 2],
-        accum_frame: f64,
-        last_sent: usize,
-    },
+    Control(ControlDrag),
+    Material(TimelineOrigin, MaterialDrag),
+    Score(TimelineOrigin, ScoreDrag),
+    Sample(SampleDrag),
+    Workspace(WorkspaceDrag),
     /// Modular Rack magnetic drag-to-patch cable authoring from an output port.
-    PatchCable {
-        from_module: u16,
-        source_pos: [f32; 2],
-        current_pos: [f32; 2],
-        snap_target: Option<(u16, Option<u8>, [f32; 2])>,
-    },
-    /// `Conductor Orbit` circular angular `offset_steps` phase rotation drag.
-    OrbitPhase {
-        placement_id: u64,
-        cycle_steps: u32,
-        center: [f32; 2],
-        last_sent: Option<i32>,
-    },
+    PatchCable(patch::PatchCableDrag),
     /// `Shift + Left-Drag` rubber-band box multi-selection across Pattern, Arrange, or Take.
     MarqueeSelect {
         kind: MarqueeKind,
@@ -661,63 +595,15 @@ enum ActiveDrag {
         current: [f32; 2],
         last_box: Option<(usize, usize, usize, usize)>,
     },
-    /// Multi-selected Pattern `Notes` group 2D move or `Alt + Left-Drag` duplicate.
-    PatternMultiNote {
-        tile: Option<TileId>,
-        selected_notes: Vec<(usize, u8)>,
-        origin_step: isize,
-        origin_midi: u8,
-        bounds_step: (usize, usize),
-        bounds_midi: (u8, u8),
-        period: usize,
-        applied_delta: (isize, i16),
-        step_w: f32,
-        row_h: f32,
-        duplicate_on_drop: bool,
-        body_bounds: Rect,
-    },
-    /// Mutual-edge BSP split gutter resize drag (`ResizeSplit`).
-    SplitGutter {
-        split_id: SplitId,
-        axis: SplitAxis,
-        split_bounds: Rect,
-        last_ratio: f32,
-    },
-    /// Tile header drag-to-dock auto-snap (`DockTile` on release).
-    TileHeaderDock {
-        src: TileId,
-        current_pos: [f32; 2],
-        drop_target: Option<(TileId, Rect, DropZone)>,
-    },
-    /// An uncommitted wire from a Macro, Values source or Sound Rack modulator.
-    BindControl {
-        source: BindingSource,
-        origin: [f32; 2],
-        current: [f32; 2],
-        drop_target: Option<(ParamRef, Rect, String)>,
-    },
-    /// Multi-selected Arrange placements group 2D move or `Alt + Left-Drag` duplicate.
-    ArrangeMultiPlacement {
-        items: Vec<(u64, usize, u32)>,
-        origin_row_idx: usize,
-        origin_primary_lane_idx: usize,
-        origin_row_y: Option<f32>,
-        cur_row_y: Option<f32>,
-        px_per_step: f32,
-        last_pos: [f32; 2],
-        accum_steps: f64,
-        last_delta: (isize, i64),
-        duplicate_on_drop: bool,
-    },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Param1DKind {
     Fader(RackRef),
     Pan(RackRef),
     Macro(u8),
     Param(ParamRef),
-    RadialPetal(usize),
+    RadialPetal { stamp: OverlayStamp, index: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -736,29 +622,15 @@ impl ActiveDrag {
 
     fn uses_undo_drag_session(&self) -> bool {
         match self {
-            Self::Param1D { .. }
-            | Self::SteppedControl { .. }
-            | Self::Param2D { .. }
-            | Self::PatternPaintNote { .. }
-            | Self::PatternNoteGate { .. }
-            | Self::PatternVelocity { .. }
-            | Self::PatternValuePoint { .. }
-            | Self::PatternValueCanvas { .. }
-            | Self::SampleMarker { .. }
-            | Self::OrbitPhase { .. } => true,
-            Self::ArrangePlacement {
-                duplicate_on_drop, ..
-            }
-            | Self::PatternNote {
-                duplicate_on_drop, ..
-            }
-            | Self::PatternMultiNote {
-                duplicate_on_drop, ..
-            }
-            | Self::ArrangeMultiPlacement {
-                duplicate_on_drop, ..
-            } => !*duplicate_on_drop,
-            _ => false,
+            Self::Control(_) => true,
+            Self::Material(_, drag) => drag.edits_document(),
+            Self::Score(_, drag) => drag.edits_document(),
+            Self::Sample(SampleDrag::Marker { .. }) => true,
+            Self::Sample(SampleDrag::CursorScrub { .. })
+            | Self::Workspace(_)
+            | Self::MarqueeSelect { .. }
+            | Self::PatchCable(_)
+            | Self::Pending { .. } => false,
         }
     }
 }
@@ -777,9 +649,8 @@ pub struct PointerController {
     last_wheel_at: Option<Instant>,
     last_click: Option<RecentClick>,
     last_radial_request: Option<RadialRequest>,
-    /// Tracks active radial `(title, depth)` so edge-clamped radials arm `radial_open_cursor`
-    /// and never pre-highlight a shifted petal underneath the stationary cursor.
-    radial_sig: Option<(String, usize)>,
+    /// Each newly opened ring starts with the cursor at rest.
+    radial_sig: Option<OverlayStamp>,
     radial_open_cursor: Option<[f32; 2]>,
 }
 
@@ -814,7 +685,7 @@ impl PointerController {
     /// True while dragging a live Rack patch cable from an output jack.
     #[inline]
     pub fn is_patching(&self) -> bool {
-        matches!(self.active_drag, Some(ActiveDrag::PatchCable { .. }))
+        matches!(self.active_drag, Some(ActiveDrag::PatchCable(_)))
     }
 
     /// Last emitted right-click [`RadialRequest`], if any.
@@ -832,7 +703,7 @@ impl PointerController {
     /// Active held Pie key (`'q'`, `'g'`, `'t'`, `'z'`, or `'v'`) when a Key-Hold Cursor Pie ray is armed.
     #[inline]
     pub fn active_pie_key(&self) -> Option<char> {
-        match self.right_ray.map(RadialRayGesture::trigger) {
+        match self.right_ray.as_ref().map(|ray| ray.trigger) {
             Some(RayTrigger::PieKey(c)) => Some(c),
             _ => None,
         }
@@ -1033,22 +904,27 @@ impl PointerController {
     /// Re-synchronize cached hover state AND update `App`'s hover-first [`HoveredContext`].
     pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
         let next_sig = match frame.overlay.as_ref() {
-            Some(OverlayView::Radial(rad)) => Some((rad.title.clone(), rad.breadcrumb.len())),
+            Some(OverlayView::Radial(_)) => frame.overlay_stamp.clone(),
             _ => None,
         };
-        if next_sig != self.radial_sig {
+        let same_ring = match (&self.radial_sig, &next_sig) {
+            (Some(old), Some(new)) => old.same_ring(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_ring {
+            self.radial_open_cursor = next_sig.as_ref().and(self.cursor_pos);
             self.radial_sig = next_sig;
-            self.radial_open_cursor = self.radial_sig.as_ref().and(self.cursor_pos);
         }
         let suppressed = frame.interaction.hover_suppressed;
-        let changed = self.sync_hover(hits);
+        let mut changed = self.cancel_stale_drag(app, frame, hits);
+        if suppressed {
+            return self.hovered.take().is_some() || changed;
+        }
+        changed |= self.sync_hover(hits);
         match self.cursor_pos {
             Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
                 let ctx = build_hovered_context(pos, self.hovered, frame, hits);
-                if suppressed && ctx.tile != Some(frame.focused) {
-                    let cleared = self.hovered.take().is_some();
-                    return changed || cleared;
-                }
                 app.set_hovered_context(Some(ctx));
             }
             _ => app.set_hovered_context(None),
@@ -1058,12 +934,7 @@ impl PointerController {
 
     pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
         let patch_state = match &self.active_drag {
-            Some(ActiveDrag::PatchCable {
-                from_module,
-                source_pos,
-                current_pos,
-                snap_target,
-            }) => Some((*from_module, *source_pos, *current_pos, *snap_target)),
+            Some(ActiveDrag::PatchCable(cable)) => Some(cable),
             _ => None,
         };
         let marquee_state = match &self.active_drag {
@@ -1075,30 +946,30 @@ impl PointerController {
             }) => Some((*canvas_bounds, *origin, *current)),
             _ => None,
         };
-        let ray_state = match self.right_ray {
-            Some(RadialRayGesture::Aiming {
+        let ray_state = match &self.right_ray {
+            Some(RadialRayGesture {
                 center, current, ..
             }) if (current[0] - center[0]).hypot(current[1] - center[1])
                 >= theme.scale_px(DOUBLE_CLICK_MAX_DIST_PX) =>
             {
-                Some((center, current, false))
+                Some((*center, *current, false))
             }
             _ => None,
         };
         let tile_snap_state = match &self.active_drag {
-            Some(ActiveDrag::TileHeaderDock {
+            Some(ActiveDrag::Workspace(WorkspaceDrag::TileHeaderDock {
                 drop_target: Some((_, tile_rect, zone)),
                 ..
-            }) => Some((*tile_rect, *zone)),
+            })) => Some((*tile_rect, *zone)),
             _ => None,
         };
         let binding_state = match &self.active_drag {
-            Some(ActiveDrag::BindControl {
+            Some(ActiveDrag::Workspace(WorkspaceDrag::BindControl {
                 source,
                 origin,
                 current,
                 drop_target,
-            }) => Some((*source, *origin, *current, drop_target.clone())),
+            })) => Some((*source, *origin, *current, drop_target.clone())),
             _ => None,
         };
         let ghost_state = self.active_duplicate_ghost_rects(dl, theme);
@@ -1179,33 +1050,8 @@ impl PointerController {
             }
         }
 
-        if let Some((from_module, source_pos, current_pos, snap_target)) = patch_state {
-            let valid_targets: Vec<[f32; 2]> = dl
-                .hits()
-                .entries()
-                .iter()
-                .filter_map(|e| match e.target {
-                    HitTarget::Rack(RackHit::PatchbayPort {
-                        module_id,
-                        is_output: false,
-                        ..
-                    }) if module_id != from_module => match e.shape {
-                        HitShape::Circle { center, .. } => Some(center),
-                        HitShape::Rect(r) => Some([r.x + r.w * 0.5, r.y + r.h * 0.5]),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect();
-            draw_patch_cord_overlay(
-                dl,
-                dl.viewport,
-                source_pos,
-                current_pos,
-                snap_target.map(|(_, _, pt)| pt),
-                &valid_targets,
-                theme,
-            );
+        if let Some(cable) = patch_state {
+            cable.draw(dl, theme);
         }
 
         if let Some((origin, tip, locked)) = ray_state {
@@ -1272,22 +1118,25 @@ impl PointerController {
             )
         };
         match &self.active_drag {
-            Some(ActiveDrag::PatternNote {
-                source:
-                    PatternNoteSource::Hit {
-                        voice: origin_voice,
-                        ..
-                    },
-                cur_step,
-                cur_midi,
-                origin_step,
-                origin_midi,
-                step_w,
-                row_h,
-                duplicate_on_drop: true,
-                body_bounds,
-                ..
-            }) if (*cur_step, *cur_midi) != (*origin_step, *origin_midi) => {
+            Some(ActiveDrag::Material(
+                _,
+                MaterialDrag::Note {
+                    source:
+                        PatternNoteSource::Hit {
+                            voice: origin_voice,
+                            ..
+                        },
+                    cur_step,
+                    cur_midi,
+                    origin_step,
+                    origin_midi,
+                    step_w,
+                    row_h,
+                    duplicate_on_drop: true,
+                    body_bounds,
+                    ..
+                },
+            )) if (*cur_step, *cur_midi) != (*origin_step, *origin_midi) => {
                 let dx = (*cur_step as isize - *origin_step as isize) as f32 * *step_w;
                 let dy = (i16::from(*origin_midi) - i16::from(*cur_midi)) as f32 * *row_h;
                 let mut rects = Vec::new();
@@ -1307,15 +1156,18 @@ impl PointerController {
                 }
                 (!rects.is_empty()).then_some((*body_bounds, rects))
             }
-            Some(ActiveDrag::PatternMultiNote {
-                selected_notes,
-                applied_delta: (ds, dm),
-                step_w,
-                row_h,
-                duplicate_on_drop: true,
-                body_bounds,
-                ..
-            }) if (*ds, *dm) != (0, 0) => {
+            Some(ActiveDrag::Material(
+                _,
+                MaterialDrag::MultiNote {
+                    selected_notes,
+                    applied_delta: (ds, dm),
+                    step_w,
+                    row_h,
+                    duplicate_on_drop: true,
+                    body_bounds,
+                    ..
+                },
+            )) if (*ds, *dm) != (0, 0) => {
                 let dx = *ds as f32 * *step_w;
                 let dy = -(*dm as f32) * *row_h;
                 let mut rects = Vec::new();
@@ -1331,17 +1183,21 @@ impl PointerController {
                 }
                 (!rects.is_empty()).then_some((*body_bounds, rects))
             }
-            Some(ActiveDrag::ArrangePlacement {
-                placement_id,
-                resize: false,
-                duplicate_on_drop: true,
-                origin_step,
-                px_per_step,
-                last_sent,
-                ..
-            }) if *last_sent != *origin_step => {
+            Some(ActiveDrag::Score(
+                _,
+                ScoreDrag::Placement {
+                    tile,
+                    placement_id,
+                    resize: false,
+                    duplicate_on_drop: true,
+                    origin_step,
+                    px_per_step,
+                    last_sent,
+                    ..
+                },
+            )) if *last_sent != *origin_step => {
                 let dx = (*last_sent as i64 - *origin_step as i64) as f32 * *px_per_step;
-                let entry = dl.hits().entries().iter().find(|e| {
+                let entry = tile_hits(dl.hits(), *tile, DeckKind::Arrange).find(|e| {
                     matches!(
                         e.target,
                         HitTarget::Arrange(ArrangeHit::Placement {
@@ -1350,10 +1206,7 @@ impl PointerController {
                         }) if pid == *placement_id
                     )
                 })?;
-                let clip = dl
-                    .hits()
-                    .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
-                    .map_or(entry.clip, |e| e.bounds);
+                let clip = score_bounds(dl.hits(), *tile, ArrangeHit::TimelineBody)?;
                 Some((
                     clip,
                     vec![Rect::new(
@@ -1364,22 +1217,26 @@ impl PointerController {
                     )],
                 ))
             }
-            Some(ActiveDrag::ArrangeMultiPlacement {
-                items,
-                origin_row_y,
-                cur_row_y,
-                px_per_step,
-                last_delta: (dl_lane, ds),
-                duplicate_on_drop: true,
-                ..
-            }) if (*dl_lane, *ds) != (0, 0) => {
+            Some(ActiveDrag::Score(
+                _,
+                ScoreDrag::MultiPlacement {
+                    tile,
+                    items,
+                    origin_row_y,
+                    cur_row_y,
+                    px_per_step,
+                    last_delta: (dl_lane, ds),
+                    duplicate_on_drop: true,
+                    ..
+                },
+            )) if (*dl_lane, *ds) != (0, 0) => {
                 let dx = *ds as f32 * *px_per_step;
                 let dy = match (*origin_row_y, *cur_row_y) {
                     (Some(y0), Some(y1)) => y1 - y0,
                     _ => 0.0,
                 };
                 let mut rects = Vec::new();
-                for entry in dl.hits().entries() {
+                for entry in tile_hits(dl.hits(), *tile, DeckKind::Arrange) {
                     if let HitTarget::Arrange(ArrangeHit::Placement { placement_id, .. }) =
                         entry.target
                     {
@@ -1393,10 +1250,7 @@ impl PointerController {
                         }
                     }
                 }
-                let clip = dl
-                    .hits()
-                    .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
-                    .map_or(dl.viewport, |e| e.bounds);
+                let clip = score_bounds(dl.hits(), *tile, ArrangeHit::TimelineBody)?;
                 (!rects.is_empty()).then_some((clip, rects))
             }
             _ => None,
@@ -1468,7 +1322,7 @@ impl PointerController {
                 }
 
                 if self.middle_gesture.is_some() {
-                    return self.handle_middle_move(x, y, hover_changed, app, frame);
+                    return self.handle_middle_move(x, y, hover_changed, app, frame, hits);
                 }
 
                 if self.active_drag.is_some() {
@@ -1482,9 +1336,10 @@ impl PointerController {
                         match self.hovered.map(|h| h.target) {
                             Some(HitTarget::Radial(RadialHit::Petal(index))) => {
                                 if hover_changed || rad.selected != Some(index) {
-                                    apply_op(
+                                    click::act_on_ring(
+                                        frame,
+                                        RingOp::Hover { index },
                                         app,
-                                        OverlayOp::HoverRadialPetal { index },
                                         &mut outcome,
                                         &mut redraw,
                                     );
@@ -1493,9 +1348,10 @@ impl PointerController {
                             Some(HitTarget::Radial(
                                 RadialHit::CenterCancel | RadialHit::CenterBack,
                             )) if rad.selected.is_some() => {
-                                apply_op(
+                                click::act_on_ring(
+                                    frame,
+                                    RingOp::ClearHover,
                                     app,
-                                    OverlayOp::ClearRadialHover,
                                     &mut outcome,
                                     &mut redraw,
                                 );
@@ -1558,7 +1414,8 @@ impl PointerController {
                     PointerButtonKind::Right => {
                         if self
                             .right_ray
-                            .is_some_and(|r| r.trigger() == RayTrigger::RightButton)
+                            .as_ref()
+                            .is_some_and(|r| r.trigger == RayTrigger::RightButton)
                         {
                             self.handle_right_up(x, y, hover_changed, app, frame)
                         } else {
@@ -1635,11 +1492,12 @@ impl PointerController {
         hover_changed: bool,
         app: &mut App,
         frame: &FrameView,
+        hits: &HitMap,
     ) -> PointerResult {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
 
-        if let Some(MiddleGesture::Pending { origin, deck, .. }) = self.middle_gesture {
+        if let Some(MiddleGesture::Pending { origin, deck, tile }) = self.middle_gesture {
             let dist = (x - origin[0]).hypot(y - origin[1]);
             if dist < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale {
                 return self.idle_result(frame, redraw);
@@ -1650,6 +1508,7 @@ impl PointerController {
             }
             self.middle_gesture = Some(MiddleGesture::Panning {
                 deck,
+                tile,
                 last_pos: origin,
                 accum: [0.0, 0.0],
             });
@@ -1657,6 +1516,7 @@ impl PointerController {
 
         if let Some(MiddleGesture::Panning {
             deck,
+            tile,
             ref mut last_pos,
             ref mut accum,
         }) = self.middle_gesture
@@ -1674,11 +1534,7 @@ impl PointerController {
             if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
                 apply_op(
                     app,
-                    ViewportOp::ScrollDeck {
-                        deck,
-                        delta_x: sx,
-                        delta_y: sy,
-                    },
+                    scroll::pan_op(hits, tile, deck, sx, sy),
                     &mut outcome,
                     &mut redraw,
                 );
@@ -1764,45 +1620,50 @@ impl PointerController {
         if let Some(drag) = &self.active_drag {
             match drag {
                 ActiveDrag::Pending { target, .. } => cursor_for_target(*target, frame),
-                ActiveDrag::Param1D { axis, .. } => match axis {
+                ActiveDrag::Control(ControlDrag::Param1D { axis, .. }) => match axis {
                     DragAxis::Horizontal => PointerCursorKind::EwResize,
                     DragAxis::Vertical | DragAxis::Dial => PointerCursorKind::NsResize,
                 },
-                ActiveDrag::SteppedControl { .. } => PointerCursorKind::NsResize,
-                ActiveDrag::Param2D { .. }
-                | ActiveDrag::PatternValueCanvas { .. }
+                ActiveDrag::Control(ControlDrag::SteppedControl { .. }) => {
+                    PointerCursorKind::NsResize
+                }
+                ActiveDrag::Control(ControlDrag::Param2D { .. })
+                | ActiveDrag::Material(_, MaterialDrag::ValueCanvas { .. })
                 | ActiveDrag::MarqueeSelect { .. } => PointerCursorKind::Crosshair,
-                ActiveDrag::ArrangeRulerScrub { .. }
-                | ActiveDrag::PatternRulerScrub { .. }
-                | ActiveDrag::SampleCursorScrub { .. } => PointerCursorKind::EwResize,
-                ActiveDrag::ArrangePlacement { resize, .. } => {
+                ActiveDrag::Score(_, ScoreDrag::RulerScrub { .. })
+                | ActiveDrag::Material(_, MaterialDrag::RulerScrub { .. })
+                | ActiveDrag::Sample(SampleDrag::CursorScrub { .. }) => PointerCursorKind::EwResize,
+                ActiveDrag::Score(_, ScoreDrag::Placement { resize, .. }) => {
                     if *resize {
                         PointerCursorKind::EwResize
                     } else {
                         PointerCursorKind::Grabbing
                     }
                 }
-                ActiveDrag::PatternNote { .. }
-                | ActiveDrag::PatternMultiNote { .. }
-                | ActiveDrag::ArrangeMultiPlacement { .. }
-                | ActiveDrag::OrbitPhase { .. } => PointerCursorKind::Grabbing,
-                ActiveDrag::PatternPaintNote { .. }
-                | ActiveDrag::PatternNoteGate { .. }
-                | ActiveDrag::SampleMarker { .. } => PointerCursorKind::EwResize,
-                ActiveDrag::PatternVelocity { .. } | ActiveDrag::PatternValuePoint { .. } => {
+                ActiveDrag::Material(_, MaterialDrag::Note { .. })
+                | ActiveDrag::Material(_, MaterialDrag::MultiNote { .. })
+                | ActiveDrag::Score(_, ScoreDrag::MultiPlacement { .. })
+                | ActiveDrag::Score(_, ScoreDrag::OrbitPhase { .. }) => PointerCursorKind::Grabbing,
+                ActiveDrag::Material(_, MaterialDrag::PaintNote { .. })
+                | ActiveDrag::Material(_, MaterialDrag::NoteGate { .. })
+                | ActiveDrag::Sample(SampleDrag::Marker { .. }) => PointerCursorKind::EwResize,
+                ActiveDrag::Material(_, MaterialDrag::Velocity { .. })
+                | ActiveDrag::Material(_, MaterialDrag::ValuePoint { .. }) => {
                     PointerCursorKind::NsResize
                 }
-                ActiveDrag::PatchCable { .. }
-                | ActiveDrag::TileHeaderDock { .. }
-                | ActiveDrag::BindControl { .. } => PointerCursorKind::Grabbing,
-                ActiveDrag::SplitGutter {
+                ActiveDrag::PatchCable(_)
+                | ActiveDrag::Workspace(WorkspaceDrag::TileHeaderDock { .. })
+                | ActiveDrag::Workspace(WorkspaceDrag::BindControl { .. }) => {
+                    PointerCursorKind::Grabbing
+                }
+                ActiveDrag::Workspace(WorkspaceDrag::SplitGutter {
                     axis: SplitAxis::Horizontal,
                     ..
-                } => PointerCursorKind::EwResize,
-                ActiveDrag::SplitGutter {
+                }) => PointerCursorKind::EwResize,
+                ActiveDrag::Workspace(WorkspaceDrag::SplitGutter {
                     axis: SplitAxis::Vertical,
                     ..
-                } => PointerCursorKind::NsResize,
+                }) => PointerCursorKind::NsResize,
             }
         } else if let Some(h) = self.hovered {
             cursor_for_target(h.target, frame)
@@ -1954,13 +1815,25 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
     });
 }
 
+fn patch_cord_curve(
+    source: [f32; 2],
+    first: [f32; 2],
+    second: [f32; 2],
+    destination: [f32; 2],
+) -> [[f32; 2]; PATCH_CORD_CURVE_STEPS + 1] {
+    std::array::from_fn(|i| {
+        let t = i as f32 / PATCH_CORD_CURVE_STEPS as f32;
+        eval_cubic_bezier(source, first, second, destination, t)
+    })
+}
+
 fn draw_patch_cord_overlay(
     dl: &mut DisplayList,
     viewport: Rect,
     source_pos: [f32; 2],
     cursor_pos: [f32; 2],
     snap_point: Option<[f32; 2]>,
-    valid_targets: &[[f32; 2]],
+    valid_targets: impl Iterator<Item = [f32; 2]>,
     theme: &Theme,
 ) {
     if viewport.is_empty() {
@@ -1976,7 +1849,7 @@ fn draw_patch_cord_overlay(
 
         // Brighten all valid destination input jacks on Patchbay cards while dragging a cable.
         let target_ring_col = theme.focus_ring(theme.accent.playhead);
-        for &pt in valid_targets {
+        for pt in valid_targets {
             draw_circle_outline(dl, pt, 5.5, 1.4, target_ring_col, 18);
         }
 
@@ -2006,11 +1879,7 @@ fn draw_patch_cord_overlay(
         let c1 = [p0[0] + tangent, p0[1] + sag];
         let c2 = [p3[0] - tangent, p3[1] + sag];
 
-        let mut pts = Vec::with_capacity(PATCH_CORD_CURVE_STEPS + 1);
-        for i in 0..=PATCH_CORD_CURVE_STEPS {
-            let t = i as f32 / PATCH_CORD_CURVE_STEPS as f32;
-            pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
-        }
+        let pts = patch_cord_curve(p0, c1, c2, p3);
 
         dl.stroke_pts(&pts, 5.4, theme.glow_tint(col, theme.opacity.faint), 0.0);
         dl.stroke_pts(
@@ -2081,11 +1950,7 @@ fn draw_binding_overlay(
             p3[1] + sag,
         ];
 
-        let mut pts = Vec::with_capacity(PATCH_CORD_CURVE_STEPS + 1);
-        for i in 0..=PATCH_CORD_CURVE_STEPS {
-            let t = i as f32 / PATCH_CORD_CURVE_STEPS as f32;
-            pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
-        }
+        let pts = patch_cord_curve(p0, c1, c2, p3);
 
         dl.stroke_pts(
             &pts,

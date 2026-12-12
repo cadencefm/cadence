@@ -6,7 +6,7 @@ use crate::font::{
 use crate::hit::{HitEntry, HitLayer, HitMap, HitShape, HitTarget};
 use crate::theme::{Color, FontTokens, Theme};
 use bytemuck::{Pod, Zeroable};
-use cadence_app::view::FontFamily;
+use cadence_app::view::{for_each_wrapped_mono_line, FontFamily};
 
 /// Initial pre-allocated capacities for frame-reused `DisplayList` buffers.
 const INITIAL_POLYLINE_SCRATCH_CAP: usize = 256;
@@ -1407,7 +1407,7 @@ impl DisplayList {
 
         if allow_wrap {
             let mut line_idx = 0_usize;
-            for_each_wrapped_mono_line(&text, max_cols, max_lines, |line| {
+            for_each_wrapped_mono_line(&text, max_cols, max_lines, |_, line| {
                 emit_line(line_idx, line);
                 line_idx += 1;
             });
@@ -1613,70 +1613,10 @@ fn resolve_text_glyphs_into(
     (total_adv_em, missing)
 }
 
-/// Zero-allocation deterministic monospace word-wrapper driving both [`wrap_mono_lines`]
-/// and [`count_wrapped_mono_lines`].
-fn for_each_wrapped_mono_line<'a>(
-    text: &'a str,
-    max_cols: usize,
-    max_lines: usize,
-    mut emit: impl FnMut(&'a str),
-) {
-    let max_cols = max_cols.max(1);
-    let max_lines = max_lines.max(1);
-    let mut emitted = 0_usize;
-    for raw_para in text.split('\n') {
-        if emitted >= max_lines {
-            break;
-        }
-        if raw_para.is_empty() {
-            emit("");
-            emitted += 1;
-            continue;
-        }
-        let mut rest = raw_para;
-        while !rest.is_empty() && emitted < max_lines {
-            let total_chars = rest.chars().count();
-            if total_chars <= max_cols {
-                emit(rest);
-                emitted += 1;
-                break;
-            }
-            let mut split_byte = rest.len();
-            let mut last_space_byte: Option<usize> = None;
-            let mut last_delim_byte: Option<usize> = None;
-            for (count, (byte_idx, ch)) in rest.char_indices().enumerate() {
-                if ch == ' ' {
-                    last_space_byte = Some(byte_idx);
-                }
-                if count == max_cols {
-                    split_byte = byte_idx;
-                    break;
-                }
-                if matches!(ch, '|' | '/' | ',' | ':' | '-') {
-                    last_delim_byte = Some(byte_idx + ch.len_utf8());
-                }
-            }
-            if let Some(sp) = last_space_byte.filter(|&sp| sp > 0) {
-                emit(&rest[..sp]);
-                emitted += 1;
-                rest = rest[sp + 1..].trim_start_matches(' ');
-            } else {
-                let cut = last_delim_byte.unwrap_or(split_byte);
-                emit(&rest[..cut]);
-                emitted += 1;
-                rest = &rest[cut..];
-            }
-        }
-    }
-    if emitted == 0 {
-        emit("");
-    }
-}
-
 /// Deterministic monospace word-wrapper splitting on explicit newlines and whitespace boundaries.
 pub(crate) fn wrap_mono_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<&str> {
     let mut lines = Vec::new();
-    for_each_wrapped_mono_line(text, max_cols, max_lines, |line| lines.push(line));
+    for_each_wrapped_mono_line(text, max_cols, max_lines, |_, line| lines.push(line));
     lines
 }
 
@@ -1687,7 +1627,7 @@ pub(crate) fn count_wrapped_mono_lines(text: &str, max_cols: usize, max_lines: u
         return 0;
     }
     let mut count = 0_usize;
-    for_each_wrapped_mono_line(text, max_cols, max_lines, |_| count += 1);
+    for_each_wrapped_mono_line(text, max_cols, max_lines, |_, _| count += 1);
     count
 }
 

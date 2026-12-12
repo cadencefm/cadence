@@ -13,6 +13,25 @@ pub(crate) enum GraphPick {
     Open,
 }
 
+/// Whole-column anchors sharing an edge and actual row capacity of a rendered graph.
+/// The controller receives logical limits, independent of pixel geometry and scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphWindow {
+    edge_columns: usize,
+    first_row: usize,
+    last_start: usize,
+}
+
+impl GraphWindow {
+    pub fn measured(edge_columns: usize, first_row: usize, last_start: usize) -> Self {
+        Self {
+            edge_columns,
+            first_row: first_row.min(last_start),
+            last_start,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphViewport {
     pub horizontal: f32,
@@ -21,13 +40,107 @@ pub struct GraphViewport {
     pub row: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum GraphZoom {
+    Reset,
+    Horizontal(f32),
+    Vertical(f32),
+}
+
+impl From<super::zoom::Zoom> for GraphZoom {
+    fn from(change: super::zoom::Zoom) -> Self {
+        use super::zoom::Zoom;
+        match change {
+            Zoom::Fit | Zoom::Reset => Self::Reset,
+            Zoom::In | Zoom::Out | Zoom::Scale(..) => {
+                Self::Horizontal(change.factor(super::WHEEL_ZOOM_BASE_FACTOR))
+            }
+        }
+    }
+}
+
 impl Default for GraphViewport {
     fn default() -> Self {
-        Self {
-            horizontal: 1.0,
-            vertical: 1.0,
-            column: None,
-            row: None,
+        Self::FIT
+    }
+}
+
+impl GraphViewport {
+    const FIT: Self = Self {
+        horizontal: 1.0,
+        vertical: 1.0,
+        column: None,
+        row: None,
+    };
+
+    pub fn zoom_badge(self) -> Option<String> {
+        ((self.horizontal - 1.0).abs() > 0.02 || (self.vertical - 1.0).abs() > 0.02).then(|| {
+            format!(
+                "H {:.0}% V {:.0}%",
+                self.horizontal * 100.0,
+                self.vertical * 100.0
+            )
+        })
+    }
+
+    pub(crate) fn center(&mut self) {
+        self.column = None;
+        self.row = None;
+    }
+
+    pub(crate) fn zoom(&mut self, change: GraphZoom) -> f32 {
+        use crate::state;
+        let (scale, factor, min, max) = match change {
+            GraphZoom::Reset => {
+                *self = Self::FIT;
+                return self.horizontal;
+            }
+            GraphZoom::Horizontal(factor) => (
+                &mut self.horizontal,
+                factor,
+                state::GRAPH_ZOOM_MIN,
+                state::GRAPH_ZOOM_MAX,
+            ),
+            GraphZoom::Vertical(factor) => (
+                &mut self.vertical,
+                factor,
+                state::GRAPH_V_ZOOM_MIN,
+                state::GRAPH_V_ZOOM_MAX,
+            ),
+        };
+        *scale = state::scaled_zoom(*scale, factor, min, max);
+        *scale
+    }
+
+    pub(crate) fn pan(
+        &mut self,
+        (col, row): (usize, usize),
+        lengths: &[usize],
+        dx: isize,
+        dy: isize,
+        window: Option<GraphWindow>,
+    ) {
+        let bottom = lengths.iter().copied().max().unwrap_or(0).saturating_sub(1);
+        let window = window.unwrap_or_else(|| GraphWindow::measured(0, row, bottom));
+        if dx != 0 {
+            let last = lengths.len().saturating_sub(1);
+            // All anchors inside an edge inset render identically. From either
+            // edge, count the next movement from its innermost such anchor.
+            let inset = window.edge_columns.min(last.saturating_sub(1) / 2);
+            let origin = self.column.unwrap_or(col).clamp(inset, last - inset);
+            let next = origin.saturating_add_signed(dx);
+            self.column = Some(if next <= inset {
+                0
+            } else if next >= last - inset {
+                last
+            } else {
+                next
+            });
+        }
+        if dy != 0 {
+            let last = window.last_start.min(bottom);
+            let origin = self.row.unwrap_or(window.first_row).min(last);
+            self.row = Some(origin.saturating_add_signed(dy).min(last));
         }
     }
 }
@@ -40,6 +153,19 @@ pub(crate) struct GraphPage {
 }
 
 impl GraphPage {
+    pub(super) const EMPTY: Self = Self {
+        col: 0,
+        row: 0,
+        viewport: GraphViewport::FIT,
+    };
+
+    pub(super) fn retarget(mut self) -> Self {
+        self.col = 0;
+        self.row = 0;
+        self.viewport.center();
+        self
+    }
+
     pub fn viewport(&self) -> GraphViewport {
         self.viewport
     }
@@ -48,7 +174,7 @@ impl GraphPage {
         (self.col, self.row)
     }
 
-    fn reveal(&mut self, col: usize, row: usize) {
+    pub(super) fn reveal(&mut self, col: usize, row: usize) {
         if self.col != col {
             self.viewport.column = None;
         }
@@ -59,29 +185,8 @@ impl GraphPage {
         self.row = row;
     }
 
-    fn zoom_horizontal(&mut self, factor: f32) {
-        let zoom = &mut self.viewport.horizontal;
-        *zoom = crate::state::scaled_zoom(
-            *zoom,
-            factor,
-            crate::state::GRAPH_ZOOM_MIN,
-            crate::state::GRAPH_ZOOM_MAX,
-        );
-    }
-
-    fn zoom_vertical(&mut self, factor: f32) -> f32 {
-        let zoom = &mut self.viewport.vertical;
-        *zoom = crate::state::scaled_zoom(
-            *zoom,
-            factor,
-            crate::state::GRAPH_V_ZOOM_MIN,
-            crate::state::GRAPH_V_ZOOM_MAX,
-        );
-        *zoom
-    }
-
-    fn reset_viewport(&mut self) {
-        self.viewport = GraphViewport::default();
+    pub(super) fn zoom(&mut self, change: GraphZoom) -> f32 {
+        self.viewport.zoom(change)
     }
 
     pub(crate) fn locate<T: PartialEq>(columns: &[Vec<T>], target: T) -> Option<(usize, usize)> {
@@ -126,21 +231,14 @@ impl GraphPage {
         self.row = row;
     }
 
-    fn pan(&mut self, dx: isize, dy: isize, lengths: &[usize]) {
-        fn move_axis(pos: &mut Option<usize>, cursor: usize, delta: isize, count: usize) {
-            if delta != 0 {
-                let limit = count.saturating_sub(1);
-                let start = pos.unwrap_or(cursor).min(limit);
-                *pos = Some(start.saturating_add_signed(delta).min(limit));
-            }
-        }
-        move_axis(&mut self.viewport.column, self.col, dx, lengths.len());
-        move_axis(
-            &mut self.viewport.row,
-            self.row,
-            dy,
-            lengths.iter().copied().max().unwrap_or(0),
-        );
+    pub(super) fn pan(
+        &mut self,
+        dx: isize,
+        dy: isize,
+        lengths: &[usize],
+        window: Option<GraphWindow>,
+    ) {
+        self.viewport.pan(self.position(), lengths, dx, dy, window);
     }
 }
 
@@ -323,36 +421,17 @@ impl Workspace {
         tile: Option<TileId>,
         dx: isize,
         dy: isize,
+        window: Option<GraphWindow>,
     ) {
         let Some(graph) = self.graph_for_gesture(tile) else {
             return;
         };
         let lengths = graph.mode.lengths(project);
-        graph.current_mut().pan(dx, dy, &lengths);
+        graph.current_mut().pan(dx, dy, &lengths, window);
     }
 
-    pub(super) fn zoom_graph_horizontal(
-        &mut self,
-        tile: Option<TileId>,
-        change: super::zoom::Zoom,
-    ) -> Option<f32> {
-        let page = self.graph_for_gesture(tile)?.current_mut();
-        use super::zoom::Zoom;
-        match change {
-            Zoom::Fit | Zoom::Reset => page.reset_viewport(),
-            Zoom::In | Zoom::Out | Zoom::Scale(..) => {
-                page.zoom_horizontal(change.factor(super::WHEEL_ZOOM_BASE_FACTOR));
-            }
-        }
-        Some(page.viewport.horizontal)
-    }
-
-    pub(super) fn zoom_graph_vertical(&mut self, tile: Option<TileId>, factor: f32) -> Option<f32> {
-        Some(
-            self.graph_for_gesture(tile)?
-                .current_mut()
-                .zoom_vertical(factor),
-        )
+    pub(super) fn zoom_graph(&mut self, tile: Option<TileId>, change: GraphZoom) -> Option<f32> {
+        Some(self.graph_for_gesture(tile)?.current_mut().zoom(change))
     }
 }
 
@@ -375,11 +454,14 @@ mod tests {
         app.split_tile(signal, SplitAxis::Vertical, Some(DeckKind::Graph))
             .unwrap();
         let composition = app.layout().focus();
-        app.apply_pointer_op(GraphOp::SetGraphMode(GraphMode::Composition))
-            .unwrap();
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(&app)
+                .graph(GraphOp::SetGraphMode(GraphMode::Composition)),
+        )
+        .unwrap();
         app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.25, None);
         app.workspace
-            .pan_graph(app.doc.project(), Some(signal), 2, 0);
+            .pan_graph(app.doc.project(), Some(signal), 2, 0, None);
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let DeckView::Graph(view) = &frame
             .decks
@@ -409,7 +491,7 @@ mod tests {
         let before = *app.workspace.graph();
         app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.5, None);
         app.workspace
-            .pan_graph(app.doc.project(), Some(signal), 2, 1);
+            .pan_graph(app.doc.project(), Some(signal), 2, 1, None);
         assert_eq!(app.workspace.graph(), &before);
         assert_eq!(app.workspace.fallback_graph, fallback);
     }

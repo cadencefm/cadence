@@ -9,6 +9,7 @@ impl App {
     }
     pub(super) fn restore_navigation(&mut self, n: Navigation) {
         let restored = self.workspace.restore_navigation(n, self.doc.project());
+        self.workspace.suppress_cross_deck_hover();
         if restored.moved {
             self.suspend_follow();
         }
@@ -540,6 +541,7 @@ impl App {
             return Ok(Outcome::default());
         }
         if let Some(navigation) = self.workspace.pop_navigation() {
+            self.feedback.clear();
             self.restore_navigation(navigation);
         } else {
             self.feedback.show("At the start of the trail".into());
@@ -937,25 +939,28 @@ pub(crate) fn octave_overlaps_range(octave: i8, min_midi: u8, max_midi: u8) -> b
     oct_lo <= max_midi && oct_hi >= min_midi
 }
 
+/// Only force the octave when the entire phrase is known to be empty.
+/// A chance-based phrase or a derived cycle beyond the editor's bounded
+/// preview can be silent at the cursor and still contain a later hit.
 fn node_notes_empty(project: &Project, node_id: Id, placement: Option<&Placement>) -> bool {
     if placement.is_some_and(|pl| pl.exceptions.iter().any(|e| !e.events.is_empty())) {
         return false;
     }
-    let Some(node) = project.node(node_id) else {
-        return true;
-    };
-    match &node.body {
-        NodeBody::Notes { events, .. } => events.is_empty(),
-        _ => {
-            let len = project.node_period(node_id).unwrap_or(16).min(64) as i64;
-            (0..len).all(|t| {
-                !matches!(
-                    project.evaluate_node(node_id, t),
-                    Ok(NodeValue::Notes(events)) if !events.is_empty()
-                )
-            })
-        }
+    if let Some(NodeBody::Notes { events, .. }) = project.node(node_id).map(|node| &node.body) {
+        return events.is_empty();
     }
+    let Some(period) = project
+        .strictly_periodic_period(node_id)
+        .filter(|&n| n <= material::MAX_LITERAL_STEPS as u64)
+    else {
+        return false;
+    };
+    let mut events = Vec::new();
+    (0..period).all(|step| {
+        cadence_core::evaluate::evaluate_notes_into(project, node_id, step as i64, &mut events)
+            .is_ok()
+            && events.is_empty()
+    })
 }
 
 #[cfg(test)]
@@ -1140,6 +1145,69 @@ mod tests {
         app.input.shift_octave(3 - app.note_octave());
         app.sync_kit_octave_for_node(wide_node_id, EditScope::Definition, false);
         assert_eq!(app.note_octave(), 3);
+    }
+
+    #[test]
+    fn late_derived_kit_hits_keep_the_current_octave() {
+        let mut project = Project::empty();
+        project.racks.push(Rack::voice(
+            1,
+            "Kit",
+            make_kit_rack("Kit", &[(36, "Kick"), (38, "Snare")]),
+        ));
+        let mut lane = Lane::new(2, "Drums", 1);
+        for (id, events) in [(3, vec![NoteEvent::midi(95, 38)]), (5, vec![])] {
+            project.nodes.push(Node::named(
+                id,
+                format!("Notes {id}"),
+                NodeBody::Notes {
+                    length_steps: 96,
+                    events,
+                },
+            ));
+            project.nodes.push(Node::named(
+                id + 1,
+                format!("Derived {id}"),
+                NodeBody::Apply {
+                    op: TransformOp::Velocity { scale: 0.9 },
+                    bypassed: false,
+                    main: id,
+                    side: Vec::new(),
+                },
+            ));
+            lane.launch.push(Launchable::new(id + 1));
+        }
+        for (id, op) in [
+            (
+                7,
+                TransformOp::Chance {
+                    probability: 0.3,
+                    seed: 5,
+                },
+            ),
+            (8, TransformOp::TimeScale { num: 1, den: 16 }),
+        ] {
+            project.nodes.push(Node::named(
+                id,
+                format!("Uncertain {id}"),
+                NodeBody::Apply {
+                    op,
+                    main: 3,
+                    bypassed: false,
+                    side: Vec::new(),
+                },
+            ));
+            lane.launch.push(Launchable::new(id));
+        }
+        project.lanes.push(lane);
+        let mut app = App::new_in_memory(project, "kit-clock.json".into()).unwrap();
+        app.input.shift_octave(4 - app.note_octave());
+        for node in [4, 7, 8] {
+            app.apply(Action::SelectNode { node }).unwrap();
+            assert_eq!(app.note_octave(), 4);
+        }
+        app.apply(Action::SelectNode { node: 6 }).unwrap();
+        assert_eq!(app.note_octave(), 2);
     }
 
     #[test]

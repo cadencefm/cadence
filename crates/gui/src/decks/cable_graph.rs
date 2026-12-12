@@ -457,37 +457,32 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         } else {
             0.0
         };
-        let (col_w, gap_x, scroll_x) = if (zoom_h - 1.0).abs() <= 1e-4 && graph.col_scroll.is_none()
-        {
-            (base_col_w, base_gap_x, 0.0)
+        let (col_w, gap_x) = if (zoom_h - 1.0).abs() <= 1e-4 {
+            (base_col_w, base_gap_x)
         } else {
-            let cw = if (zoom_h - 1.0).abs() <= 1e-4 {
-                base_col_w
-            } else {
-                (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0))
-            };
-            let gx = if col_count > 1 {
-                if (zoom_h - 1.0).abs() <= 1e-4 {
-                    base_gap_x
-                } else {
-                    (base_gap_x * zoom_h).clamp(12.0, 220.0)
-                }
+            let width = (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0));
+            let gap = if col_count > 1 {
+                (base_gap_x * zoom_h).clamp(12.0, 220.0)
             } else {
                 0.0
             };
-            let total_w = col_count as f32 * cw + col_count.saturating_sub(1) as f32 * gx;
-            let sx = if total_w > usable_w {
-                let focus_c = graph
-                    .col_scroll
-                    .or(graph.selected_col)
-                    .unwrap_or(0)
-                    .min(col_count - 1);
-                let sel_center = focus_c as f32 * (cw + gx) + cw * 0.5;
-                (sel_center - usable_w * 0.5).clamp(0.0, total_w - usable_w)
-            } else {
-                0.0
-            };
-            (cw, gx, sx)
+            (width, gap)
+        };
+        let total_w = col_count as f32 * col_w + col_count.saturating_sub(1) as f32 * gap_x;
+        // Each edge may have several anchors that paint the same clipped view.
+        // A fitted row has no such anchors, even with sub-pixel rounding error.
+        let (scroll_x, edge_columns) = if total_w - usable_w > total_w * f32::EPSILON {
+            let pitch = col_w + gap_x;
+            let margin = (usable_w - col_w).max(0.0) * 0.5;
+            let anchor = graph
+                .col_scroll
+                .or(graph.selected_col)
+                .unwrap_or(0)
+                .min(col_count - 1);
+            let scroll = (anchor as f32 * pitch - margin).clamp(0.0, total_w - usable_w);
+            (scroll, (margin / pitch).floor() as usize)
+        } else {
+            (0.0, 0)
         };
 
         // Precompute card rects and offscreen scroll slices for every column.
@@ -517,6 +512,23 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             col_layouts.push(layout);
             node_slots.push(slots);
         }
+
+        // A row can be hidden by the top or bottom overflow strip. Use the
+        // longest visible column's actual first and last scroll positions.
+        let mut first_row = 0;
+        let mut last_start = 0;
+        for column in &col_layouts {
+            if !column.rect.intersect(canvas).is_empty() {
+                first_row = first_row.max(column.above_count);
+                last_start = last_start.max(column.above_count + column.below_count);
+            }
+        }
+        dl.hits
+            .record_graph_window(cadence_app::layout::GraphWindow::measured(
+                edge_columns,
+                first_row,
+                last_start,
+            ));
 
         // Column headers & subtle 2-stop recessed column backplates.
         for (c, (col, lay)) in graph.columns.iter().zip(&col_layouts).enumerate() {

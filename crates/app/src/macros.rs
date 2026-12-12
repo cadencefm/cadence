@@ -63,10 +63,15 @@ impl App {
             }
         };
         let label = match self.driven_now(target) {
+            Some(driven) if driven.live => format!(
+                "{title} written as {:.0}% · live at {:.0}%",
+                value * 100.0,
+                driven.value * 100.0
+            ),
             Some(driven) => format!(
                 "{title} written as {:.0}% · {} plays over it",
                 value * 100.0,
-                driven.curve,
+                driven.driver_label,
             ),
             None => format!("{title} → {:.0}%", value * 100.0),
         };
@@ -121,11 +126,6 @@ impl App {
         );
         let binding = MacroBinding::new(target, min, max);
         binding.validate()?;
-        ensure!(
-            !matches!(target, ParamRef::Macro { .. }),
-            "Macro {} cannot bind to another Macro",
-            usize::from(index) + 1
-        );
         self.doc.project().validate_address(target)?;
 
         let mut macro_control = self
@@ -413,9 +413,15 @@ impl App {
             let target = ParamRef::Macro { index };
             let position = match self.driven_now(target) {
                 Some(driven) if driven.live => {
-                    format!("live {:.0}% over {}", driven.value * 100.0, driven.curve)
+                    format!(
+                        "live {:.0}% over {}",
+                        driven.value * 100.0,
+                        driven.driver_label
+                    )
                 }
-                Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
+                Some(driven) => {
+                    format!("{:.0}% from {}", driven.value * 100.0, driven.driver_label)
+                }
                 None => match self.session.performance().live_value(target) {
                     Some(v) => format!("live {:.0}%", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),

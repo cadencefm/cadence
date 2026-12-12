@@ -29,7 +29,6 @@ use cadence_app::view::{
     ModuleKindTag, RackLensView, RackLensVisualView, RackRole, RackTab, UiModeKind, VoiceRackView,
 };
 
-#[cfg(test)]
 pub(crate) fn draw_rack(
     dl: &mut DisplayList,
     area: Rect,
@@ -38,68 +37,13 @@ pub(crate) fn draw_rack(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_rack_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_rack_with_zoom(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &RackLensView,
-    patchbay_zoom_h: f32,
-    patchbay_zoom_v: f32,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    draw_rack_with_zoom_and_scroll(
-        dl,
-        area,
-        view,
-        patchbay_zoom_h,
-        patchbay_zoom_v,
-        None,
-        None,
-        0,
-        focused,
-        mode,
-        theme,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_rack_with_zoom_and_scroll(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &RackLensView,
-    patchbay_zoom_h: f32,
-    patchbay_zoom_v: f32,
-    patchbay_col_scroll: Option<usize>,
-    patchbay_row_scroll: Option<usize>,
-    rack_strip_scroll: usize,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    let zh = if patchbay_zoom_h.is_finite() {
-        patchbay_zoom_h.clamp(0.5, 2.5)
-    } else {
-        1.0
-    };
-    let zv = if patchbay_zoom_v.is_finite() {
-        patchbay_zoom_v.clamp(0.5, 2.5)
-    } else {
-        1.0
-    };
-    let is_patchbay = matches!(
-        &view.visual,
-        RackLensVisualView::Voice(r) if r.active_tab == RackTab::Patchbay
-    );
-    let zoom_tag = if is_patchbay && ((zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02) {
-        format!("  ·  H {:.0}% V {:.0}%", zh * 100.0, zv * 100.0)
-    } else {
-        String::new()
+    let zoom_tag = match &view.visual {
+        RackLensVisualView::Voice(rack) if rack.active_tab == RackTab::Patchbay => rack
+            .patchbay
+            .viewport
+            .zoom_badge()
+            .map_or_else(String::new, |label| format!("  ·  {label}")),
+        _ => String::new(),
     };
     let badge = if view.output_label.is_empty() {
         (!zoom_tag.is_empty()).then(|| zoom_tag.trim().to_string())
@@ -129,20 +73,7 @@ pub fn draw_rack_with_zoom_and_scroll(
     }
     dl.with_lens_geometry(inner, theme, |dl, inner, theme| match &view.visual {
         RackLensVisualView::Voice(voice) => {
-            draw_voice_rack_deck(
-                dl,
-                inner,
-                view,
-                voice,
-                zh,
-                zv,
-                patchbay_col_scroll,
-                patchbay_row_scroll,
-                rack_strip_scroll,
-                focused,
-                mode,
-                theme,
-            );
+            draw_voice_rack_deck(dl, inner, view, voice, focused, mode, theme);
         }
         RackLensVisualView::Bus(bus_view) => {
             bus::draw_bus_rack_deck(dl, inner, view, bus_view, focused, mode, theme);
@@ -162,17 +93,11 @@ pub fn draw_rack_with_zoom_and_scroll(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_voice_rack_deck(
     dl: &mut DisplayList,
     area: Rect,
     view: &RackLensView,
     rack: &VoiceRackView,
-    patchbay_zoom_h: f32,
-    patchbay_zoom_v: f32,
-    patchbay_col_scroll: Option<usize>,
-    patchbay_row_scroll: Option<usize>,
-    rack_strip_scroll: usize,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -191,27 +116,18 @@ fn draw_voice_rack_deck(
             body,
             view,
             rack,
-            rack_strip_scroll,
+            rack.strip_scroll,
             focused,
             mode,
             theme,
         ),
-        RackTab::Patchbay => patchbay::draw_patchbay_tab(
-            dl,
-            body,
-            &rack.patchbay,
-            patchbay_zoom_h,
-            patchbay_zoom_v,
-            patchbay_col_scroll,
-            patchbay_row_scroll,
-            theme,
-        ),
+        RackTab::Patchbay => patchbay::draw_patchbay_tab(dl, body, &rack.patchbay, theme),
         RackTab::Zones => zones::draw_zones_tab(
             dl,
             body,
             view,
             rack,
-            rack_strip_scroll,
+            rack.strip_scroll,
             focused,
             mode,
             theme,

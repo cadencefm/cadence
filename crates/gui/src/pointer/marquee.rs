@@ -76,11 +76,10 @@ pub(super) fn promote_marquee_drag(
             })
         }
         HitTarget::Arrange(_) => {
-            let b = hits
-                .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
-                .map_or(bounds, |e| e.bounds);
+            let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits)?;
+            let b = score_bounds(hits, tile, ArrangeHit::TimelineBody)?;
             Some(ActiveDrag::MarqueeSelect {
-                kind: MarqueeKind::Arrange,
+                kind: MarqueeKind::Arrange(tile),
                 canvas_bounds: b,
                 origin,
                 current,
@@ -106,29 +105,24 @@ pub(super) fn promote_marquee_drag(
     }
 }
 
-pub(super) fn resolve_arrange_row_at_y(y: f32, frame: &FrameView, hits: &HitMap) -> Option<usize> {
-    let arr = find_arrange_view(frame)?;
-    let mut rows: Vec<(usize, Rect)> = Vec::new();
-    for entry in hits.entries() {
-        if let HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) = entry.target {
-            if let Some(idx) = arr.lanes.iter().position(|l| l.id == lane_id) {
-                rows.push((idx, entry.bounds));
-            }
-        }
-    }
-    if rows.is_empty() {
-        return (!arr.lanes.is_empty()).then_some(0);
-    }
-    rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
-    if y <= rows[0].1.y {
-        return Some(rows[0].0);
-    }
-    for &(idx, r) in &rows {
-        if y >= r.y && y <= r.bottom() {
-            return Some(idx);
-        }
-    }
-    rows.last().map(|&(idx, _)| idx)
+pub(super) fn resolve_arrange_row_at_y(
+    y: f32,
+    tile: TileId,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> Option<usize> {
+    let arr = find_arrange_view_for_tile(frame, Some(tile))?;
+    let closest = tile_hits(hits, tile, DeckKind::Arrange)
+        .filter_map(|entry| {
+            let HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) = entry.target else {
+                return None;
+            };
+            let bounds = entry.bounds;
+            let distance = (bounds.y - y).max(y - bounds.bottom()).max(0.0);
+            Some((lane_id, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    arr.lanes.iter().position(|lane| lane.id == closest.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -211,14 +205,16 @@ pub(super) fn step_marquee_drag(
                 );
             }
         }
-        MarqueeKind::Arrange => {
-            let Some(arr) = find_arrange_view(frame) else {
+        MarqueeKind::Arrange(tile) => {
+            let Some(arr) = find_arrange_view_for_tile(frame, Some(tile)) else {
                 return;
             };
             let s0 = arrange_step_at_x(canvas_bounds, min_x, arr);
             let s1 = arrange_step_at_x(canvas_bounds, max_x, arr);
-            let r0 = resolve_arrange_row_at_y(min_y, frame, hits).unwrap_or(0);
-            let r1 = resolve_arrange_row_at_y(max_y, frame, hits).unwrap_or(r0);
+            let Some(r0) = resolve_arrange_row_at_y(min_y, tile, frame, hits) else {
+                return;
+            };
+            let r1 = resolve_arrange_row_at_y(max_y, tile, frame, hits).unwrap_or(r0);
             let key = (
                 r0.min(r1),
                 r0.max(r1),

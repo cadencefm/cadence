@@ -30,10 +30,7 @@ pub(super) struct GraphHeader<'a> {
 impl GraphHeader<'_> {
     /// Preserve the zoom readout when only part of a long selection fits.
     fn badge(&self, capacity: usize) -> Option<String> {
-        let horizontal = self.viewport.horizontal;
-        let vertical = self.viewport.vertical;
-        if (horizontal - 1.0).abs() > 0.02 || (vertical - 1.0).abs() > 0.02 {
-            let zoom = format!("H {:.0}% V {:.0}%", horizontal * 100., vertical * 100.);
+        if let Some(zoom) = self.viewport.zoom_badge() {
             let zoom_len = zoom.chars().count();
             if zoom_len <= capacity {
                 let remaining = capacity.saturating_sub(zoom_len + 3);

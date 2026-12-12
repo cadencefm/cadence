@@ -7,7 +7,98 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+impl MaterialOccurrence {
+    /// When a transform combines several source clocks, prefer the earliest
+    /// active contribution to the inspected step. A trace-row click supplies
+    /// its own explicit step and can select any other contribution.
+    fn stage_step(
+        self,
+        project: &Project,
+        node: Id,
+        live: &[(crate::ParamRef, f32)],
+    ) -> Result<Option<usize>> {
+        let trace = project.trace_step(self.lane, self.song_step, live)?;
+        let placement = match trace.resolution {
+            cadence_core::material::StepResolution::ExplicitSilence {
+                occluded_placement, ..
+            } => occluded_placement,
+            _ => trace.placement,
+        };
+        if placement != Some(self.placement) {
+            return Ok(None);
+        }
+        let clocks = trace.stages.iter().flat_map(|stage| {
+            let main = (stage.effective_node == node || stage.authored_node == node)
+                .then_some((!stage.output.active(), stage.stage_time));
+            let sides = stage
+                .side_inputs
+                .iter()
+                .filter(|input| input.effective_node == node || input.authored_node == node)
+                .map(|input| (!input.value.active(), input.stage_time));
+            main.into_iter().chain(sides)
+        });
+        clocks
+            .min()
+            .map(|(_, at)| project.editor_step(node, at))
+            .transpose()
+    }
+}
+
 impl crate::layout::MaterialRackState {
+    pub(crate) fn output_for(&self, project: &Project, focused: Id) -> Id {
+        self.output_node
+            .filter(|&output| {
+                project.contains_material(output, focused, self.edit_scope.override_scope())
+            })
+            .unwrap_or(focused)
+    }
+
+    /// Pan bounds and rendered positions share the same postorder walk.
+    /// Main inputs land on row zero. Shared inputs retain all of their ports.
+    pub(crate) fn patchbay_columns(
+        project: &Project,
+        output: Id,
+        scope: Option<cadence_core::material::NodeOverrideScope>,
+        mut place: impl FnMut(&crate::Node, usize, usize, &[(Id, &'static str)]),
+    ) -> Vec<usize> {
+        use std::collections::{hash_map::Entry, HashMap};
+        let mut pending = vec![(output, false)];
+        let mut dependencies = HashMap::new();
+        let mut columns: HashMap<Id, usize> = HashMap::new();
+        let mut rows = Vec::new();
+        while let Some((id, expanded)) = pending.pop() {
+            if !expanded {
+                let Entry::Vacant(slot) = dependencies.entry(id) else {
+                    continue;
+                };
+                let Some(node) = project.node(id) else {
+                    continue;
+                };
+                let mut ports = node.body.source_roles();
+                for (source, _) in &mut ports {
+                    *source = project.resolve_node_override(scope, *source).0;
+                }
+                pending.push((id, true));
+                pending.extend(ports.iter().rev().map(|&(source, _)| (source, false)));
+                slot.insert((node, ports));
+                continue;
+            }
+            let (node, ports) = &dependencies[&id];
+            let col = ports
+                .iter()
+                .filter_map(|(id, _)| columns.get(id))
+                .max()
+                .map_or(0, |c| c + 1);
+            columns.insert(id, col);
+            if col == rows.len() {
+                rows.push(0);
+            }
+            place(node, col, rows[col], ports);
+            rows[col] += 1;
+        }
+        rows
+    }
+
     /// Only a playable placement can host local step exceptions.
     pub(crate) fn step_scope(&self, project: &Project) -> EditScope {
         let visit = self.occurrence.and_then(|at| at.visit);
@@ -104,6 +195,7 @@ impl DeckState {
     pub(super) fn set_material_scope(&mut self, scope: MaterialEditScope) {
         if self.material.edit_scope != scope {
             self.material.edit_scope = scope;
+            self.material.center_patchbay();
             self.position.selection = Arc::default();
             self.position.clear_pitch_lock();
         }
@@ -114,6 +206,7 @@ impl DeckState {
             self.set_material_scope(MaterialEditScope::SharedSource);
         }
         self.material.output_node = Some(output);
+        self.material.center_patchbay();
         self.position.focus_stage(step);
     }
 }
@@ -168,12 +261,9 @@ impl Workspace {
         node: Id,
         step: Option<usize>,
         promote_output: bool,
+        live: &[(crate::ParamRef, f32)],
     ) -> Result<()> {
         ensure!(project.node(node).is_some(), "Node missing");
-        let step = match step {
-            Some(step) => step % project.editor_period(node)?.max(1),
-            None => 0,
-        };
         let deck = self.material_deck_mut(tile)?;
         let rack = &deck.state.material;
         let anchor = rack.output_node.or(match deck.target {
@@ -187,6 +277,14 @@ impl Workspace {
                     && project.contains_material(root, node, rack.edit_scope.override_scope())
             })
             .unwrap_or(node);
+        let step = match (step, rack.occurrence) {
+            (Some(step), _) => step % project.editor_period(node)?,
+            (None, _) if deck.target == Target::Node(node) => deck.state.position.step,
+            (None, Some(at)) if !promote_output => {
+                at.stage_step(project, node, live)?.unwrap_or_default()
+            }
+            _ => 0,
+        };
         deck.target = Target::Node(node);
         deck.state.focus_stage(output, step);
         self.layout.set_focus(tile);
@@ -309,6 +407,47 @@ impl Workspace {
         state.material.output_node = Some(output);
         state.position = MaterialPosition::default();
         Ok(())
+    }
+
+    /// A graph gesture never changes the Panel's time window or note selection.
+    pub(crate) fn pan_material_patchbay(
+        &mut self,
+        project: &Project,
+        tile: Option<TileId>,
+        dx: isize,
+        dy: isize,
+        window: Option<super::GraphWindow>,
+    ) -> bool {
+        let Some(deck) = self.lens_at(DeckKind::Pattern, tile) else {
+            return false;
+        };
+        let material = deck.state.material;
+        if material.tab != MaterialRackTab::Patchbay {
+            return false;
+        }
+        let Target::Node(focused) = deck.target else {
+            return true;
+        };
+        let scope = material.edit_scope.override_scope();
+        let output = project
+            .resolve_node_override(scope, material.output_for(project, focused))
+            .0;
+        let mut position = None;
+        let lengths = crate::layout::MaterialRackState::patchbay_columns(
+            project,
+            output,
+            scope,
+            |node, col, row, _| {
+                if node.id == focused {
+                    position = Some((col, row));
+                }
+            },
+        );
+        if let Some(view) = self.material_viewport_mut(tile) {
+            let anchor = position.unwrap_or((lengths.len().saturating_sub(1), 0));
+            view.material.pan_patchbay(anchor, &lengths, dx, dy, window);
+        }
+        true
     }
 
     pub(crate) fn pan_material(

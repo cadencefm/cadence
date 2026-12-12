@@ -8,48 +8,125 @@ use std::sync::{Arc, Weak};
 #[derive(Clone, Debug)]
 struct Buffer(Weak<SampleData>);
 
+impl Eq for Buffer {}
+
 impl PartialEq for Buffer {
     fn eq(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Subject {
     Graph {
         mode: GraphMode,
         document: crate::generation::Generation,
-        revision: u64,
     },
     Voice {
         rack: Id,
         zone: u16,
         tab: RackTab,
         identity: ZoneIdentity,
-        revision: u64,
     },
     Sample {
         rack: Id,
         zone: u16,
         module: u16,
         identity: ZoneIdentity,
-        buffer: Buffer,
+        buffer: Option<Buffer>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LensSource {
     tile: TileId,
     subject: Subject,
+    revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoverItem {
+    GraphNode { col: usize, row: usize },
+    SignalCable(usize),
+    SampleSlice(usize),
+    SampleFrame(usize),
+    SampleToolbar(usize),
+}
+
+/// Keyboard gestures retain the same projection as the pointer hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LensHover {
+    source: LensSource,
+    item: HoverItem,
+}
+
+impl LensHover {
+    pub(crate) fn reveal(self, app: &mut App, tile: Option<TileId>) -> Option<()> {
+        if tile != Some(self.source.tile) || !self.source.is_current(app) {
+            return None;
+        }
+        app.focus_tile(self.source.tile);
+        match (self.source.subject, self.item) {
+            (Subject::Graph { mode, .. }, HoverItem::GraphNode { col, row }) => {
+                app.workspace.pick_graph_node(
+                    app.doc.project(),
+                    tile,
+                    mode,
+                    col,
+                    row,
+                    crate::workspace::GraphPick::Reveal,
+                )?;
+            }
+            (
+                Subject::Graph {
+                    mode: GraphMode::Signal,
+                    ..
+                },
+                HoverItem::SignalCable(index),
+            ) => app.select_signal_graph_cable(tile, index),
+            (
+                Subject::Sample {
+                    rack, zone, module, ..
+                },
+                HoverItem::SampleFrame(frame),
+            ) => app.seek_sample_frame((rack, zone, module), frame),
+            (
+                Subject::Sample {
+                    rack, zone, module, ..
+                },
+                HoverItem::SampleSlice(index),
+            ) => app.seek_sample_slice((rack, zone, module), index),
+            (Subject::Sample { .. }, HoverItem::SampleToolbar(index)) => {
+                app.workspace.select_sample_field(index)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
 }
 
 impl FrameView {
-    pub fn lens_source(&self, tile: TileId) -> Option<LensSource> {
+    pub fn lens_hover(&self, tile: TileId, item: HoverItem) -> Option<HoveredEntity> {
+        Some(HoveredEntity::Lens(LensHover {
+            source: self.lens_source(tile)?,
+            item,
+        }))
+    }
+
+    pub fn lens_sources(&self) -> impl Iterator<Item = &LensSource> {
         self.decks
             .iter()
-            .find(|slot| slot.id == tile)?
-            .lens_source
-            .clone()
+            .filter_map(|slot| slot.lens_source.as_ref())
+    }
+
+    pub fn focused_lens_source(&self) -> Option<LensSource> {
+        self.lens_source(self.focused)
+    }
+
+    pub fn lens_source(&self, tile: TileId) -> Option<LensSource> {
+        self.lens_sources()
+            .find(|source| source.tile == tile)
+            .cloned()
     }
 }
 
@@ -63,7 +140,6 @@ impl LensSource {
                     GraphMode::Composition
                 },
                 document: app.doc.generation(),
-                revision: app.revision(),
             },
             DeckView::Rack(view) => {
                 let RackLensVisualView::Voice(voice) = &view.visual else {
@@ -76,23 +152,22 @@ impl LensSource {
                     zone,
                     tab: voice.active_tab,
                     identity: app.doc.zone_identity(rack, zone)?,
-                    revision: app.revision(),
                 }
             }
-            DeckView::Sample(view) => Subject::Sample {
-                rack: view.rack_id,
-                zone: view.zone_id,
-                module: view.module_id,
-                identity: app.doc.zone_identity(view.rack_id, view.zone_id)?,
-                buffer: Buffer(Arc::downgrade(&app.loaded_sample_for(
-                    view.rack_id,
-                    view.zone_id,
-                    view.module_id,
-                )?)),
-            },
+            DeckView::Sample(view) => {
+                return Self::sample_for_target(
+                    app,
+                    tile,
+                    (view.rack_id, view.zone_id, view.module_id),
+                )
+            }
             _ => return None,
         };
-        Some(LensSource { tile, subject })
+        Some(Self {
+            tile,
+            subject,
+            revision: app.revision(),
+        })
     }
 }
 
@@ -110,8 +185,99 @@ enum Action {
 }
 
 impl LensSource {
+    pub(crate) fn sample_for_target(
+        app: &App,
+        tile: TileId,
+        (rack, zone, module): (Id, u16, u16),
+    ) -> Option<Self> {
+        let identity = app.doc.zone_identity(rack, zone)?;
+        let buffer = app
+            .loaded_sample_for(rack, zone, module)
+            .map(|sample| Buffer(Arc::downgrade(&sample)));
+        Some(Self {
+            tile,
+            revision: app.revision(),
+            subject: Subject::Sample {
+                rack,
+                zone,
+                module,
+                identity,
+                buffer,
+            },
+        })
+    }
+
+    pub(crate) fn current_sample(&self, app: &App) -> Option<(Id, u16, u16)> {
+        let Subject::Sample {
+            rack, zone, module, ..
+        } = self.subject
+        else {
+            return None;
+        };
+        (self.tile == app.layout().focus() && self.is_current(app)).then_some((rack, zone, module))
+    }
+
+    pub(crate) fn is_current(&self, app: &App) -> bool {
+        self.revision == app.revision() && self.has_subject(app)
+    }
+
+    fn has_subject(&self, app: &App) -> bool {
+        let tile = Some(self.tile);
+        match &self.subject {
+            Subject::Graph { mode, document } => {
+                app.doc.generation() == *document
+                    && app
+                        .workspace
+                        .lens_at(DeckKind::Graph, tile)
+                        .is_some_and(|deck| deck.state.graph.mode() == *mode)
+            }
+            Subject::Voice {
+                rack,
+                zone,
+                tab,
+                identity,
+            } => {
+                app.doc.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                    && app
+                        .workspace
+                        .lens_at(DeckKind::Rack, tile)
+                        .is_some_and(|deck| {
+                            deck.target == crate::layout::Target::Rack(RackRef::Rack(*rack))
+                                && deck.state.rack.tab == *tab
+                        })
+                    && app.active_rack_zone(*rack).is_some_and(|z| z.id == *zone)
+            }
+            Subject::Sample {
+                rack,
+                zone,
+                module,
+                identity,
+                buffer,
+            } => {
+                app.doc.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                    && app.sample_target_at(tile) == Some((*rack, *zone, *module))
+                    && app
+                        .loaded_sample_for(*rack, *zone, *module)
+                        .map(|s| Buffer(Arc::downgrade(&s)))
+                        == *buffer
+            }
+        }
+    }
+
     pub fn tile(&self) -> TileId {
         self.tile
+    }
+
+    /// Marker motion may advance the project while retaining the same decoded audio.
+    pub fn matches_sample(&self, frame: &FrameView) -> bool {
+        let drag = frame.interaction.drag;
+        matches!(self.subject, Subject::Sample { .. })
+            && (!drag.is_active() || frame.focused == self.tile)
+            && frame.lens_sources().any(|current| {
+                current.tile == self.tile
+                    && current.subject == self.subject
+                    && drag.accepts_revision(self.revision, current.revision)
+            })
     }
 
     pub fn graph(self, action: GraphOp) -> LensOp {
@@ -138,66 +304,29 @@ impl LensSource {
 
 impl LensOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        let LensSource { tile, subject } = self.source;
-        if app.layout().focus() != tile {
+        let source = self.source;
+        if app.layout().focus() != source.tile || app.has_blocking_overlay() {
             return Ok(Outcome::default());
         }
-        match (subject, self.action) {
-            (
-                Subject::Graph {
-                    mode,
-                    document,
-                    revision,
-                },
-                Action::Graph(op),
-            ) if app.doc.generation() == document
-                && app.revision() == revision
-                && app
-                    .workspace
-                    .lens_at(DeckKind::Graph, Some(tile))
-                    .is_some_and(|deck| deck.state.graph.mode() == mode) =>
-            {
-                op.dispatch(app)
-            }
-            (
-                Subject::Voice {
-                    rack,
-                    zone,
-                    tab,
-                    identity,
-                    revision,
-                },
-                Action::Sound(op),
-            ) if app.revision() == revision
-                && app.doc.zone_identity(rack, zone).as_ref() == Some(&identity)
-                && app
-                    .workspace
-                    .lens_at(DeckKind::Rack, Some(tile))
-                    .is_some_and(|deck| {
-                        deck.target == crate::layout::Target::Rack(RackRef::Rack(rack))
-                            && deck.state.rack.tab == tab
-                    })
-                && app.active_rack_zone(rack).is_some_and(|z| z.id == zone) =>
-            {
-                op.dispatch(app)
-            }
+        let current = if matches!(self.action, Action::Sample(_)) {
+            app.pointer_drag_session()
+                .accepts_revision(source.revision, app.revision())
+                && source.has_subject(app)
+        } else {
+            source.is_current(app)
+        };
+        if !current {
+            return Ok(Outcome::default());
+        }
+        match (source.subject, self.action) {
+            (Subject::Graph { mode, .. }, Action::Graph(op)) => op.dispatch(app, mode),
+            (Subject::Voice { rack, zone, .. }, Action::Sound(op)) => op.dispatch(app, rack, zone),
             (
                 Subject::Sample {
-                    rack,
-                    zone,
-                    module,
-                    identity,
-                    buffer,
+                    rack, zone, module, ..
                 },
                 Action::Sample(op),
-            ) if app.doc.zone_identity(rack, zone).as_ref() == Some(&identity)
-                && app.sample_target_at(Some(tile)) == Some((rack, zone, module))
-                && app
-                    .loaded_sample_for(rack, zone, module)
-                    .is_some_and(|s| buffer.0.ptr_eq(&Arc::downgrade(&s))) =>
-            {
-                op.dispatch(app)
-            }
+            ) => op.dispatch(app, rack, zone, module),
             _ => Ok(Outcome::default()),
         }
     }

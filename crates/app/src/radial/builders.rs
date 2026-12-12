@@ -6,7 +6,6 @@ use super::{
     RadialRing, RadialTarget, RootMaterialKind,
 };
 use crate::layout::{DeckKind, TileId};
-use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, MixerSlot, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
@@ -414,17 +413,7 @@ impl App {
             }
             NormalScope::Sample => {
                 if let Some((rack_id, zone_id, module_id)) = self.focused_sample_target() {
-                    let slice_index = self
-                        .sampler_module_at(rack_id, zone_id, module_id)
-                        .and_then(|smp| {
-                            let frames = self.module_sample_frames(rack_id, zone_id, module_id);
-                            let (start, end) = effective_sampler_bounds(smp, frames);
-                            let regions = cadence_core::dsp::slice_regions(&smp.slices, start, end);
-                            active_slice_index_for_cursor(
-                                &regions,
-                                self.workspace.sample().cursor_frame(),
-                            )
-                        });
+                    let slice_index = self.active_sample_marker(rack_id, zone_id, module_id);
                     return RadialTarget::Sample {
                         rack_id,
                         zone_id,
@@ -509,43 +498,44 @@ impl App {
         )];
 
         if address.is_automatable() {
-            // 1. Assign Macro ▸ (`M1..M8` = 8 petals `1..8`, exact 8-petal ring fit!).
-            let macro_petals: Vec<RadialPetal> = (0..MAX_PROJECT_MACROS)
-                .map(|i| {
-                    let slot = i as u8;
-                    let tag = char::from_digit((i + 1) as u32, 10).unwrap_or('1');
-                    let (label, badge) = if let Some(mac) = self.doc.project().macro_control(slot) {
-                        let bound = mac.bindings.iter().any(|b| b.target == address);
-                        let b = if bound {
-                            Some("BOUND".into())
-                        } else if mac.bindings.len() >= MAX_MACRO_BINDINGS {
-                            Some("FULL".into())
-                        } else {
-                            None
-                        };
-                        (format!("M{} · {}", i + 1, mac.name), b)
-                    } else {
-                        (
-                            format!("M{} · {}", i + 1, MacroControl::default_name(slot)),
-                            None,
+            if cadence_core::macros::MacroBinding::accepts(address) {
+                let macro_petals: Vec<RadialPetal> = (0..MAX_PROJECT_MACROS)
+                    .map(|i| {
+                        let slot = i as u8;
+                        let tag = char::from_digit((i + 1) as u32, 10).unwrap_or('1');
+                        let (label, badge) =
+                            if let Some(mac) = self.doc.project().macro_control(slot) {
+                                let bound = mac.bindings.iter().any(|b| b.target == address);
+                                let b = if bound {
+                                    Some("BOUND".into())
+                                } else if mac.bindings.len() >= MAX_MACRO_BINDINGS {
+                                    Some("FULL".into())
+                                } else {
+                                    None
+                                };
+                                (format!("M{} · {}", i + 1, mac.name), b)
+                            } else {
+                                (
+                                    format!("M{} · {}", i + 1, MacroControl::default_name(slot)),
+                                    None,
+                                )
+                            };
+                        RadialPetal::action(
+                            tag,
+                            label,
+                            RadialCommand::BindParamToMacro { address, slot },
+                            badge,
+                            false,
                         )
-                    };
-                    RadialPetal::action(
-                        tag,
-                        label,
-                        RadialCommand::BindParamToMacro { address, slot },
-                        badge,
-                        false,
-                    )
-                })
-                .collect();
-            petals.push(RadialPetal::subring(
-                'w',
-                "Assign Macro",
-                format!("{param_label} · ASSIGN MACRO"),
-                macro_petals,
-            ));
-
+                    })
+                    .collect();
+                petals.push(RadialPetal::subring(
+                    'w',
+                    "Assign Macro",
+                    format!("{param_label} · ASSIGN MACRO"),
+                    macro_petals,
+                ));
+            }
             // 2. MIDI Learn (`MidiTarget::Param` or `ProjectMacro`).
             petals.push(RadialPetal::action(
                 't',
@@ -772,7 +762,7 @@ impl App {
 
         petals.push(RadialPetal::action(
             'e',
-            "Open Pattern",
+            "Open Material",
             RadialCommand::OpenChainStage { node_id: open_id },
             Some("EDIT".into()),
             false,
@@ -956,7 +946,7 @@ impl App {
         if !is_silence {
             petals.push(RadialPetal::action(
                 'e',
-                "Open Pattern",
+                "Open Material",
                 RadialCommand::OpenArrangePlacement {
                     lane_id,
                     placement_id,
@@ -1414,8 +1404,8 @@ impl App {
             ),
             RadialPetal::action(
                 'd',
-                "Duplicate Section",
-                RadialCommand::DuplicateSection { instance_id },
+                "Append Pass",
+                RadialCommand::AppendSectionPass { section_id },
                 None,
                 false,
             ),
@@ -1447,6 +1437,20 @@ impl App {
                 || node.is_some_and(|n| {
                     matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
                 }));
+
+        let clear_pattern = || {
+            if self.workspace.pattern_scope() != EditScope::Definition {
+                return None;
+            }
+            crate::editing::cleared_pattern_body(&node?.body)?;
+            Some(RadialPetal::action(
+                'c',
+                "Clear Pattern",
+                RadialCommand::ClearPattern { node_id },
+                Some("EMPTY".into()),
+                true,
+            ))
+        };
 
         let mut petals = Vec::new();
         if let Some(n) = node {
@@ -1528,27 +1532,33 @@ impl App {
                     None,
                     false,
                 ),
-                RadialPetal::action(
-                    'd',
-                    "Double Length",
-                    RadialCommand::PatternTransform {
-                        node_id,
-                        op: PatternQuickTransform::DoubleLength,
-                    },
-                    Some("×2".into()),
-                    false,
-                ),
-                RadialPetal::action(
-                    'v',
-                    "Halve Length",
-                    RadialCommand::PatternTransform {
-                        node_id,
-                        op: PatternQuickTransform::HalveLength,
-                    },
-                    Some("÷2".into()),
-                    false,
-                ),
             ]);
+            if let Ok(length) = self.project().editor_period(node_id) {
+                for (tag, label, op, badge) in [
+                    (
+                        'd',
+                        "Double Length",
+                        PatternQuickTransform::DoubleLength,
+                        "×2",
+                    ),
+                    (
+                        'v',
+                        "Halve Length",
+                        PatternQuickTransform::HalveLength,
+                        "÷2",
+                    ),
+                ] {
+                    if op.resized_length(length).is_ok() {
+                        transform_petals.push(RadialPetal::action(
+                            tag,
+                            label,
+                            RadialCommand::PatternTransform { node_id, op },
+                            Some(badge.into()),
+                            false,
+                        ));
+                    }
+                }
+            }
         }
         if !is_editable_notes {
             transform_petals.push(RadialPetal::action(
@@ -1789,10 +1799,7 @@ impl App {
                     false,
                 ),
             ];
-            if matches!(self.workspace.pattern_scope(), EditScope::Definition)
-                && (is_literal
-                    || node.is_some_and(|n| matches!(n.body, NodeBody::Variation { .. })))
-            {
+            if matches!(self.workspace.pattern_scope(), EditScope::Definition) && is_literal {
                 if let Ok(cadence_core::material::NodeValue::Notes(ref evs)) =
                     self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
                 {
@@ -1814,14 +1821,8 @@ impl App {
                         ));
                     }
                 }
-                tools_sub.push(RadialPetal::action(
-                    'c',
-                    "Clear Pattern",
-                    RadialCommand::ClearPattern { node_id },
-                    Some("EMPTY".into()),
-                    true,
-                ));
             }
+            tools_sub.extend(clear_pattern());
             if matches!(self.workspace.pattern_scope(), EditScope::Definition) {
                 tools_sub.push(RadialPetal::action(
                     'x',
@@ -1964,13 +1965,15 @@ impl App {
                     Some(if hit { "ON" } else { "OFF" }.into()),
                     false,
                 ));
-                petals.push(RadialPetal::action(
-                    'd',
-                    "Clear Step",
-                    RadialCommand::ClearRhythmStep { node_id, step },
-                    None,
-                    false,
-                ));
+                if hit {
+                    petals.push(RadialPetal::action(
+                        'd',
+                        "Clear Step",
+                        RadialCommand::ClearRhythmStep { node_id, step },
+                        None,
+                        false,
+                    ));
+                }
             }
             petals.push(RadialPetal::action(
                 'e',
@@ -1979,27 +1982,19 @@ impl App {
                 Some("GEN".into()),
                 false,
             ));
-        } else if matches!(node_ty, Some(NodeType::Values(_))) {
-            if let Some(NodeBody::Values { unit, mode, .. }) = node.map(|n| &n.body) {
-                if *unit == ValueUnit::Normalized {
+        } else if node_ty == Some(NodeType::Values(ValueUnit::Normalized)) {
+            if let Some(current) =
+                node.and_then(|n| crate::value_editor::editable_value_mode(&n.body))
+            {
+                for (tag, label, mode) in [
+                    ('1', "Hold Steps", ValueMode::Hold),
+                    ('2', "Linear Ramp", ValueMode::Ramp),
+                ] {
                     petals.push(RadialPetal::action(
-                        '1',
-                        "Hold Steps",
-                        RadialCommand::SetNodeValueMode {
-                            node_id,
-                            mode: ValueMode::Hold,
-                        },
-                        (*mode == ValueMode::Hold).then(|| "ACTIVE".into()),
-                        false,
-                    ));
-                    petals.push(RadialPetal::action(
-                        '2',
-                        "Linear Ramp",
-                        RadialCommand::SetNodeValueMode {
-                            node_id,
-                            mode: ValueMode::Ramp,
-                        },
-                        (*mode == ValueMode::Ramp).then(|| "ACTIVE".into()),
+                        tag,
+                        label,
+                        RadialCommand::SetNodeValueMode { node_id, mode },
+                        (mode == current).then(|| "ACTIVE".into()),
                         false,
                     ));
                 }
@@ -2072,15 +2067,8 @@ impl App {
                 Some("BAKE".into()),
                 false,
             ));
-        } else {
-            node_tools.push(RadialPetal::action(
-                'c',
-                "Clear Pattern",
-                RadialCommand::ClearPattern { node_id },
-                Some("EMPTY".into()),
-                true,
-            ));
         }
+        node_tools.extend(clear_pattern());
         node_tools.push(RadialPetal::action(
             'x',
             "Delete Pattern",
@@ -2103,7 +2091,10 @@ impl App {
             "TOOLS",
             node_tools,
         ));
-        if matches!(node.map(|n| &n.body), Some(NodeBody::Values { .. })) {
+        if self
+            .value_cursor_at(node_id, step)
+            .is_some_and(|p| p.deletable())
+        {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Point",
@@ -2125,7 +2116,7 @@ impl App {
 
         petals.push(RadialPetal::action(
             'e',
-            "Open Pattern",
+            "Open Material",
             RadialCommand::OpenMaterialInPattern { node_id },
             Some("EDIT".into()),
             false,
@@ -3166,20 +3157,23 @@ impl App {
         ];
 
         if !empty {
-            let edit_wav_petals = vec![
-                RadialPetal::action(
-                    '1',
-                    "Normalize (-0.5 dBFS)",
-                    RadialCommand::SampleProcess {
-                        rack_id,
-                        zone_id,
-                        module_id,
-                        op: SampleEditOp::Normalize { target_dbfs: -0.5 },
-                    },
-                    Some("WAV".into()),
-                    false,
-                ),
-                RadialPetal::action(
+            let mut edit_wav_petals = vec![RadialPetal::action(
+                '1',
+                "Normalize (-0.5 dBFS)",
+                RadialCommand::SampleProcess {
+                    rack_id,
+                    zone_id,
+                    module_id,
+                    op: SampleEditOp::Normalize { target_dbfs: -0.5 },
+                },
+                Some("WAV".into()),
+                false,
+            )];
+            if self
+                .sampler_module_at(rack_id, zone_id, module_id)
+                .is_some_and(|sampler| sampler.is_cropped(total_frames))
+            {
+                edit_wav_petals.push(RadialPetal::action(
                     '2',
                     "Trim to Crop Range",
                     RadialCommand::SampleProcess {
@@ -3190,7 +3184,9 @@ impl App {
                     },
                     Some("WAV".into()),
                     false,
-                ),
+                ));
+            }
+            edit_wav_petals.extend([
                 RadialPetal::action(
                     '3',
                     "Reverse Sample",
@@ -3227,8 +3223,7 @@ impl App {
                     None,
                     false,
                 ),
-            ];
-
+            ]);
             let mut kit_petals = Vec::new();
             if let Some(slice_idx) = slice_index {
                 kit_petals.push(RadialPetal::action(
@@ -3244,8 +3239,11 @@ impl App {
                     false,
                 ));
             }
-            kit_petals.extend([
-                RadialPetal::action(
+            if self
+                .active_sample_marker(rack_id, zone_id, module_id)
+                .is_some()
+            {
+                kit_petals.push(RadialPetal::action(
                     'e',
                     "Build Pad Kit",
                     RadialCommand::SampleBuildPadKit {
@@ -3255,7 +3253,9 @@ impl App {
                     },
                     Some("KIT".into()),
                     false,
-                ),
+                ));
+            }
+            kit_petals.extend([
                 RadialPetal::action(
                     'w',
                     "Write RIFF Metadata",
@@ -3344,7 +3344,7 @@ impl App {
 
         let mut petals = vec![RadialPetal::action(
             'e',
-            "Open Pattern",
+            "Open Material",
             RadialCommand::BankOpenPattern { lane_idx, slot_idx },
             None,
             false,
@@ -3377,12 +3377,14 @@ impl App {
     }
 
     fn build_graph_ring(&self, is_composition: bool, col: usize, row: usize) -> RadialRing {
+        let open_target;
         let mut toggle_petal: Option<RadialPetal> = None;
         let (title, subtitle) = if is_composition {
             let target = CompositionTarget::columns(self.project())
                 .get(col)
                 .and_then(|c| c.get(row))
                 .copied();
+            open_target = target.map(GraphTarget::from);
             match target {
                 Some(CompositionTarget::Node(id)) => {
                     let name = self
@@ -3440,6 +3442,7 @@ impl App {
                 .get(col)
                 .and_then(|c| c.get(row))
                 .copied();
+            open_target = target;
             match target {
                 Some(t) => {
                     let name = self.graph_target_label(t);
@@ -3497,17 +3500,16 @@ impl App {
                 None => ("SIGNAL NODE".into(), Some("Signal Graph".into())),
             }
         };
-        let mut petals = vec![RadialPetal::action(
-            'e',
-            "Open Node",
-            RadialCommand::GraphOpenNode {
-                is_composition,
-                col,
-                row,
-            },
-            Some("ENTER".into()),
-            false,
-        )];
+        let mut petals = Vec::new();
+        if let Some(target) = open_target {
+            petals.push(RadialPetal::action(
+                'e',
+                "Open Node",
+                RadialCommand::GraphOpenNode(target),
+                Some("ENTER".into()),
+                false,
+            ));
+        }
         if let Some(toggle) = toggle_petal {
             petals.push(toggle);
         }
@@ -3635,33 +3637,43 @@ impl App {
         }
 
         if deck == DeckKind::Take {
-            let petals = vec![
-                RadialPetal::action(
-                    't',
+            let mut petals = vec![RadialPetal::action(
+                't',
+                if self.session.takes().armed {
+                    "Disarm Take"
+                } else {
+                    "Arm Take"
+                },
+                RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
+                Some(
                     if self.session.takes().armed {
-                        "Disarm Take"
+                        "ARMED"
                     } else {
-                        "Arm Take"
-                    },
-                    RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
-                    Some(
-                        if self.session.takes().armed {
-                            "ARMED"
-                        } else {
-                            "OFF"
-                        }
-                        .into(),
+                        "OFF"
+                    }
+                    .into(),
+                ),
+                false,
+            )];
+            if self.session.takes().has_material() {
+                petals.extend([
+                    RadialPetal::action(
+                        'e',
+                        "Commit Take",
+                        RadialCommand::KeepTakeSelection,
+                        Some("KEEP".into()),
+                        false,
                     ),
-                    false,
-                ),
-                RadialPetal::action(
-                    'e',
-                    "Commit Take",
-                    RadialCommand::KeepTakeSelection,
-                    Some("KEEP".into()),
-                    false,
-                ),
-                RadialPetal::action('x', "Discard Take", RadialCommand::DiscardTake, None, true),
+                    RadialPetal::action(
+                        'x',
+                        "Discard Take",
+                        RadialCommand::DiscardTake,
+                        None,
+                        true,
+                    ),
+                ]);
+            }
+            petals.extend([
                 RadialPetal::action(
                     'r',
                     "Record Audio",
@@ -3691,7 +3703,7 @@ impl App {
                     Some("HELP".into()),
                     false,
                 ),
-            ];
+            ]);
             return RadialRing::new("TAKE", Some("Live Takes & Recording".into()), petals);
         }
 
@@ -3881,88 +3893,42 @@ impl App {
     }
 
     fn branch_pattern_petals(&self, tile: Option<TileId>, node_id: Id) -> Vec<RadialPetal> {
-        let node_ty = self.doc.project().node_type(node_id).ok();
-        let specs: Vec<(char, &str, BranchPatternPreset, Option<&str>)> = match node_ty {
-            Some(NodeType::Rhythm) => vec![
-                (
-                    '1',
-                    "Variation (Δ)",
-                    BranchPatternPreset::Variation,
-                    Some("EDIT"),
-                ),
-                (
-                    '2',
-                    "Shift +2 Steps",
-                    BranchPatternPreset::Shift,
-                    Some("ROT"),
-                ),
-                ('3', "Swing 18%", BranchPatternPreset::Swing, Some("GROOVE")),
-                ('4', "Ratchet ×2", BranchPatternPreset::Ratchet, Some("SUB")),
-                ('5', "Chance 75%", BranchPatternPreset::Chance, Some("PROB")),
-                ('w', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
-            ],
-            Some(NodeType::Values(_)) => vec![
-                (
-                    '1',
-                    "Variation (Δ)",
-                    BranchPatternPreset::Variation,
-                    Some("EDIT"),
-                ),
-                (
-                    '2',
-                    "Shift +2 Steps",
-                    BranchPatternPreset::Shift,
-                    Some("ROT"),
-                ),
-                ('w', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
-            ],
-            _ => vec![
-                (
-                    '1',
-                    "Variation (Δ)",
-                    BranchPatternPreset::Variation,
-                    Some("EDIT"),
-                ),
-                (
-                    '2',
-                    "Octave Up",
-                    BranchPatternPreset::TransposeUpOctave,
-                    Some("+1 OCT"),
-                ),
-                (
-                    '3',
-                    "Octave Down",
-                    BranchPatternPreset::TransposeDownOctave,
-                    Some("-1 OCT"),
-                ),
-                ('4', "Arp ×2", BranchPatternPreset::Arp, Some("ARP")),
-                (
-                    '5',
-                    "Shift +2 Steps",
-                    BranchPatternPreset::Shift,
-                    Some("ROT"),
-                ),
-                ('w', "Swing 18%", BranchPatternPreset::Swing, Some("GROOVE")),
-                ('e', "Chance 75%", BranchPatternPreset::Chance, Some("PROB")),
-                ('r', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
-            ],
+        use BranchPatternPreset::*;
+        let Ok(kind) = self.project().node_type(node_id) else {
+            return Vec::new();
         };
-        specs
-            .into_iter()
-            .map(|(tag, label, preset, badge)| {
-                RadialPetal::action(
-                    tag,
-                    label,
-                    RadialCommand::BranchPattern {
-                        tile,
-                        node_id,
-                        preset,
-                    },
-                    badge.map(str::to_owned),
-                    false,
-                )
-            })
-            .collect()
+        let notes = kind == NodeType::Notes;
+        [
+            ('1', "Variation (Δ)", Variation, "EDIT"),
+            ('2', "Octave Up", TransposeUpOctave, "+1 OCT"),
+            ('3', "Octave Down", TransposeDownOctave, "-1 OCT"),
+            ('4', "Arp ×2", Arp, "ARP"),
+            (
+                if notes { '5' } else { '2' },
+                "Shift +2 Steps",
+                Shift,
+                "ROT",
+            ),
+            ('w', "Swing 18%", Swing, "GROOVE"),
+            (if notes { 'e' } else { '5' }, "Chance 75%", Chance, "PROB"),
+            (if notes { 'r' } else { 'w' }, "Reverse", Reverse, "FLIP"),
+        ]
+        .into_iter()
+        .filter(|(_, _, preset, _)| preset.branch(node_id, kind).is_some())
+        .map(|(tag, label, preset, badge)| {
+            RadialPetal::action(
+                tag,
+                label,
+                RadialCommand::BranchPattern {
+                    tile,
+                    node_id,
+                    preset,
+                },
+                Some(badge.to_owned()),
+                false,
+            )
+        })
+        .collect()
     }
 
     fn build_branch_pattern_ring(&self, tile: Option<TileId>, node_id: Id) -> RadialRing {

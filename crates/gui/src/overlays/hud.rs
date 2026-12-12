@@ -1,12 +1,12 @@
 //! Floating performance HUDs & inspection overlays: Jam HUD, Lane Layer HUD,
 //! Event Provenance Inspection, and Inspect/Assets text viewer.
-use super::{draw_vertical_scrollbar, scroll_window_clamped, OverlaySheet, SCROLLBAR_RESERVE_PX};
+use super::{draw_vertical_scrollbar, OverlaySheet, SCROLLBAR_RESERVE_PX};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
-use cadence_app::view::{midi_note_str, JamHudView, LaneLayerView};
+use cadence_app::view::{midi_note_str, InspectionViewport, JamHudView, LaneLayerView};
 use cadence_app::EventInspectionView;
 
 pub(super) fn draw_event_inspection(
@@ -187,48 +187,75 @@ pub(super) fn draw_event_inspection(
     });
 }
 
-fn wrap_inspect_line(line: &str, max_chars: usize) -> Vec<String> {
-    let limit = max_chars.max(1);
-    if line.chars().count() <= limit {
-        return vec![line.to_owned()];
+pub(super) struct InspectText<'a> {
+    pub lines: &'a [String],
+    pub scroll: usize,
+    pub viewport: InspectionViewport,
+}
+
+struct InspectGeometry {
+    row_h: f32,
+    body_h: f32,
+    visible: usize,
+    footer: Rect,
+    viewport: InspectionViewport,
+}
+
+impl InspectGeometry {
+    fn new(inner: Rect, theme: &Theme) -> Self {
+        let row_h = theme.line_height(theme.font.small) + theme.space.xs;
+        let footer_h = if inner.h >= row_h + theme.space.xs + theme.space.pill_h {
+            theme.space.pill_h
+        } else {
+            0.0
+        };
+        let (body, footer) = inner.split_bottom(footer_h);
+        let body_h = (body.h - theme.space.xs).max(row_h);
+        let visible = (body_h / row_h).floor() as usize;
+        let columns = theme.fit_chars(
+            inner.w - theme.space.xs - SCROLLBAR_RESERVE_PX,
+            theme.font.small,
+        );
+        Self {
+            row_h,
+            body_h,
+            visible,
+            footer,
+            viewport: InspectionViewport::new(columns, visible),
+        }
     }
-    let trimmed = line.trim_start_matches(' ');
-    if trimmed.is_empty() {
-        return vec![String::new()];
-    }
-    let raw_indent = line.len() - trimmed.len();
-    let indent_len = raw_indent.min(limit / 3);
-    let indent = &line[..indent_len];
-    let content_limit = (limit - indent_len).max(1);
-    super::help::wrap_text(trimmed, content_limit)
-        .into_iter()
-        .map(|seg| format!("{indent}{seg}"))
-        .collect()
+}
+
+pub(super) fn inspection_rect(viewport: Rect, theme: &Theme) -> Rect {
+    super::centered(viewport, 820.0, 540.0, theme)
+}
+
+pub(crate) fn update_inspection_viewport(app: &mut cadence_app::App, viewport: Rect) {
+    let config = app.config();
+    let ui = crate::metrics::UiMetrics::for_family(viewport, config.ui_scale, config.font_family);
+    let theme = Theme::from_id(config.theme).with_font_tokens(ui.font);
+    let sheet = OverlaySheet::measure(inspection_rect(viewport, &theme), &theme);
+    app.set_inspection_viewport(InspectGeometry::new(sheet.body, &theme).viewport);
 }
 
 pub(super) fn draw_inspect(
     dl: &mut DisplayList,
     rect: Rect,
     title: &str,
-    lines: &[String],
-    scroll: usize,
+    text: InspectText<'_>,
     allow_sample_reload: bool,
     theme: &Theme,
 ) {
     let inner = OverlaySheet::open(dl, rect, title, theme.accent.routing, theme).body;
     dl.with_clip(inner, |dl| {
-        let row_h = 18.0;
-        let cw = theme.char_width(theme.font.small).max(1.0);
-        let max_chars = ((inner.w - 4.0 - SCROLLBAR_RESERVE_PX).max(cw) / cw)
-            .floor()
-            .max(1.0) as usize;
-        let wrapped: Vec<String> = lines
-            .iter()
-            .flat_map(|line| wrap_inspect_line(line, max_chars))
-            .collect();
-        let body_h = (inner.h - 26.0).max(row_h);
-        let visible = (body_h / row_h).floor().max(1.0) as usize;
-        let start = scroll_window_clamped(scroll, wrapped.len(), visible);
+        let InspectGeometry {
+            row_h,
+            body_h,
+            visible,
+            footer,
+            viewport,
+        } = InspectGeometry::new(inner, theme);
+        let (wrapped, start) = viewport.window(text.lines, text.viewport, text.scroll);
         let end = (start + visible).min(wrapped.len());
         let overflows = wrapped.len() > visible;
         let text_w = if overflows {
@@ -257,21 +284,30 @@ pub(super) fn draw_inspect(
                 theme,
             );
         }
-        let footer_rect = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
-        if allow_sample_reload {
+        let inventory = "Sample inventory";
+        let cells = theme.fit_chars(footer.w, theme.font.small);
+        let show_inventory = allow_sample_reload && !footer.is_empty() && cells >= inventory.len();
+        if show_inventory {
             dl.text(
-                footer_rect,
-                "Sample inventory",
+                footer,
+                inventory,
                 theme.font.small,
                 true,
                 theme.text.secondary,
                 TextAlign::Left,
             );
         }
-        if !wrapped.is_empty() && inner.w >= 340.0 {
+        let counter = format!("lines {}–{} / {}", start + 1, end, wrapped.len());
+        let reserved = if show_inventory {
+            inventory.len() + 1
+        } else {
+            0
+        };
+        if !wrapped.is_empty() && !footer.is_empty() && cells >= reserved + counter.chars().count()
+        {
             dl.text(
-                footer_rect,
-                format!("lines {}–{} / {}", start + 1, end, wrapped.len()),
+                footer,
+                counter,
                 theme.font.small,
                 false,
                 theme.text.muted,
@@ -762,8 +798,11 @@ mod tests {
             &mut dl,
             rect,
             "ASSETS · paths / readiness",
-            &lines,
-            0,
+            InspectText {
+                lines: &lines,
+                scroll: 0,
+                viewport: InspectionViewport::default(),
+            },
             true,
             &theme,
         );
@@ -799,13 +838,97 @@ mod tests {
             &mut dl_scrolled,
             rect,
             "INSPECT · definitions",
-            &lines,
-            999,
+            InspectText {
+                lines: &lines,
+                scroll: 999,
+                viewport: InspectionViewport::default(),
+            },
             false,
             &theme,
         );
         assert_eq!(dl_scrolled.current_clip(), dl_scrolled.viewport);
         assert!(dl_scrolled.base.texts.iter().any(|t| t.text == "}"));
+    }
+
+    #[test]
+    fn inspect_keys_wheel_and_custom_capture_reach_the_same_final_row() {
+        use crate::layout::apply_pane_metrics;
+        use crate::metrics::UiMetrics;
+        use cadence_app::layout::DeckKind;
+        use cadence_app::view::{OverlayView, ThemeId};
+        use cadence_app::{Action, App};
+        use cadence_core::material::Project;
+
+        let compact = Rect::new(0., 0., 372., 260.);
+        let wide = Rect::new(0., 0., 650., 310.);
+        for (scale, theme_id) in [
+            (0.85, ThemeId::CadenceDark),
+            (1.0, ThemeId::StudioLight),
+            (1.5, ThemeId::CadenceDark),
+        ] {
+            let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
+            app.apply_config(cadence_core::config::UserConfig {
+                theme: theme_id,
+                ui_scale: scale,
+                ..Default::default()
+            })
+            .unwrap();
+            app.apply(Action::SelectNode { node: 4 }).unwrap();
+            app.open_palette_view("Inspect Node Dependencies");
+            app.press_keys(["Enter"]).unwrap();
+            let frame = |app: &App| app.frame_view(&Default::default(), "test").overlay.unwrap();
+            let offset = |app: &App| {
+                let OverlayView::Inspect { scroll, .. } = frame(app) else {
+                    panic!()
+                };
+                scroll
+            };
+            let assert_tail = |app: &App, viewport: Rect| {
+                let view = frame(app);
+                let ui = UiMetrics::for_family(viewport, scale, app.config().font_family);
+                let theme = Theme::from_id(theme_id).with_font_tokens(ui.font);
+                let mut dl = DisplayList::new(viewport.w, viewport.h, 1.);
+                crate::overlays::draw_overlay(&mut dl, viewport, None, &view, &ui, 1., &theme);
+                let OverlayView::Inspect { lines, .. } = view else {
+                    panic!()
+                };
+                let tail = lines.last().unwrap().split_whitespace().last().unwrap();
+                let body = OverlaySheet::measure(inspection_rect(viewport, &theme), &theme).body;
+                let footer = InspectGeometry::new(body, &theme).footer;
+                let last = dl
+                    .base
+                    .texts
+                    .iter()
+                    .rev()
+                    .find(|text| text.rect.y < footer.y)
+                    .unwrap();
+                assert!(
+                    last.text.ends_with(tail),
+                    "missing {tail} in {:?}",
+                    last.text
+                );
+            };
+
+            apply_pane_metrics(&mut app, compact);
+            app.press_keys(["End"]).unwrap();
+            let end = offset(&app);
+            assert!(end > 0);
+            assert_tail(&app, compact);
+            assert_tail(&app, wide);
+            assert_eq!(offset(&app), end);
+            app.press_keys(["Up"]).unwrap();
+            assert_eq!(offset(&app), end - 1);
+            app.scroll_deck(DeckKind::Arrange, 0., 1.);
+            assert_eq!(offset(&app), end);
+            app.press_keys(["0"]).unwrap();
+            assert_eq!(offset(&app), 0);
+            app.scroll_deck(DeckKind::Arrange, 0., 1000.);
+            assert_eq!(offset(&app), end);
+            apply_pane_metrics(&mut app, wide);
+            assert_tail(&app, wide);
+            apply_pane_metrics(&mut app, compact);
+            assert_eq!(offset(&app), end);
+        }
     }
 
     #[test]

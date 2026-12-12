@@ -1,12 +1,8 @@
 //! Semantic view projection for the dedicated Sample / Waveform deck (`DeckKind::Sample`).
 use super::*;
-use crate::sample_deck::{
-    active_slice_index_for_cursor, effective_sampler_bounds, format_sample_time, is_wav_locator,
-};
+use crate::sample_deck::{active_slice_at_cursor, format_sample_time, is_wav_locator};
 use crate::SampleToolbarField;
-use cadence_core::dsp::{
-    slice_regions, step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS,
-};
+use cadence_core::dsp::{step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::Id;
 use cadence_core::music::note_name;
 use cadence_core::rack::{ModuleKind, ModuleParam, SampleLoopMode, MAX_ZONES};
@@ -69,7 +65,10 @@ pub struct SampleRecordMonitorView {
 
 #[derive(Clone, Debug)]
 pub struct SampleSliceView {
+    /// Crop-local ordinal used by the slice display and generated pad labels.
     pub index: usize,
+    /// Position in the sampler's original marker list used for editing.
+    pub marker_index: usize,
     pub frame: usize,
     pub end_frame: usize,
     pub label: Option<String>,
@@ -431,7 +430,7 @@ impl App {
         };
 
         let total_frames = sample.frames;
-        let (sample_start, sample_end) = effective_sampler_bounds(smp, total_frames);
+        let (sample_start, sample_end) = smp.crop_bounds(total_frames);
         let loop_start = smp.loop_start.min(total_frames.saturating_sub(1));
         let loop_end = if smp.loop_end == 0 {
             sample_end
@@ -461,36 +460,29 @@ impl App {
             format_frame_range(sample_start, sample_end, sample.sample_rate)
         };
 
-        let regions = slice_regions(&smp.slices, sample_start, sample_end);
-        let active_slice_idx = if smp.slices.is_empty() {
-            None
-        } else {
-            active_slice_index_for_cursor(&regions, cursor_frame)
-        };
-        let slices: Vec<SampleSliceView> = if smp.slices.is_empty() {
-            Vec::new()
-        } else {
-            regions
-                .iter()
-                .enumerate()
-                .map(|(i, &(rs, re, lbl))| {
-                    let midi_note = (i < MAX_ZONES).then_some((36 + i).min(127) as u8);
-                    SampleSliceView {
-                        index: i,
-                        frame: rs,
-                        end_frame: re,
-                        label: lbl.map(str::to_string),
-                        duration_label: format_duration_short(
-                            re.saturating_sub(rs),
-                            sample.sample_rate,
-                        ),
-                        midi_note,
-                        midi_note_label: midi_note.map(note_name),
-                        active: active_slice_idx == Some(i),
-                    }
-                })
-                .collect()
-        };
+        let markers = smp.visible_markers(total_frames);
+        let active_slice_idx =
+            active_slice_at_cursor(markers.clone(), cursor_frame).map(|(idx, _)| idx);
+        let slices = markers
+            .enumerate()
+            .map(|(i, marker)| {
+                let midi_note = (i < MAX_ZONES).then_some((36 + i).min(127) as u8);
+                SampleSliceView {
+                    index: i,
+                    marker_index: marker.index,
+                    frame: marker.start_frame,
+                    end_frame: marker.end_frame,
+                    label: marker.label.map(str::to_string),
+                    duration_label: format_duration_short(
+                        marker.end_frame.saturating_sub(marker.start_frame),
+                        sample.sample_rate,
+                    ),
+                    midi_note,
+                    midi_note_label: midi_note.map(note_name),
+                    active: active_slice_idx == Some(i),
+                }
+            })
+            .collect();
 
         let is_wav_file = is_wav_locator(sample_path.as_deref())
             || sample

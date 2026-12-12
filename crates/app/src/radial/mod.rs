@@ -383,8 +383,8 @@ pub enum RadialCommand {
     EditSection {
         section_id: Id,
     },
-    DuplicateSection {
-        instance_id: Id,
+    AppendSectionPass {
+        section_id: Id,
     },
 
     // ── Pattern ──
@@ -611,11 +611,7 @@ pub enum RadialCommand {
     },
 
     // ── Graph ──
-    GraphOpenNode {
-        is_composition: bool,
-        col: usize,
-        row: usize,
-    },
+    GraphOpenNode(crate::view::GraphTarget),
 
     // ── Macros & Per-Parameter Bindings ──
     MacroAddBinding {
@@ -949,10 +945,42 @@ impl RadialRing {
 pub struct RadialMenuState {
     pub target: RadialTarget,
     pub origin: RadialOrigin,
-    pub stack: Vec<RadialRing>,
+    stack: Vec<RadialRing>,
+    ring: crate::generation::Generation,
 }
 
 impl RadialMenuState {
+    fn new(target: RadialTarget, origin: RadialOrigin, root: RadialRing) -> Self {
+        Self {
+            target,
+            origin,
+            stack: vec![root],
+            ring: Default::default(),
+        }
+    }
+
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    pub(crate) fn ring_identity(&self) -> crate::generation::Generation {
+        self.ring.clone()
+    }
+
+    fn push(&mut self, ring: RadialRing) {
+        self.ring.invalidate();
+        self.stack.push(ring);
+    }
+
+    fn pop(&mut self) -> bool {
+        if !self.can_go_back() {
+            return false;
+        }
+        self.ring.invalidate();
+        self.stack.pop();
+        true
+    }
+
     #[inline]
     pub fn leader(&self) -> Option<RadialLeader> {
         match self.target {

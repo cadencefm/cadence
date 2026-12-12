@@ -157,8 +157,11 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     assert_eq!(app.revision(), rev);
 
     // Select slice 3 (`Snare`) via pointer and audition active slice (`a` / `A`)!
-    app.apply_pointer_op(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 2 })
-        .unwrap();
+    app.apply_pointer_op(
+        crate::common::focused_source(&app)
+            .sample(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 2 }),
+    )
+    .unwrap();
     let sv2 = find_sample_view(&app);
     assert_eq!(sv2.active_slice_idx, Some(2));
     let audition = app.press_keys(["a"]).unwrap().pop().unwrap();
@@ -175,6 +178,95 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
     app.press_keys(["q", "f", "v"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
+}
+
+#[test]
+fn removing_and_restoring_a_cue_cannot_retarget_its_open_rename_prompt() {
+    let (_dir, mut app) = app_with_temp_sampler("cues.wav", true);
+    app.press_keys(["g", "5", "r"]).unwrap();
+    assert!(app.is_value_input());
+    let view = find_sample_view(&app);
+    app.apply(Action::SetSamplerSlices {
+        rack: view.rack_id,
+        zone: view.zone_id,
+        module: view.module_id,
+        slices: view
+            .slices
+            .iter()
+            .map(|cue| SampleSlice::new(cue.frame + 10, cue.label.clone()))
+            .collect(),
+    })
+    .unwrap();
+    assert!(app.value_input_view().unwrap().error.is_some());
+    app.apply(Action::Undo).unwrap();
+    let before = app.project().clone();
+    let revision = app.revision();
+    app.press_keys([
+        cadence_app::KeyStep::text("Changed"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert!(app.value_input_view().unwrap().error.is_some());
+    assert_eq!(app.project(), &before);
+    assert_eq!(app.revision(), revision);
+    app.press_keys(["Esc"]).unwrap();
+    assert!(!app.is_value_input());
+}
+
+#[test]
+fn sample_toolbar_prompts_cannot_move_to_an_identical_pinned_twin() {
+    use cadence_app::layout::SplitAxis;
+    use cadence_app::pointer::{SampleOp, WorkspaceOp};
+    for field in [
+        SampleToolbarField::Sensitivity,
+        SampleToolbarField::LoopXfade,
+    ] {
+        let (_dir, mut app) = app_with_temp_sampler("twins.wav", true);
+        app.press_keys(["g", "5"]).unwrap();
+        let first = app.layout().focus();
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Sample),
+        })
+        .unwrap();
+        let source = app
+            .frame_view(&AudioSnapshot::default(), "test")
+            .focused_lens_source()
+            .unwrap();
+        let entry = SampleOp::OpenSampleToolbarValueInput {
+            field_idx: field.index(),
+        };
+        app.apply_pointer_op(source.sample(entry.clone())).unwrap();
+        app.press_keys([cadence_app::KeyStep::text("35")]).unwrap();
+        assert!(app.value_input_view().unwrap().live_preview.is_some());
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        let revision = app.revision();
+        let prior = app.sample_ui().sensitivity();
+        app.press_keys(["Enter"]).unwrap();
+        assert!(app.value_input_view().unwrap().error.is_some());
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.sample_ui().sensitivity(), prior);
+        app.press_keys(["Esc"]).unwrap();
+        let source = app
+            .frame_view(&AudioSnapshot::default(), "test")
+            .focused_lens_source()
+            .unwrap();
+        app.apply_pointer_op(source.sample(entry)).unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::text("35"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
+        assert!(!app.is_value_input());
+        if field == SampleToolbarField::Sensitivity {
+            assert!((app.sample_ui().sensitivity() - 0.35).abs() < 1e-6);
+        } else {
+            assert_eq!(find_sample_view(&app).loop_xfade_ms, 35.0);
+        }
+    }
 }
 
 #[test]
@@ -210,8 +302,11 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert!(find_sample_view(&app).slices.is_empty());
 
     // Position waveform cursor in middle via pointer, then press `c` — creates 2 regions
-    app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor { frame: 44_100 })
-        .unwrap();
+    app.apply_pointer_op(
+        crate::common::focused_source(&app)
+            .sample(cadence_app::pointer::SampleOp::SetSampleCursor { frame: 44_100 }),
+    )
+    .unwrap();
     app.press_keys(["c"]).unwrap();
     let sv_split = find_sample_view(&app);
     assert_eq!(sv_split.slices.len(), 2);
@@ -227,12 +322,14 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         Some("Drop")
     );
 
-    // Drag slice marker directly via always-live cadence_app::pointer::DragOp::MoveSampleSlice
+    // Drag slice marker directly via always-live cadence_app::pointer::SampleOp::MoveSampleSlice
     let before_frame = find_sample_view(&app).slices[1].frame;
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveSampleSlice {
-        index: 1,
-        frame: before_frame + 512,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        cadence_app::pointer::SampleOp::MoveSampleSlice {
+            index: 1,
+            frame: before_frame + 512,
+        },
+    ))
     .unwrap();
     let after_frame = find_sample_view(&app).slices[1].frame;
     assert!(
@@ -241,16 +338,20 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     );
 
     // Drag crop and loop flags directly (SetSampleLoop auto-enables Forward loop) + step LoopMode knob/switch
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetSampleCrop {
-        start: Some(2_048),
-        end: None,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        cadence_app::pointer::SampleOp::SetSampleCrop {
+            start: Some(2_048),
+            end: None,
+        },
+    ))
     .unwrap();
     assert!(find_sample_view(&app).sample_start > 0);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetSampleLoop {
-        start: Some(4_096),
-        end: None,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        cadence_app::pointer::SampleOp::SetSampleLoop {
+            start: Some(4_096),
+            end: None,
+        },
+    ))
     .unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::Forward);
     let rack_id = app.selected_voice_rack_id().unwrap();
@@ -266,26 +367,30 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     .unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::PingPong);
 
-    // Toolbar parameter controls: SnapZero switch + Sensitivity rotary knob via cadence_app::pointer::DragOp::NudgeSampleToolbar
+    // Toolbar parameter controls: SnapZero switch + Sensitivity rotary knob via cadence_app::pointer::SampleOp::NudgeSampleToolbar
     assert!(app.sample_ui().snap_zero());
     let snap_idx = SampleToolbarField::ALL
         .iter()
         .position(|&f| f == SampleToolbarField::SnapZero)
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeSampleToolbar {
-        field_idx: snap_idx,
-        delta: 1,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        cadence_app::pointer::SampleOp::NudgeSampleToolbar {
+            field_idx: snap_idx,
+            delta: 1,
+        },
+    ))
     .unwrap();
     assert!(!app.sample_ui().snap_zero());
     let sens_idx = SampleToolbarField::ALL
         .iter()
         .position(|&f| f == SampleToolbarField::Sensitivity)
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeSampleToolbar {
-        field_idx: sens_idx,
-        delta: 1,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        cadence_app::pointer::SampleOp::NudgeSampleToolbar {
+            field_idx: sens_idx,
+            delta: 1,
+        },
+    ))
     .unwrap();
     assert_eq!(
         app.sample_ui().toolbar_field(),

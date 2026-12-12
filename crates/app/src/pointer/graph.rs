@@ -3,23 +3,19 @@ use super::*;
 /// Graph commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum GraphOp {
-    SelectGraphNode { col: usize, row: usize, open: bool },
+    SelectNode { col: usize, row: usize, open: bool },
     SelectSignalCable { index: usize },
-    SelectCompositionNode { col: usize, row: usize, open: bool },
     SetGraphMode(crate::GraphMode),
 }
 
 impl GraphOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
+    pub(super) fn dispatch(self, app: &mut App, mode: GraphMode) -> Result<Outcome> {
         match self {
-            Self::SelectGraphNode { col, row, open } => {
-                Self::pick(app, GraphMode::Signal, col, row, open)
-            }
-            Self::SelectCompositionNode { col, row, open } => {
-                Self::pick(app, GraphMode::Composition, col, row, open)
-            }
+            Self::SelectNode { col, row, open } => Self::pick(app, mode, col, row, open),
             Self::SelectSignalCable { index } => {
-                app.select_signal_graph_cable(None, index);
+                if mode == GraphMode::Signal {
+                    app.select_signal_graph_cable(None, index);
+                }
                 Ok(Outcome::default())
             }
             Self::SetGraphMode(mode) => {

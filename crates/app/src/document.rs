@@ -1396,44 +1396,29 @@ impl App {
         default_label: String,
     ) -> Result<(Vec<Edit>, String)> {
         if let ParamRef::Module {
-            rack: rack_id,
+            rack,
             zone,
             module,
-            param: cadence_core::params::ModuleParam::LoopMode,
+            param: ModuleParam::LoopMode,
         } = address
         {
-            let mut voice = self
-                .voice_patch(rack_id)
-                .context("Voice Rack missing")?
-                .clone();
-            let ip = cadence_core::params::InstrumentParam::Module {
-                zone,
-                module,
-                param: cadence_core::params::ModuleParam::LoopMode,
-            };
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            voice.write_param_native(ip, value)?;
-            if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = voice
-                .zone_mut(zone)
-                .and_then(|z| z.module_mut(module))
-                .map(|m| &mut m.kind)
-            {
-                if smp.loop_mode != cadence_core::sampler::SampleLoopMode::Off {
-                    smp.one_shot = false;
-                    if smp.loop_end <= smp.loop_start && frames > 1 {
-                        smp.loop_end = frames;
-                    }
-                }
-            }
-            let formatted = voice
-                .format_param(ip, frames)
-                .unwrap_or_else(|| "Off".into());
-            let label = if default_label.starts_with("Reset ") {
-                default_label
-            } else {
-                format!("{} → {formatted}", self.param_label(address))
-            };
-            return Ok((vec![Edit::UpdateRackVoice { id: rack_id, voice }], label));
+            let frames = self.module_sample_frames(rack, zone, module);
+            let edits = self
+                .sampler_module_at(rack, zone, module)
+                .context("Sampler module missing")?
+                .params()
+                .loop_mode_changes(value, frames)?
+                .map(|(param, value)| Edit::SetParam {
+                    address: ParamRef::Module {
+                        rack,
+                        zone,
+                        module,
+                        param,
+                    },
+                    value,
+                })
+                .collect();
+            return Ok((edits, default_label));
         }
 
         if let ParamRef::Effect {

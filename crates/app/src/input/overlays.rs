@@ -2,7 +2,7 @@
 //! `Assets`, `Confirm`) driven by declarative tables in [`crate::keymap`].
 use super::*;
 use crate::commands::{self as keymap, ConfirmVerb, InspectVerb};
-use crate::state::SettingsAction;
+use crate::state::{CardMove, SettingsAction};
 
 impl App {
     pub(crate) fn open_settings_overlay(&mut self) {
@@ -98,30 +98,31 @@ impl App {
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        let max_scroll = self.inspect_overlay_lines().len().saturating_sub(1);
-        let scroll = self.overlays.card_scroll().unwrap_or_default();
-        match binding.verb {
+        let page = self.overlays.inspection_viewport().page();
+        let motion = match binding.verb {
             InspectVerb::ReloadSamples => {
-                if self.show_assets() {
-                    return Ok(self.apply_reload_samples());
-                }
+                return Ok(if self.show_assets() {
+                    self.apply_reload_samples()
+                } else {
+                    Outcome::default()
+                });
             }
-            InspectVerb::ScrollDown => {
-                self.overlays.scroll_card_to((scroll + 1).min(max_scroll));
-            }
-            InspectVerb::ScrollUp => {
-                self.overlays.scroll_card_to(scroll.saturating_sub(1));
-            }
-            InspectVerb::ScrollTop => self.overlays.scroll_card_to(0),
-            InspectVerb::ScrollBottom => self.overlays.scroll_card_to(max_scroll),
-            InspectVerb::PageUp => {
-                self.overlays.scroll_card_to(scroll.saturating_sub(12));
-            }
-            InspectVerb::PageDown => {
-                self.overlays.scroll_card_to((scroll + 12).min(max_scroll));
-            }
-        }
+            InspectVerb::ScrollDown => CardMove::By(1),
+            InspectVerb::ScrollUp => CardMove::By(-1),
+            InspectVerb::ScrollTop => CardMove::Top,
+            InspectVerb::ScrollBottom => CardMove::Bottom,
+            InspectVerb::PageUp => CardMove::By(-page),
+            InspectVerb::PageDown => CardMove::By(page),
+        };
+        self.navigate_card(motion);
         Ok(Outcome::default())
+    }
+
+    pub(crate) fn navigate_card(&mut self, motion: CardMove) {
+        if let Some(ActiveOverlay::Card { kind, .. }) = self.overlays.top() {
+            let last = self.card_last_start(*kind);
+            self.overlays.move_card(motion, last);
+        }
     }
 
     pub(crate) fn handle_confirm_overlay(

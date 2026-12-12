@@ -160,8 +160,11 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
     app.set_rack_tab(RackTab::Patchbay);
     let first_cab = app.voice_patch(saw_id).unwrap().zones[0].cables[0].id;
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackCable(first_cab))
-        .unwrap();
+    app.apply_pointer_op(
+        crate::common::focused_source(&app)
+            .sound(cadence_app::pointer::SoundOp::SelectRackCable(first_cab)),
+    )
+    .unwrap();
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
@@ -1289,7 +1292,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
 
     // Switch back to Overview and verify FrameView projects live FX visual card, LFO card, and
     // live modulated Out Pan (at step 1, 120 BPM = 0.125 s → 2 Hz sine peak = +1.0 * 0.5 → Pan ~ 1.0).
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::FocusRackChain {
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
         rack: bus_ref,
         focus: RackChainFocus::Overview,
     })
@@ -1373,7 +1376,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
     app.press_keys(["Esc"]).unwrap();
 
     // Bypass & remove modulator cleanly with undo.
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackModulatorBypass {
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::ToggleRackModulatorBypass {
         rack: bus_ref,
         modulator: env_id,
     })
@@ -1385,7 +1388,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
             .unwrap()
             .bypassed
     );
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::RemoveRackModulator {
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::RemoveRackModulator {
         rack: bus_ref,
         modulator: env_id,
     })

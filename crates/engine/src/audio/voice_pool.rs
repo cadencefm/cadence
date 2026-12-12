@@ -848,27 +848,6 @@ impl VoicePool {
         note: LiveNote,
         seed: u32,
     ) {
-        let held = self.held_slot(note.track_id);
-        self.held_notes[held].press(note.midi, note.velocity);
-        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-            let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
-                continue;
-            };
-            if voice.active && voice.track_id == note.track_id && voice.live_key == Some(note.midi)
-            {
-                let is_mono = ctx
-                    .project
-                    .racks
-                    .get(note.track_idx)
-                    .and_then(|sr| sr.voice())
-                    .and_then(|vp| vp.zone(voice.zone_id))
-                    .is_some_and(|z| z.voice.voice_mode == VoiceMode::Mono);
-                if !is_mono {
-                    voice.begin_release();
-                    voice.live_key = None;
-                }
-            }
-        }
         self.trigger_on_track(
             ctx,
             &TriggerRequest {
@@ -894,7 +873,21 @@ impl VoicePool {
         audition_serial: &mut u32,
     ) {
         let held = self.held_slot(note.track_id);
-        let _ = self.held_notes[held].remove(note.midi);
+        self.held_notes[held].remove(note.midi);
+        self.retire_live_key(ctx, note, held, &[], audition_serial);
+    }
+
+    /// Only mono layers about to receive this same key can continue legato.
+    /// Closing a layer on either release or reattack restores its previous
+    /// eligible key, if another key is still held in the same zone.
+    fn retire_live_key(
+        &mut self,
+        ctx: &ZoneTriggerCtx<'_>,
+        note: LiveNote,
+        held: usize,
+        retriggered_zones: &[usize],
+        audition_serial: &mut u32,
+    ) {
         let mut mono_retargets: [(usize, u8, f32); MAX_MATCHED_ZONES] =
             [(0, 0, 0.0); MAX_MATCHED_ZONES];
         let mut retarget_count = 0usize;
@@ -918,17 +911,21 @@ impl VoicePool {
                     vp.zones
                         .iter()
                         .enumerate()
-                        .find(|(_, z)| z.id == voice.zone_id)
+                        .find(|(_, z)| z.id == voice.zone_id && vp.zone_audible(z))
                 });
             if let Some((z_idx, zone)) = zone_info {
                 if zone.voice.voice_mode == VoiceMode::Mono {
-                    let fallback = self.held_notes[held].last_matching(|k, v| zone.matches(k, v));
+                    if retriggered_zones.contains(&z_idx) {
+                        continue;
+                    }
+                    let fallback = self.held_notes[held]
+                        .last_matching(|k, v| k != note.midi && zone.matches(k, v));
                     if let Some((hk, hv)) = fallback {
                         if retarget_count < MAX_MATCHED_ZONES {
                             mono_retargets[retarget_count] = (z_idx, hk, hv);
                             retarget_count += 1;
+                            continue;
                         }
-                        continue;
                     }
                 }
             }
@@ -946,7 +943,7 @@ impl VoicePool {
                     origin: VoiceOrigin::Live,
                     live_key: Some(hk),
                     midi: hk,
-                    velocity: hv * 0.90,
+                    velocity: hv,
                     gate_seconds: 25.0,
                     seed: *audition_serial,
                     mod_pos: None,
@@ -1031,6 +1028,19 @@ impl VoicePool {
                     }
                 }
             }
+        }
+        if let Some(midi) = req.live_key {
+            let held = self.held_slot(track_id);
+            // Store the same velocity used for zone matching on this attack.
+            self.held_notes[held].press(midi, raw_vel);
+            let note = LiveNote {
+                track_idx: req.rack_index,
+                track_id,
+                midi,
+                velocity: raw_vel,
+            };
+            let mut seed = req.seed;
+            self.retire_live_key(ctx, note, held, &matched[..match_count], &mut seed);
         }
         if match_count == 0 {
             return;
@@ -1150,6 +1160,13 @@ impl VoicePool {
                         );
                     }
                 }
+            }
+        }
+
+        if let Some(pos) = auto_pos {
+            for (module, controls) in ctx.project.sampler_controls(idx_u8, zone_id, pos) {
+                let frames = ctx.sample_frames(module_sample_key(track_id, zone_id, module));
+                voice.modular.apply_trigger_frames(module, controls, frames);
             }
         }
 

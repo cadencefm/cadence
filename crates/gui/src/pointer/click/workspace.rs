@@ -12,6 +12,14 @@ impl Click<'_> {
             pos, tile, frame, ..
         } = self;
         match h {
+            ChromeHit::SoundRack { tile, lane, rack } => {
+                apply_op(
+                    app,
+                    WorkspaceOp::OpenSoundRack { tile, lane, rack },
+                    outcome,
+                    redraw,
+                );
+            }
             ChromeHit::PlayToggle | ChromeHit::AuditionBadge => {
                 apply_op(app, WorkspaceOp::TogglePlay, outcome, redraw);
             }

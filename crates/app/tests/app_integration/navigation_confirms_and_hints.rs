@@ -125,11 +125,13 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         }),
         "expected vertical scroll offset in Signal Graph column 0"
     );
-    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-        col: 0,
-        row: 0,
-        open: false,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).graph(
+        cadence_app::pointer::GraphOp::SelectNode {
+            col: 0,
+            row: 0,
+            open: false,
+        },
+    ))
     .unwrap();
     assert_eq!(app.graph_position().1, 0);
 
@@ -655,6 +657,49 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .entries
         .iter()
         .any(|e| e.category == "LEFT-HAND CLUSTER" && e.keys.contains("R rename/props")));
+}
+
+#[test]
+fn sheet_and_picker_edges_preserve_emergency_stop_and_text_entry() {
+    let mut app = demo_app();
+    let stop = |app: &mut App| {
+        app.observe_transport(47, 48, true, false);
+        app.press_keys(["Home"]).unwrap();
+        assert!(!app.playing());
+        assert_eq!(app.transport_step(), 0);
+    };
+
+    app.press_keys(["Ctrl+,", "End"]).unwrap();
+    let last = app.settings_ui().cursor();
+    assert!(last > 0);
+    stop(&mut app);
+    assert_eq!(app.settings_ui().cursor(), last);
+    app.press_keys(["g"]).unwrap();
+    assert_eq!(app.settings_ui().cursor(), 0);
+    app.press_keys(["G"]).unwrap();
+    assert_eq!(app.settings_ui().cursor(), last);
+
+    app.press_keys(["Esc", "Ctrl+i", "G"]).unwrap();
+    assert!(
+        app.song_properties_view()
+            .unwrap()
+            .rows
+            .last()
+            .unwrap()
+            .selected
+    );
+    app.press_keys(["g"]).unwrap();
+    assert!(app.song_properties_view().unwrap().rows[0].selected);
+
+    app.press_keys(["Esc", "4", "c", "G"]).unwrap();
+    let last = app.picker_view().unwrap().items.len() - 1;
+    assert!(last > 0);
+    stop(&mut app);
+    assert_eq!(app.picker_view().unwrap().cursor, last);
+    app.press_keys(["g"]).unwrap();
+    assert_eq!(app.picker_view().unwrap().cursor, 0);
+    app.press_keys(["/", "g", "G", "0"]).unwrap();
+    assert_eq!(app.picker_query(), "gG0");
 }
 
 #[test]

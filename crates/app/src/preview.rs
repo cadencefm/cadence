@@ -389,150 +389,244 @@ pub enum InspectionReport {
     ArrangementEvent(Box<cadence_core::arrangement_view::ArrangementInspection>),
 }
 
-impl InspectionReport {
-    /// Format a concise human-readable multi-line breakdown for the in-app Inspect overlay.
-    pub fn format_lines(&self) -> Vec<String> {
+impl AssetsInspection {
+    pub(crate) fn format_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        match self {
-            Self::Assets(assets) => {
+        lines.push(format!(
+            "Status: {} · {} issue(s) ({} required)",
+            if self.ready {
+                "READY"
+            } else {
+                "MISSING SAMPLES"
+            },
+            self.issues.len(),
+            self.required.len(),
+        ));
+        if self.issues.is_empty() {
+            lines.push("All referenced project samples are loaded.".into());
+        } else {
+            lines.push(String::new());
+            lines.push("Issues:".into());
+            for issue in &self.issues {
+                let key = issue.key;
+                let path = issue.path.as_deref().unwrap_or("<unassigned>");
                 lines.push(format!(
-                    "Status: {} · {} issue(s) ({} required)",
-                    if assets.ready {
-                        "READY"
-                    } else {
-                        "MISSING SAMPLES"
-                    },
-                    assets.issues.len(),
-                    assets.required.len(),
+                    "  • {} (#{} zone #{} module #{}) · {path}: {}",
+                    issue.rack_name, key.rack_id, key.zone_id, key.module_id, issue.message
                 ));
-                if assets.issues.is_empty() {
-                    lines.push("All referenced project samples are loaded.".into());
-                } else {
-                    lines.push(String::new());
-                    lines.push("Issues:".into());
-                    for issue in &assets.issues {
-                        let key = issue.key;
-                        let path = issue.path.as_deref().unwrap_or("<unassigned>");
+            }
+            lines.push(String::new());
+            lines.push(format!("Repair: {}", self.repair));
+        }
+        lines
+    }
+}
+
+impl NodeInspection {
+    /// A definition preview uses the song key. The selected occurrence and
+    /// its edit scope describe where the material is used, separately.
+    pub(crate) fn format_lines(
+        &self,
+        project: &Project,
+        scope: MaterialEditScope,
+        selected: Option<(&Block, String)>,
+    ) -> Vec<String> {
+        use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
+        let mut lines = Vec::new();
+        let Some(node) = &self.node else {
+            return vec!["Select material to inspect its inputs and uses.".into()];
+        };
+        let mut header = node.display_name();
+        if node.is_named() {
+            header.push_str(&format!(" · {}", node.body.summary()));
+        }
+        if let Some(period) = self.period {
+            header.push_str(&format!(" · {period} steps"));
+        }
+        if node.body.is_bypassed() {
+            header.push_str(" · bypassed");
+        }
+        lines.push(header);
+        let inputs = node
+            .body
+            .source_roles()
+            .into_iter()
+            .map(|(id, role)| format!("{role} ← {}", project.entity_name(EntityRef::Node(id))))
+            .collect::<Vec<_>>();
+        lines.push(if inputs.is_empty() {
+            "Inputs · none".into()
+        } else {
+            format!("Inputs · {}", inputs.join("   "))
+        });
+        if let Some(consumers) = &self.consumers {
+            let names = consumers
+                .iter()
+                .map(|c| format!("{} {} (#{})", c.kind, c.name, c.id))
+                .collect::<Vec<_>>();
+            lines.push(if names.is_empty() {
+                "Used by · none".into()
+            } else {
+                format!("Used by · {}", names.join(", "))
+            });
+        }
+        if let Some(lane) = &self.lane {
+            let rack = project.entity_name(EntityRef::Rack(RackRef::Rack(lane.rack)));
+            lines.push(format!("Lane · {} → {rack}", lane.name));
+        }
+        if let Some((block, start)) = selected {
+            if let (Some(pl), Some(phase)) = (block.as_play(), block.phase()) {
+                let material = project.entity_name(EntityRef::Node(pl.node));
+                lines.push(format!(
+                    "Placement · {material} · {start} · {} steps · {} phase",
+                    pl.length_steps,
+                    phase.label()
+                ));
+            }
+        }
+        if let Some(rack) = &self.rack {
+            lines.push(format!(
+                "Rack · {} · {} · {} FX",
+                rack.name,
+                rack.role().label(),
+                rack.chain.len()
+            ));
+        }
+        let scope = match scope {
+            MaterialEditScope::SharedSource => "Shared source".to_string(),
+            MaterialEditScope::SharedSection(id) => {
+                format!("Section · {}", project.entity_name(EntityRef::Section(id)))
+            }
+            MaterialEditScope::ThisVisit(id) => {
+                let section = project.entity_name(EntityRef::Instance(id));
+                project.instance(id).map_or_else(
+                    || section.clone(),
+                    |visit| {
+                        let bar = project
+                            .bar_map()
+                            .bar_at_step(u64::from(visit.start_step))
+                            .bar
+                            + 1;
+                        format!("Visit · {section} at bar {bar}")
+                    },
+                )
+            }
+            MaterialEditScope::PlacementLocal(id) => format!(
+                "Local steps · {}",
+                project.entity_name(EntityRef::Placement(id))
+            ),
+        };
+        lines.push(format!("Edit scope · {scope}"));
+        lines.push(format!(
+            "Song · {} modulations · {} ducks · {} required racks",
+            self.modulations.len(),
+            self.ducks.len(),
+            self.required_rack_ids.len()
+        ));
+        let Some(preview) = &self.preview else {
+            return lines;
+        };
+        lines.push(String::new());
+        let steps = match preview {
+            Ok(steps) => steps,
+            Err(error) => {
+                lines.push(format!("Preview unavailable · {error}"));
+                return lines;
+            }
+        };
+        let key = project.definition_context();
+        let flats = key_prefers_flats(key.root_midi, key.scale);
+        let stream = project.node_type(node.id).ok();
+        let label = match stream {
+            Some(NodeType::Notes) => format!(
+                "{} {}",
+                note_name_in_key(key.root_midi, flats),
+                scale_label(key.scale)
+            ),
+            Some(NodeType::Rhythm) => "Rhythm".into(),
+            Some(NodeType::Values(ValueUnit::Normalized)) => "Normalized values".into(),
+            Some(NodeType::Values(ValueUnit::Degrees)) => "Degree offsets".into(),
+            None => node.body.label().into(),
+        };
+        lines.push(format!(
+            "Definition preview · {label} · {} steps",
+            steps.len()
+        ));
+        for step in steps {
+            let number = step.time + 1;
+            match &step.value {
+                NodeValue::Notes(events) if !events.is_empty() => {
+                    for event in events {
                         lines.push(format!(
-                            "  • {} (#{} zone #{} module #{}) · {path}: {}",
-                            issue.rack_name, key.rack_id, key.zone_id, key.module_id, issue.message
+                            "  {number:>3}   {}",
+                            note_preview(project, event, flats)
                         ));
                     }
-                    lines.push(String::new());
-                    lines.push(format!("Repair: {}", assets.repair));
                 }
-            }
-            Self::Node(info) => {
-                if let Some(node) = &info.node {
-                    lines.push(format!(
-                        "Node: {} (#{}) · {}",
-                        node.display_name(),
-                        node.id,
-                        node.body.label()
-                    ));
-                } else {
-                    lines.push("Node: (none selected)".into());
+                NodeValue::Notes(_) | NodeValue::Rhythm(false) => {
+                    lines.push(format!("  {number:>3}   Rest"))
                 }
-                if let Some(period) = info.period {
-                    lines.push(format!("Period: {period} steps"));
-                }
-                if let Some(deps) = &info.dependencies {
-                    if deps.is_empty() {
-                        lines.push("Dependencies: none".into());
+                NodeValue::Rhythm(true) => lines.push(format!("  {number:>3}   Hit")),
+                NodeValue::Value(value) => {
+                    let text = if stream == Some(NodeType::Values(ValueUnit::Degrees)) {
+                        format!("{value:+.2} degrees")
                     } else {
-                        let list = deps
-                            .iter()
-                            .map(|id| format!("#{id}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        lines.push(format!("Dependencies: {list}"));
-                    }
-                }
-                if let Some(consumers) = &info.consumers {
-                    if consumers.is_empty() {
-                        lines.push("Consumers: none".into());
-                    } else {
-                        let list = consumers
-                            .iter()
-                            .map(|c| format!("{} {} (#{})", c.kind, c.name, c.id))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        lines.push(format!("Consumers: {list}"));
-                    }
-                }
-                if let Some(lane) = &info.lane {
-                    lines.push(format!(
-                        "Lane: {} (#{}) → Rack #{}",
-                        lane.name, lane.id, lane.rack
-                    ));
-                }
-                if let Some(pl) = &info.placement {
-                    lines.push(format!(
-                        "Placement: #{} · node #{} · start {} · len {} · {:?}",
-                        pl.id, pl.node, pl.start_step, pl.length_steps, pl.phase
-                    ));
-                }
-                if let Some(rack) = &info.rack {
-                    lines.push(format!(
-                        "Rack: {} (#{}) · {:?} · {} FX",
-                        rack.name,
-                        rack.id,
-                        rack.role(),
-                        rack.chain.len()
-                    ));
-                }
-                lines.push(format!("Scope: {:?}", info.scope));
-                lines.push(format!(
-                    "Project Links: {} modulation(s) · {} duck(s) · {} required rack(s)",
-                    info.modulations.len(),
-                    info.ducks.len(),
-                    info.required_rack_ids.len()
-                ));
-                if let Some(preview) = &info.preview {
-                    lines.push(String::new());
-                    match preview {
-                        Ok(steps) => {
-                            lines.push(format!("Preview ({} steps):", steps.len()));
-                            for step in steps {
-                                lines.push(format!("  step {:>4}: {:?}", step.time, step.value));
-                            }
-                        }
-                        Err(err) => lines.push(format!("Preview error: {err}")),
-                    }
-                }
-            }
-            Self::ArrangementEvent(insp) => {
-                lines.push(format!(
-                    "Event: placement #{} · step {} · sub {} · tone {} · MIDI {}",
-                    insp.note.key.placement,
-                    insp.note.key.song_step,
-                    insp.note.key.sub_step,
-                    insp.note.key.tone,
-                    insp.note.midi
-                ));
-                lines.push(format!(
-                    "  lane #{} · rack #{} · vel {:.2} · gate {:.2} · offset {:.3}",
-                    insp.note.lane,
-                    insp.note.rack,
-                    insp.note.velocity,
-                    insp.note.gate,
-                    insp.note.offset
-                ));
-                for src in &insp.sources {
-                    lines.push(format!(
-                        "  {}node #{} [{}] step {}/{}: {:?}",
-                        "  ".repeat(src.depth),
-                        src.node,
-                        src.role,
-                        src.step,
-                        src.period,
-                        src.value
-                    ));
+                        format!("{:.1}%", value * 100.0)
+                    };
+                    lines.push(format!("  {number:>3}   {text}"));
                 }
             }
         }
         lines
     }
+}
+
+fn note_preview(project: &Project, event: &NoteEvent, flats: bool) -> String {
+    use std::fmt::Write;
+    let voices = crate::editing::step_voices_sorted(project, std::slice::from_ref(event));
+    let mut note = String::new();
+    if event.offset > 0.0 {
+        let _ = write!(
+            note,
+            "{}  ",
+            crate::editing::format_sub_step_offset(event.offset)
+        );
+    }
+    if !event.chord.is_empty() {
+        let midi = voices.iter().map(|voice| voice.midi).collect::<Vec<_>>();
+        if let Some(chord) = cadence_core::music::analyze_chord(&midi) {
+            let _ = write!(note, "{} · ", chord.name_in_key(flats));
+        }
+    }
+    let shared = event
+        .chord
+        .iter()
+        .all(|tone| tone.velocity == event.velocity && tone.gate == event.gate);
+    for (index, voice) in voices.iter().enumerate() {
+        if index > 0 {
+            note.push_str(" + ");
+        }
+        note.push_str(&voice.name_in_key(flats));
+        if !shared {
+            let _ = write!(
+                note,
+                " ({} · {})",
+                voice.properties.velocity, voice.properties.gate
+            );
+        }
+    }
+    if shared {
+        let _ = write!(note, " · vel {} · gate {}", event.velocity, event.gate);
+    }
+    if !event.condition.is_always() {
+        let _ = write!(note, " · pass {}", event.condition.label());
+    }
+    if event.probability < 1.0 {
+        let _ = write!(note, " · {:.0}% chance", event.probability * 100.0);
+    }
+    if event.retrigger > 1 {
+        let _ = write!(note, " · ×{} retrigger", event.retrigger);
+    }
+    note
 }
 
 impl App {
@@ -602,8 +696,7 @@ impl App {
         } else {
             self.session.replace_timeline(&self.doc, segment, "cue")?;
         }
-        out.live_notes_off
-            .extend(self.release_held().live_notes_off);
+        out.merge(self.release_held());
         self.session.set_clock(now, now, playing);
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
@@ -804,6 +897,86 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Boundary;
+
+    #[test]
+    fn dependency_card_names_inputs_and_uses_one_based_musical_steps() {
+        let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
+        app.apply(Action::SelectNode { node: 4 }).unwrap();
+        app.open_palette_view("Inspect Node Dependencies");
+        app.press_keys(["Enter"]).unwrap();
+        let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
+        let Some(crate::view::OverlayView::Inspect { lines, .. }) = frame.overlay else {
+            panic!("expected inspect card")
+        };
+        let text = lines.join("\n");
+        assert!(
+            text.contains("Notes ← Motif") && text.contains("Degrees ← Harmony"),
+            "{text}"
+        );
+        assert!(text.contains("Moving") && text.contains("Definition preview"));
+        assert!(
+            lines.iter().any(|line| line.trim().starts_with("1   D4")),
+            "{text}"
+        );
+        assert_eq!(app.revision(), 0);
+    }
+
+    #[test]
+    fn definition_preview_spells_chords_and_nondefault_timing_in_song_key() {
+        use cadence_core::domain::{NoteGate, Velocity};
+        let mut project = Project::empty();
+        project.root_midi = 60;
+        project.scale = cadence_core::music::named_scale("major").unwrap();
+        let note = NoteEvent::degree(0, 1)
+            .with_offset(0.5)
+            .with_condition(StepCondition { turn: 2, every: 3 })
+            .with_probability(0.25)
+            .with_retrigger(2)
+            .with_chord(vec![
+                ChordTone {
+                    pitch: Pitch::degree(3),
+                    velocity: Velocity::clamped(0.5),
+                    gate: NoteGate::clamped(1.25),
+                },
+                ChordTone {
+                    pitch: Pitch::Midi(67),
+                    velocity: Velocity::clamped(0.6),
+                    gate: NoteGate::clamped(1.5),
+                },
+            ]);
+        let text = note_preview(&project, &note, false);
+        for field in [
+            "+1/2",
+            "C4",
+            "E4",
+            "=G4",
+            "50%",
+            "1.25 stp",
+            "pass 2:3",
+            "25% chance",
+            "×2",
+        ] {
+            assert!(text.contains(field), "{field} absent from {text}");
+        }
+        let ordinary = note_preview(&project, &NoteEvent::degree(0, 1), false);
+        assert_eq!(ordinary, "C4 · vel 80% · gate 0.75 stp");
+    }
+
+    #[test]
+    fn definition_preview_distinguishes_degree_curves_normalized_values_and_rests() {
+        let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
+        for (node, labels) in [
+            (2, ["Degree offsets", "+0.00 degrees"]),
+            (7, ["Normalized values", "65.0%"]),
+            (3, ["Rest", "Hit"]),
+        ] {
+            app.apply(Action::SelectNode { node }).unwrap();
+            let text = app.inspect_overlay_lines().join("\n");
+            for label in labels {
+                assert!(text.contains(label), "{label} absent from {text}");
+            }
+        }
+    }
 
     #[test]
     fn live_audition_status_reports_song_bar_position_after_cue() {

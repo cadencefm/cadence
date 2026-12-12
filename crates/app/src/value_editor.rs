@@ -6,6 +6,7 @@
 //! Length) with live keystroke parse validation.
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
+use crate::pointer::LensSource;
 use cadence_core::dsp::{MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS, MAX_DERIVED_OFFSET};
 use cadence_core::music::{note_name, TimeSignature};
@@ -103,8 +104,29 @@ pub(crate) struct ValueInputPrompt {
     pub current_display: String,
 }
 
+const SAMPLE_CHANGED: &str = "Sample or tile changed. Cancel and reopen the field.";
+
+#[derive(Clone, Copy, Debug)]
+enum SampleInput {
+    SliceLabel(usize),
+    Cursor,
+    Sensitivity,
+    MinGap,
+    GridDivisions,
+    Module(ModuleParam),
+}
+
+impl SampleInput {
+    fn capture(self, app: &App, target: (Id, u16, u16)) -> Result<ValueInputTarget> {
+        let source = LensSource::sample_for_target(app, app.layout().focus(), target)
+            .filter(|source| source.is_current(app))
+            .context(SAMPLE_CHANGED)?;
+        Ok(ValueInputTarget::Sample { source, edit: self })
+    }
+}
+
 #[derive(Clone, Debug)]
-pub(super) enum ValueInputTarget {
+enum ValueInputTarget {
     NodeValue {
         node: Id,
         step: usize,
@@ -170,14 +192,9 @@ pub(super) enum ValueInputTarget {
         pin_index: usize,
         target: cadence_core::params::InstrumentParam,
     },
-    SampleSliceLabel {
-        rack: Id,
-        zone: u16,
-        module: u16,
-        slice_index: usize,
-    },
-    SampleToolbar {
-        field: SampleToolbarField,
+    Sample {
+        source: LensSource,
+        edit: SampleInput,
     },
     RenameEntity(EntityRef),
 }
@@ -267,6 +284,10 @@ enum ParsedValueOp {
         slice_index: usize,
         label: Option<String>,
     },
+    SampleCursor {
+        target: (Id, u16, u16),
+        frame: usize,
+    },
     SampleToolbar(crate::workspace::SampleSetting),
     RenameEntity {
         entity: EntityRef,
@@ -350,10 +371,14 @@ impl App {
     }
 
     pub fn value_cursor(&self) -> Option<ValueCursorView> {
+        self.value_cursor_at(self.selected_node()?, self.cursor())
+    }
+
+    pub(crate) fn value_cursor_at(&self, id: Id, step: usize) -> Option<ValueCursorView> {
         if self.workspace.pattern_scope() != EditScope::Definition {
             return None;
         }
-        let node = self.selected_node_object()?;
+        let node = self.node(id)?;
         let NodeBody::Values {
             unit,
             mode,
@@ -363,14 +388,14 @@ impl App {
         else {
             return None;
         };
-        if points.is_empty() || self.cursor() >= *period as usize {
+        if points.is_empty() || step >= *period as usize {
             return None;
         }
-        let NodeValue::Value(value) = self.resolve_node(node.id, self.cursor() as i64).ok()? else {
+        let NodeValue::Value(value) = self.resolve_node(node.id, step as i64).ok()? else {
             return None;
         };
-        let point_index = points.iter().position(|p| p.step as usize == self.cursor());
-        let after = points.partition_point(|p| p.step as usize <= self.cursor());
+        let point_index = points.iter().position(|p| p.step as usize == step);
+        let after = points.partition_point(|p| p.step as usize <= step);
         let previous = if after == 0 {
             points.len() - 1
         } else {
@@ -378,8 +403,8 @@ impl App {
         };
         Some(ValueCursorView {
             node: node.id,
-            step: self.cursor() + 1,
-            offset: self.cursor(),
+            step: step + 1,
+            offset: step,
             unit: *unit,
             mode: *mode,
             value,
@@ -398,6 +423,8 @@ impl App {
         } else {
             input.prompt.title.clone()
         };
+        let expired = matches!(&input.target,
+            ValueInputTarget::Sample { source, .. } if source.current_sample(self).is_none());
         Some(ValueInputView {
             title,
             subtitle: input.prompt.subtitle.clone(),
@@ -405,8 +432,16 @@ impl App {
             current_display: input.prompt.current_display.clone(),
             input: input.text.clone(),
             select_all: input.select_all,
-            live_preview: input.live_preview.clone(),
-            error: input.error.clone(),
+            live_preview: if expired {
+                None
+            } else {
+                input.live_preview.clone()
+            },
+            error: if expired {
+                Some(SAMPLE_CHANGED.into())
+            } else {
+                input.error.clone()
+            },
         })
     }
 
@@ -484,8 +519,21 @@ impl App {
             hint.to_owned()
         };
         let status = format!("Exact {title} ({units_hint})");
+        let target = match address {
+            ParamRef::Module {
+                rack,
+                zone,
+                module,
+                param,
+            } if self.sample_target_at(Some(self.layout().focus()))
+                == Some((rack, zone, module)) =>
+            {
+                SampleInput::Module(param).capture(self, (rack, zone, module))?
+            }
+            _ => ValueInputTarget::Param { address },
+        };
         self.open_value_input_state(
-            ValueInputTarget::Param { address },
+            target,
             ValueInputPrompt {
                 title,
                 subtitle,
@@ -1256,6 +1304,26 @@ impl App {
         Ok(start_i32)
     }
 
+    fn parse_parameter_entry(&self, address: ParamRef, trimmed: &str) -> Result<ParsedValueInput> {
+        if trimmed.is_empty() {
+            return Ok(ParsedValueInput {
+                preview: None,
+                op: ParsedValueOp::KeepCurrent(Some("Kept current value".into())),
+            });
+        }
+        if is_clear_keyword(trimmed) && address.is_clearable() {
+            return Ok(ParsedValueInput {
+                preview: Some("Reset to inherited/default".into()),
+                op: ParsedValueOp::ResetParam(address),
+            });
+        }
+        let native = self.parse_param_native(address, trimmed)?;
+        Ok(ParsedValueInput {
+            preview: Some(self.describe_param(address, native)),
+            op: ParsedValueOp::Param { address, native },
+        })
+    }
+
     /// Single authoritative parser, validator, and live-preview formatter across all
     /// `ValueInputTarget` domains (shared by keystroke live validation and `Enter` commit).
     fn parse_value_input(
@@ -1329,25 +1397,7 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::Param { address } => {
-                if trimmed.is_empty() {
-                    return keep(Some("Kept current value".into()));
-                }
-                if is_clear_keyword(trimmed) && address.is_clearable() {
-                    return Ok(ParsedValueInput {
-                        preview: Some("Reset to inherited/default".into()),
-                        op: ParsedValueOp::ResetParam(*address),
-                    });
-                }
-                let native = self.parse_param_native(*address, trimmed)?;
-                Ok(ParsedValueInput {
-                    preview: Some(self.describe_param(*address, native)),
-                    op: ParsedValueOp::Param {
-                        address: *address,
-                        native,
-                    },
-                })
-            }
+            ValueInputTarget::Param { address } => self.parse_parameter_entry(*address, trimmed),
             ValueInputTarget::ZoneField { rack, field } => {
                 if trimmed.is_empty() {
                     return keep(Some("Kept current zone value".into()));
@@ -1680,35 +1730,55 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::SampleSliceLabel {
-                rack,
-                zone,
-                module,
-                slice_index,
-            } => {
-                let (label, preview) = if trimmed.is_empty() {
-                    (None, None)
-                } else {
-                    let clean = drafts::form::validate_printable_name("Slice label", trimmed, 48)?;
-                    (Some(clean.clone()), Some(clean))
-                };
-                Ok(ParsedValueInput {
-                    preview,
-                    op: ParsedValueOp::SampleSliceLabel {
-                        rack: *rack,
-                        zone: *zone,
-                        module: *module,
-                        slice_index: *slice_index,
-                        label,
-                    },
-                })
-            }
-            ValueInputTarget::SampleToolbar { field } => {
-                if trimmed.is_empty() {
-                    return keep(None);
-                }
-                match field {
-                    SampleToolbarField::Sensitivity => {
+            ValueInputTarget::Sample { source, edit } => {
+                let (rack, zone, module) = source.current_sample(self).context(SAMPLE_CHANGED)?;
+                match *edit {
+                    SampleInput::SliceLabel(slice_index) => {
+                        let label = (!trimmed.is_empty())
+                            .then(|| {
+                                drafts::form::validate_printable_name("Slice label", trimmed, 48)
+                            })
+                            .transpose()?;
+                        Ok(ParsedValueInput {
+                            preview: label.clone(),
+                            op: ParsedValueOp::SampleSliceLabel {
+                                rack,
+                                zone,
+                                module,
+                                slice_index,
+                                label,
+                            },
+                        })
+                    }
+                    SampleInput::Module(param) => self.parse_parameter_entry(
+                        ParamRef::Module {
+                            rack,
+                            zone,
+                            module,
+                            param,
+                        },
+                        trimmed,
+                    ),
+                    _ if trimmed.is_empty() => keep(None),
+                    SampleInput::Cursor => {
+                        let frame: usize =
+                            trimmed.parse().context("Enter a sample frame number")?;
+                        let sample = self
+                            .loaded_sample_for(rack, zone, module)
+                            .context(SAMPLE_CHANGED)?;
+                        ensure!(frame < sample.frames, "Frame must be within the sample");
+                        Ok(ParsedValueInput {
+                            preview: Some(crate::sample_deck::format_sample_time(
+                                frame,
+                                sample.sample_rate,
+                            )),
+                            op: ParsedValueOp::SampleCursor {
+                                target: (rack, zone, module),
+                                frame,
+                            },
+                        })
+                    }
+                    SampleInput::Sensitivity => {
                         let norm = parse_percent(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{:.0}%", norm * 100.0)),
@@ -1717,7 +1787,7 @@ impl App {
                             ),
                         })
                     }
-                    SampleToolbarField::MinGap => {
+                    SampleInput::MinGap => {
                         let v = parse_transient_gap(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{v:.0}ms")),
@@ -1726,7 +1796,7 @@ impl App {
                             ),
                         })
                     }
-                    SampleToolbarField::GridDivisions => {
+                    SampleInput::GridDivisions => {
                         let n: usize = trimmed.parse().context("Enter a whole number of slices")?;
                         let range = crate::workspace::GRID_DIVISIONS;
                         ensure!(
@@ -1742,7 +1812,6 @@ impl App {
                             ),
                         })
                     }
-                    _ => keep(None),
                 }
             }
             ValueInputTarget::RenameEntity(entity) => {
@@ -2112,14 +2181,20 @@ impl App {
                 slice_index,
                 label,
             } => {
-                let smp = self
+                let mut slices = self
                     .sampler_module_at(rack, zone, module)
                     .context("Sampler module missing")?
+                    .slices
                     .clone();
-                let mut slices = smp.slices;
-                ensure!(slice_index < slices.len(), "Slice marker missing");
-                slices[slice_index].label = label;
+                slices
+                    .get_mut(slice_index)
+                    .context("Slice marker missing")?
+                    .label = label;
                 self.apply_set_sampler_slices(rack, zone, module, slices)
+            }
+            ParsedValueOp::SampleCursor { target, frame } => {
+                self.seek_sample_frame(target, frame);
+                Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbar(value) => {
                 self.feedback
@@ -2157,26 +2232,28 @@ impl App {
         }
     }
 
-    pub(crate) fn begin_sample_slice_label_input(
+    pub(crate) fn begin_rename_sample_slice(
         &mut self,
         rack: Id,
         zone: u16,
         module: u16,
         slice_index: usize,
-        current_label: String,
     ) -> Result<Outcome> {
+        let target = SampleInput::SliceLabel(slice_index).capture(self, (rack, zone, module))?;
+        let current_label = self
+            .sampler_module_at(rack, zone, module)
+            .and_then(|smp| smp.slices.get(slice_index))
+            .context("Slice marker missing")?
+            .label
+            .clone()
+            .unwrap_or_default();
         let current_display = if current_label.is_empty() {
             format!("Slice {:02}", slice_index + 1)
         } else {
             current_label.clone()
         };
         self.open_value_input_state(
-            ValueInputTarget::SampleSliceLabel {
-                rack,
-                zone,
-                module,
-                slice_index,
-            },
+            target,
             ValueInputPrompt {
                 title: format!("Rename Slice {}", slice_index + 1),
                 subtitle: "SAMPLE DECK  ·  RIFF cue/labl slice label".into(),
@@ -2192,16 +2269,22 @@ impl App {
         &mut self,
         field: SampleToolbarField,
     ) -> Result<Outcome> {
-        let (current_display, units_hint) = match field {
+        let target @ (rack, zone, module) = self
+            .sample_target_at(Some(self.layout().focus()))
+            .context("Open a sampler first")?;
+        let (edit, current_display, units_hint) = match field {
             SampleToolbarField::Sensitivity => (
+                SampleInput::Sensitivity,
                 format!("{:.0}%", self.workspace.sample().sensitivity() * 100.0),
                 "0–100% (e.g. 60, 60%, or 0.6)".to_owned(),
             ),
             SampleToolbarField::MinGap => (
+                SampleInput::MinGap,
                 format!("{:.0}ms", self.workspace.sample().min_gap_ms()),
                 format!("{MIN_TRANSIENT_GAP_MS}–{MAX_TRANSIENT_GAP_MS} ms (refractory gap)"),
             ),
             SampleToolbarField::GridDivisions => (
+                SampleInput::GridDivisions,
                 format!("{}", self.workspace.sample().grid_divisions()),
                 format!(
                     "{}..{} equal divisions",
@@ -2209,10 +2292,32 @@ impl App {
                     crate::workspace::GRID_DIVISIONS.end()
                 ),
             ),
-            _ => (String::new(), "Value".to_owned()),
+            SampleToolbarField::LoopXfade => {
+                return self.begin_param_value_input(
+                    ParamRef::Module {
+                        rack,
+                        zone,
+                        module,
+                        param: ModuleParam::LoopXfade,
+                    },
+                    String::new(),
+                )
+            }
+            SampleToolbarField::Cursor => {
+                let Some(last) = self.module_sample_frames(rack, zone, module).checked_sub(1)
+                else {
+                    return self.sample_deck_browse_assign(target);
+                };
+                (
+                    SampleInput::Cursor,
+                    self.sample_ui().cursor_frame().to_string(),
+                    format!("Frame 0..{last}"),
+                )
+            }
+            SampleToolbarField::SnapZero => return Ok(self.toggle_sample_snap()),
         };
         self.open_value_input_state(
-            ValueInputTarget::SampleToolbar { field },
+            edit.capture(self, target)?,
             ValueInputPrompt {
                 title: format!("Sample · {}", field.label()),
                 subtitle: "SAMPLE DECK  ·  Slicing parameter".into(),
@@ -2232,7 +2337,7 @@ impl App {
             return Ok(Outcome::default());
         }
         ensure!(
-            point.point_count > 1,
+            point.deletable(),
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
         self.commit_material_edit(Edit::SetValue {
@@ -2259,6 +2364,23 @@ impl App {
     }
 }
 
+impl ValueCursorView {
+    pub(crate) fn deletable(&self) -> bool {
+        self.authored && self.point_count > 1
+    }
+}
+
+pub(crate) fn editable_value_mode(body: &NodeBody) -> Option<ValueMode> {
+    match body {
+        NodeBody::Values {
+            mode,
+            unit: ValueUnit::Normalized,
+            ..
+        } => Some(*mode),
+        _ => None,
+    }
+}
+
 pub(super) fn plan_value_mode(
     project: &Project,
     node_id: Id,
@@ -2269,23 +2391,16 @@ pub(super) fn plan_value_mode(
         .context("Select a value source")?
         .clone();
     let name = node.display_name();
+    let current = editable_value_mode(&node.body)
+        .context("Degree offsets use Hold; normalized Values support Hold and Ramp")?;
     let NodeBody::Values {
-        unit,
         mode: interpolation,
         ..
     } = &mut node.body
     else {
-        bail!(
-            "Value mode (Hold/Ramp) applies to literal normalized Values nodes; '{}' is {}",
-            name,
-            node.body.label()
-        );
+        bail!("Select a literal Values source")
     };
-    ensure!(
-        *unit == ValueUnit::Normalized,
-        "Degree offsets use Hold; normalized Values support Hold and Ramp"
-    );
-    *interpolation = mode.unwrap_or_else(|| interpolation.toggle());
+    *interpolation = mode.unwrap_or_else(|| current.toggle());
     let label = format!("Value mode for '{name}' → {}", interpolation.label());
     Ok((Edit::PutNode { node }, label))
 }
@@ -2442,7 +2557,13 @@ mod tests {
         assert!((zone.low_vel - 0.60).abs() < 1e-6);
         assert!((zone.high_vel - 0.85).abs() < 1e-6);
 
-        // 6. Sample toolbar Sensitivity: bare "60" -> 0.60.
+        // The Sample tile owns its toolbar settings.
+        app.apply(Action::SetRackPatch {
+            rack: rack_id,
+            patch: RackPatch::default_sampler(),
+        })
+        .unwrap();
+        app.open_deck(DeckKind::Sample).unwrap();
         app.begin_sample_toolbar_value_input(SampleToolbarField::Sensitivity)
             .unwrap();
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])

@@ -323,6 +323,22 @@ fn time_scale_trace_includes_the_contributing_source_step() {
         .stages
         .iter()
         .any(|stage| stage.effective_node == 77 && stage.stage_time == 1 && stage.output.active()));
+    let mut app = App::new_in_memory(p, "speed.json".into()).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 0,
+    })
+    .unwrap();
+    let tile = app.layout().focus();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
+        tile,
+        node_id: 77,
+    })
+    .unwrap();
+    assert_eq!(app.cursor(), 1);
+    assert_eq!(app.focus_context().placement, Some(100));
+    assert_eq!(app.revision(), 0);
 }
 #[test]
 fn opening_then_selecting_a_different_visit_updates_trace() {
@@ -1353,6 +1369,33 @@ fn a_marquee_on_a_resumed_section_phrase_copies_its_whole_occurrence() {
     app.press_keys(["Ctrl+v"]).unwrap();
     let block = app.block(app.selected_placement().unwrap()).unwrap();
     assert_eq!(block.length_steps(), 24);
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
+}
+
+#[test]
+fn orbit_and_score_append_the_same_shared_pass_after_a_later_visit() {
+    let mut app = two_visit_app();
+    let before = app.project().clone();
+    let first = before.instances[0].id;
+    let section = before.instances[0].section;
+    app.open_radial(
+        cadence_app::RadialTarget::ArrangeSection { instance_id: first },
+        cadence_app::RadialOrigin::Keyboard,
+    );
+    app.press_keys(["d"]).unwrap();
+    let visits = app.project().instances_of(section);
+    assert_eq!(visits.len(), 3);
+    assert_eq!(visits[2].start_step, 64);
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::AppendSectionPass {
+        section_id: section,
+    })
+    .unwrap();
+    let visits = app.project().instances_of(section);
+    assert_eq!(visits.len(), 3);
+    assert_eq!(visits[2].start_step, 64);
     app.apply(cadence_app::Action::Undo).unwrap();
     assert_eq!(app.project(), &before);
 }

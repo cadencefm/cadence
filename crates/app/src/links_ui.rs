@@ -155,6 +155,9 @@ impl App {
         let project = self.project();
         let mut out = Vec::new();
         let mut push_addr = |addr: ParamRef| {
+            if !cadence_core::macros::MacroBinding::accepts(addr) {
+                return;
+            }
             let (kind, label) = self.format_macro_target(addr);
             let cur = self
                 .read_param_normalized(addr)

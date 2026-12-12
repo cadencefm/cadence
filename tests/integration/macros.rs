@@ -740,11 +740,16 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     }
 
     // Pressing Enter on a Macro node in Signal Graph opens the Macros deck on that macro!
-    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-        col: macro_col_idx,
-        row: 0,
-        open: false,
-    })
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .graph(cadence_app::pointer::GraphOp::SelectNode {
+                col: macro_col_idx,
+                row: 0,
+                open: false,
+            }),
+    )
     .unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(app.deck_visible_kind(DeckKind::Macros));
@@ -852,11 +857,14 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     assert_eq!(compiled_smp.sample_start, 1000);
     assert_eq!(compiled_smp.sample_end, 48_000);
     let start_lane = score
-        .mod_lanes
+        .frame_lanes
         .iter()
         .find(|l| usize::from(l.rack_idx) == smp_idx && l.target == smp_start_param)
         .expect("static Macro on SampleStart must emit constant ModLane");
-    assert!((start_lane.values[0] - 0.5).abs() < 1e-5);
+    assert_eq!(
+        start_lane.trigger_value(0.0),
+        cadence_core::score::FrameValue::Normalized(0.5)
+    );
 
     // Updating Macro value and calling patch_score_sound updates the constant ModLane.
     project.macro_control_mut(0).unwrap().value = 1.0;
@@ -864,11 +872,14 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         .patch_score_sound(&score, &LiveFlags::default())
         .unwrap();
     let patched_start = patched
-        .mod_lanes
+        .frame_lanes
         .iter()
         .find(|l| usize::from(l.rack_idx) == smp_idx && l.target == smp_start_param)
         .unwrap();
-    assert!((patched_start.values[0] - 0.8).abs() < 1e-5);
+    assert_eq!(
+        patched_start.trigger_value(0.0),
+        cadence_core::score::FrameValue::Normalized(0.8)
+    );
 
     // patch_score_sound preserves synthetic RackSend for automated Macro sends.
     let mut m2 = MacroControl::new(1, "Auto Send");

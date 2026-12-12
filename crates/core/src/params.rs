@@ -12,7 +12,7 @@ use crate::music::parse_root_midi;
 use crate::rack::{
     cable_amount_range, cable_default_amount, cable_units_hint, denormalize_cable_amount,
     format_cable_amount, format_compact_cable_amount, normalize_cable_amount, nudge_cable_amount,
-    parse_cable_amount, InPort, ModuleKindTag, RackModule, RackZone,
+    parse_cable_amount, InPort, ModuleKindTag, RackModule, RackZone, SamplerModule,
 };
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -961,13 +961,20 @@ pub struct ParamCaps {
     pub multiplicative_mod: bool,
 }
 
+/// The extra information a parameter needs from its enclosing patch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ParamContext<'a> {
+    Cable(ModuleKindTag, InPort),
+    Sampler(&'a SamplerModule),
+}
+
 /// Authoritative single-point-of-truth parameter descriptor covering bounds, taper,
 /// default value, capabilities, accepted text hints, normalization, formatting, compact
 /// dial readouts, parsing, and native nudging across every [`ParamRef`] variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ParamSpec {
+pub struct ParamSpec<'a> {
     address: ParamRef,
-    cable_target: Option<(ModuleKindTag, InPort)>,
+    context: Option<ParamContext<'a>>,
     pub label: &'static str,
     pub badge: &'static str,
     min: f32,
@@ -978,7 +985,23 @@ pub struct ParamSpec {
     pub units_hint: &'static str,
 }
 
-impl ParamSpec {
+impl<'a> ParamSpec<'a> {
+    fn cable_target(self) -> Option<(ModuleKindTag, InPort)> {
+        match self.context {
+            Some(ParamContext::Cable(kind, port)) => Some((kind, port)),
+            _ => None,
+        }
+    }
+
+    fn sampler(self) -> Option<(ModuleParam, crate::rack::SamplerParams)> {
+        match (self.address, self.context) {
+            (ParamRef::Module { param, .. }, Some(ParamContext::Sampler(smp))) => {
+                Some((param, smp.params()))
+            }
+            _ => None,
+        }
+    }
+
     pub const fn address(self) -> ParamRef {
         self.address
     }
@@ -988,11 +1011,11 @@ impl ParamSpec {
     }
 
     /// Construct a [`ParamSpec`] from an address and optional resolved context
-    /// (`cable_target`, `default_override`). Prefer [`crate::material::Project::param_spec`]
+    /// and native default. Prefer [`crate::material::Project::param_spec`]
     /// when a [`crate::material::Project`] is available.
-    pub fn from_address(
+    pub(crate) fn from_address(
         address: ParamRef,
-        cable_target: Option<(ModuleKindTag, InPort)>,
+        context: Option<ParamContext<'a>>,
         default_override: Option<f32>,
     ) -> Self {
         let label = address.short_label();
@@ -1034,7 +1057,7 @@ impl ParamSpec {
                 param.units_hint(),
             ),
             ParamRef::Cable { .. } => {
-                if let Some((to_kind, to_port)) = cable_target {
+                if let Some(ParamContext::Cable(to_kind, to_port)) = context {
                     let (lo, hi) = cable_amount_range(to_kind, to_port);
                     (
                         (lo, hi),
@@ -1111,7 +1134,7 @@ impl ParamSpec {
 
         Self {
             address,
-            cable_target,
+            context,
             label,
             badge,
             min,
@@ -1126,12 +1149,16 @@ impl ParamSpec {
     /// Normalize a native-unit value into `0.0..=1.0`, returning `None` for frame-based
     /// `Sampler` parameters when `total_frames == 0` or `native` is non-finite.
     pub fn normalize(self, native: f32, total_frames: usize) -> Option<f32> {
+        if let Some((param, mut sampler)) = self.sampler() {
+            sampler.write_native(param, native).ok()?;
+            return sampler.read_normalized(param, total_frames);
+        }
         match self.address {
             ParamRef::Rack { param, .. } => Some(param.normalize(native)),
             ParamRef::Zone { param, .. } => Some(param.normalize(native)),
             ParamRef::Module { param, .. } => param.normalize_with_frames(native, total_frames),
             ParamRef::RackMod { param, .. } => param.normalize_with_frames(native, 0),
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => Some(normalize_cable_amount(kind, port, native)),
                 None => Some(if native.is_finite() {
                     ((native - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
@@ -1160,12 +1187,18 @@ impl ParamSpec {
     /// Denormalize a `0.0..=1.0` value into native units, returning `None` for frame-based
     /// `Sampler` parameters when `total_frames == 0`.
     pub fn denormalize(self, norm: f32, total_frames: usize) -> Option<f32> {
+        if let Some((param, mut sampler)) = self.sampler() {
+            if !sampler.write_normalized(param, norm, total_frames) {
+                return None;
+            }
+            return sampler.read_native(param);
+        }
         match self.address {
             ParamRef::Rack { param, .. } => Some(param.denormalize(norm)),
             ParamRef::Zone { param, .. } => Some(param.denormalize(norm)),
             ParamRef::Module { param, .. } => param.denormalize_with_frames(norm, total_frames),
             ParamRef::RackMod { param, .. } => param.denormalize_with_frames(norm, 0),
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => Some(denormalize_cable_amount(kind, port, norm)),
                 None => {
                     let n = if norm.is_finite() {
@@ -1235,7 +1268,7 @@ impl ParamSpec {
             ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => {
                 param.parse_value_native(raw)
             }
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => parse_cable_amount(kind, port, raw),
                 None => bail!("Cable target not found"),
             },
@@ -1260,12 +1293,19 @@ impl ParamSpec {
 
     /// Format a native-unit value for human display (inspectors, status bar, exact-entry headers).
     pub fn format(self, native: f32, total_frames: usize, grooves: &FilterGrooveCatalog) -> String {
+        if let Some((param, mut sampler)) = self.sampler() {
+            if sampler.write_native(param, native).is_ok() {
+                if let Some(text) = sampler.format_param(param, total_frames) {
+                    return text;
+                }
+            }
+        }
         match self.address {
             ParamRef::Rack { param, .. } => param.format_native(native),
             ParamRef::Zone { param, .. } => param.format_native(native),
             ParamRef::Module { param, .. } => param.format_native(native, total_frames),
             ParamRef::RackMod { param, .. } => param.format_native(native, 0),
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => format_cable_amount(kind, port, native),
                 None => format!("{:+.0}%", native * 100.0),
             },
@@ -1328,7 +1368,7 @@ impl ParamSpec {
             ParamRef::Zone { param, .. } => param.format_compact_dial(native),
             ParamRef::Module { param, .. } => param.format_compact_dial(native, total_frames),
             ParamRef::RackMod { param, .. } => param.format_compact_dial(native, 0),
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => format_compact_cable_amount(kind, port, native),
                 None => format!("{:+.0}%", native * 100.0),
             },
@@ -1366,15 +1406,22 @@ impl ParamSpec {
         current: f32,
         dir: i8,
         coarse: bool,
+        total_frames: usize,
         grooves: &FilterGrooveCatalog,
     ) -> f32 {
+        if let Some((param, mut sampler)) = self.sampler() {
+            return sampler
+                .write_native(param, current)
+                .and_then(|_| sampler.nudge_param(param, dir, coarse, total_frames))
+                .unwrap_or(current);
+        }
         match self.address {
             ParamRef::Rack { param, .. } => param.nudge_native(current, dir, coarse),
             ParamRef::Zone { param, .. } => param.nudge_native(current, dir, coarse),
             ParamRef::Module { param, .. } | ParamRef::RackMod { param, .. } => {
                 param.nudge_native(current, dir, coarse)
             }
-            ParamRef::Cable { .. } => match self.cable_target {
+            ParamRef::Cable { .. } => match self.cable_target() {
                 Some((kind, port)) => nudge_cable_amount(kind, port, current, dir, coarse),
                 None => {
                     let step = if coarse { 0.1 } else { 0.02 };
@@ -1427,12 +1474,26 @@ impl ParamSpec {
         }
         let step_dir: i8 = if dir > 0 { 1 } else { -1 };
         let steps = dir.unsigned_abs().min(64);
+        if let Some((param, mut sampler)) = self.sampler() {
+            if sampler.write_normalized(param, norm, total_frames) {
+                for _ in 0..steps {
+                    if sampler
+                        .nudge_param(param, step_dir, coarse, total_frames)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                return sampler.read_normalized(param, total_frames).unwrap_or(norm);
+            }
+        }
         for _ in 0..steps {
             let Some(cur_native) = self.denormalize(norm, total_frames) else {
                 let delta = if coarse { 0.10 } else { 0.02 };
                 return (norm + dir as f32 * delta).clamp(0.0, 1.0);
             };
-            let next_native = self.nudge_native(cur_native, step_dir, coarse, grooves);
+            let next_native =
+                self.nudge_native(cur_native, step_dir, coarse, total_frames, grooves);
             let Some(next_norm) = self.normalize(next_native, total_frames) else {
                 break;
             };
@@ -2750,7 +2811,8 @@ mod tests {
         let grooves = FilterGrooveCatalog::default();
         for &kind in ModuleKindTag::ALL {
             for &port in kind.in_ports() {
-                let spec = ParamSpec::from_address(address, Some((kind, port)), None);
+                let spec =
+                    ParamSpec::from_address(address, Some(ParamContext::Cable(kind, port)), None);
                 let (lo, hi) = spec.bounds();
                 assert!(spec.validate_native(spec.default_native).is_ok());
                 assert!(spec.validate_native(hi + 1.0).is_err());
@@ -2759,8 +2821,8 @@ mod tests {
                     let text = spec.format(limit, 0, &grooves);
                     assert!((spec.parse(&text, &grooves).unwrap() - limit).abs() < 1e-6);
                 }
-                assert_eq!(spec.nudge_native(hi, 1, true, &grooves), hi);
-                assert_eq!(spec.nudge_native(lo, -1, true, &grooves), lo);
+                assert_eq!(spec.nudge_native(hi, 1, true, 0, &grooves), hi);
+                assert_eq!(spec.nudge_native(lo, -1, true, 0, &grooves), lo);
             }
         }
         let detached = ParamSpec::from_address(address, None, None);
@@ -3087,7 +3149,7 @@ mod tests {
                 round,
                 spec.default_native
             );
-            let nudged = spec.nudge_native(spec.default_native, 1, false, &grooves);
+            let nudged = spec.nudge_native(spec.default_native, 1, false, 0, &grooves);
             assert!((spec.min..=spec.max).contains(&nudged));
             assert!(!spec.units_hint.is_empty());
             assert!(!project.entity_name(expected_entity).is_empty());

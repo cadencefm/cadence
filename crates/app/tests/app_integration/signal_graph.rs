@@ -38,11 +38,13 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
     for (c, col) in g.columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             if node.target == target {
-                app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                    col: c,
-                    row: r,
-                    open: false,
-                })
+                app.apply_pointer_op(crate::common::focused_source(app).graph(
+                    cadence_app::pointer::GraphOp::SelectNode {
+                        col: c,
+                        row: r,
+                        open: false,
+                    },
+                ))
                 .unwrap();
                 return;
             }
@@ -611,11 +613,13 @@ fn select_composition_node(app: &mut App, name: &str) {
     let view = composition_view(app);
     for (col, column) in view.columns.iter().enumerate() {
         if let Some(row) = column.nodes.iter().position(|n| n.name == name) {
-            app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
-                col,
-                row,
-                open: false,
-            })
+            app.apply_pointer_op(crate::common::focused_source(app).graph(
+                cadence_app::pointer::GraphOp::SelectNode {
+                    col,
+                    row,
+                    open: false,
+                },
+            ))
             .unwrap();
             return;
         }
@@ -898,11 +902,13 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .iter()
         .position(|c| c.title == "LANES")
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
-        col: lane_col,
-        row: 1,
-        open: false,
-    })
+    app.apply_pointer_op(crate::common::focused_source(&app).graph(
+        cadence_app::pointer::GraphOp::SelectNode {
+            col: lane_col,
+            row: 1,
+            open: false,
+        },
+    ))
     .unwrap();
     app.press_keys(["Enter"]).unwrap();
     let bass_lane = app.project().lanes[1].id;

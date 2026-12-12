@@ -150,7 +150,7 @@ impl Workspace {
     pub(crate) fn pan_macros(&mut self, project: &Project, dx: isize, dy: isize) {
         let hovered = self.hovered_context();
         let strip = matches!(
-            hovered.and_then(|h| h.entity),
+            hovered.as_ref().and_then(|h| h.entity.as_ref()),
             Some(crate::pointer::HoveredEntity::MacroSlot { binding: None, .. })
         );
         let Some(m) = self.macros_at_mut(hovered.and_then(|h| h.tile)) else {

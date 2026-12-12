@@ -109,13 +109,17 @@ impl App {
 
     /// Non-destructively focus the hovered pane and select the hovered entity before executing
     /// a hover-first left-hand verb (preserving any active multi-selection on Pattern or Arrange).
-    pub(crate) fn sync_hovered_selection_for_action(&mut self) {
-        self.focus_hovered_spot_for_action();
+    /// Return `None` when a stale projected hit must consume the command,
+    /// preventing a fallback to an unrelated selection.
+    pub(crate) fn sync_hovered_selection_for_action(&mut self) -> Option<()> {
         let Some(hov) = self.hovered_context() else {
-            return;
+            return Some(());
         };
+        if !matches!(hov.entity, Some(HoveredEntity::Lens(_))) {
+            self.focus_hovered_spot_for_action();
+        }
         let Some(entity) = hov.entity else {
-            return;
+            return Some(());
         };
         match entity {
             HoveredEntity::ArrangePlacement {
@@ -249,26 +253,6 @@ impl App {
                     }
                 }
             }
-            HoveredEntity::SampleSlice {
-                rack_id,
-                zone_id,
-                module_id,
-                slice_index,
-            } => {
-                if self.sample_target_at(hov.tile) == Some((rack_id, zone_id, module_id)) {
-                    self.seek_sample_slice(slice_index);
-                }
-            }
-            HoveredEntity::SampleWave {
-                rack_id,
-                zone_id,
-                module_id,
-                frame,
-            } => {
-                if self.sample_target_at(hov.tile) == Some((rack_id, zone_id, module_id)) {
-                    self.seek_sample_frame(frame);
-                }
-            }
             HoveredEntity::BankSection { index } => {
                 if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
                     self.open_section_detail(section_id, false);
@@ -290,35 +274,12 @@ impl App {
                 self.workspace
                     .focus_macro(self.doc.project(), usize::from(index), binding);
             }
-            HoveredEntity::GraphSignalNode { col, row }
-            | HoveredEntity::GraphCompNode { col, row } => {
-                let mode = if matches!(entity, HoveredEntity::GraphSignalNode { .. }) {
-                    GraphMode::Signal
-                } else {
-                    GraphMode::Composition
-                };
-                self.workspace.pick_graph_node(
-                    self.doc.project(),
-                    hov.tile,
-                    mode,
-                    col,
-                    row,
-                    crate::workspace::GraphPick::Reveal,
-                );
-            }
-            HoveredEntity::GraphSignalCable { index } => {
-                self.select_signal_graph_cable(hov.tile, index);
-            }
+            HoveredEntity::Lens(hit) => return hit.reveal(self, hov.tile),
             HoveredEntity::TakeBar { bar_index } => {
                 let max_bar = self
                     .current_take()
                     .map_or(0, |t| t.bars().saturating_sub(1) as usize);
                 self.session.move_take_cursor(bar_index.min(max_bar));
-            }
-            HoveredEntity::SampleToolbar { field_idx } => {
-                if self.sample_target_at(hov.tile).is_some() {
-                    self.workspace.select_sample_field(field_idx);
-                }
             }
             HoveredEntity::DevicesRow { row } => match self.capture.devices().tab {
                 DevicesTab::Audio => {
@@ -330,6 +291,7 @@ impl App {
                 }
             },
         }
+        Some(())
     }
 
     pub(super) fn handle_normal_key(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -415,7 +377,7 @@ impl App {
             NormalVerb::MidiLearn => {
                 if self.midi().learn_target().is_none() {
                     let hovered = self.hovered_context().and_then(|h| h.param);
-                    self.sync_hovered_selection_for_action();
+                    self.sync_hovered_selection_for_action()?;
                     if let Some(address) = hovered {
                         return Some(self.arm_midi_learn_param(address));
                     }
@@ -430,7 +392,7 @@ impl App {
                 None
             }
             NormalVerb::DeleteOrClear => {
-                self.sync_hovered_selection_for_action();
+                self.sync_hovered_selection_for_action()?;
                 let scope = self.normal_scope();
                 self.execute_delete_or_unlink(scope)
             }
@@ -460,7 +422,9 @@ impl App {
 
     fn play_from_hovered_or_selected_target(&mut self) -> Result<Outcome> {
         let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        self.sync_hovered_selection_for_action();
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
         let target_step: u32 = match hovered_entity {
             Some(HoveredEntity::ArrangeStep { step }) => step,
             Some(HoveredEntity::ArrangePlacement { start_step, .. }) => start_step,
@@ -539,7 +503,7 @@ impl App {
                 return Some(self.apply_rack_set_zone_muted(rack_id, zone_id, !muted));
             }
         }
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)));
         }
@@ -674,7 +638,7 @@ impl App {
                 return Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)));
             }
         }
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)));
         }
@@ -737,7 +701,7 @@ impl App {
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.hovered_context().and_then(|h| h.param);
         let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
 
         if let Some(address) = hovered_param {
             if let ParamRef::Effect {
@@ -805,7 +769,7 @@ impl App {
 
     fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.hovered_context().and_then(|h| h.param);
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
 
         if let Some(address) = hovered_param {
             return Some(self.reset_param_default(address));
@@ -880,7 +844,7 @@ impl App {
     }
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         let hovered = match self.hovered_context().and_then(|h| h.entity) {
             Some(HoveredEntity::ArrangeLane { lane_id }) => Some(EntityRef::Lane(lane_id)),
             Some(HoveredEntity::ArrangeSection { instance_id }) => self
@@ -966,7 +930,7 @@ impl App {
     }
 
     fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         if self.is_any_auditioning() {
             return Some(self.stop_audition());
         }
@@ -1009,7 +973,7 @@ impl App {
     }
 
     fn execute_hover_duplicate_or_derive(&mut self, derive: bool) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
@@ -1079,7 +1043,7 @@ impl App {
     }
 
     fn execute_hover_delete_container(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
@@ -1131,7 +1095,7 @@ impl App {
     }
 
     fn execute_hover_compose_or_create(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::PatternNotes => Some(self.toggle_phrase_bloom_halo(None)),
@@ -1184,7 +1148,7 @@ impl App {
         &mut self,
         modifiers: KeyModifiers,
     ) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action();
+        self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::Take => Some(self.keep_take_selection()),

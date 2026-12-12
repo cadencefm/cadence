@@ -529,11 +529,29 @@ impl App {
                 })
             }
             WorkflowOutcome::AuditionPreset(preset_id) => {
-                let (name, rack) = preset_id
-                    .as_deref()
-                    .and_then(|id| self.presets().find(id))
-                    .map(|e| (e.name.clone(), e.patch.clone()))
-                    .unwrap_or_else(|| ("Init Synth".into(), RackPatch::default_synth()));
+                let (name, rack) = match &preset_id {
+                    Some(id) => {
+                        let preset = self
+                            .presets()
+                            .entries()
+                            .iter()
+                            .find(|entry| &entry.id == id)
+                            .context("Selected preset is no longer available")?;
+                        (preset.name.clone(), preset.patch.clone())
+                    }
+                    None => {
+                        let template = self
+                            .overlays
+                            .workflow()
+                            .and_then(WorkflowDraft::sound)
+                            .context("Sound Rack draft missing")?
+                            .rack_template;
+                        (
+                            template.default_preset_name().into(),
+                            RackPatch::from_template(template),
+                        )
+                    }
+                };
                 let midi = self.doc.project().root_midi;
                 self.toggle_rack_preview(
                     preview::PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
@@ -628,7 +646,7 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply_add_effect(*rack, kind.clone())?;
+                let out = self.apply_add_effect(*rack, kind.slug().into())?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Send {
@@ -794,26 +812,13 @@ impl App {
                         id
                     }
                 };
-                let mut sends = self
-                    .rack(*source)
-                    .context("Source Rack missing")?
-                    .out
-                    .sends
-                    .clone();
-                if let Some(existing) = sends.iter_mut().find(|s| s.target == ret_id) {
-                    existing.amount = *amount;
-                } else {
-                    sends.push(RackSend {
-                        target: ret_id,
-                        amount: *amount,
-                    });
-                }
-                builder.edits.push(Edit::UpdateRackMeta {
-                    id: *source,
-                    name: None,
-                    output: None,
-                    sends: Some(sends),
-                });
+                crate::apply::push_rack_send(
+                    self.project(),
+                    *source,
+                    ret_id,
+                    Some(*amount),
+                    &mut builder.edits,
+                )?;
                 builder.selected.rack = Some(RackRef::Rack(*source));
                 "Updated Rack send".into()
             }
@@ -849,16 +854,6 @@ impl App {
                 node,
                 target,
             } => {
-                if let ParamRef::Macro { index } = *target {
-                    if self.doc.project().macro_control(index).is_none() {
-                        builder.edits.push(Edit::PutMacro {
-                            macro_control: cadence_core::macros::MacroControl::new(
-                                index,
-                                cadence_core::macros::MacroControl::default_name(index),
-                            ),
-                        });
-                    }
-                }
                 let node_id = match node {
                     ModNodeChoice::Existing(nid) => *nid,
                     ModNodeChoice::NewValues { name: node_name } => {
@@ -874,14 +869,16 @@ impl App {
                     }
                 };
                 let mod_id = builder.existing_or_new(*id)?;
-                builder.edits.push(Edit::PutModulation {
-                    modulation: Modulation {
+                crate::apply::push_modulation(
+                    self.project(),
+                    Modulation {
                         id: mod_id,
                         name: name.clone(),
                         node: node_id,
                         target: *target,
                     },
-                });
+                    &mut builder.edits,
+                );
                 if id.is_some() {
                     format!("Updated modulation {name}")
                 } else {

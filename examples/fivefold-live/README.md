@@ -1,6 +1,6 @@
 # Fivefold Live
 
-**60-bar arrangement (62-bar recorded take) · 136 BPM · D natural minor · ~1:49**
+**60-bar arrangement and take (62 bars rendered with the release tail) · 136 BPM · D natural minor · ~1:49**
 
 *Fivefold Current* played live over its own arrangement from the computer keyboard. The song loops one section at a time. The number row moves it to the next section, and each move lands cleanly at the end of the current pass. Lane keys launch clap builds and a noise riser over the arrangement and release them again. In the breakdown, an edit to the shared 64-step harmony lands on the next bar and shifts the acid lead, stereo air layer, and rolling bass together — and its undo lands on a bar too.
 
@@ -16,7 +16,7 @@ cargo run --release -- --project examples/fivefold-live/project.json --sample-ro
 cargo build --release --locked
 python3 examples/fivefold-live/compose.py
 
-# Render the recorded take (62 bars, 17 performance changes) to 48 kHz stereo WAV
+# Render the 60-bar take with 17 changes and a two-bar release tail to 48 kHz stereo WAV
 target/release/cadence --project examples/fivefold-live/project.json --sample-roots-only \
   --take examples/fivefold-live/takes/set.take.jsonl \
   --render fivefold-live-take.wav --render-report fivefold-live-take.report.json
@@ -28,7 +28,7 @@ target/release/cadence --project examples/fivefold-live/project.json --sample-ro
 
 ## The project
 
-Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Two-bar Lift` node to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `t → r → d` interactively) so song edits during playback land on the next bar boundary.
+Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Two-bar Lift` node to `restart` phase on the `Lift` lane (`i1`) and sets Live Edit Timing to Launch (toggle with `t s e`) so song edits during playback land on the next bar boundary.
 
 The number row addresses the sections:
 
@@ -59,11 +59,11 @@ Each lane holds its launchable nodes in song order (plus any configured phase ov
 
 ## The performance
 
-`tf` makes the view follow playback, `te` loops `Seed` (the section under the cursor), and `tr` arms take recording. `Cmd+j` / `Ctrl+j` turns the keyboard into Jam mode, and the armed take recorder captures every gesture into a take. Every gesture happens mid-bar: a section key lands at the end of the current pass; lane launches, releases, mutes, and edits land on the next downbeat.
+Tap `t w` to toggle Follow, `t e` to loop `Seed` under the cursor and `t r t` to arm take recording. Enter Jam with `Cmd+J` or `Ctrl+J`. A section key schedules a change at the end of the current pass. Lane launches, releases, mutes and edits land on the next downbeat.
 
 | Bar | Keys | What happens |
 | --- | --- | --- |
-| 1 | `tf` `te` `tr`, `Ctrl+j`, Space | Seed loops with take recording armed: the five-step acid cell alone |
+| 1 | `t w`, `t e`, `t r t`, `Ctrl+J`, Space | Seed loops with take recording armed. The five-step acid cell plays alone. |
 | 5 | `2` | Pulse: 55 Hz kick and sidechain pumping enter |
 | 9 | `3` | Weight: the tonic offbeat bass locks in |
 | 14 | `u2` | The eighths clap build plays over Weight |
@@ -80,7 +80,7 @@ Each lane holds its launchable nodes in song order (plus any configured phase ov
 
 ## Performance Macros (`M1`–`M4`)
 
-Four performance macros are pre-mapped for real-time shaping in the **Macros Deck (`g → d → k`)** or Jam mode without colliding with the arrangement's 60-bar cutoff and bass modulations:
+Four performance macros are pre-mapped for real-time shaping in the **Macros Deck (`g e 1`)** or Jam mode without colliding with the arrangement's 60-bar cutoff and bass modulations:
 
 | Macro | Name | Rest | What it shapes |
 | --- | --- | --- | --- |

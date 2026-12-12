@@ -4661,11 +4661,13 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
             app.select_bank_slot(1, 1);
         }
         app.open_deck(cadence_app::layout::DeckKind::Graph).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-            col: 0,
-            row: 1,
-            open: false,
-        })
+        app.apply_pointer_op(crate::common::focused_source(app).graph(
+            cadence_app::pointer::GraphOp::SelectNode {
+                col: 0,
+                row: 1,
+                open: false,
+            },
+        ))
         .unwrap();
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
             index: 6,

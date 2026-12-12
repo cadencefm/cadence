@@ -96,11 +96,21 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.step_zone_cursor(-1);
     assert_eq!(app.rack_ui().zone_cursor, 0);
 
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(cadence_app::pointer::SoundOp::SelectRackZone(1)),
+    )
+    .unwrap();
     assert_eq!(app.rack_ui().zone_cursor, 1);
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(0))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(cadence_app::pointer::SoundOp::SelectRackZone(0)),
+    )
+    .unwrap();
     assert_eq!(app.rack_ui().zone_cursor, 0);
 
     // Adjust MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
@@ -1008,8 +1018,13 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     // 3. Focusing the multi-zone Rack deck and pressing `t r d` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone!
     app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
-        .unwrap();
+    app.apply_pointer_op(
+        app.frame_view(&Default::default(), "test")
+            .focused_lens_source()
+            .unwrap()
+            .sound(cadence_app::pointer::SoundOp::SelectRackZone(1)),
+    )
+    .unwrap();
     app.press_keys(["t", "r", "d"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let out3 = app.press_keys(["Enter"]).unwrap();

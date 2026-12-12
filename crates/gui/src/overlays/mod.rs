@@ -14,6 +14,7 @@ mod sheet;
 mod song_props;
 mod split_browser;
 
+pub(crate) use hud::update_inspection_viewport;
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
@@ -293,15 +294,19 @@ pub fn draw_overlay(
             title,
             lines,
             scroll,
+            viewport: source,
             allow_sample_reload,
         } => {
             draw_scrim(dl, viewport, theme);
             hud::draw_inspect(
                 dl,
-                centered(viewport, 820.0, 540.0, theme),
+                hud::inspection_rect(viewport, theme),
                 title,
-                lines,
-                *scroll,
+                hud::InspectText {
+                    lines,
+                    scroll: *scroll,
+                    viewport: *source,
+                },
                 *allow_sample_reload,
                 theme,
             );
@@ -327,11 +332,6 @@ pub(super) fn centered(viewport: Rect, base_w: f32, base_h: f32, theme: &Theme) 
         w,
         h,
     )
-}
-
-/// Clamp an explicit scroll offset so the last page stays pinned cleanly to the bottom.
-pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize) -> usize {
-    scroll.min(total.saturating_sub(visible))
 }
 
 #[cfg(test)]

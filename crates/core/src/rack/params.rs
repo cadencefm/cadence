@@ -1278,6 +1278,7 @@ impl ModuleParam {
                 Unit::Pan => nudge_quantized(value, dir, 50.0, 1.0, 5.0, coarse),
                 Unit::Octaves => nudge_quantized(value, dir, 20.0, 1.0, 10.0, coarse),
                 Unit::Db | Unit::Bits => nudge_quantized(value, dir, 2.0, 1.0, 4.0, coarse),
+                Unit::Ms if self == Self::LoopXfade => value + d * if coarse { 5.0 } else { 1.0 },
                 Unit::Ms => {
                     if matches!(self, Self::Hold | Self::BurstSpacingMs) {
                         nudge_quantized(value, dir, 2.0, 1.0, 10.0, coarse)

@@ -19,9 +19,9 @@ fn pattern_voice(
 }
 
 pub(super) struct DragStart<'a> {
+    pub timeline: Option<&'a TimelineOrigin>,
     pub target: HitTarget,
     pub bounds: Rect,
-    pub shape: HitShape,
     pub clip: Rect,
     pub origin: [f32; 2],
     pub current: [f32; 2],
@@ -53,15 +53,15 @@ impl DragStart<'_> {
             _ => binding::source_for_hit(target, tile, frame),
         };
         if let Some(source) = source {
-            return Some(ActiveDrag::BindControl {
+            return Some(ActiveDrag::Workspace(WorkspaceDrag::BindControl {
                 source,
                 origin: bounds.center(),
                 current,
                 drop_target: binding::drop_target(source, current, frame, hits),
-            });
+            }));
         }
         match target {
-            HitTarget::Arrange(_) => self.score(tile),
+            HitTarget::Arrange(_) | HitTarget::Orbit(_) => self.score(tile),
             HitTarget::Pattern(_) => self.material(tile),
             HitTarget::Sample(_) => self.sample(tile),
             HitTarget::Effect(EffectHit::ControlRow(_))
@@ -87,20 +87,20 @@ impl DragStart<'_> {
                 let (resolved_axis, split_bounds) =
                     crate::layout::split_bounds_in_viewport(frame, hits.viewport(), split_id)
                         .unwrap_or((axis, bounds));
-                Some(ActiveDrag::SplitGutter {
+                Some(ActiveDrag::Workspace(WorkspaceDrag::SplitGutter {
                     split_id,
                     axis: resolved_axis,
                     split_bounds,
                     last_ratio: f32::NAN,
-                })
+                }))
             }
             HitTarget::Chrome(ChromeHit::TileHeader(src)) => {
                 let drop_target = resolve_tile_drop_target(src, current, hits);
-                Some(ActiveDrag::TileHeaderDock {
+                Some(ActiveDrag::Workspace(WorkspaceDrag::TileHeaderDock {
                     src,
                     current_pos: current,
                     drop_target,
-                })
+                }))
             }
             HitTarget::Mixer(MixerHit::Fader(rack)) => {
                 let norm = frame
@@ -109,13 +109,13 @@ impl DragStart<'_> {
                         param: OutParam::Gain,
                     })
                     .unwrap_or(CHANNEL_GAIN_UNITY_NORM);
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Fader(rack),
                     axis: DragAxis::Vertical,
                     span_px: control_drag_span(bounds.h, frame.chrome.ui_scale),
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
             HitTarget::Mixer(MixerHit::Pan(rack)) => {
                 let norm = frame
@@ -124,26 +124,26 @@ impl DragStart<'_> {
                         param: OutParam::Pan,
                     })
                     .unwrap_or(0.5);
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Pan(rack),
                     axis: DragAxis::Horizontal,
                     span_px: pan_drag_span(bounds.w, frame.chrome.ui_scale),
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
             HitTarget::Mixer(MixerHit::DetailRow {
                 rack,
                 slot: MixerSlot::Send(send_idx),
             }) => {
                 let (addr, norm) = resolve_mixer_send_param_for_tile(rack, send_idx, tile, frame)?;
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Param(addr),
                     axis: DragAxis::Horizontal,
                     span_px: control_drag_span(bounds.w, frame.chrome.ui_scale),
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
             HitTarget::Macros(MacroHit::Dial(index)) => {
                 let norm = frame
@@ -154,49 +154,38 @@ impl DragStart<'_> {
                             .map(|s| s.value)
                     })
                     .unwrap_or(0.0);
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Macro(index),
                     axis: DragAxis::Dial,
                     span_px: FADER_VERTICAL_SENSITIVITY_PX * frame.chrome.ui_scale,
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
             HitTarget::Rack(RackHit::ControlRow(row))
             | HitTarget::Effect(EffectHit::ControlRow(row)) => {
                 if let Some((kind, norm)) =
                     resolve_control_drag_target_for_tile(target, tile, frame)
                 {
-                    Some(ActiveDrag::Param1D {
+                    Some(ActiveDrag::Control(ControlDrag::Param1D {
                         kind,
                         axis: DragAxis::Dial,
                         span_px: FADER_VERTICAL_SENSITIVITY_PX * frame.chrome.ui_scale,
                         last_pos: origin,
                         norm,
-                    })
+                    }))
                 } else if find_control_view_for_tile(target, tile, frame)
                     .is_some_and(|c| !c.is_chain_item && c.steppable)
                 {
-                    Some(ActiveDrag::SteppedControl {
+                    Some(ActiveDrag::Control(ControlDrag::SteppedControl {
                         kind: SteppedControlKind::ControlRow(row),
                         last_pos: origin,
                         accum_px: 0.0,
-                    })
+                    }))
                 } else {
                     None
                 }
             }
-            HitTarget::Orbit(OrbitHit::PhaseHandle {
-                placement_id,
-                cycle_steps,
-                center_x_bits,
-                center_y_bits,
-            }) => Some(ActiveDrag::OrbitPhase {
-                placement_id,
-                cycle_steps: cycle_steps.max(1),
-                center: [f32::from_bits(center_x_bits), f32::from_bits(center_y_bits)],
-                last_sent: None,
-            }),
             HitTarget::Radial(RadialHit::Petal(index)) => {
                 let norm = match frame.overlay.as_ref() {
                     Some(OverlayView::Radial(rad)) => {
@@ -211,13 +200,16 @@ impl DragStart<'_> {
                     }
                     _ => return None,
                 };
-                Some(ActiveDrag::Param1D {
-                    kind: Param1DKind::RadialPetal(index),
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
+                    kind: Param1DKind::RadialPetal {
+                        stamp: frame.overlay_stamp.clone()?,
+                        index,
+                    },
                     axis: DragAxis::Horizontal,
                     span_px: control_drag_span(bounds.w, frame.chrome.ui_scale),
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
 
             _ => None,
@@ -233,82 +225,48 @@ impl DragStart<'_> {
             ..
         } = self;
 
-        match target {
-            HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
-                Some(ActiveDrag::SteppedControl {
-                    kind: SteppedControlKind::SampleToolbar(field_idx),
+        let tile = tile?;
+        let source = frame.lens_source(tile)?;
+        let HitTarget::Sample(hit) = target else {
+            return None;
+        };
+        let view = find_sample_view_for_tile(frame, Some(tile))?;
+        let (kind, start_frame) = match hit {
+            SampleHit::ToolbarField(field_idx) => {
+                return Some(ActiveDrag::Control(ControlDrag::SteppedControl {
+                    kind: SteppedControlKind::SampleToolbar { source, field_idx },
                     last_pos: origin,
                     accum_px: 0.0,
-                })
+                }))
             }
-            HitTarget::Sample(canvas @ (SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)) => {
-                Some(ActiveDrag::SampleCursorScrub {
-                    source: frame.lens_source(tile?)?,
+            SampleHit::WaveformCanvas | SampleHit::MinimapCanvas => {
+                return Some(ActiveDrag::Sample(SampleDrag::CursorScrub {
+                    source,
                     bounds,
-                    full_range: canvas == SampleHit::MinimapCanvas,
+                    full_range: hit == SampleHit::MinimapCanvas,
                     last_frame: None,
-                })
+                }))
             }
-            HitTarget::Sample(
-                kind_hit @ (SampleHit::CropStart
-                | SampleHit::CropEnd
-                | SampleHit::LoopStart
-                | SampleHit::LoopEnd
-                | SampleHit::SliceFlag(_)),
-            ) => {
-                let smp = find_sample_view_for_tile(frame, tile)?;
-                if smp.total_frames == 0 {
-                    return None;
-                }
-                let wave_w = hits
-                    .find_target(HitTarget::Sample(SampleHit::WaveformCanvas))
-                    .map_or(bounds.w.max(240.0), |e| e.bounds.w.max(1.0));
-                let vis_span = smp
-                    .view_end_frame
-                    .saturating_sub(smp.view_start_frame)
-                    .max(1);
-                let frames_per_px = vis_span as f64 / f64::from(wave_w);
-                let (kind, start_frame) = match kind_hit {
-                    SampleHit::CropStart => (SampleMarkerKind::CropStart, smp.sample_start),
-                    SampleHit::CropEnd => {
-                        let end = if smp.sample_end == 0 {
-                            smp.total_frames
-                        } else {
-                            smp.sample_end
-                        };
-                        (SampleMarkerKind::CropEnd, end)
-                    }
-                    SampleHit::LoopStart => (SampleMarkerKind::LoopStart, smp.loop_start),
-                    SampleHit::LoopEnd => {
-                        let end = if smp.loop_end == 0 {
-                            if smp.sample_end == 0 {
-                                smp.total_frames
-                            } else {
-                                smp.sample_end
-                            }
-                        } else {
-                            smp.loop_end
-                        };
-                        (SampleMarkerKind::LoopEnd, end)
-                    }
-                    SampleHit::SliceFlag(idx) => {
-                        let f = smp.slices.get(idx)?.frame;
-                        (SampleMarkerKind::Slice(idx), f)
-                    }
-                    _ => return None,
-                };
-                Some(ActiveDrag::SampleMarker {
-                    kind,
-                    frames_per_px,
-                    total_frames: smp.total_frames,
-                    last_pos: origin,
-                    accum_frame: start_frame as f64,
-                    last_sent: start_frame,
-                })
+            SampleHit::CropStart => (SampleMarkerKind::CropStart, view.sample_start),
+            SampleHit::CropEnd => (SampleMarkerKind::CropEnd, view.sample_end),
+            SampleHit::LoopStart => (SampleMarkerKind::LoopStart, view.loop_start),
+            SampleHit::LoopEnd => (SampleMarkerKind::LoopEnd, view.loop_end),
+            SampleHit::SliceFlag(index) => {
+                let marker = view.slices.iter().find(|s| s.marker_index == index)?;
+                (SampleMarkerKind::Slice(index), marker.frame)
             }
-
-            _ => None,
-        }
+            _ => return None,
+        };
+        let axis = WaveformAxis::capture(hits, tile, view)?;
+        Some(ActiveDrag::Sample(SampleDrag::Marker {
+            source,
+            kind,
+            frames_per_px: axis.frames_per_px(),
+            total_frames: view.total_frames,
+            last_pos: origin,
+            accum_frame: start_frame as f64,
+            last_sent: start_frame,
+        }))
     }
     fn effect(self, tile: Option<TileId>) -> Option<ActiveDrag> {
         let Self {
@@ -332,7 +290,7 @@ impl DragStart<'_> {
                     device: fx.id,
                     param: EffectParam::Resonance,
                 };
-                Some(ActiveDrag::Param2D {
+                Some(ActiveDrag::Control(ControlDrag::Param2D {
                     addr_x,
                     addr_y,
                     span_x_px: plot_span_x,
@@ -340,7 +298,7 @@ impl DragStart<'_> {
                     last_pos: origin,
                     norm_x: frame.control_norm(addr_x)?,
                     norm_y: frame.control_norm(addr_y)?,
-                })
+                }))
             }
             HitTarget::Effect(EffectHit::EqBandHandle(band)) => {
                 let fx = find_effect_view_for_tile(frame, tile)?;
@@ -354,39 +312,39 @@ impl DragStart<'_> {
                             param: EffectParam::Hpf,
                         };
                         let span = frequency_drag_span(EffectParam::Hpf, plot_span_x, freq_high_hz);
-                        Some(ActiveDrag::Param1D {
+                        Some(ActiveDrag::Control(ControlDrag::Param1D {
                             kind: Param1DKind::Param(addr),
                             axis: DragAxis::Horizontal,
                             span_px: span,
                             last_pos: origin,
                             norm: frame.control_norm(addr)?,
-                        })
+                        }))
                     }
                     EqBandKind::Low => {
                         let addr = ParamRef::Effect {
                             device: fx.id,
                             param: EffectParam::Low,
                         };
-                        Some(ActiveDrag::Param1D {
+                        Some(ActiveDrag::Control(ControlDrag::Param1D {
                             kind: Param1DKind::Param(addr),
                             axis: DragAxis::Vertical,
                             span_px: plot_span_y,
                             last_pos: origin,
                             norm: frame.control_norm(addr)?,
-                        })
+                        }))
                     }
                     EqBandKind::High => {
                         let addr = ParamRef::Effect {
                             device: fx.id,
                             param: EffectParam::High,
                         };
-                        Some(ActiveDrag::Param1D {
+                        Some(ActiveDrag::Control(ControlDrag::Param1D {
                             kind: Param1DKind::Param(addr),
                             axis: DragAxis::Vertical,
                             span_px: plot_span_y,
                             last_pos: origin,
                             norm: frame.control_norm(addr)?,
-                        })
+                        }))
                     }
                     EqBandKind::Mid => {
                         let addr_x = ParamRef::Effect {
@@ -399,7 +357,7 @@ impl DragStart<'_> {
                         };
                         let span =
                             frequency_drag_span(EffectParam::MidFreq, plot_span_x, freq_high_hz);
-                        Some(ActiveDrag::Param2D {
+                        Some(ActiveDrag::Control(ControlDrag::Param2D {
                             addr_x,
                             addr_y,
                             span_x_px: span,
@@ -407,7 +365,7 @@ impl DragStart<'_> {
                             last_pos: origin,
                             norm_x: frame.control_norm(addr_x)?,
                             norm_y: frame.control_norm(addr_y)?,
-                        })
+                        }))
                     }
                 }
             }
@@ -423,7 +381,7 @@ impl DragStart<'_> {
                             device: fx.id,
                             param: EffectParam::Ceiling,
                         };
-                        Some(ActiveDrag::Param2D {
+                        Some(ActiveDrag::Control(ControlDrag::Param2D {
                             addr_x,
                             addr_y,
                             span_x_px: plot_span_x,
@@ -431,7 +389,7 @@ impl DragStart<'_> {
                             last_pos: origin,
                             norm_x: frame.control_norm(addr_x)?,
                             norm_y: frame.control_norm(addr_y)?,
-                        })
+                        }))
                     }
                     _ => {
                         let addr_x = ParamRef::Effect {
@@ -442,7 +400,7 @@ impl DragStart<'_> {
                             device: fx.id,
                             param: EffectParam::Ratio,
                         };
-                        Some(ActiveDrag::Param2D {
+                        Some(ActiveDrag::Control(ControlDrag::Param2D {
                             addr_x,
                             addr_y,
                             span_x_px: plot_span_x,
@@ -450,7 +408,7 @@ impl DragStart<'_> {
                             last_pos: origin,
                             norm_x: frame.control_norm(addr_x)?,
                             norm_y: frame.control_norm(addr_y)?,
-                        })
+                        }))
                     }
                 }
             }
@@ -464,7 +422,7 @@ impl DragStart<'_> {
                     device: fx.id,
                     param: EffectParam::Tone,
                 };
-                Some(ActiveDrag::Param2D {
+                Some(ActiveDrag::Control(ControlDrag::Param2D {
                     addr_x,
                     addr_y,
                     span_x_px: plot_span_x,
@@ -472,7 +430,7 @@ impl DragStart<'_> {
                     last_pos: origin,
                     norm_x: frame.control_norm(addr_x)?,
                     norm_y: frame.control_norm(addr_y)?,
-                })
+                }))
             }
 
             _ => None,
@@ -481,12 +439,10 @@ impl DragStart<'_> {
     fn rack(self, tile: Option<TileId>) -> Option<ActiveDrag> {
         let Self {
             target,
-            shape,
             clip,
             origin,
             current,
             frame,
-            hits,
             ..
         } = self;
         let plot_span_x = plot_span(clip.w, HANDLE_2D_X_SENSITIVITY_PX);
@@ -514,7 +470,7 @@ impl DragStart<'_> {
                     module,
                     param: ModuleParam::Resonance,
                 };
-                Some(ActiveDrag::Param2D {
+                Some(ActiveDrag::Control(ControlDrag::Param2D {
                     addr_x,
                     addr_y,
                     span_x_px: plot_span_x,
@@ -522,7 +478,7 @@ impl DragStart<'_> {
                     last_pos: origin,
                     norm_x: frame.control_norm(addr_x)?,
                     norm_y: frame.control_norm(addr_y)?,
-                })
+                }))
             }
             HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
                 let inst = find_rack_view_for_tile(frame, tile)?;
@@ -541,13 +497,13 @@ impl DragStart<'_> {
                             module,
                             param: ModuleParam::Attack,
                         };
-                        Some(ActiveDrag::Param1D {
+                        Some(ActiveDrag::Control(ControlDrag::Param1D {
                             kind: Param1DKind::Param(addr),
                             axis: DragAxis::Horizontal,
                             span_px: plot_span_x,
                             last_pos: origin,
                             norm: frame.control_norm(addr)?,
-                        })
+                        }))
                     }
                     2 => {
                         let addr_x = ParamRef::Module {
@@ -562,7 +518,7 @@ impl DragStart<'_> {
                             module,
                             param: ModuleParam::Sustain,
                         };
-                        Some(ActiveDrag::Param2D {
+                        Some(ActiveDrag::Control(ControlDrag::Param2D {
                             addr_x,
                             addr_y,
                             span_x_px: plot_span_x,
@@ -570,7 +526,7 @@ impl DragStart<'_> {
                             last_pos: origin,
                             norm_x: frame.control_norm(addr_x)?,
                             norm_y: frame.control_norm(addr_y)?,
-                        })
+                        }))
                     }
                     3 => {
                         let addr_x = ParamRef::Module {
@@ -585,7 +541,7 @@ impl DragStart<'_> {
                             module,
                             param: ModuleParam::Sustain,
                         };
-                        Some(ActiveDrag::Param2D {
+                        Some(ActiveDrag::Control(ControlDrag::Param2D {
                             addr_x,
                             addr_y,
                             span_x_px: plot_span_x,
@@ -593,7 +549,7 @@ impl DragStart<'_> {
                             last_pos: origin,
                             norm_x: frame.control_norm(addr_x)?,
                             norm_y: frame.control_norm(addr_y)?,
-                        })
+                        }))
                     }
                     _ => {
                         let addr = ParamRef::Module {
@@ -602,13 +558,13 @@ impl DragStart<'_> {
                             module,
                             param: ModuleParam::Release,
                         };
-                        Some(ActiveDrag::Param1D {
+                        Some(ActiveDrag::Control(ControlDrag::Param1D {
                             kind: Param1DKind::Param(addr),
                             axis: DragAxis::Horizontal,
                             span_px: plot_span_x,
                             last_pos: origin,
                             norm: frame.control_norm(addr)?,
-                        })
+                        }))
                     }
                 }
             }
@@ -616,29 +572,23 @@ impl DragStart<'_> {
                 module_id,
                 is_output: true,
                 ..
-            }) => {
-                let source_pos = shape.anchor_point();
-                let snap_target =
-                    find_nearest_input_port(module_id, current, hits, frame.chrome.ui_scale);
-                Some(ActiveDrag::PatchCable {
-                    from_module: module_id,
-                    source_pos,
-                    current_pos: current,
-                    snap_target,
-                })
-            }
+            }) => Some(ActiveDrag::PatchCable(patch::PatchCableDrag::new(
+                frame.lens_source(tile?)?,
+                module_id,
+                current,
+            ))),
             HitTarget::Rack(RackHit::ParamDial(address)) => {
                 if address.is_discrete() {
                     return None;
                 }
                 let norm = frame.control_norm(address)?;
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Param(address),
                     axis: DragAxis::Dial,
                     span_px: FADER_VERTICAL_SENSITIVITY_PX * frame.chrome.ui_scale,
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
 
             _ => None,
@@ -655,8 +605,22 @@ impl DragStart<'_> {
             ..
         } = self;
 
+        let tile = tile?;
+        let promote = |drag| Some(ActiveDrag::Score(self.timeline?.clone(), drag));
         match target {
-            HitTarget::Arrange(ArrangeHit::Ruler) => Some(ActiveDrag::ArrangeRulerScrub {
+            HitTarget::Orbit(OrbitHit::PhaseHandle {
+                placement_id,
+                cycle_steps,
+                center_x_bits,
+                center_y_bits,
+            }) => promote(ScoreDrag::OrbitPhase {
+                placement_id,
+                cycle_steps: cycle_steps.max(1),
+                center: [f32::from_bits(center_x_bits), f32::from_bits(center_y_bits)],
+                last_sent: None,
+            }),
+            HitTarget::Arrange(ArrangeHit::Ruler) => promote(ScoreDrag::RulerScrub {
+                tile,
                 bounds,
                 last_step: None,
             }),
@@ -664,10 +628,10 @@ impl DragStart<'_> {
                 lane_id,
                 placement_id,
                 start_step,
-                length_steps,
+                ..
             }) => {
-                let px_per_step = arrange_px_per_step(hits, bounds, length_steps, frame);
-                if let Some(arr) = find_arrange_view_for_tile(frame, tile) {
+                let px_per_step = arrange_px_per_step(hits, tile, frame)?;
+                if let Some(arr) = find_arrange_view_for_tile(frame, Some(tile)) {
                     if let Some(items) = arr.drag_group(placement_id, start_step) {
                         let origin_row_idx = arr
                             .lanes
@@ -685,12 +649,15 @@ impl DragStart<'_> {
                             .lanes
                             .get(origin_row_idx)
                             .and_then(|r| {
-                                hits.find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
-                                    lane_id: r.id,
-                                }))
+                                score_bounds(
+                                    hits,
+                                    tile,
+                                    ArrangeHit::LaneTimelineRow { lane_id: r.id },
+                                )
                             })
-                            .map(|e| e.bounds.y);
-                        return Some(ActiveDrag::ArrangeMultiPlacement {
+                            .map(|bounds| bounds.y);
+                        return promote(ScoreDrag::MultiPlacement {
+                            tile,
                             items: items.to_vec(),
                             origin_row_idx,
                             origin_primary_lane_idx,
@@ -704,7 +671,8 @@ impl DragStart<'_> {
                         });
                     }
                 }
-                Some(ActiveDrag::ArrangePlacement {
+                promote(ScoreDrag::Placement {
+                    tile,
                     lane_id,
                     placement_id,
                     resize: false,
@@ -721,13 +689,14 @@ impl DragStart<'_> {
                 placement_id,
                 start_step,
                 length_steps,
-            }) => Some(ActiveDrag::ArrangePlacement {
+            }) => promote(ScoreDrag::Placement {
+                tile,
                 lane_id,
                 placement_id,
                 resize: true,
                 duplicate_on_drop: false,
                 origin_step: start_step,
-                px_per_step: arrange_px_per_step(hits, bounds, length_steps, frame),
+                px_per_step: arrange_px_per_step(hits, tile, frame)?,
                 last_pos: origin,
                 accum_steps: f64::from(length_steps),
                 last_sent: length_steps,
@@ -747,6 +716,7 @@ impl DragStart<'_> {
             ..
         } = self;
 
+        let promote = |drag| Some(ActiveDrag::Material(self.timeline?.clone(), drag));
         match target {
             HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
                 let address = ParamRef::Node {
@@ -754,13 +724,13 @@ impl DragStart<'_> {
                     param,
                 };
                 let norm = frame.control_norm(address)?;
-                Some(ActiveDrag::Param1D {
+                Some(ActiveDrag::Control(ControlDrag::Param1D {
                     kind: Param1DKind::Param(address),
                     axis: DragAxis::Dial,
                     span_px: FADER_VERTICAL_SENSITIVITY_PX * frame.chrome.ui_scale,
                     last_pos: origin,
                     norm,
-                })
+                }))
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
                 let pat = find_pattern_view_for_tile(frame, tile)?;
@@ -770,7 +740,7 @@ impl DragStart<'_> {
                 let step = pattern_step_at_x(bounds, origin[0], pat);
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
                 let midi = pattern_midi_at_y(bounds, origin[1], pat, v_zoom, pitch_scroll)?;
-                Some(ActiveDrag::PatternPaintNote {
+                promote(MaterialDrag::PaintNote {
                     step,
                     midi,
                     origin_x: origin[0],
@@ -778,7 +748,7 @@ impl DragStart<'_> {
                     last_gate: f32::NAN,
                 })
             }
-            HitTarget::Pattern(PatternHit::StepRuler) => Some(ActiveDrag::PatternRulerScrub {
+            HitTarget::Pattern(PatternHit::StepRuler) => promote(MaterialDrag::RulerScrub {
                 tile,
                 bounds,
                 last_step: None,
@@ -823,7 +793,7 @@ impl DragStart<'_> {
                         .map(|&(_, m)| m)
                         .max()
                         .unwrap_or(midi);
-                    return Some(ActiveDrag::PatternMultiNote {
+                    return promote(MaterialDrag::MultiNote {
                         tile,
                         selected_notes: pat.selected_notes.clone(),
                         origin_step: grab_step,
@@ -838,7 +808,7 @@ impl DragStart<'_> {
                         body_bounds,
                     });
                 }
-                Some(ActiveDrag::PatternNote {
+                promote(MaterialDrag::Note {
                     tile,
                     source: PatternNoteSource::Hit { step, midi, voice },
                     grab_step,
@@ -856,7 +826,7 @@ impl DragStart<'_> {
                 let pattern = find_pattern_view_for_tile(frame, tile)?;
                 let start_gate = pattern_voice(pattern, step, voice)?.gate;
                 let body = pattern_canvas_at(hits, origin, PatternHit::PianoRollBody)?;
-                Some(ActiveDrag::PatternNoteGate {
+                promote(MaterialDrag::NoteGate {
                     step,
                     voice,
                     px_per_step: pattern_step_width(body, pattern),
@@ -868,7 +838,7 @@ impl DragStart<'_> {
             HitTarget::Pattern(PatternHit::VelocityStem { step, voice }) => {
                 let pattern = find_pattern_view_for_tile(frame, tile)?;
                 let start_vel = pattern_voice(pattern, step, voice)?.velocity;
-                Some(ActiveDrag::PatternVelocity {
+                promote(MaterialDrag::Velocity {
                     step,
                     voice,
                     span_px: bounds.h.max(96.0),
@@ -892,7 +862,7 @@ impl DragStart<'_> {
                     .binary_search_by(|(step, _)| step.total_cmp(&relative))
                     .ok()?;
                 let canvas = pattern_canvas_at(hits, bounds.center(), PatternHit::ValueCanvas)?;
-                Some(ActiveDrag::PatternValuePoint {
+                promote(MaterialDrag::ValuePoint {
                     index,
                     unit: *unit,
                     range: *range,
@@ -901,7 +871,7 @@ impl DragStart<'_> {
                     value: points[point].1,
                 })
             }
-            HitTarget::Pattern(PatternHit::ValueCanvas) => Some(ActiveDrag::PatternValueCanvas {
+            HitTarget::Pattern(PatternHit::ValueCanvas) => promote(MaterialDrag::ValueCanvas {
                 tile,
                 bounds,
                 last_painted: None,

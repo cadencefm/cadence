@@ -192,18 +192,23 @@ pub fn draw_pattern_with_zoom_and_scroll(
             String::new()
         };
         let byp_tag = if view.bypassed { " · BYP" } else { "" };
-        let v_tag = if (v_zoom - 1.0).abs() > 0.02 {
-            format!(" · V {:.0}%", v_zoom * 100.0)
+        let zoom = if let Some(patchbay) = view
+            .material_rack
+            .as_ref()
+            .and_then(|rack| rack.patchbay.as_ref())
+        {
+            patchbay
+                .viewport
+                .zoom_badge()
+                .unwrap_or_else(|| "100%".into())
+        } else if (v_zoom - 1.0).abs() > 0.02 {
+            format!("{} · V {:.0}%", view.zoom_label(), v_zoom * 100.0)
         } else {
-            String::new()
+            view.zoom_label()
         };
         format!(
-            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {}{v_tag} · {}",
-            view.kind_label,
-            view.scope_label,
-            view.period,
-            view.zoom_label(),
-            view.playback_status
+            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {zoom} · {}",
+            view.kind_label, view.scope_label, view.period, view.playback_status
         )
     };
     let inner = draw_deck_frame(
@@ -3507,6 +3512,7 @@ mod tests {
             empty_notes_content(),
         );
         derived.material_rack = Some(Box::new(cadence_app::view::MaterialRackView {
+            destination: None,
             tab: cadence_app::MaterialRackTab::Panel,
             output_node_id: 1,
             output_name: "Transpose".into(),

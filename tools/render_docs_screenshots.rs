@@ -485,11 +485,13 @@ fn main() {
         for (c, col) in gv.columns.iter().enumerate() {
             for (r, node) in col.nodes.iter().enumerate() {
                 if node.target == GraphTarget::Rack(RackRef::Rack(rhythm_rack_id)) {
-                    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
-                        col: c,
-                        row: r,
-                        open: false,
-                    })
+                    app.apply_pointer_op(fv_probe.focused_lens_source().unwrap().graph(
+                        cadence_app::pointer::GraphOp::SelectNode {
+                            col: c,
+                            row: r,
+                            open: false,
+                        },
+                    ))
                     .unwrap();
                     found = true;
                 }
@@ -1176,8 +1178,13 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");
         app.set_rack_tab(RackTab::Patchbay);
-        app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackCable(fb_cable_id))
-            .unwrap();
+        app.apply_pointer_op(
+            app.frame_view(&AudioSnapshot::default(), AUDIO_STATUS)
+                .focused_lens_source()
+                .unwrap()
+                .sound(cadence_app::pointer::SoundOp::SelectRackCable(fb_cable_id)),
+        )
+        .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
             deck: DeckKind::Rack,
@@ -1625,8 +1632,13 @@ fn main() {
         app.open_deck(cadence_app::layout::DeckKind::Sample)
             .unwrap();
         app.set_zoomed(true);
-        app.apply_pointer_op(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 1 })
-            .unwrap();
+        app.apply_pointer_op(
+            app.frame_view(&AudioSnapshot::default(), AUDIO_STATUS)
+                .focused_lens_source()
+                .unwrap()
+                .sample(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 1 }),
+        )
+        .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1700,11 +1712,16 @@ fn main() {
                     .map(|row| (col, row))
             })
             .expect("Afterglow has a Harmony node");
-        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
-            col,
-            row,
-            open: false,
-        })
+        app.apply_pointer_op(
+            app.frame_view(&snap, AUDIO_STATUS)
+                .focused_lens_source()
+                .unwrap()
+                .graph(cadence_app::pointer::GraphOp::SelectNode {
+                    col,
+                    row,
+                    open: false,
+                }),
+        )
         .unwrap();
         let lit = view(&app);
         assert!(

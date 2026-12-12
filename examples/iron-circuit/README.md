@@ -20,11 +20,12 @@ cargo run --release -- --project examples/iron-circuit/project.json \
 cargo run --release --example build-iron-circuit -- --analyze
 ```
 
-Once open:
-- Press **`Space`** to play from Bar 1, or jump on bar boundaries with **`⌥1`** (`Boot`) through **`⌥6`** (`Surge & Out`).
-- Press **`gG`** then **`zz`** to inspect the nested `Group → Group` Signal Graph (`808 Kit` + `909 Kit` → `Percussion` → `Rhythm` ← `Fold Bass`, `Synths` sidechained off `808 Kick`, and 3 dub/room returns).
-- Press **`gb`** then **`zz`** for the 7-lane **Launchpad Matrix**, or **`gk`** to perform with all 8 **Project Macros (`M1..M8`)**!
-- Select the `TR-808` (16 zones) or `TR-909` (11 zones) lane and press **`gi`** to open the **Instrument Deck** (`Rack` Panel, Patchbay & Zones Inspector with curated `panel_pins`, `Control` locks, and modulation curves), or press **`gm`** for the Mixer Console & `Pad Gate` rhythmic `Filter`.
+In Studio, try the following.
+
+- Press **Space** to play. Jump to a section with **Alt+1** (Boot) through **Alt+6** (Surge & Out).
+- Open Graph with **`g e 2`** and choose Signal with **`v w`**. Follow the nested buses into Rhythm, find the 808 Kick sidechain feeding Synths and inspect the three returns.
+- Press **`g w`** for the seven-lane Bank and **`z z`** to maximize the tile. Open the eight project macros with **`g e 1`**.
+- Select the 808 Perc or 909 Kit lane and press **`3`** for Sound Rack. Use **`v r`** for Zones, **`v e`** for Patchbay or **`v w`** for Panel. Press **`4`** for Mixer.
 
 ## Musical Structure (6 Sections × 8 Bars)
 

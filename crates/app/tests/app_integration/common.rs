@@ -331,3 +331,9 @@ pub fn write_decay_wav(
     )
     .expect("write synthetic decay WAV");
 }
+
+pub(crate) fn focused_source(app: &cadence_app::App) -> cadence_app::pointer::LensSource {
+    app.frame_view(&Default::default(), "test")
+        .focused_lens_source()
+        .expect("a projected graph, voice or sampler")
+}

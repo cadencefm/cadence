@@ -1,4 +1,4 @@
-//! Dedicated GPU Sample / Waveform & Live Input Recording Monitor deck (`gw`):
+//! Sample waveform and live recording monitor.
 //! zoomable dual-layer peak+RMS studio waveform canvas inside a recessed glass stage,
 //! overview minimap, beat/time ruler, crop & translucent loop/crossfade overlays,
 //! numbered/labeled RIFF slice flags, edit cursor bar, live hardware input recording
@@ -731,70 +731,6 @@ fn draw_waveform_canvas(
                         }
                     }
                 }
-
-                let start_in_view = view.loop_start >= vis_start && view.loop_start <= vis_end;
-                let end_in_view = view.loop_end >= vis_start && view.loop_end <= vis_end;
-                let (ltag_bg, _, ltag_fg) = theme.pill_colors(theme.accent.playhead, false);
-                if start_in_view {
-                    dl.fill(
-                        Rect::new(lx0, wave_body.y, 1.5, wave_body.h),
-                        theme.dimmed(theme.accent.playhead, theme.opacity.strong),
-                    );
-                    let handle_x =
-                        (lx0 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
-                    dl.push_hit_rect(
-                        Rect::new(
-                            handle_x,
-                            wave_body.y,
-                            10.0_f32.min(wave_body.w),
-                            wave_body.h,
-                        ),
-                        HitTarget::Sample(SampleHit::LoopStart),
-                    );
-                    if lx0 < wave_body.right() - 24.0 {
-                        let tag = Rect::new(lx0 + 2.0, wave_body.bottom() - 16.0, 22.0, 14.0);
-                        dl.rounded(tag, ltag_bg, 2.0);
-                        dl.text(
-                            tag,
-                            "{L",
-                            theme.font.micro,
-                            true,
-                            ltag_fg,
-                            TextAlign::Center,
-                        );
-                        dl.push_hit_rect(tag, HitTarget::Sample(SampleHit::LoopStart));
-                    }
-                }
-                if end_in_view {
-                    dl.fill(
-                        Rect::new((lx1 - 1.5).max(wave_body.x), wave_body.y, 1.5, wave_body.h),
-                        theme.dimmed(theme.accent.playhead, theme.opacity.strong),
-                    );
-                    let handle_x =
-                        (lx1 - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
-                    dl.push_hit_rect(
-                        Rect::new(
-                            handle_x,
-                            wave_body.y,
-                            10.0_f32.min(wave_body.w),
-                            wave_body.h,
-                        ),
-                        HitTarget::Sample(SampleHit::LoopEnd),
-                    );
-                    if lx1 > wave_body.x + 24.0 {
-                        let tag = Rect::new(lx1 - 24.0, wave_body.bottom() - 16.0, 22.0, 14.0);
-                        dl.rounded(tag, ltag_bg, 2.0);
-                        dl.text(
-                            tag,
-                            "L}",
-                            theme.font.micro,
-                            true,
-                            ltag_fg,
-                            TextAlign::Center,
-                        );
-                        dl.push_hit_rect(tag, HitTarget::Sample(SampleHit::LoopEnd));
-                    }
-                }
             }
         }
 
@@ -830,88 +766,57 @@ fn draw_waveform_canvas(
             }
         }
 
-        // 6. Dimmed crop masks & [ / ] handles outside [sample_start..sample_end]
-        let crop_sx = frame_to_x(view.sample_start);
-        let crop_ex = frame_to_x(view.sample_end);
-        let crop_mask = theme.scrim(0.78);
-        if crop_sx > wave_body.x {
-            let mask_w = (crop_sx - wave_body.x).min(wave_body.w);
-            dl.fill(
-                Rect::new(wave_body.x, wave_body.y, mask_w, wave_body.h),
-                crop_mask,
-            );
-            if crop_sx <= wave_body.right() {
-                dl.fill(
-                    Rect::new(crop_sx, wave_body.y, 1.5, wave_body.h),
-                    theme.accent.warning_key,
-                );
-                let flag = Rect::new(crop_sx, wave_body.bottom() - 16.0, 14.0, 14.0);
-                dl.rounded(
-                    flag,
-                    theme.dimmed(theme.accent.warning_key, theme.opacity.solid),
-                    2.0,
-                );
-                dl.text(
-                    flag,
-                    "[",
-                    theme.font.caption,
-                    true,
-                    theme.text.inverted,
-                    TextAlign::Center,
-                );
-                dl.push_hit_rect(flag, HitTarget::Sample(SampleHit::CropStart));
-            }
-        }
-        if view.sample_start >= vis_start && view.sample_start <= vis_end {
-            let hx =
-                (crop_sx - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
-            dl.push_hit_rect(
-                Rect::new(hx, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
-                HitTarget::Sample(SampleHit::CropStart),
-            );
-        }
-        if crop_ex < wave_body.right() {
-            let left = crop_ex.max(wave_body.x);
-            let mask_w = (wave_body.right() - left).max(0.0);
-            dl.fill(Rect::new(left, wave_body.y, mask_w, wave_body.h), crop_mask);
-            if crop_ex >= wave_body.x {
-                dl.fill(
-                    Rect::new(crop_ex - 1.5, wave_body.y, 1.5, wave_body.h),
-                    theme.accent.warning_key,
-                );
-                let flag = Rect::new(
-                    (crop_ex - 14.0).max(wave_body.x),
-                    wave_body.bottom() - 16.0,
-                    14.0,
-                    14.0,
-                );
-                dl.rounded(
-                    flag,
-                    theme.dimmed(theme.accent.warning_key, theme.opacity.solid),
-                    2.0,
-                );
-                dl.text(
-                    flag,
-                    "]",
-                    theme.font.caption,
-                    true,
-                    theme.text.inverted,
-                    TextAlign::Center,
-                );
-                dl.push_hit_rect(flag, HitTarget::Sample(SampleHit::CropEnd));
-            }
-        }
-        if view.sample_end >= vis_start && view.sample_end <= vis_end {
-            let hx =
-                (crop_ex - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
-            dl.push_hit_rect(
-                Rect::new(hx, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
-                HitTarget::Sample(SampleHit::CropEnd),
-            );
-        }
+        // Shade cropped samples independently of whether either edge is visible.
+        let x0 = frame_to_x(view.sample_start);
+        let x1 = frame_to_x(view.sample_end);
+        let crop_mask = theme.scrim(theme.opacity.prominent);
+        let left = x0.clamp(wave_body.x, wave_body.right());
+        let right = x1.clamp(wave_body.x, wave_body.right());
+        dl.fill(
+            Rect::new(wave_body.x, wave_body.y, left - wave_body.x, wave_body.h),
+            crop_mask,
+        );
+        dl.fill(
+            Rect::new(right, wave_body.y, wave_body.right() - right, wave_body.h),
+            crop_mask,
+        );
 
-        // 7. Slice markers & collision-free top flag pills
-        draw_slice_markers(dl, wave_body, &view.slices, frame_to_x, theme);
+        let markers = MarkerGeometry::new(wave_body, theme);
+        let crop = markers.boundaries(x0, x1, BoundaryKind::Crop, theme);
+        let looping = view.loop_mode != SampleLoopMode::Off && view.loop_end > view.loop_start;
+        let loops = looping.then(|| {
+            markers.boundaries(
+                frame_to_x(view.loop_start),
+                frame_to_x(view.loop_end),
+                BoundaryKind::Loop,
+                theme,
+            )
+        });
+        let edges = loops.iter().flatten().chain(&crop).flatten();
+        for edge in edges.clone() {
+            markers.line(dl, edge.x, edge.hit, edge.color, theme.stroke.focus);
+        }
+        for slice in &view.slices {
+            let x = frame_to_x(slice.frame);
+            if !markers.visible(x) {
+                continue;
+            }
+            let (color, width) = if slice.active {
+                (theme.accent.warning_key, theme.stroke.accent)
+            } else {
+                (
+                    theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
+                    theme.stroke.hairline,
+                )
+            };
+            markers.line(
+                dl,
+                x,
+                SampleHit::SliceFlag(slice.marker_index),
+                color,
+                width,
+            );
+        }
 
         // 8. Full-height Edit Cursor bar with ruler cap notch
         let cx = frame_to_x(view.cursor_frame);
@@ -931,25 +836,149 @@ fn draw_waveform_canvas(
                 dl.rounded(cap, theme.accent.edit_cursor, 2.0);
             }
         }
+
+        // All full-height line hits precede all flags, including at frame zero.
+        for edge in edges {
+            let (bg, border, fg) = theme.pill_colors(edge.color, false);
+            dl.panel(
+                edge.rect,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(
+                edge.rect,
+                edge.label,
+                markers.font,
+                true,
+                fg,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(edge.rect, HitTarget::Sample(edge.hit));
+        }
+        draw_slice_flags(dl, markers, &view.slices, frame_to_x, theme);
     });
 }
 
-fn draw_slice_markers(
+#[derive(Clone, Copy)]
+enum BoundaryKind {
+    Crop,
+    Loop,
+}
+
+struct BoundaryFlag {
+    x: f32,
+    hit: SampleHit,
+    label: &'static str,
+    rect: Rect,
+    color: Color,
+}
+
+/// Work in the shared lens coordinate system so painting and hit testing scale
+/// together. Slices occupy the top row, loop and crop occupy two bottom rows.
+#[derive(Clone, Copy)]
+struct MarkerGeometry {
+    body: Rect,
+    gap: f32,
+    height: f32,
+    font: f32,
+    grab_width: f32,
+}
+
+impl MarkerGeometry {
+    fn new(body: Rect, theme: &Theme) -> Self {
+        let gap = theme.space.xs * 0.5;
+        let available = (body.h - 4.0 * gap) / 3.0;
+        let height = available.min(theme.font.line_height(theme.font.micro) + theme.space.xs);
+        Self {
+            body,
+            gap,
+            height,
+            font: if height < theme.font.line_height(theme.font.micro) {
+                theme.font.nano
+            } else {
+                theme.font.micro
+            },
+            grab_width: theme.scale_px(10.0).min(body.w),
+        }
+    }
+
+    fn visible(self, x: f32) -> bool {
+        (self.body.x..=self.body.right()).contains(&x)
+    }
+
+    fn line(self, dl: &mut DisplayList, x: f32, hit: SampleHit, color: Color, width: f32) {
+        let strip = |w: f32| {
+            let left = (x - w * 0.5).clamp(self.body.x, self.body.right() - w);
+            Rect::new(left, self.body.y, w, self.body.h)
+        };
+        dl.fill(strip(width), color);
+        dl.push_hit_rect(strip(self.grab_width), HitTarget::Sample(hit));
+    }
+
+    fn boundaries(
+        self,
+        start: f32,
+        end: f32,
+        kind: BoundaryKind,
+        theme: &Theme,
+    ) -> [Option<BoundaryFlag>; 2] {
+        let (hits, labels, color, row) = match kind {
+            BoundaryKind::Crop => (
+                [SampleHit::CropStart, SampleHit::CropEnd],
+                ["[", "]"],
+                theme.accent.warning_key,
+                1.0,
+            ),
+            BoundaryKind::Loop => (
+                [SampleHit::LoopStart, SampleHit::LoopEnd],
+                ["{L", "L}"],
+                theme.accent.playhead,
+                2.0,
+            ),
+        };
+        let top = self.body.bottom() - row * (self.height + self.gap);
+        let width = (theme.char_width(self.font) * labels[0].len() as f32 + theme.space.sm)
+            .max(self.height)
+            .min((self.body.w - self.gap) * 0.5);
+        let clamp = |left: f32| left.clamp(self.body.x, self.body.right() - width);
+        let mut x = [clamp(start + self.gap), clamp(end - width - self.gap)];
+        if self.visible(start) && self.visible(end) && x[0] + width + self.gap > x[1] {
+            // Keep both endpoints draggable on ranges narrower than two flags.
+            let span = width * 2.0 + self.gap;
+            let left = ((start + end - span) * 0.5)
+                .clamp(self.body.x, (self.body.right() - span).max(self.body.x));
+            x = [left, left + width + self.gap];
+        }
+        std::array::from_fn(|i| {
+            let marker = [start, end][i];
+            self.visible(marker).then(|| BoundaryFlag {
+                x: marker,
+                hit: hits[i],
+                label: labels[i],
+                color,
+                rect: Rect::new(x[i], top, width, self.height),
+            })
+        })
+    }
+}
+
+fn draw_slice_flags(
     dl: &mut DisplayList,
-    wave_body: Rect,
+    markers: MarkerGeometry,
     slices: &[SampleSliceView],
     frame_to_x: impl Fn(usize) -> f32,
     theme: &Theme,
 ) {
-    if slices.is_empty() {
-        return;
-    }
-    let cw = theme.char_width(theme.font.micro);
-    let mut last_pill_right = wave_body.x - 100.0;
+    let wave_body = markers.body;
+    let cw = theme.char_width(markers.font);
+    let mut last_pill_right = wave_body.x - markers.gap;
 
     for sl in slices {
         let x = frame_to_x(sl.frame);
-        if x < wave_body.x - 1.0 || x > wave_body.right() + 1.0 {
+        if !markers.visible(x) {
             continue;
         }
         let col = if sl.active {
@@ -957,36 +986,18 @@ fn draw_slice_markers(
         } else {
             theme.accent.modulation
         };
-        let line_w = if sl.active { 1.75 } else { 1.0 };
-        dl.fill(
-            Rect::new(x, wave_body.y, line_w, wave_body.h),
-            theme.dimmed(
-                col,
-                if sl.active {
-                    theme.opacity.solid
-                } else {
-                    theme.opacity.prominent
-                },
-            ),
-        );
-        let grab_x = (x - 5.0).clamp(wave_body.x, (wave_body.right() - 10.0).max(wave_body.x));
-        dl.push_hit_rect(
-            Rect::new(grab_x, wave_body.y, 10.0_f32.min(wave_body.w), wave_body.h),
-            HitTarget::Sample(SampleHit::SliceFlag(sl.index)),
-        );
-
         let next_x = frame_to_x(sl.end_frame).min(wave_body.right());
-        let avail_w = (next_x - x - 4.0).max(0.0);
+        let avail_w = (next_x - x - theme.space.xs).max(0.0);
         let pill_text = if let Some(lbl) = &sl.label {
             let full = format!("{:02} {}", sl.index + 1, trim_label(lbl, 12));
-            if full.chars().count() as f32 * cw + 10.0 <= avail_w || sl.active {
+            if full.chars().count() as f32 * cw + theme.space.sm <= avail_w {
                 full
             } else {
                 format!("{:02}", sl.index + 1)
             }
         } else if let Some(note_lbl) = sl.midi_note_label.as_deref() {
             let with_note = format!("{:02} {note_lbl}", sl.index + 1);
-            if with_note.chars().count() as f32 * cw + 10.0 <= avail_w {
+            if with_note.chars().count() as f32 * cw + theme.space.sm <= avail_w {
                 with_note
             } else {
                 format!("{:02}", sl.index + 1)
@@ -995,11 +1006,11 @@ fn draw_slice_markers(
             format!("{:02}", sl.index + 1)
         };
 
-        let pw = (pill_text.chars().count() as f32 * cw + 8.0).max(20.0);
-        let px = x + 2.0;
-        let overlaps_prev = px < last_pill_right + 2.0;
-        if (!overlaps_prev || sl.active) && px + pw <= wave_body.right() {
-            let pr = Rect::new(px, wave_body.y + 2.0, pw, 15.0);
+        let pw = (pill_text.chars().count() as f32 * cw + theme.space.sm).min(wave_body.w);
+        let px = (x + markers.gap).min(wave_body.right() - pw);
+        let overlaps_prev = px < last_pill_right + markers.gap;
+        if !overlaps_prev || sl.active {
+            let pr = Rect::new(px, wave_body.y + markers.gap, pw, markers.height);
             let (bg, border, fg) = if sl.active {
                 (col, theme.focus_ring(col), theme.text.inverted)
             } else {
@@ -1017,12 +1028,12 @@ fn draw_slice_markers(
             dl.text(
                 pr.inset(3.0, 0.0),
                 pill_text,
-                theme.font.micro,
+                markers.font,
                 true,
                 fg,
                 TextAlign::Center,
             );
-            dl.push_hit_rect(pr, HitTarget::Sample(SampleHit::SliceFlag(sl.index)));
+            dl.push_hit_rect(pr, HitTarget::Sample(SampleHit::SliceFlag(sl.marker_index)));
             last_pill_right = pr.right();
         }
     }

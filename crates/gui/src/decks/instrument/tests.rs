@@ -18,6 +18,7 @@ fn sample_wave() -> Vec<f32> {
 
 fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> RackLensView {
     let pb = PatchbayDeckView {
+        viewport: Default::default(),
         columns: vec![
             PatchbayColumnView {
                 title: "SOURCES",
@@ -202,6 +203,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> RackLensView {
         focused_effect: None,
         focused_modulator: None,
         visual: RackLensVisualView::Voice(Box::new(VoiceRackView {
+            strip_scroll: 0,
             kit_name: "Acid Rack".into(),
             active_tab: tab,
             tabs: vec![

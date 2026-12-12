@@ -1,7 +1,7 @@
 use crate::common::{
     rack_id_named, render_checked, with_gpu, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
-use cadence_app::view::DeckView;
+use cadence_app::view::{DeckView, FrameView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
@@ -13,12 +13,17 @@ use cadence_core::runtime::{
     InputMonitorMode,
 };
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice};
+use cadence_gui::decks::build_display_list;
+use cadence_gui::hit::{HitTarget, SampleHit};
 use cadence_gui::theme::Theme;
 use std::path::Path;
 
+const BREAK_SAMPLE_RATE: u32 = 44_100;
+const BREAK_FRAMES: usize = BREAK_SAMPLE_RATE as usize * 2;
+
 fn write_visual_break_wav(path: &Path) {
-    let sr = 44_100u32;
-    let frames = sr as usize * 2;
+    let sr = BREAK_SAMPLE_RATE;
+    let frames = BREAK_FRAMES;
     let mut left = vec![0.0f32; frames];
     let mut right = vec![0.0f32; frames];
     let hits = [
@@ -74,44 +79,176 @@ fn write_visual_break_wav(path: &Path) {
     write_wav_with_metadata(path, &left, Some(&right), sr, &meta).unwrap();
 }
 
+fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {
+    let save_path = tmp.path().join("project.json");
+    let wav_path = tmp.path().join("samples/funk_break_120.wav");
+    write_visual_break_wav(&wav_path);
+
+    let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
+    let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
+    app.apply(Action::CreateRack {
+        name: "BreakLoop".into(),
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
+            path: Some("samples/funk_break_120.wav".into()),
+            label: Some("funk_break_120".into()),
+        }),
+    })
+    .unwrap();
+    assert!(app.ready());
+
+    let break_id = rack_id_named(&app, "BreakLoop");
+    let (zone_id, mod_id) = {
+        let (z, _, m, _) = app
+            .voice_patch(break_id)
+            .unwrap()
+            .sampler_modules()
+            .next()
+            .expect("BreakLoop sampler module");
+        (z, m)
+    };
+    (app, break_id, zone_id, mod_id)
+}
+
+fn coincident_markers(tmp: &TempTestDir) -> FrameView {
+    let (mut app, rack, zone, module) = sample_rack(tmp);
+    app.open_deck(DeckKind::Sample).unwrap();
+    app.apply(Action::SetSamplerRegion {
+        rack,
+        zone,
+        module,
+        sample_start: Some(0),
+        sample_end: Some(BREAK_FRAMES),
+        loop_mode: Some(SampleLoopMode::Forward),
+        loop_start: Some(0),
+        loop_end: Some(BREAK_FRAMES),
+        loop_xfade_ms: None,
+    })
+    .unwrap();
+    app.frame_view(&AudioSnapshot::default(), STATUS)
+}
+
+fn marker_themes() -> impl Iterator<Item = (f32, &'static str, Theme)> {
+    [0.85, 1.0, 1.5].into_iter().flat_map(|scale| {
+        [
+            (scale, "dark", Theme::cadence_dark()),
+            (scale, "light", Theme::studio_light()),
+        ]
+    })
+}
+
+#[test]
+fn all_sample_handles_are_visible_and_reachable_at_shared_edges() {
+    let tmp = TempTestDir::new("sample-handles");
+    let mut frame = coincident_markers(&tmp);
+    for (scale, _, theme) in marker_themes() {
+        frame.chrome.ui_scale = scale;
+        for loop_mode in [
+            SampleLoopMode::Off,
+            SampleLoopMode::Forward,
+            SampleLoopMode::PingPong,
+        ] {
+            for zoomed in [false, true] {
+                let view = frame
+                    .decks
+                    .iter_mut()
+                    .find_map(|deck| match &mut deck.view {
+                        DeckView::Sample(view) => Some(view),
+                        _ => None,
+                    })
+                    .unwrap();
+                view.loop_mode = loop_mode;
+                view.view_end_frame = if zoomed {
+                    view.slices[2].frame
+                } else {
+                    view.total_frames
+                };
+                let dl =
+                    build_display_list(&frame, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &theme);
+                let hits = dl.hits();
+                let wave = hits
+                    .find_target(HitTarget::Sample(SampleHit::WaveformCanvas))
+                    .unwrap()
+                    .bounds;
+                let mut flags = Vec::new();
+                for (marker, label, visible) in [
+                    (SampleHit::SliceFlag(0), "01", true),
+                    (SampleHit::SliceFlag(2), "03", true),
+                    (SampleHit::CropStart, "[", true),
+                    (SampleHit::CropEnd, "]", !zoomed),
+                    (SampleHit::LoopStart, "{L", loop_mode != SampleLoopMode::Off),
+                    (
+                        SampleHit::LoopEnd,
+                        "L}",
+                        loop_mode != SampleLoopMode::Off && !zoomed,
+                    ),
+                ] {
+                    let target = HitTarget::Sample(marker);
+                    let flag = hits.find_target(target);
+                    assert_eq!(
+                        flag.is_some(),
+                        visible,
+                        "{marker:?} at {scale} zoom={zoomed}"
+                    );
+                    let Some(flag) = flag else { continue };
+                    let [x, y] = flag.shape.anchor_point();
+                    assert_eq!(hits.hit_test(x, y).unwrap().target, target);
+                    assert!(wave.intersect(flag.bounds).h > 0.0 && flag.bounds.h < wave.h);
+                    assert!(
+                        dl.text_runs().any(|r| r.text.starts_with(label)
+                            && !r.rect.intersect(flag.bounds).is_empty()),
+                        "Missing {label} at {scale}"
+                    );
+                    for &previous in &flags {
+                        assert!(
+                            flag.bounds.intersect(previous).is_empty(),
+                            "Overlapping flags at {scale}"
+                        );
+                    }
+                    flags.push(flag.bounds);
+                }
+                let line = hits
+                    .entries()
+                    .iter()
+                    .find(|e| {
+                        e.target == HitTarget::Sample(SampleHit::SliceFlag(1))
+                            && e.bounds.h == wave.h
+                    })
+                    .unwrap();
+                let [x, y] = line.bounds.center();
+                assert_eq!(hits.hit_test(x, y).unwrap().target, line.target);
+            }
+        }
+    }
+}
+
+#[test]
+fn gpu_renders_coincident_crop_loop_and_slice_flags() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let tmp = TempTestDir::new("sample-flags");
+        let mut frame = coincident_markers(&tmp);
+        for (scale, polarity, theme) in marker_themes() {
+            frame.chrome.ui_scale = scale;
+            let name = format!("sample-flags-{polarity}-{:.0}.png", scale * 100.);
+            render_checked(gpu, &name, &frame, &theme, 0.20);
+        }
+    });
+}
+
 #[test]
 fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let tmp = TempTestDir::new("sample-deck");
-        let save_path = tmp.path().join("project.json");
-        let wav_path = tmp.path().join("samples/funk_break_120.wav");
-        write_visual_break_wav(&wav_path);
-
-        let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
-        app.apply(Action::CreateRack {
-            name: "BreakLoop".into(),
-            role: RackRole::Voice,
-            sound: Some(SoundChoice::Sampler {
-                path: Some("samples/funk_break_120.wav".into()),
-                label: Some("funk_break_120".into()),
-            }),
-        })
-        .unwrap();
-        assert!(app.ready());
-
-        let break_id = rack_id_named(&app, "BreakLoop");
-        let (zone_id, mod_id) = {
-            let (z, _, m, _) = app
-                .voice_patch(break_id)
-                .unwrap()
-                .sampler_modules()
-                .next()
-                .expect("BreakLoop sampler module");
-            (z, m)
-        };
-        let slice2_frame = (44_100 * 2) / 4;
+        let (mut app, break_id, zone_id, mod_id) = sample_rack(&tmp);
+        let slice2_frame = BREAK_FRAMES / 4;
 
         app.open_deck(cadence_app::layout::DeckKind::Sample)
             .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor {
-            frame: slice2_frame,
-        })
+        app.apply_pointer_op(crate::common::focused_source(&app).sample(
+            cadence_app::pointer::SampleOp::SetSampleCursor {
+                frame: slice2_frame,
+            },
+        ))
         .unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
@@ -149,7 +286,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             zone: zone_id,
             module: mod_id,
             sample_start: None,
-            sample_end: Some(44_100 * 2 - 4_000),
+            sample_end: Some(BREAK_FRAMES - 4_000),
             loop_mode: None,
             loop_start: None,
             loop_end: None,
@@ -157,8 +294,11 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         })
         .unwrap();
         for frame in [0, slice2_frame] {
-            app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor { frame })
-                .unwrap();
+            app.apply_pointer_op(
+                crate::common::focused_source(&app)
+                    .sample(cadence_app::pointer::SampleOp::SetSampleCursor { frame }),
+            )
+            .unwrap();
         }
         let fv_zoomed = app.frame_view(&snap, STATUS);
         let sv_z = fv_zoomed

@@ -4,7 +4,7 @@
 //! operations (`split`, `close`, `resize`, `dock`/`swap`, `pin`/`follow`, `presets`,
 //! and spatial directional focus) are verified independently of rendering.
 use crate::workspace::GraphLensState;
-pub use crate::workspace::GraphViewport;
+pub use crate::workspace::{GraphViewport, GraphWindow};
 use crate::RackUiState;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
@@ -377,11 +377,7 @@ pub struct MaterialRackState {
     pinned_stages: [Option<Id>; 2],
     /// Horizontal scroll offset for the top stage chip strip.
     pub strip_scroll: usize,
-    /// Material Patchbay horizontal/vertical zoom and scroll.
-    pub patchbay_zoom: f32,
-    pub patchbay_v_zoom: f32,
-    pub patchbay_col_scroll: Option<usize>,
-    pub patchbay_row_scroll: Option<usize>,
+    patchbay: GraphViewport,
 }
 
 impl Default for MaterialRackState {
@@ -395,10 +391,7 @@ impl Default for MaterialRackState {
             pin_output_monitor: true,
             pinned_stages: [None, None],
             strip_scroll: 0,
-            patchbay_zoom: 1.0,
-            patchbay_v_zoom: 1.0,
-            patchbay_col_scroll: None,
-            patchbay_row_scroll: None,
+            patchbay: GraphViewport::default(),
         }
     }
 }
@@ -412,8 +405,30 @@ impl MaterialRackState {
         self.edit_scope = MaterialEditScope::SharedSource;
         self.pinned_stages = [None, None];
         self.strip_scroll = 0;
-        self.patchbay_col_scroll = None;
-        self.patchbay_row_scroll = None;
+        self.center_patchbay();
+    }
+
+    pub(crate) fn center_patchbay(&mut self) {
+        self.patchbay.center();
+    }
+
+    pub(crate) fn patchbay_viewport(&self) -> GraphViewport {
+        self.patchbay
+    }
+
+    pub(crate) fn pan_patchbay(
+        &mut self,
+        origin: (usize, usize),
+        rows: &[usize],
+        dx: isize,
+        dy: isize,
+        window: Option<GraphWindow>,
+    ) {
+        self.patchbay.pan(origin, rows, dx, dy, window);
+    }
+
+    pub(crate) fn zoom_patchbay(&mut self, change: crate::workspace::GraphZoom) -> Option<f32> {
+        (self.tab == MaterialRackTab::Patchbay).then(|| self.patchbay.zoom(change))
     }
 
     pub(crate) fn with_scope(self, edit_scope: MaterialEditScope) -> Self {

@@ -450,9 +450,15 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
 
 #[test]
 fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
+    use cadence_app::pointer::PerformanceOp;
     use cadence_app::pointer::WorkspaceOp;
+    use cadence_gui::decks::build_display_list;
     use cadence_gui::display::Rect;
+    use cadence_gui::hit::{HitTarget, MacroHit};
     use cadence_gui::layout::apply_pane_metrics;
+    use cadence_gui::pointer::{
+        PointerButtonKind, PointerController, PointerMods, SyntheticPointerGesture,
+    };
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         for (scale, percent) in [(0.85, 85), (1.0, 100), (1.5, 150)] {
             let mut app = setup_macro_showcase_app();
@@ -474,7 +480,11 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
             app.zoom_deck_vertical(DeckKind::Bank, 1.25);
             app.zoom_deck_horizontal(DeckKind::Macros, 1.5);
             app.zoom_deck_vertical(DeckKind::Macros, 1.15);
-            app.set_macro_slot(0);
+            app.apply_pointer_op(PerformanceOp::SelectMacroBinding {
+                index: 0,
+                binding: 2,
+            })
+            .unwrap();
             let snap = build_snapshot(app.project(), 14);
             apply_pane_metrics(
                 &mut app,
@@ -485,6 +495,29 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                 ("dark", Theme::cadence_dark()),
                 ("light", Theme::studio_light()),
             ] {
+                let list =
+                    build_display_list(&frame, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &theme);
+                let row = |binding_index| {
+                    HitTarget::Macros(MacroHit::BindingRow {
+                        macro_index: 0,
+                        binding_index,
+                    })
+                };
+                let selected = list
+                    .hits()
+                    .find_target(row(2))
+                    .expect("selected binding remains visible");
+                let [x, y] = selected.bounds.center();
+                assert_eq!(list.hits().hit_test(x, y).unwrap().target, row(2));
+                let dial = list
+                    .hits()
+                    .find_target(HitTarget::Macros(MacroHit::Dial(0)))
+                    .unwrap();
+                assert!(dial.bounds.bottom() <= selected.bounds.y);
+                assert!(list
+                    .hits()
+                    .find_target(HitTarget::Macros(MacroHit::AssignHandle(0)))
+                    .is_some());
                 render_checked(
                     gpu,
                     &format!("bank-macros-{name}-{percent}.png"),
@@ -492,6 +525,57 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                     &theme,
                     0.20,
                 );
+                if percent == 150 {
+                    let rows = list
+                        .hits()
+                        .entries()
+                        .iter()
+                        .filter(|e| {
+                            matches!(e.target, HitTarget::Macros(MacroHit::BindingRow { .. }))
+                        })
+                        .count();
+                    assert_eq!(rows, 2);
+                    assert!(list.hits().find_target(row(3)).is_none());
+                    let mut ctrl = PointerController::new();
+                    ctrl.apply_synthetic_gesture(
+                        SyntheticPointerGesture::Wheel {
+                            x,
+                            y,
+                            delta_x: 0.0,
+                            delta_y: -8.0,
+                            mods: PointerMods::default(),
+                        },
+                        &mut app,
+                        &frame,
+                        list.hits(),
+                    );
+                    assert_eq!(app.macro_ui().binding(), Some(2));
+                    let next = app.frame_view(&snap, STATUS);
+                    let next_list =
+                        build_display_list(&next, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &theme);
+                    let last = next_list
+                        .hits()
+                        .find_target(row(3))
+                        .expect("last binding reachable by wheel");
+                    let [x, y] = last.bounds.center();
+                    ctrl.apply_synthetic_gesture(
+                        SyntheticPointerGesture::Click {
+                            x,
+                            y,
+                            button: PointerButtonKind::Left,
+                            mods: PointerMods::default(),
+                        },
+                        &mut app,
+                        &next,
+                        next_list.hits(),
+                    );
+                    assert_eq!(app.macro_ui().binding(), Some(3));
+                    app.apply_pointer_op(PerformanceOp::SelectMacroBinding {
+                        index: 0,
+                        binding: 2,
+                    })
+                    .unwrap();
+                }
             }
         }
     });

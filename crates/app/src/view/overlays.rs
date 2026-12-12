@@ -152,6 +152,7 @@ pub enum OverlayView {
         title: &'static str,
         lines: Vec<String>,
         scroll: usize,
+        viewport: super::InspectionViewport,
         allow_sample_reload: bool,
     },
 }
@@ -804,20 +805,41 @@ impl App {
         })
     }
 
-    pub(crate) fn card_line_count(&self, kind: OverlayCard) -> usize {
+    /// Supply measured cell capacity before projecting a live or pointer frame.
+    pub fn set_inspection_viewport(&mut self, viewport: super::InspectionViewport) {
+        if self.overlays.inspection_viewport() != viewport {
+            let lines = if self.show_inspection() && self.overlays.card_scroll() != Some(0) {
+                self.inspect_overlay_lines()
+            } else {
+                Vec::new()
+            };
+            self.overlays.set_inspection_viewport(viewport, &lines);
+        }
+    }
+
+    pub(crate) fn card_last_start(&self, kind: OverlayCard) -> usize {
         match kind {
-            OverlayCard::Help => self.overlays.help().entries().count(),
-            OverlayCard::Inspect | OverlayCard::Assets => self.inspect_overlay_lines().len(),
+            OverlayCard::Help => self.overlays.help().entries().count().saturating_sub(1),
+            OverlayCard::Inspect | OverlayCard::Assets => self
+                .overlays
+                .inspection_viewport()
+                .last_start(&self.inspect_overlay_lines()),
         }
     }
 
     pub(crate) fn inspect_overlay_lines(&self) -> Vec<String> {
-        let report = if self.show_assets() {
-            crate::InspectionReport::Assets(self.inspect_assets())
-        } else {
-            crate::InspectionReport::Node(Box::new(self.inspect(None)))
-        };
-        report.format_lines()
+        if self.show_assets() {
+            return self.inspect_assets().format_lines();
+        }
+        let info = self.inspect(None);
+        let block = info.placement.as_ref().and_then(|p| self.block(p.id));
+        info.format_lines(
+            self.project(),
+            self.workspace.material_state().edit_scope,
+            block
+                .as_ref()
+                .map(|b| (b, self.format_placement_starts(b.start_step(), b.home))),
+        )
     }
 
     pub(crate) fn build_radial_halo_view(
@@ -1273,10 +1295,8 @@ impl App {
             } => Some(OverlayView::Help(self.build_help_view())),
             ActiveOverlay::Card {
                 kind: OverlayCard::Inspect | OverlayCard::Assets,
-                ..
+                scroll,
             } => {
-                let lines = self.inspect_overlay_lines();
-                let max_scroll = lines.len().saturating_sub(1);
                 let allow_sample_reload = self.show_assets();
                 Some(OverlayView::Inspect {
                     title: if allow_sample_reload {
@@ -1284,12 +1304,9 @@ impl App {
                     } else {
                         "INSPECT · definitions / references / scope"
                     },
-                    lines,
-                    scroll: self
-                        .overlays
-                        .card_scroll()
-                        .unwrap_or_default()
-                        .min(max_scroll),
+                    lines: self.inspect_overlay_lines(),
+                    scroll: *scroll,
+                    viewport: self.overlays.inspection_viewport(),
                     allow_sample_reload,
                 })
             }

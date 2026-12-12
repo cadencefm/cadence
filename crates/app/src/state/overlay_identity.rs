@@ -28,6 +28,7 @@ struct RowMapping {
 enum RowSource {
     Sheet,
     Samples(Generation),
+    Radial(Generation),
     Inspection(Option<EventKey>),
     Directories(Arc<[Vec<String>; 2]>),
 }
@@ -51,6 +52,7 @@ impl App {
                 ])),
                 None,
             ),
+            Radial(menu) => (RowSource::Radial(menu.ring_identity()), None),
             Picker(_)
             | Palette(_)
             | SongProperties(_)
@@ -58,8 +60,7 @@ impl App {
             | Card { .. }
             | ValueInput(_)
             | Confirm(_)
-            | Search { .. }
-            | Radial(_) => (RowSource::Sheet, None),
+            | Search { .. } => (RowSource::Sheet, None),
         };
         Some(OverlayStamp {
             mapping: RowMapping {
@@ -75,6 +76,27 @@ impl App {
 }
 
 impl OverlayStamp {
+    /// Hover and manual sculpting do not replace the ring. Popping and
+    /// rebuilding the same petal list starts a distinct interaction.
+    pub fn same_ring(&self, other: &Self) -> bool {
+        matches!(&self.mapping.source, RowSource::Radial(_))
+            && self.mapping.source == other.mapping.source
+            && self.mapping.rows == other.mapping.rows
+            && self.mapping.document == other.mapping.document
+    }
+
+    pub(crate) fn accepts_scrub(&self, current: &Self, drag: crate::PointerDragSession) -> bool {
+        self.same_ring(current)
+            && drag.accepts_revision(self.mapping.revision, current.mapping.revision)
+    }
+
+    pub fn matches_scrub(&self, frame: &crate::view::FrameView) -> bool {
+        frame
+            .overlay_stamp
+            .as_ref()
+            .is_some_and(|current| self.accepts_scrub(current, frame.interaction.drag))
+    }
+
     /// Opening a sheet from the keyboard starts a new pointer sequence. Editing
     /// a filter inside an open sheet still invalidates an in-flight click.
     pub fn same_keyboard_session(&self, other: &Self) -> bool {
