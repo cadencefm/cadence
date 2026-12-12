@@ -2,7 +2,7 @@
 
 This specification defines Cadence's workspace model, two-axis **Score / Material Rack / Sound Rack** interaction architecture, pointer and keyboard contracts, composable overlay tiers, and the strict boundary between `cadence-app` (session controller) and `cadence-gui` (GPU renderer and pointer input). Visual styling, elevation, scaling, and widget anatomy live in [Design System](design-system.md).
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Design System](design-system.md) · [Arrangement Space](arrangement-space.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Design System](design-system.md) · [Arrangement Space](arrangement-space.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
 
 ---
 
@@ -22,9 +22,27 @@ Cadence is a **modeless, bimanual direct-manipulation studio** organized around 
 
 ## 2. BSP Tiled Workspace & Self-Contained Lenses
 
-The workspace is a **binary space partition (BSP) tiling tree** of freely dockable, resizable, zoomable, and pinnable **Lenses**:
+The workspace is a **binary space partition (BSP) tiling tree** of dockable, resizable, zoomable and pinnable lenses. The [studio header and footer](design-system.md) keep their geometry as focus changes.
 
-- **Workspace Presets:** Top-bar presets (`Compose`, `Sound Design`, `Mix`, `Song Map`) arrange multi-Lens layouts (`Compose`: Score + Material Rack; `Sound Design`: Material Rack + Sound Rack; `Mix`: Score + Mixer; `Song Map`: Composition or Signal Graph + Score + Material Rack). Users can split, drag-dock (Left, Right, Top, Bottom, Swap), resize shared edges, maximize, pin, or close any tile.
+**Direct lens shortcuts in Studio**
+
+| `1` | `2` | `3` | `4` | `5` |
+|---|---|---|---|---|
+| Score | Material Rack | Sound Rack | Mixer | Sample |
+
+These are single keystrokes with no menu prefix. Each command focuses or opens the corresponding lens independently of the preset commands. Jam, Phrase Bloom and active overlays consume their own inputs before the studio bindings.
+
+**Workspace layouts** are separate commands. The Layout radial opens with `Z`. Choose **Layout Presets** with `D`, then a number. The corresponding Action Palette command applies the same preset. Keep the preset selector out of the header.
+
+| Key sequence | Action Palette | Lenses |
+|---|---|---|
+| `Z` → `D` → `1` | `Layout: Compose` | Score and Material Rack |
+| `Z` → `D` → `2` | `Layout: Sound Design` | Material Rack and Sound Rack, with Bank as the placeholder until a Voice Rack exists |
+| `Z` → `D` → `3` | `Layout: Mix` | Score and Mixer |
+| `Z` → `D` → `4` | `Layout: Song Map` | Composition or Signal Graph, Score and Material Rack |
+
+- **Global navigation.** The header’s device name opens **Devices → Audio**. `+ Tile` adds a tile, `Follow` controls playhead tracking and `?` opens Help. The footer keeps navigation breadcrumbs clickable while the status changes. Its **Palette** button opens the Action Palette.
+- **Tile actions.** Split, drag to a docking target (left, right, top, bottom or swap), resize shared edges, maximize, pin or close a tile. Click the body to focus a tile. Double-click its header to maximize or restore it. `Tab` and `Shift+Tab` cycle through every tile, including Output. A monitor observes the signal and still participates in all workspace gestures. Opening Output from Settings or the Go radial adds a pinned monitor without stealing focus. Closing a tile targets its identity. The global monitor switch applies to every Output tile and respects the tile limit and last-tile guard.
 - **`Follow` vs. `Pin` govern inspection; `Edit scope` governs authorship:**
   - **`Follow` (default):** Automatically retargets to the active `(visit/occurrence, lane, material/sound, step)` context selected in sibling Lenses (e.g., selecting Build II's Arp Shimmer on the Score updates a following Material Rack and Sound Rack; clicking `Pad Chords` highlights all consuming placements on the Score).
   - **`Pin`:** Locks a Lens to its current occurrence/entity so you can compare visits (e.g., pin Build II in Material Rack while clicking Build I in Score) or edit side by side.
@@ -40,7 +58,7 @@ The workspace is a **binary space partition (BSP) tiling tree** of freely dockab
 | **Material Rack** | Composition graph (*why these notes exist*) | Projection gathered upstream from any `Node` output over the flat shared `Node` DAG (`Project.nodes`), with **Transport + Section / Visit context as input** and **computed `Placement Out` as output**. Shares unified **`Panel \| Patchbay`** grammar: top clickable horizontal stage strip (with live sparklines, `Bypass`, `+ Stage` from the 18 `TransformOp`s, `Side Inputs` pills wired via type-filtered named/shared nodes), full-width focused stage editor (Piano Roll + opt-in `Phrase Bloom` for `Notes`; Step Grid for `Rhythm`; Curve Editor for `Values`; Parameters + side-by-side `INPUT → OUTPUT` visual diff + audition for Transforms), collapsible **`Trace step`** provenance ribbon, **`Uses N`** consumer cross-highlighting, explicit **`Edit scope`** (`Source` / `Section` / `Visit` / `Local`), and **Lens-level pinned live stage monitors** (pure UI state with zero `Node` pin schema: **`Placement Out`** pinned by default as a compact live strip, with optional pinning of 1–2 intermediate stages or context strips so upstream edits show their live downstream consequence without sacrificing editor space). |
 | **Sound Rack** | Signal graph (*how it sounds*) | Unified Voice, Bus, Return, or Master Rack. Shares **`Panel \| Patchbay`** (+ **`Zones`** key/vel/choke map on Voice Racks): **`Panel`** has a clickable top chip strip starting with **`[PINS Quick]`** (the curated Macro Circuit showing pinned modules with live 2D plots and amber-dotted pinned controls grouped on each module card) followed by every individual module chip (clicking a module chip or card header opens its full-width module editor directly below the strip, matching Material Rack's Panel); **`Patchbay`** uses the exact same typed-port node-and-wire canvas (including `z-1` feedback), terminating in the Rack's **`Out`** strip. |
 | **Mixer** | Console view of all Sound Racks | Horizontal side-by-side projection of every Sound Rack's terminal **`Out`** strip (faders with `+6 dB` headroom, pan, pre/post meters, `[M]`/`[S]`, sends, quick processor/FX slot chips, and selective routing wires drawn for the selected/hovered strip). |
-| **Map** (`Material Map` / `Signal Map`) | Project-wide zoom-out graph | Interactive multi-column graph toggling between **Material Map** (shared sources, inline/expanded transform chains, branches, and target Voice Racks with `Open rack ↗`) and **Signal Map** (Rack audio, send, duck, and modulation routing). |
+| **Map** (`Composition Graph` / `Signal Graph`) | Project-wide zoom-out graph | Interactive multi-column graph toggling between **Composition Graph** (shared sources, inline/expanded transform chains, branches, and target Voice Racks with `Open rack ↗`) and **Signal Graph** (Rack audio, send, duck, and modulation routing). |
 
 ### 2.2 Focused Utility Lenses
 - **Sample:** Cached multi-resolution peak/RMS waveform for any `Sampler` module, draggable crop/loop/slice handles, transient/grid slicing, slice-to-kit, live audio input monitor, and undoable offline WAV edits (`Trim`, `Normalize`, `Reverse`, `Fade In`, `Fade Out`).
@@ -72,6 +90,8 @@ The initiating chip, module or Macro handle owns the source identity. The destin
 | Voice LFO or envelope | A knob corresponding to a physical CV input in the same zone | Patch cable to that input |
 
 #### Material insertion and trace
+
+A placement references a playable Material output. The editor distinguishes its authored binding, the reusable graph producing it, and the stream evaluated for a given use. A layout change keeps the inspected stage, downstream output, visit, and edit scope together whenever the same Material Rack is present in both layouts. A selected stage in the rack does not become the output just because the musician opened its editor. The transport reports one consistent playhead position and section. The trace reports the inspected song position and the corresponding local step for each stage.
 
 `+ Stage` processes the current output. In Source scope it redirects shared consumers and keeps existing parameter identities on the upstream input. Section and Visit scopes use the effective material in that context. The first scoped edit preserves the parameter pins, Macro bindings and curves that already affect its input. Creation, connection and scope change belong to the same transaction. A standalone branch opens as a new source with no inherited placement cursor.
 

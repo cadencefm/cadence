@@ -1,14 +1,14 @@
 # Verification & Testing Architecture
 
-Cadence enforces audio determinism, real-time safety, pure controller hermeticity, and GPU rendering correctness through automated CI gates (`.github/workflows/ci.yml` across Linux and macOS) and a 4-layer DSP/engine contract pyramid. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](../ARCHITECTURE.md).
+Cadence enforces audio determinism, real-time safety, pure controller hermeticity, and GPU rendering correctness through automated CI gates (`.github/workflows/ci.yml` across Linux and macOS) and a 4-layer DSP/engine contract pyramid. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md).
 
-> **Related specifications:** [Architecture](../ARCHITECTURE.md) · [Arrangement Space](spec/arrangement-space.md) · [Material & Timing](spec/material-and-timing.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Lenses & Interaction](spec/lenses-and-interaction.md) · [Design System](spec/design-system.md) · [Protocols & Persistence](spec/protocols.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Arrangement Space](spec/arrangement-space.md) · [Material & Timing](spec/material-and-timing.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Lenses & Interaction](spec/lenses-and-interaction.md) · [Design System](spec/design-system.md) · [Protocols & Persistence](spec/protocols.md)
 
 ---
 
 ## 1. Compiler Guarantees Before Tests
 
-Structural invariants — crate dependency firewalls, zero `serde` inside core/engine/app/gui, parse-don't-validate domain types, private clip/color constructors, cohesive traits, and exhaustive enum matching — are enforced by **Cargo and `rustc`** rather than fragile source-parsing meta-tests (see [ARCHITECTURE.md §4](../ARCHITECTURE.md)).
+Structural invariants — crate dependency firewalls, zero `serde` inside core/engine/app/gui, parse-don't-validate domain types, private clip/color constructors, cohesive traits, and exhaustive enum matching — are enforced by **Cargo and `rustc`** rather than fragile source-parsing meta-tests (see [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)).
 
 ## 2. Mandatory Automated Verification Gates
 
@@ -23,6 +23,8 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 | 7 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |
 
 ---
+
+Set `CADENCE_DUMP_GPU_DIR` to a fresh directory for visual verification. The GPU and Slug suites require an available adapter when captures are requested. Without a capture request they can skip rendering on a machine without an adapter. Check the exported images at each scale before reporting visual coverage.
 
 ## 3. DSP & Audio Engine Contract Pyramid
 

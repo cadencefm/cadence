@@ -55,7 +55,7 @@ When a combination sounds right, keep the active overrides. Cadence splits the k
 
 ## Capture a take
 
-Use `T` → **Record & Bounce** → **Arm Take** before playback. Start playing, launch a few patterns and move an automated control. Stop playback and check the **Take** lens with `G` → `E` → `3`. For automatic arming, turn on **Auto-Record Takes** in Settings.
+Use `T` → **Record & Bounce** → **Arm Take** before playback. Check the lower header row for the take indicator, then start playing, launch a few patterns and move an automated control. Stop playback and check the **Take** lens with `G` → `E` → `3`. For automatic arming, turn on **Auto-Record Takes** in Settings.
 
 ![Take timeline with a selected range of performance bars](../screenshots/15-take-deck.png)
 

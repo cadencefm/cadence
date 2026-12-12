@@ -8,7 +8,7 @@ To hear the difference between lane and rack changes, open Afterglow, solo a dru
 
 ## Choose a starting sound
 
-1. Select a lane on the Score and press `3` or choose **Sound Design**. For a new synth and lane, click **+ Lane**. For a standalone instrument use **New Voice Rack** in the palette.
+1. Select a lane on the Score and press `3` to focus its Sound Rack. To keep the Material Rack alongside it, choose **Sound Design** with `Z` → `D` → `2`. For a new synth and lane, click **+ Lane**. For a standalone instrument use **New Voice Rack** in the palette.
 2. Press `Cmd/Ctrl+K` and choose **Browse Rack Presets**. Check the destination rack name before auditioning.
 3. Choose All, Synth, Sampler, Drums, Kit or Modular. Use `/` to filter. The up and down arrows select sounds and preview each one through the current song. Scroll the list to look farther down without changing the selected sound.
 4. Use **Audition** to hear a test note or the focused zone. **Load** keeps the selected preset in one undo step. `Esc` first leaves an active filter, then cancels the preview. The original patch and its connections return.

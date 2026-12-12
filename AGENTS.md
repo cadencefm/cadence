@@ -9,6 +9,14 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editin
 - **100% MIT licensed & self-contained tests:** Never read, copy, commit, or depend on the private gitignored `./samples/` folder in code or tests. All tests must build synthetic fixtures (e.g., via `tempfile::tempdir()`) or use committed MIT demo assets.
 - **Pushing to `origin`:** You may push to `origin` after clean, verified local commits or merges. **Never rewrite remote history or force-push** (`--force`, `--force-with-lease`, etc.) without explicit user discussion.
 
+### Planning and parallel ownership
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/spec/`](docs/spec/lenses-and-interaction.md) describe the target contracts. [`TODO.md`](TODO.md) records open implementation work, defects and smaller cleanup in dependency order. Preserve unfinished parts of an item when closing the verified parts.
+- Before changing a subsystem, identify the owning type, the authoritative transition or calculation, and the dependent work in `TODO.md`. Fix a missing boundary before extending behavior that relies on it. Record any unresolved gap with a concrete source location, consequence and verification criterion.
+- Parallel assignments need explicit file or API ownership. Coordinate shared type changes before migrating call sites. Integration includes testing the combined tree and exercising the user workflow. Passing an isolated crate suite alone cannot close a cross-crate item.
+- Moving fields into a public bag or splitting a long `impl App` across files leaves responsibility unchanged. Put the transition behind an owner method. Restrict write access in Rust and exercise the public workflow. Keep fields private inside the owning module. Crate-root private fields and `pub(crate)` fields are available to sibling subsystems.
+- When several inputs promise the same action, find the owning operation before writing a new branch. Handlers supply intent. The owner decides validity and effects. Avoid returning raw mutable state or making the caller repeat a precondition. An overridable default trait method cannot guarantee a mandatory check.
+
 ## 2. Crate Boundaries & Hard Invariants
 Target crate firewalls and subsystem contracts are defined in [`ARCHITECTURE.md`](ARCHITECTURE.md) (do not expand existing boundary violations while migrating toward them):
 

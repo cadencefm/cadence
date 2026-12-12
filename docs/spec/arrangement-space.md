@@ -2,7 +2,7 @@
 
 This specification defines Cadence's arrangement-space material model: addressable nodes, lanes targeting Voice Racks, sections whose sheets override the song beneath them, unified parameter addressing, and musical context resolved by conductor time or by voice. See [Material & Timing](material-and-timing.md) for authoritative bounds, meter mapping, transaction invariants, and score compilation.
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
@@ -103,7 +103,7 @@ A transform (`NodeBody::Apply`) takes one `main: Id` input and zero or more `sid
   2. Rack-level parameter name (`gain`, `pan`, `tune`, `cutoff`, `resonance`) or explicit unpinned cable ID (`cN` / `cableN`, flagging `Ambiguous` if multiple zones share that cable ID).
   3. Unique matching automatable `ModuleParam` across all zones and modules (`Ambiguous` if more than one matches).
   4. Explicit qualified path: `ModuleName.param`, `ZoneName.cN` / `zN.cN`, `ZoneName.param` / `zN.param`, `rack.param` / `bus.param`, or `zN.ModuleName.param` (automatable only; ambiguous matches report `Ambiguous`).
-  A compiled chain holds at most `MAX_LINKS = 16` unique resolved targets (with downstream controls overriding duplicate resolved targets). `Project::check_control_warnings()` surfaces structured `ControlWarning` diagnostics (`ControlWarningKind::{Unresolved, Ambiguous, DuplicateTarget, ExceedsMaxLinks}`) in the UI and `--check`; unresolved or ambiguous names are otherwise ignored safely at compile time.
+  A compiled chain holds at most `MAX_LINKS = 16` unique resolved targets. Downstream controls override duplicate targets, including at capacity. A seventeenth distinct target rejects the transaction before publication, with the lane, material and step identified. The same bound applies to hand-built score windows. `Project::check_control_warnings()` surfaces structured `ControlWarning` diagnostics (`ControlWarningKind::{Unresolved, Ambiguous, DuplicateTarget, ExceedsMaxLinks}`) in the UI and `--check`; unresolved or ambiguous names are otherwise ignored safely at compile time.
 
 **Bypass (`TransformOp::can_bypass`).** A transform may set `bypassed: true` whenever bypassing preserves its output type and static period. That covers every transform except `NotesFromValues`, `TimeScale`, `Every`, `Concat`, and `Stack`. Bypassed `Follow` and `Swing` stages do not opt out of inherited harmony or feel.
 

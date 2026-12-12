@@ -32,7 +32,7 @@ Use `V` over the Score to choose a view.
 
 An empty span lets underlying music through. An explicit **Silence** blocks it. A live launch takes priority over an instance override, an override takes priority over shared section content, and section content takes priority over the underlying Song placement. Check these layers if notes disappear even though the source still contains them.
 
-For circular patterns try **Open Orbit** in the Action Palette. Read the rings clockwise from twelve o’clock. Dots mark note onsets and arcs show duration. Watch where cycles line up, then return to the Score to move a pickup or place a transition precisely.
+For circular patterns try **Open Orbit** in the Action Palette. Read the rings clockwise from twelve o’clock. Orbit compares up to six lanes. The header gives the total when more lanes are playing. Select another placement in the Score to bring it into the comparison. Dots mark note onsets and arcs show duration. Watch where cycles line up, then return to the Score to move a pickup or place a transition precisely.
 
 ## Follow the chain
 
@@ -41,7 +41,7 @@ For circular patterns try **Open Orbit** in the Action Palette. Read the rings c
 1. Open the Material Rack with `2`. **Panel** presents the selected stage’s own editor. Follow the stage strip from a source through the operations that lead to the placement output.
 2. Check the edit scope, then select **+ Stage** to process the current output. In **Source** scope, every consumer of that output receives the new stage. Choose **Visit** to try it on just this pass. The available choices depend on the signal type and any compatible inputs. A mask needs a rhythm or another set of notes. A harmony follower needs a degree curve.
 3. Select **Patchbay** to see branches and side inputs. A side input can be shared. Changing the curve itself affects its other readers, while replacing one connection changes the chosen operation.
-4. Pin a stage monitor and select another stage. Compare the inputs and result. Try **Trace** to follow the relationship to the Score. For a project-wide view open **Song Map** and choose the composition view.
+4. Pin a stage monitor and select another stage. Compare the inputs and result. Try **Trace** to follow the relationship to the Score. For a project-wide view choose **Song Map** with `Z` → `D` → `4`, then select the composition view.
 5. Use **Inspect Node Dependencies** in the palette to check where the selected material is used. A name keeps unused material in the Bank. An unnamed stage may be folded into its single reader and is removed when its last reference goes away.
 
 ## Choose the scope before editing

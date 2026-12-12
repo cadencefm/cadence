@@ -4,7 +4,7 @@
 
 A 100% pure-synthesis multi-kit drum machine showcase loading `TR-909 Synth`, `TR-808 Synth`, and `EDM Kit Synth` across six shared-instrument lanes, four reusable conductor sections, eleven Launch Bank clips, and a studio `Drums` group bus with stereo `Room` (Reverb) and `Echo` (Delay) returns into a Master `Limiter`. Zero audio sample files are loaded — every kick, snare, clap, rimshot, tom, conga, cowbell, clave, maraca, hi-hat, ride, and crash cymbal is synthesized live in real time by Cadence's modular Rack DSP.
 
-[Project](project.json) · [Build script](build.jsonl) · [Arrangement Space Spec](../../docs/spec/arrangement-space.md) · [Modular Rack Guide](../../docs/guide/03-instruments-and-sound.md)
+[Project](project.json) · [Build script](build.jsonl) · [Arrangement Space Spec](../../docs/spec/arrangement-space.md) · [Sound Rack guide](../../docs/guide/03-instruments-and-assets.md)
 
 ## Sections & Styles
 

@@ -2,7 +2,7 @@
 
 [Modulation and live values](05-macros-and-modulation.md) · [Performance and takes](07-performing-and-takes.md)
 
-Open **Devices** with `G` → `E` → `4` or search the Action Palette for “Devices”. The **Audio** and **MIDI** tabs share one lens. Choose a tab at the top or use `V`. Click a row or select it and press `Enter` to see the available choices.
+Click the active audio device in the upper header row to open **Devices → Audio**. You can also tap `G` → `E` → `4` or search the Action Palette for “Devices”. The **Audio** and **MIDI** tabs share one lens. Choose a tab at the top or use `V`. Click a row or select it and press `Enter` to see the available choices.
 
 ## Set up playback
 
@@ -12,7 +12,7 @@ Open **Devices** with `G` → `E` → `4` or search the Action Palette for “De
 2. Start with the device’s preferred **Sample Rate**. Choose a **Buffer Size** the interface supports. A smaller buffer reduces delay. If playback crackles or the overload indicator appears, increase it and play the same passage again.
 3. If you connected hardware after launching Cadence, use **Rescan Devices**. Use **Restart Audio** after changing devices if the stream has stopped. **Audio Panic** clears sounding voices and effect tails.
 
-For playback troubleshooting, watch the audio status and xrun count while the loudest section plays. If the Master meter moves but nothing reaches your headphones, check the output device. If a particular part is missing, check its lane, rack and sample readiness.
+For playback troubleshooting, watch the DSP load and audio alerts in the upper row while the loudest section plays. Check the xrun count in Devices if audio breaks up. If the Master meter moves but nothing reaches your headphones, check the output device. If a particular part is missing, check its lane, rack and sample readiness.
 
 ## Record audio
 
@@ -71,8 +71,8 @@ Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `T
 | Setting | What to check |
 |---|---|
 | Appearance | Choose Cadence Dark, Midnight Neon or Studio Light, select a font family and set interface scale from 85% to 150%. This changes the whole interface. Zoom inside a lens to see more music. |
-| Workspace | Choose Compose, Sound Design, Mix or Song Map at startup. |
-| Monitoring | Toggle the Output Monitor, top-bar meter and lane meters. |
+| Workspace | **Startup Layout** controls which preset opens at launch. To change the current workspace, close Settings and use `Z` → `D` → `1`–`4` or search for “layout” in the palette. |
+| Monitoring | **Top-Bar Stereo Meter** has Auto, Always and Off choices. Auto shows the compact meter only when the Output monitor is hidden. Output Monitor and Score Lane Meters have their own switches. |
 | Transport | Set viewport follow and whether to arm performance takes automatically. |
 | New Project | Choose the tempo, root and scale for blank projects. Use Song Properties to change the song already open. |
 | Live Timing (Project) | Set launch quantization, edit timing and late tolerance for the current project. |

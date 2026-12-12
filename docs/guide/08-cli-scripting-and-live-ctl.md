@@ -1,6 +1,6 @@
 # 8 · CLI and remote control
 
-[Performance and takes](07-performing-and-takes.md) · [Guide home](README.md)
+[Performance and takes](07-performing-and-takes.md) · [Guide home](./)
 
 Run these examples from a source checkout. Build once with `cargo build --release` and use `target/release/cadence` in place of `cadence` if it is not on your path. Use a fresh output directory for generated files. `cadence --help` lists available flags for your build.
 

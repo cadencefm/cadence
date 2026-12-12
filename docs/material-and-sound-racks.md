@@ -4,6 +4,14 @@ A pad holds a chord while an arp picks out its notes. Change the harmony and bot
 
 The **Material Rack** shows the composition graph leading to a musical output. The **Sound Rack** shows the signal graph of an instrument, bus, return, or master. Together with the **Score**, they form Cadence's core workspace lenses. [Lenses & Interaction](spec/lenses-and-interaction.md)
 
+## Place an output, then vary the inputs
+
+A placement is a musician’s handle on one use of a material output. A four-note phrase can be that entire graph. A harmony follower feeding an arpeggiator and a velocity curve can produce another output with exactly the same placement controls. The Score stores the reference and its timing. Cadence evaluates what that use plays from the transport position, section visit, lane and placement settings.
+
+Read across time to ask when a phrase enters, repeats, changes or rests. Follow the destination lane to ask which sound plays it and where the audio goes. These two directions are independent. Two placements can share a phrase and play different instruments. Two lanes can play one instrument with different phrases. Selecting an upstream stage for editing keeps the downstream output and its occurrence in view.
+
+A useful test is to move a phrase by two bars. An accent attached to its notes should move with it. A fade on a shared return should stay at its original song time. The clock and owner of the control determine that behavior, even when both controls use the same curve editor.
+
 ## What a rack contains
 
 | | Material Rack | Sound Rack |
@@ -14,6 +22,8 @@ The **Material Rack** shows the composition graph leading to a musical output. T
 | What is shared | Several placements or downstream transforms can refer to the same node | Several lanes can play the same Voice Rack, and several racks can feed the same bus |
 
 Both racks use the same editing vocabulary. In **Panel**, the stage determines the editor. A note source opens a piano roll, a rhythm opens a step editor, and a filter exposes cutoff and resonance. **Patchbay** shows how those stages connect, including side inputs and branches. Following a connection takes you to the object that owns the setting.
+
+Both graphs can branch and merge. A `Stack` combines several note streams, while a `Concat` plays them in input order. A filter sums audio arriving at its audio input and reads cutoff modulation on a separate port. The port and operation tell you how each source contributes. Panel order alone cannot tell you which modules are connected.
 
 Opening a Material Rack at an output gathers its upstream nodes into view. A harmony curve can appear in several racks and still be one editable definition. A Sound Rack owns its patch and output strip. A Voice Rack also owns the zones that respond to notes. Two lanes playing the same instrument share its filter settings, voice allocation, and effects. The Mixer presents the output strips of those same sound racks. [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
 

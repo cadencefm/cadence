@@ -4,7 +4,7 @@
 
 Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) with textureless `Slug` vector typography and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one chord in a progression and your pads, stabs, arpeggios, and bassline follow in lockstep while you ride macros, patch modular racks, and launch lane overrides on bar boundaries.
 
-![Afterglow in Cadence Arrange, Bank, and 32-bit float Output](screenshots/01-arrange.png)
+![Afterglow in Score, Material Rack and Output](screenshots/01-arrange.png)
 
 ---
 
@@ -52,7 +52,7 @@ cargo run --release -- --empty
 
 ## Explore the Documentation
 
-- **[Architecture](../ARCHITECTURE.md)** — Flagship system baseline: 6 orthogonal systems, crate firewalls, subsystem boundaries, and compiler-enforced Rust contracts.
+- **[Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)** — Flagship system baseline: 6 orthogonal systems, crate firewalls, subsystem boundaries, and compiler-enforced Rust contracts.
 - **[Material Rack and Sound Rack](material-and-sound-racks.md)** — Design note on the two-axis composition/signal duality, control ownership, and Score/Rack workflow.
 - **[Arrangement Space Spec](spec/arrangement-space.md)** — Addressable nodes, inline chains, layered sheets, and conductor/voice context inheritance.
 - **[Material & Timing Spec](spec/material-and-timing.md)** — Pure domain model, authoritative bounds, mixed-meter `BarMap`, single-clock timeline, and 5-tier parameter precedence.
@@ -61,4 +61,4 @@ cargo run --release -- --empty
 - **[Design System](spec/design-system.md)** — Visual language, quiet-structure hierarchy, `Slug` GPU text, `ui_scale` contract, widget anatomy, and `&Theme` token discipline.
 - **[Protocols & Persistence Spec](spec/protocols.md)** — Edge disk codecs, `--script` / `--stdio` / `--ctl` / `cadence mcp` wire interfaces, takes, presets, bundles, and `.rbs` import.
 - **[Verification & Testing](verification.md)** — Automated verification gates and contract test pyramid.
-- **[User Guide](guide/README.md)** — End-user chapters covering workflows, sound design, mixing, MIDI, takes, and CLI scripting.
+- **[User Guide](guide/)** — End-user chapters covering workflows, sound design, mixing, MIDI, takes, and CLI scripting.

@@ -2,7 +2,7 @@
 
 Canonical visual language, theme token contract, typography and scaling rules, chrome budget, and core widget anatomy for `cadence-gui`. Every Lens, chrome bar, widget, overlay, and theme token must conform to this specification.
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
 
 ---
 
@@ -49,7 +49,7 @@ All colors derive strictly from `&Theme`, preserving WCAG contrast and visual hi
 - Embedded dual-monospace families (`Intel One Mono`, `JetBrains Mono`) provide natural tabular alignment for timecodes (`009.1.1`), BPM (`128.0`), dB (`-4.2`), Hz (`2.3k`), and ms (`280ms`), with programming ligatures disabled so operators always render literally.
 
 ### 2.2 Micro-Copy & Discoverability Discipline
-- **Zero inline shortcut walls inside Lens bodies or chrome.** Never spend rows inside Arrange, Pattern, Rack, Mixer, Bank, Sample, Take, or Devices listing static keyboard instructions. Discoverability belongs in visual affordances (knob arcs, white gate-handle dots, `+`/`▸`/`×` glyphs, cursor shapes), the live contextual bottom echo bar, and the `?` Help overlay.
+- **Zero inline shortcut walls inside Lens bodies or chrome.** Never spend rows inside Arrange, Pattern, Rack, Mixer, Bank, Sample, Take, or Devices listing static keyboard instructions. Discoverability belongs in visual affordances (knob arcs, white gate-handle dots, `+`/`▸`/`×` glyphs, cursor shapes), the footer’s contextual status area, and the `?` Help overlay.
 - **Zero cryptic bare-letter badges.** Every visible pill or toggle must be immediately self-explanatory. Group harmonic/transform operations (`P / L / R`, chords, quantize, subdivide) inside contextual radials with full labels rather than unexplained single-letter buttons.
 
 ### 2.3 Global UI Scaling Contract (`1.0×` Baseline Rule)
@@ -65,21 +65,28 @@ Every pixel dimension in this specification is a **`1.0×` (`100%`) logical base
 - **Single scaled geometry per Lens:** Each Lens computes one scaled `Geometry` struct shared by measurement, drawing, and co-emitted `HitMap` bounds so layout and hit-testing cannot diverge across `85%`, `100%`, and `150%`.
 - **Verification rule:** GUI layout and widget changes must be visually verified via headless Metal/Vulkan GPU captures across **`85%`, `100%`, and `150%` `ui_scale`** and both dark and light themes (`StudioLight`).
 
-Baseline spacing rhythm at `1.0×`: `6px` tile gap · `8–10px` card internal padding · `4–6px` control gap · `6px` panel/card corner radius (`radii.panel`) · full pill (`h/2`) for top-bar presets & compact toggles · `3px`–`4px` for square keycap badges.
+Baseline spacing rhythm at `1.0×`: `6px` tile gap · `8–10px` card internal padding · `4–6px` control gap · `6px` panel/card corner radius (`radii.panel`) · full pill (`h/2`) for compact toggles · `3px`–`4px` for square keycap badges.
 
 ---
 
 ## 3. Workspace Chrome Budget (`1.0×` Baselines)
 
-### 3.1 Single-Row Global Top Studio Bar (`36px`)
-- **Left:** `CADENCE` mark · Play/Pause · Rec · compact **Transport Pill** (`009.1.1 · 128.0 BPM · D4 Minor · Loop` — clicking tempo/key/meter opens direct editing).
-- **Center:** Workspace Preset Pills (`Compose | Sound Design | Mix | Song Map` + `+ Tile`).
-- **Right:** Audio health badge (**shown only** on audio error, DSP overload, or XRUN — hidden when healthy) · compact stereo Master peak meter + dB readout (click opens Output/Devices details) · `[?]` Help pill.
+### 3.1 Studio header · two fixed rows, 54 logical pixels total
 
-### 3.2 Single-Row Global Bottom Echo Bar (`24px`)
-- **Left:** Active mode/workspace pill (`STUDIO` / `JAM`).
-- **Middle:** Live 1-line contextual hover guidance and action feedback (e.g., last edit with undo hint, or hover affordance for the control under the pointer).
-- **Right:** Project name / dirty dot (`●`) clickable to open File Hub · compact Action Palette pill (`` ` / Cmd+K ``).
+Reserve both rows at every window width. The 54 px baseline applies at `100%` interface scale. Scale the combined height once and use the same row geometry for drawing and hit testing. Playback, recording, warnings and meter visibility must leave the tile boundaries in place.
+
+| Row | Content and behavior |
+|---|---|
+| Upper · song and audio | Keep the song title and unsaved-change indicator together. Display the active audio device, DSP load and compact stereo Master meter. The device name opens **Devices → Audio**. Show audio alerts when relevant, including stream failures, overloads and xruns. |
+| Lower · transport and performance | Keep Play/Pause beside the current musical position, tempo and time signature. Include key and loop context as width allows. Reserve room for active recording and live performance indicators. |
+
+- **Global controls.** Keep `+ Tile`, playhead `Follow` and `?` available in the header. Layout presets live in the **Layout Presets** submenu of `Z` and in the Action Palette. Allocate no header space to preset pills or a dedicated workspace switcher.
+- **Meter visibility.** In `Auto`, show the compact stereo meter when the Output monitor is hidden and hide it while Output is visible. Maximizing a sibling tile hides Output without closing it. `Always` and `Off` override that policy. The setting affects the meter only. DSP load and audio alerts remain independent.
+- **Width pressure.** Shorten long names within their own bounds and omit optional transport detail before it crowds playback controls, active recording state or alerts. Never wrap into a third row. Use the visible bounds of each control for its pointer target.
+
+### 3.2 Studio footer · one fixed row
+
+Give the navigation breadcrumbs, status text and **Palette** button distinct regions. Each visible breadcrumb has its own click target and opens the corresponding point in the navigation trail. When space is short, preserve recent destinations and shorten the older end of the trail. Keep status messages and hover feedback on one line within their region, clear of the breadcrumb and Palette targets. Changing status or navigating deeper must never create a separate trail row or move the tiles.
 
 ### 3.3 Tile Header (`26px`)
 Strict 5-slot budget:

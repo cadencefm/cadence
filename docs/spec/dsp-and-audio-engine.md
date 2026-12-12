@@ -2,7 +2,7 @@
 
 This specification defines Cadence's pure DSP library (`cadence-core::dsp`), the **Unified Rack-as-Channel** audio architecture (voice zones, modular voice graphs, rack-level stereo processors/modulators, terminal `Out` strips, acyclic Rack DAG routing, and chained Plugin Delay Compensation), the unclipped 32-bit float signal chain, pan and fader headroom laws, and the lock-free real-time execution contract (`cadence-engine`).
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [Protocols & Persistence](protocols.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [Protocols & Persistence](protocols.md)
 
 ---
 

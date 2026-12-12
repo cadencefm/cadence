@@ -2,7 +2,7 @@
 
 This specification defines Cadence's pure in-memory song domain (`cadence-core`), authoritative capacity bounds, parse-don't-validate domain invariants, Unified Rack-as-Channel ownership, universal `EntityRef` / `ParamRef` addressing, single-clock timeline and performance overlay semantics, and flat executable score compilation (`ScoreWindow`). On-disk `serde` DTOs and wire schemas live strictly at the edge (see [Protocols & Persistence](protocols.md)).
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
 
 ---
 

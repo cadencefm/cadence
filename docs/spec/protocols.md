@@ -2,12 +2,12 @@
 
 This specification defines **System 6 (Edge Codecs & Host Shell)**: all on-disk persistence formats, external song-format codecs, and external wire control protocols (`--script`, `--stdio`, `--ctl`, `cadence mcp`).
 
-In accordance with [Architecture](../../ARCHITECTURE.md), **`serde` and `serde_json` are strictly quarantined to System 6**:
+In accordance with [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md), **`serde` and `serde_json` are strictly quarantined to System 6**:
 - **`crates/formats` (`cadence-formats`)** owns all on-disk persistence `serde` DTOs (`.cadence.json`, portable bundles, presets, filter grooves, MIDI profiles, `config.json`, `.take.jsonl`) and pluggable third-party song formats (`.rbs`, future `.mid`).
 - **`src/host/protocol`** owns all wire RPC `serde` DTOs (`--script`, `--stdio`, `--ctl`, `cadence mcp`), translating strictly onto pure Rust `cadence-app` / `cadence-core` operations.
 - Every DTO enforces `#[serde(deny_unknown_fields)]`, converts once through `TryFrom<Dto> -> Result<Domain>` at load/ingress, and carries zero legacy schema converters or fallback aliases.
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md)
+> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md)
 
 ---
 
@@ -49,11 +49,11 @@ All four external machine-control surfaces share one edge request envelope and d
   - Optional `id`, `expected_revision` (optimistic concurrency — rejects mismatched revisions without side effects), `compact` response toggle, and **exactly one** operation:
     - **`command` / `action`** — edge wire DTO translating into pure Rust domain edits (`EditTx`), transport/live operations, or session operations.
     - **`keys`** — zero-delimiter `KeySequence` array (1-char literals, validated named keys / `+`-separated chords, literal `{"text": "..."}` runs, or explicit `press`/`repeat`/`release` events) dispatched live through the controller.
-    - **`pointer`** — structured pointer gestures (`click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `pinch`) dispatched through the same `HitMap` → `PointerOp` pipeline as native window input.
+    - **`pointer`** — structured pointer gestures (`click`, `double_click`, `right_click`, `move`, `drag`, `wheel`, `pinch`) dispatched through the same `HitMap` → `PointerOp` pipeline as native window input.
     - **`meters`** — real-time Rack `Out` peak/hold/`hot`/`clipped` meters, dynamics GR meters, transport position, and audio health.
     - **`listen`** — deterministic offline bar-range render (`mode: "bars"`, up to `256` bars with temporary `--solo` filtering) or live speaker capture (`mode: "live"`, `0.25..=30.0 s` from the lock-free audio tap ring), returning WAV path + loudness/peak/clip telemetry.
     - **`screenshot`** — offscreen GPU render of the live `FrameView` to PNG (independent of OS window occlusion or screen-capture permissions).
-- **Headless validation (`cadence --project FILE --check`):** Validates the project through the edge codec, checks sample readiness and `ControlWarning`s, and prints one structured JSON health summary to `stdout`.
+- **Headless validation (`cadence --project FILE --check`):** Validates the project through the edge codec, checks sample readiness and `ControlWarning`s, and prints one structured JSON health summary to `stdout`. Each sample issue carries `rack_id`, `zone_id` and `module_id` so consumers can identify the exact sampler even when two modules in a zone refer to the same file.
 
 ---
 

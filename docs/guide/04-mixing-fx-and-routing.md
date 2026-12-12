@@ -2,7 +2,7 @@
 
 [Sound Rack and samples](03-instruments-and-assets.md) · [Modulation and live values](05-macros-and-modulation.md)
 
-Open **Mix** to keep the Score visible above the Mixer, or press `4` for the Mixer. Start playback on a busy section. Select a strip and follow the cables in the gutter. Select its destination next. The visible connections change with the selection, so you can follow a path through a large mix without tracing every cable at once.
+Press `4` to focus the Mixer. To keep the Score above it, tap `Z` → `D` → `3` or search the Action Palette for **Layout: Mix**. Start playback on a busy section. Select a strip and follow the cables in the gutter. Select its destination next. The visible connections change with the selection, so you can follow a path through a large mix without tracing every cable at once.
 
 ![Mixer with strip controls, meters and routing gutter](../screenshots/03-mixer.png)
 
@@ -58,7 +58,7 @@ Focus a Filter effect. Raise its envelope amount from zero and choose **Browse F
 
 ## Trace the whole project
 
-Choose **Song Map**. Use the graph’s mode buttons or `V` over it to choose a view. Click a card to highlight related paths. Open an object with a double-click or `Enter`. Scroll to pan. Use `F` to frame the view again.
+Choose **Song Map** with `Z` → `D` → `4`. Use the graph’s mode buttons or `V` over it to choose a view. Click a card to highlight related paths. Open an object with a double-click or `Enter`. Scroll to pan. Use `F` to frame the view again.
 
 **Signal Graph** answers “Where does this sound go?” Follow a lane into its rack, inserts, buses and returns. Look for send, sidechain and modulation connections when a change seems to affect an unexpected strip. Use `C` for connection choices. Check both endpoints before unlinking a cable.
 

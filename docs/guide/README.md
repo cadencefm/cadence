@@ -4,6 +4,16 @@ A kick and a clap can play the same drum kit. A four-bar melody can appear in ei
 
 Start with the [Quick Tour](01-quick-tour.md) to hear a song, follow a phrase through its processing and make a new part. The guide assumes you are working in the native editor. **Cmd** on macOS and **Ctrl** on other platforms are written as **Cmd/Ctrl**. A sequence such as `G` → `W` means tap one key, then the other. Letters in key labels need no Shift unless stated.
 
+## Jump to a lens
+
+In Studio, press one number key directly. You can switch between these five editors without opening a menu.
+
+| `1` | `2` | `3` | `4` | `5` |
+|---|---|---|---|---|
+| Score | Material Rack | Sound Rack | Mixer | Sample |
+
+To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then `1` for Compose, `2` for Sound Design, `3` for Mix or `4` for Song Map. You can also click **Palette** in the footer and search for “layout”.
+
 ## Three views of one part
 
 | Musical question | Where to look | What to try |
@@ -31,7 +41,7 @@ A **lens** is an editor or monitor in a tile. Keep the Score visible, pin a Mate
 
 ## Find a command while playing
 
-Open the **Action Palette** with `Cmd/Ctrl+K` or the backtick key. Search for a song object by name or a task such as “browse presets”. Press `?` for Help, then `/` to filter its entries. Use `Q` or right-click for actions on the object under the pointer. `G` opens navigation, `T` opens transport and capture, `Z` opens layout tools, and `V` shows options for the current lens.
+Click **Palette** in the footer, press `Cmd/Ctrl+K` or tap the backtick key to open the **Action Palette**. Search for a song object by name or a task such as “browse presets”. Press `?` for Help, then `/` to filter its entries. Use `Q` or right-click for actions on the object under the pointer. `G` opens navigation, `T` opens transport and capture, `Z` opens layout tools, and `V` shows options for the current lens.
 
 ## Songs worth exploring
 

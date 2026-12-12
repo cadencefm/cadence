@@ -79,6 +79,10 @@ flowchart LR
 ### 2.1 Two-Axis Material Rack & Sound Rack Architecture
 Cadence unifies musical composition and sound design around a symmetric two-axis model over the **Score** (see [Material Rack and Sound Rack](docs/material-and-sound-racks.md)):
 
+A material output is the unit of reuse. A placement specifies one use of that output in the Score. Its heard result is a projection of the graph in context. It binds a time interval, phase and destination lane. Evaluation supplies the transport clock, conductor, section visit, lane values and placement exceptions to produce the event stream heard there. Literal notes and a computed phrase obey the same placement contract. Choosing an upstream editor changes the inspected stage without changing the placed output or its occurrence.
+
+The clock and ownership of a parameter determine what happens when the phrase moves. Per-note articulation moves with the material. A section-relative change follows its visit. A song-time ride on a return stays at the same song position. These independent choices share typed parameter descriptors and editing controls.
+
 - **Horizontal axis — Material Racks (composition graphs over Time / Sections):**
   - Saved songs store a flat, shared DAG of addressable `Node`s (5 source generators, live sparse `Variation`s, and 18 composable `TransformOp`s), reusable `Section`s and `SectionInstance`s, layered sheets (`Song → Section → Instance → Live`), scoped `node_overrides` (allowing visit-local edits to shared upstream nodes to propagate cleanly across all consuming branches inside that visit without cloning chains), and inherited Conductor/Voice context.
   - A **Material Rack** is a Lens projection gathered upstream from any `Node` output (optionally anchored at a `(visit, lane, placement, step)`), never a walled container — so one shared node can simultaneously be placed directly on one lane and serve as an intermediate stage in another lane's chain.
@@ -114,22 +118,51 @@ Cadence unifies musical composition and sound design around a symmetric two-axis
 
 Core and engine stay compact because their abstractions are narrow and compiler-checked. To eliminate god-structs, giant `match` monoliths, and scattered magic numbers in the controller and renderer, `cadence-app` and `cadence-gui` organize around **five strict subsystem contracts**:
 
-### 3.1 Session Decomposition (No `App` God-Struct)
-`App` acts strictly as a **thin root session facade** coordinating cohesive, privately encapsulated sub-controllers rather than holding dozens of flat fields and 35 `impl App` monoliths:
+### 3.1 Session ownership and coordination
+**`App` is the public session facade.** It accepts intents, coordinates independent owners, and returns outcomes. A controller owns the state, rules and transitions for its subsystem. Give each operation the narrowest receiver that can enforce its invariants. A view of one rack takes that rack and a read-only context. A selection change takes a typed target and a workspace. Neither needs unrestricted mutable access to the session.
 
 | Sub-Controller | Exclusive Ownership |
 | :--- | :--- |
-| **`Document`** | Authored `Project`, `LiveFlags`, monotonic ID allocator, atomic `EditTx` commit, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
+| **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
 | **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
 | **`CaptureSession`** | Hardware MIDI port/profile state, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
-| **`AssetCatalog`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
+| **`AssetCatalogs`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
+| **Input and gestures** | Key prefixes, repeat policy, text search, drag identity and coalescing boundaries. Every tile participates in the same focus, docking and maximize operations. Read-only content restricts editing the subject and leaves tile navigation intact. A press captures the source lens and subject. Release resolves the destination against the visible frame. |
+| **Session feedback** | Transient feedback follows the interaction that produced it. Persistent faults, recording state and active hardware identity are independent of this text. |
+
+#### Designing a controller boundary
+
+Rust module privacy sets the write boundary. Put an owner and its private fields in a dedicated module. A private field on a crate-root type remains accessible to every descendant module. `pub(crate)` protects the crate boundary only. Keep sibling components outside the owner’s module, expose read-only projections, and give callers operations that express intent. A method returning an unrestricted mutable borrow delegates the entire invariant to its caller.
+
+Each operation has one decision point. The input layer identifies the gesture and subject. The receiving owner resolves validity and policy from its own state. The session coordinates the resulting effects across owners. Renderers display the resulting state. A controller cannot independently infer whether another controller should accept an operation from a copy of its state.
+
+| Decision | Single owner | What a caller supplies |
+|---|---|---|
+| Focus, pin, dock, maximize and restore | Workspace and its private layout | Tile identity and intended change. Pin captures the subject used for projection. A missing target cannot redirect an action to a sibling. |
+| Which viewport changes | Addressed lens | A tile and gesture. A graph page resolves its own cursor and bounds from the displayed topology. |
+| Whether an output meter belongs in the header | Chrome projection using layout visibility and the meter preference | An immutable layout and audio snapshot. Membership of the tile tree is a different query from visibility on screen. |
+| Which edit consumes an undo entry | Document | Typed edits and gesture identity. Only the document installs a prepared project and its matching compiled score. A growing kept passage may continue its own revision until a different edit intervenes. |
+| Which sample becomes ready | Asset catalog | A decoded buffer and a complete module key. Readiness changes for that key only. Take export uses the same host loader without replacing the playing bank. |
+
+
+- Keep representation and mutation private to the owner. Expose named transitions that perform all related changes together. Restoring focus, for example, resolves a valid subject, updates the cursor, and invalidates only selections whose subject or scope changed.
+- Pass a shared borrow for queries and split disjoint mutable borrows for orchestration. Keep a draft or gesture local to its owner. A controller returns typed edits or effects for another owner to apply. It does not borrow its parent, use `Deref` to expose unrelated fields, or retain a second copy of authoritative state.
+- Use exhaustive enums for closed sets of commands, ports and owners. Use traits for interchangeable behavior with a real shared contract, such as host I/O or DSP processors. Keep mandatory checks in the owner because a trait implementor can override a default method. Prefer a regular function on a borrowed value for one algorithm. Keep owners independently constructible for behavioral tests.
+- Name a single operation for each musical action. A pointer gesture, radial command, MIDI binding, palette entry and host action that promise the same result converge before validation, identity allocation and history. Distinct intentions such as a globally addressed host edit and a visit-local editor gesture carry explicit scope.
+- The document checks references and resolves inherited edits. The live session prepares its matching playback window before publication. History advances only after both preparations succeed. The take records accepted changes at their audible boundary. One accepted gesture produces one history entry, including generated identities, rewiring and linked controls. Rejection leaves the original graph and history intact. Derived projections and controller selection never become a second persistence model.
 
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
 - The workspace centers on **five primary Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) plus focused utility Lenses (`Sample`, `Macros`, `Launchpad`, `Take`, `Devices`, `Output`).
 - Each open tiled **Lens** **owns its own typed viewport, scroll, zoom, tab, edit scope, and selection state**. Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
 - Lenses expose a uniform **`FocusContext` / `HoverContext`** query carrying `(visit/occurrence, lane, entity: Option<EntityRef>, param: Option<ParamRef>, step, musical_scope)` so `Follow`/`Pin`, cross-highlighting (`Uses N`, `Compare`, `Trace step`), and global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`) compose cleanly without deck-specific switch ladders.
+
+#### Occurrence, selection and hardware context
+
+A placement retains its identity across the audible segments created by Silence, pickup overlaps and conductor changes. A lens binds to an occurrence and a clock as well as a node. Graph navigation preserves this context. A pin freezes the inspection target. Edit scope determines the recipients. A gesture addresses the initiating tile and precise voice, including repeated pitches at different offsets. Group changes use one bounded delta across the selected voices and commit together.
+
+The header has two stable rows. Navigation history occupies a fixed region of the footer. Direct lens keys keep their meaning independently of the workspace presets. The detailed interaction rules live in [Lenses and interaction](docs/spec/lenses-and-interaction.md) and [Design system](docs/spec/design-system.md). Active audio metadata comes from the running device and snapshot. Only the engine reports stateful modulator signals, callback load and overruns. A stopped score preview can predict a deterministic curve without claiming a measured value.
 
 ### 3.3 Composable `OverlayStack` Primitives (Zero Bespoke Modal Loops)
 Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, compact single-line `InlineRename`). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
@@ -149,8 +182,10 @@ Everyday creation is **zero-modal** (direct clicks, double-click to create/place
 - **3-layer `DisplayList` with scoped clipping:** `Base → BaseFloat → Overlay` emitted in exact painter's order. Clip stack manipulation is exposed strictly through a scoped `dl.with_clip(rect, |dl| ...)` closure so unbalanced clips are impossible to construct.
 
 ### 3.5 Strict `FrameView` + `HitMap` → `PointerOp` Boundary
+Domain-specific operation types compose into one closed `PointerOp` enum. Each family handles its variants exhaustively. The session boundary owns gesture history, error feedback, viewport synchronization and follow policy. A target resolved during hover is provisional. Resolve the drop again on release and validate it against the live document before accepting an edit.
+
 - `cadence-gui` renders from immutable `(&FrameView, &Theme)` and co-emits typed `HitTarget` regions into `HitMap`.
-- Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** (implementing a cohesive interaction/drag trait rather than one 3,000-line `match`) that read **strictly from `FrameView` + `HitMap`** — never reaching into `app.project()` or `app.view_state()`.
+- Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** that read **strictly from `FrameView` + `HitMap`** — never reaching into `app.project()` or `app.view_state()`.
 - All interaction constants (drag sensitivities, deadzones, slop, zoom step, snap thresholds) live in one authoritative table (scaled by `ui_scale` for screen-space distances) and all musical/parameter bounds come directly from `cadence-core` domain constants.
 - Every state mutation flows through typed `PointerOp` / command entry points on `App` (with explicit drag-gesture begin/end bracketing for undo coalescing).
 
@@ -160,10 +195,10 @@ Everyday creation is **zero-modal** (direct clicks, double-click to create/place
 
 Rules written only as prose drift over time, and fragile meta-tests that regex-parse source files create maintenance noise without fixing root causes. Cadence relies on **Rust's type system, module privacy, traits, and Cargo dependency boundaries** to get SPOT, DRY, and safety *for free*:
 
-1. **Workspace `Cargo.toml` firewalls:** Keep `serde`, `serde_json`, audio/MIDI backends, and format crates out of `core`/`engine`/`app`/`gui` dependency manifests so boundary leaks cannot compile.
+1. **Cargo firewalls.** Keep normal dependencies within the [workspace crate boundaries](#workspace-crate-boundaries). The engine owns hardware backends. Test fixtures can use development dependencies without giving production code access to them.
 2. **Parse, don't validate (validated newtypes & structural types):** Encode invariants in types (`Bpm`, `EntityName<N>`, `TimeSignature`, `NoteGate`, mandatory `out: OutStrip` field on every `Rack`) with private fields and fallible constructors at the edge so invalid values cannot propagate through memory or require scattered defensive clamps.
 3. **Encapsulation through private fields & scoped APIs:** Make low-level escape hatches private (`DisplayList::push_clip`/`pop_clip` private behind `with_clip`; `Color::rgb`/`rgba` private to `theme.rs`; `Document` mutations private behind validated `commit`; `App` sub-controller internals private behind cohesive methods).
-4. **Cohesive traits over open match ladders:** Use narrow, closed traits (`StereoEffect`, `VoiceModule`, `HostIo`, `OverlaySurface`, `LensController`, `DragSession`) so adding a new effect, rack module, lens, overlay, or drag interaction requires implementing the complete contract at compile time.
+4. **Choose the narrowest contract.** Use inherent methods for an owner’s invariants, generic functions for shared algorithms, and traits for polymorphism. Required trait methods enforce the interface. Seal a trait when only its defining module may implement it. Closed command families use exhaustive enums.
 5. **Exhaustive `match` without silent `_ =>` catch-alls:** On closed domain enums (`ParamRef`, `EntityRef`, `ModuleKind`, `EffectKind`, `TransformOp`, `ConfirmAction`), match exhaustively so introducing a new variant forces every consumer (compiler, undo coalescer, MIDI feedback, radial builder, visualizer) to handle it explicitly.
 6. **Single metadata tables for sibling variants:** Drive range, unit, formatting, parsing, nudging, and capability queries from one declarative table per enum (`ParamSpec`, `ChoiceEnum`, `Binding<Command>`) instead of duplicating parallel `match` arms across files.
 7. **Heap-boxed real-time ownership & deterministic tests:** Box large audio structures (`MixerEngine`, voice pools, delay lines, active effects) and verify real-time invariants with targeted contract suites (`CheckedAllocator` zero-RT-alloc proofs, exhaustive `StereoEffect` / `ModularVoice` matrices, audio signal hygiene, and headless GPU visual tests across `85%`/`100%`/`150%` `ui_scale` and dark/light themes) rather than brittle source-scanning tests.
