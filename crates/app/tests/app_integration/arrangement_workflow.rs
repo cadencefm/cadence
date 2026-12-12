@@ -4674,7 +4674,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
         .unwrap();
     };
     let assert_cursors_reset = |app: &App, context: &str| {
-        assert_eq!(app.view_state().mixer_slot, MixerSlot::Fader, "{context}");
+        assert_eq!(app.mixer_ui().slot(), MixerSlot::Fader, "{context}");
         assert_eq!(app.bank_ui().lane_index(), 0, "{context}");
         assert_eq!(app.bank_ui().slot_index(), 0, "{context}");
         assert_eq!(app.graph_position(), (0, 0), "{context}");

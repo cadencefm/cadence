@@ -26,6 +26,14 @@ All file I/O enforces bounded reads (`store::read_bounded` verifying both file m
 | **User Config** (`config.json`) | Bounded | Persistent theme, font family, `ui_scale`, audio/MIDI device preferences, asset directories, and workspace defaults. |
 | **Session Recovery** (`<session>/recovery.json`) | `16 MiB` | Periodic atomic autosave inside an exclusive PID-locked `SessionDir`, restored non-destructively via `--recover`. |
 
+### Take persistence and recovery
+
+A recording starts only after its sink accepts the header. Create a new journal exclusively. Preserve any file already at that path. A take armed during playback includes the sounding lane overrides, flags, timeline and initial live values. The bounded in-memory event stream remains available if the background writer disconnects. The configured size cap still applies.
+
+Sealing a nonempty journal has two outcomes. A successful seal publishes the take and its session path. A failed seal returns the take with the error. The session retains that performance in memory, clears any claim that it has a sealed path and blocks replacement, rearming over it and normal exit until an explicit save succeeds or the user discards it. A failed manual save of an unsaved take receives the same protection. Stop still sends the transport stop command. A forced process exit can only recover data that reached storage.
+
+Settings activation prepares layout and monitor visibility before changing take arming. A failed open or seal leaves the previous configuration and layout in force. The recovery state remains visible independently of transient prompts.
+
 ---
 
 ## 2. Pluggable External Song Formats (`cadence-formats`)

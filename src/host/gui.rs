@@ -495,16 +495,7 @@ impl HostBridge for EngineBridge<'_> {
                         dispatch_pointer_on_frame(app_mut, snap, &self.status_label, req, w, h);
                     if let Some((lw, lh)) = live_size {
                         let viewport = cadence_gui::display::Rect::new(0.0, 0.0, lw, lh);
-                        let metrics = cadence_gui::layout::compute_pane_metrics_scaled(
-                            app_mut.layout(),
-                            viewport,
-                            app_mut.config().ui_scale,
-                        );
-                        app_mut.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
-                        app_mut.set_bank_viewport_rows(
-                            metrics.bank_lane_rows,
-                            metrics.bank_material_rows,
-                        );
+                        cadence_gui::layout::apply_pane_metrics(app_mut, viewport);
                     }
                     return result.map(Some);
                 }

@@ -25,6 +25,7 @@ mod take;
 #[cfg(test)]
 mod tests;
 
+pub use crate::workspace::ListZoom;
 pub use crate::{DevicesTab, MixerSlot, RackChainFocus, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
@@ -34,8 +35,8 @@ pub use arrange::{
     PLACEMENT_DENSITY_BINS,
 };
 pub use bank::{
-    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
-    BankSectionItem,
+    BankCapacity, BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
+    BankSectionItem, BankViewportContext,
 };
 pub use cadence_core::config::{
     FontFamily, ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -47,6 +48,7 @@ pub use cadence_core::dsp::{
     METER_SCALE_MARKS, METER_ZERO_DB_NORM,
 };
 pub use cadence_core::follow::FollowMode;
+pub use cadence_core::macros::MAX_PROJECT_MACROS;
 pub use cadence_core::material::{PhaseMode, ValueUnit};
 pub use cadence_core::mixer::{
     DelayMode, DriveMode, EffectParam, OutParam, RackModKindTag, RackModTarget, RackRef, RackRole,
@@ -79,15 +81,15 @@ pub use instrument::{
     RackZoneSourceKind, RackZoneView, VoiceRackView,
 };
 pub(crate) use live_params::Driven;
-pub use macros::{MacroBindingView, MacroSlotView, MacrosDeckView};
+pub use macros::{macro_window_start, MacroBindingView, MacroSlotView, MacrosDeckView};
 pub use midi::{
     AudioActionTone, AudioDeckRowView, AudioDeckView, AudioDeviceSummary, AudioInputView,
     AudioInspectorGroup, MidiDeckView, MidiDeviceRowKind, MidiDeviceRowView, MidiMacroTileView,
     MidiMappingRowView, MidiPadTileView,
 };
 pub use mixer::{
-    mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
-    mixer_detail_visible_rows_for_height, MixerDeckView, MixerRackView, MixerRole,
+    mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity, MixerDeckView,
+    MixerRackView, MixerRole,
 };
 pub use orbit::{ConductorOrbitRing, ConductorOrbitView, OrbitNoteDot};
 pub use overlays::{
@@ -254,7 +256,7 @@ impl FreqAxisView {
     }
 }
 
-use crate::layout::{Deck, DeckKind, Target, TileId, TileNode, WorkspacePreset};
+use crate::layout::{DeckKind, Target, Tile, TileId, TileNode, WorkspacePreset};
 use crate::{App, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::music::{scale_label, EndRule};
@@ -270,11 +272,6 @@ pub struct DeckZoomView {
     pub patchbay_col_scroll: Option<usize>,
     pub patchbay_row_scroll: Option<usize>,
     pub rack_strip_scroll: usize,
-    pub mixer_bank_follow_selection: bool,
-    pub mixer_detail_follow_selection: bool,
-    pub mixer_hovered_chip_scroll: Option<(RackRef, usize)>,
-    pub macro_strip_scroll: Option<usize>,
-    pub macro_binding_scroll: Option<usize>,
     pub take_bar_scroll: Option<usize>,
     pub devices_scroll: Option<usize>,
 }
@@ -543,7 +540,7 @@ impl App {
         for tile in layout.tiles() {
             let focused = tile.id == focused_id;
             let title = self.deck_label(&tile.deck);
-            let view = self.build_deck_view(&tile.deck, focused, tile.pinned, snapshot);
+            let view = self.build_deck_view(tile, focused, snapshot);
             let pattern_v_zoom = crate::state::sanitize_zoom(
                 tile.deck.state.pattern_v_zoom(),
                 crate::state::PATTERN_V_ZOOM_MIN,
@@ -608,11 +605,6 @@ impl App {
             patchbay_col_scroll: active_rack.patchbay_col_scroll,
             patchbay_row_scroll: active_rack.patchbay_row_scroll,
             rack_strip_scroll: active_rack.strip_scroll,
-            mixer_bank_follow_selection: self.workspace.view().mixer_bank_follow_selection,
-            mixer_detail_follow_selection: self.workspace.view().mixer_detail_follow_selection,
-            mixer_hovered_chip_scroll: self.workspace.view().mixer_hovered_chip_scroll,
-            macro_strip_scroll: self.macro_ui().strip_scroll(),
-            macro_binding_scroll: self.macro_ui().binding_scroll(),
             take_bar_scroll: self.session.takes().bar_scroll_offset,
             devices_scroll: match self.capture.devices().tab {
                 crate::DevicesTab::Audio => self.capture.devices().scroll_offset,
@@ -650,7 +642,7 @@ impl App {
         let queued_section = self
             .session
             .performance()
-            .pending
+            .pending()
             .iter()
             .find_map(|p| match p.change {
                 Change::Timeline { segment } => Some(segment.song),
@@ -905,7 +897,7 @@ impl App {
             live_timing_cycle,
             live_edits_on_launch,
             override_count: self.session.performance().active().len(),
-            pending_count: self.session.performance().pending.len(),
+            pending_count: self.session.performance().pending().len(),
             staged_count: self.staging().map(<[_]>::len),
             end_rule_label,
             take_armed: self.session.takes().armed,
@@ -973,6 +965,7 @@ impl App {
             search_line: self.search_line().map(str::to_owned),
             status,
             status_alert: !self.ready()
+                || self.takes().recovery_notice().is_some()
                 || snapshot.health.overloaded
                 || snapshot.health.failed
                 || self.capture.active_fault().is_some(),
@@ -980,13 +973,9 @@ impl App {
         }
     }
 
-    fn build_deck_view(
-        &self,
-        deck: &Deck,
-        focused: bool,
-        pinned: bool,
-        snapshot: &AudioSnapshot,
-    ) -> DeckView {
+    fn build_deck_view(&self, tile: &Tile, focused: bool, snapshot: &AudioSnapshot) -> DeckView {
+        let deck = &tile.deck;
+        let pinned = tile.pinned;
         let subject = self.displayed_target(deck);
         match deck.kind {
             DeckKind::Arrange => {
@@ -1033,8 +1022,8 @@ impl App {
                     snapshot,
                 ))
             }
-            DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
-            DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
+            DeckKind::Bank => DeckView::Bank(self.build_bank_view(&deck.state.bank, focused)),
+            DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(tile, snapshot)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
             DeckKind::Graph => {
                 let follow_selection = !pinned && !focused;
@@ -1053,7 +1042,9 @@ impl App {
                 }
             }
             DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
-            DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
+            DeckKind::Macros => {
+                DeckView::Macros(self.build_macros_view(snapshot, &deck.state.macros))
+            }
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
             DeckKind::Rack => {
                 let rack_ref = match subject {

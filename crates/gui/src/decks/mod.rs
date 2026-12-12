@@ -123,17 +123,7 @@ pub fn populate_display_list_animated(
                 sample::draw_sample_with_zoom(dl, *rect, v, v.v_zoom, slot.focused, mode, theme)
             }
             DeckView::Bank(v) => bank::draw_bank(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Mixer(v) => mixer::draw_mixer_with_scroll(
-                dl,
-                *rect,
-                v,
-                frame.deck_zoom.mixer_bank_follow_selection,
-                frame.deck_zoom.mixer_detail_follow_selection,
-                frame.deck_zoom.mixer_hovered_chip_scroll,
-                slot.focused,
-                mode,
-                theme,
-            ),
+            DeckView::Mixer(v) => mixer::draw_mixer(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Take(v) => take::draw_take_with_scroll(
                 dl,
                 *rect,
@@ -156,16 +146,7 @@ pub fn populate_display_list_animated(
                 mode,
                 theme,
             ),
-            DeckView::Macros(v) => macros::draw_macros_with_scroll(
-                dl,
-                *rect,
-                v,
-                frame.deck_zoom.macro_strip_scroll,
-                frame.deck_zoom.macro_binding_scroll,
-                slot.focused,
-                mode,
-                theme,
-            ),
+            DeckView::Macros(v) => macros::draw_macros(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Rack(v) => instrument::draw_rack_with_zoom_and_scroll(
                 dl,
                 *rect,

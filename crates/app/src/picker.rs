@@ -316,9 +316,7 @@ impl App {
                     .nodes
                     .iter()
                     .filter(|n| {
-                        (n.is_named()
-                            || counts.get(&n.id).copied().unwrap_or(0) >= 2
-                            || n.id == current)
+                        (crate::workspace::is_bank_material(n, &counts) || n.id == current)
                             && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
                     })
                     .map(|n| {
@@ -2296,7 +2294,7 @@ impl App {
                 self.push_back();
                 self.workspace
                     .focus_macro(self.doc.project(), usize::from(index), Some(binding));
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 Ok(Outcome::default())
             }
             GraphCable::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),

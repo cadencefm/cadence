@@ -28,7 +28,6 @@ use cadence_app::{App, Outcome};
 use decks::{populate_display_list, populate_display_list_animated};
 use display::{DisplayList, Rect};
 use gpu::GpuRenderer;
-use layout::compute_pane_metrics_scaled;
 use pointer::{
     PointerButtonKind, PointerController, PointerCursorKind, PointerEvent, PointerMods,
     WHEEL_PIXEL_PER_LINE,
@@ -796,12 +795,7 @@ impl GuiApp<'_> {
     fn update_viewport_metrics(&mut self, logical_width: f32, logical_height: f32) {
         // Keep keyboard PageUp/PageDown & Arrange paging aligned with actual GUI pane geometry.
         let viewport = Rect::new(0.0, 0.0, logical_width.max(1.0), logical_height.max(1.0));
-        let metrics =
-            compute_pane_metrics_scaled(self.app.layout(), viewport, self.app.config().ui_scale);
-        self.app
-            .set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
-        self.app
-            .set_bank_viewport_rows(metrics.bank_lane_rows, metrics.bank_material_rows);
+        layout::apply_pane_metrics(self.app, viewport);
     }
 
     fn record_normal_window_size(&mut self, lw: f32, lh: f32) {

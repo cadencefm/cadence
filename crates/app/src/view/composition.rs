@@ -103,11 +103,10 @@ pub fn build_inline_chain_pills(inline_chain: &[String]) -> Vec<InlineChainPill>
     pills
 }
 
-/// First-class visibility rule: named nodes or shared nodes with `>= 2` pointers.
 pub(super) fn is_visible_node(project: &Project, pointers: &HashMap<Id, usize>, id: Id) -> bool {
     project
         .node(id)
-        .is_some_and(|node| node.is_named() || pointers.get(&id).copied().unwrap_or(0) >= 2)
+        .is_some_and(|node| crate::workspace::is_bank_material(node, pointers))
 }
 
 /// Compact label for one unnamed single-consumer node collapsed inline.

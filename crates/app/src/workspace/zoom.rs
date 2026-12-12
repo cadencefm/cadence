@@ -9,7 +9,8 @@ use cadence_core::material::Id;
 pub const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
 const KEYBOARD_ZOOM_FACTOR: f32 = 1.25;
 const SAMPLE_KEYBOARD_FACTOR: f32 = 1.5;
-const ZOOM_TARGETS: &str = "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay";
+const ZOOM_TARGETS: &str =
+    "Zoom applies to Arrange, Pattern, Sample, Graph, Mixer, Bank, Macros, or Patchbay";
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Zoom {
@@ -29,6 +30,62 @@ impl Zoom {
             Self::Fit | Self::Reset => 1.0,
         }
     }
+}
+
+/// Scaling the cards and rows keeps text at the chosen UI scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListZoom {
+    horizontal: f32,
+    vertical: f32,
+}
+
+impl Default for ListZoom {
+    fn default() -> Self {
+        Self {
+            horizontal: 1.0,
+            vertical: 1.0,
+        }
+    }
+}
+
+impl ListZoom {
+    pub fn horizontal(self) -> f32 {
+        self.horizontal
+    }
+    pub fn vertical(self) -> f32 {
+        self.vertical
+    }
+
+    pub(super) fn apply(&mut self, change: ListZoomChange) -> f32 {
+        // Smallest labels and single-line controls must still fit their cards.
+        const MIN: f32 = 0.8;
+        const MAX: f32 = 2.5;
+        match change {
+            ListZoomChange::Horizontal(Zoom::Fit | Zoom::Reset) => {
+                *self = Self::default();
+                self.horizontal
+            }
+            ListZoomChange::Horizontal(change) => {
+                self.horizontal = state::scaled_zoom(
+                    self.horizontal,
+                    change.factor(KEYBOARD_ZOOM_FACTOR),
+                    MIN,
+                    MAX,
+                );
+                self.horizontal
+            }
+            ListZoomChange::Vertical(factor) => {
+                self.vertical = state::scaled_zoom(self.vertical, factor, MIN, MAX);
+                self.vertical
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ListZoomChange {
+    Horizontal(Zoom),
+    Vertical(f32),
 }
 
 /// Keyboard increments move at least one visible division. Continuous
@@ -242,7 +299,7 @@ impl App {
         (node, scope, self.length_of(node, scope).max(1))
     }
 
-    /// Multiply horizontal zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`)
+    /// Multiply horizontal zoom on a scalable deck
     /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
     pub fn zoom_deck_horizontal(&mut self, deck: DeckKind, factor: f32) {
         self.zoom_horizontal_at(deck, None, factor, None);
@@ -364,11 +421,34 @@ impl App {
                     self.feedback.show(ZOOM_TARGETS.into());
                 }
             }
+            DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros => {
+                self.zoom_list(deck, tile, ListZoomChange::Horizontal(change))
+            }
             _ => self.feedback.show(ZOOM_TARGETS.into()),
         }
     }
 
-    /// Multiply vertical zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`)
+    fn zoom_list(&mut self, deck: DeckKind, tile: Option<TileId>, change: ListZoomChange) {
+        let next = match deck {
+            DeckKind::Mixer => self.workspace.zoom_mixer(tile, change),
+            DeckKind::Bank => self.workspace.zoom_bank(tile, change),
+            DeckKind::Macros => self.workspace.zoom_macros(tile, change),
+            _ => return,
+        };
+        if let Some(next) = next {
+            let axis = match change {
+                ListZoomChange::Horizontal(_) => "horizontal",
+                ListZoomChange::Vertical(_) => "vertical",
+            };
+            self.feedback.show(format!(
+                "{} {axis} zoom {:.0}%",
+                deck.lens_name(),
+                next * 100.0
+            ));
+        }
+    }
+
+    /// Multiply vertical zoom on a scalable deck
     /// by `factor`, clamping cleanly to the deck's valid vertical range and updating status.
     pub fn zoom_deck_vertical(&mut self, deck: DeckKind, factor: f32) {
         self.zoom_vertical_at(deck, None, factor);
@@ -440,11 +520,10 @@ impl App {
                         .show(format!("Patchbay vertical zoom {:.0}%", zoom * 100.0));
                 }
             }
-            _ => {
-                self.feedback.show(
-                    "Vertical zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay".into(),
-                );
+            DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros => {
+                self.zoom_list(deck, tile, ListZoomChange::Vertical(factor))
             }
+            _ => self.feedback.show(ZOOM_TARGETS.into()),
         }
     }
 }

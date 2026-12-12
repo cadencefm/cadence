@@ -4074,13 +4074,13 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         &f_split,
         dl_split.hits(),
     );
-    assert!(app.view_state().hovered.is_some());
+    assert!(app.hovered_context().is_some());
     // User explicitly presses `2` to focus Pattern while leaving the physical mouse stationary over Arrange:
     app.press_keys(["2"]).unwrap();
     let (f_split2, mut dl_split2) = render_frame(&app);
     ctrl.sync_hover_with_app(&mut app, &f_split2, dl_split2.hits());
     assert!(
-        app.view_state().hovered.is_none(),
+        app.hovered_context().is_none(),
         "explicit `2` deck focus must keep stale cross-deck Arrange hover suppressed across redraws"
     );
     // `draw_pointer_overlays` must NOT paint a ghost hover highlight on the unfocused Arrange pane:
@@ -4138,12 +4138,12 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         &f_split2b,
         dl_split2b.hits(),
     );
-    assert!(app.view_state().hovered.is_some());
+    assert!(app.hovered_context().is_some());
     app.press_keys(["g", "2"]).unwrap();
     let (f_split3, dl_split3) = render_frame(&app);
     ctrl.sync_hover_with_app(&mut app, &f_split3, dl_split3.hits());
     assert!(
-        app.view_state().hovered.is_none(),
+        app.hovered_context().is_none(),
         "explicit `G -> 2` Go Pie deck switch must suppress stale cross-deck hover until physical mouse move"
     );
 

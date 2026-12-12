@@ -8,7 +8,7 @@ use crate::layout::{
 };
 mod bank;
 pub use bank::BankUiState;
-pub(crate) use bank::{BankSlot, BankTarget};
+pub(crate) use bank::{is_bank_material, BankSlot, BankTarget};
 mod focus;
 mod graph;
 pub use graph::GraphViewport;
@@ -18,6 +18,7 @@ mod macros;
 pub use macros::MacroUiState;
 pub(crate) mod mixer;
 pub(crate) use bloom::Bloom;
+pub use mixer::MixerUiState;
 mod material;
 pub(crate) use material::{MaterialPick, MaterialPosition, MaterialRange};
 mod rack;
@@ -34,7 +35,6 @@ pub(crate) use subject::MaterialContext;
 mod tiles;
 mod viewport;
 mod zoom;
-use crate::state::ViewState;
 use crate::{App, EditScope};
 use cadence_core::material::{Id, Project};
 use cadence_core::mixer::RackRef;
@@ -42,7 +42,7 @@ use cadence_core::params::{EntityRef, ParamRef};
 pub(crate) use focus::{Navigation, Selection};
 use std::collections::HashSet;
 pub(crate) use viewport::ViewportAnchors;
-pub use zoom::WHEEL_ZOOM_BASE_FACTOR;
+pub use zoom::{ListZoom, WHEEL_ZOOM_BASE_FACTOR};
 
 /// Uniform semantic focus coordinate reported by the active Lens so `Follow`/`Pin`,
 /// `Uses N` cross-highlighting, `Compare`, and global verbs compose without deck ladders.
@@ -83,15 +83,16 @@ pub(crate) struct Workspace {
     subject: focus::Subject,
     score_tile: Option<TileId>,
     score_cache: score::ScoreCache,
-    bank: BankUiState,
-    macros: MacroUiState,
+    fallback_bank: BankUiState,
+    fallback_macros: MacroUiState,
     fallback_sample: SampleDeckUiState,
-    view: ViewState,
+    hover: viewport::HoverState,
     clipboard: Option<clipboard::Clip>,
     fallback_rack_ui: rack::DetachedRack,
     fallback_pattern_state: DeckState,
     fallback_score_state: ScoreLensState,
     fallback_graph: GraphLensState,
+    fallback_mixer: MixerUiState,
     fallback_control_cursor: usize,
 }
 
@@ -107,10 +108,10 @@ impl Workspace {
             layout,
             score_tile,
             score_cache: Default::default(),
-            bank: BankUiState::default(),
-            macros: MacroUiState::default(),
+            fallback_bank: BankUiState::new(selection.node()),
+            fallback_macros: MacroUiState::default(),
             fallback_sample: SampleDeckUiState::default(),
-            view: ViewState::default(),
+            hover: Default::default(),
             subject: selection.subject(),
             back: Vec::new(),
             clipboard: None,
@@ -118,6 +119,7 @@ impl Workspace {
             fallback_pattern_state: DeckState::default(),
             fallback_score_state: ScoreLensState::default(),
             fallback_graph: Default::default(),
+            fallback_mixer: Default::default(),
             fallback_control_cursor: 0,
         }
     }
@@ -136,9 +138,8 @@ impl Workspace {
         let mut next = Self::new(project);
         next.score_state_mut().position.view = self.arrange().view;
         next.change_graph_mode(self.graph().mode());
-        next.view.mixer_page_size = self.view.mixer_page_size;
-        next.view.mixer_detail_rows = self.view.mixer_detail_rows;
-        next.bank = self.bank.reset_for_document();
+        next.fallback_bank = self.bank().reset_for_document(next.subject.node());
+        next.fallback_macros = self.macros().reset_for_document();
         // Only self-contained material can safely cross documents; placement
         // references belong to the originating project.
         if !matches!(
@@ -164,9 +165,6 @@ impl Workspace {
         tile: Option<TileId>,
     ) -> Option<&crate::layout::Deck> {
         self.layout.deck(self.lens_id(kind, tile)?)
-    }
-    pub(crate) fn view(&self) -> &ViewState {
-        &self.view
     }
 
     /// The material cursor, scope and scroll belong to the active Pattern tile.
@@ -259,7 +257,7 @@ impl Workspace {
 
 impl App {
     pub fn macro_ui(&self) -> &MacroUiState {
-        &self.workspace.macros
+        self.workspace.macros()
     }
 
     /// Uniform semantic focus coordinate across the active Lens.

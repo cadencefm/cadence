@@ -391,7 +391,7 @@ impl App {
                 ctx.send_target = Some(target);
             }
             if self.mixer_canvas_focused() {
-                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
+                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
                     ctx.effect = self.mixer_focused_insert(idx);
                 }
             } else if let Detail::Effect(device) = self.detail() {

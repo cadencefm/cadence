@@ -401,12 +401,16 @@ impl App {
 
     /// Open File Hub on the Save tab pre-positioned on `Save Active Live Take`.
     pub fn open_file_hub_for_take_save(&mut self) {
+        let suggested = self.suggested_take_path();
         self.open_file_hub(FileHubTab::Save);
         if let Some(hub) = self.overlays.file_hub_mut() {
             hub.cursor = 5;
+            hub.take_path = suggested
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
         }
         self.feedback
-            .show("File Hub · Save Take As · Click or Enter write · F Finder".into());
+            .show("Save Take As · choose a destination".into());
     }
 
     /// Open File Hub on the Import tab focused on discovered Filter Groove Banks when present.

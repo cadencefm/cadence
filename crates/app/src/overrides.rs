@@ -2,13 +2,12 @@
 //! Releasing a lane brings its arrangement back, and Keep writes an override into
 //! the arrangement as one undoable edit.
 use super::*;
+use crate::document::TransactionIds;
 use cadence_core::material::{ContextMode, Launchable, Node, Sheet, VoiceSlots, MAX_BARS};
 use cadence_core::music::{EndRule, StepChange};
 use std::collections::HashMap;
 
-/// An active live override in Song mode that was kept via `Alt+c`/`Alt+C` and
-/// grows bar-by-bar with the playhead as a single coalesced undo entry until
-/// released or stopped.
+/// A kept override can grow bar by bar under one undo entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GrowingKeep {
     lane: Id,
@@ -19,15 +18,72 @@ struct GrowingKeep {
     end_step: u32,
 }
 
+impl GrowingKeep {
+    /// Both the first bar and subsequent extensions write the same authored
+    /// placement and lift covered material into its owning section visit.
+    fn write(
+        &self,
+        project: &Project,
+        instances: &mut [cadence_core::material::SectionInstance],
+        ids: &mut TransactionIds,
+    ) -> Result<(Lane, usize)> {
+        let mut lane = project
+            .lane(self.lane)
+            .context("Kept lane missing")?
+            .clone();
+        lane.placements.retain(|p| p.id != self.placement_id);
+        let (phase, offset_steps) = match self.entry.phase {
+            PhaseMode::Section => {
+                let origin = project
+                    .instance_at(u64::from(self.start_step))
+                    .map_or(0, |(inst, _)| inst.start_step as i32);
+                (
+                    PhaseMode::Song,
+                    self.entry
+                        .offset_steps
+                        .checked_sub(origin)
+                        .context("Section offset exceeds the placement range")?,
+                )
+            }
+            other => (other, self.entry.offset_steps),
+        };
+        apply_placement_span(
+            &mut lane.placements,
+            Placement {
+                id: self.placement_id,
+                node: self.entry.node,
+                start_step: self.start_step as i32,
+                length_steps: self.end_step - self.start_step,
+                phase,
+                offset_steps,
+                context: ContextMode::Follow,
+                voice: VoiceSlots::default(),
+                exceptions: Vec::new(),
+            },
+            ids,
+        )?;
+        let lifted = crate::sections::lift_kept_under_sections(
+            project,
+            self.lane,
+            &mut lane.placements,
+            instances,
+            (self.start_step, self.end_step),
+            ids,
+        )?;
+        Ok((lane, lifted))
+    }
+}
+
 /// Only the live growth planner can construct a continuation of the current undo entry.
 pub(super) struct KeepExtension {
     revision: u64,
     edits: Vec<Edit>,
+    next: GrowingKeeps,
 }
 
 impl KeepExtension {
-    pub(super) fn into_parts(self) -> (u64, Vec<Edit>) {
-        (self.revision, self.edits)
+    pub(super) fn into_parts(self) -> (u64, Vec<Edit>, GrowingKeeps) {
+        (self.revision, self.edits, self.next)
     }
 }
 
@@ -41,22 +97,27 @@ impl GrowingKeeps {
     pub(crate) fn clear(&mut self) {
         self.spans.clear();
     }
-}
 
-impl GrowingKeeps {
-    pub(crate) fn advance(
+    pub(super) fn plan(
         &mut self,
-        doc: &mut Document,
+        doc: &Document,
         perf: &cadence_core::live::Performance,
-    ) -> bool {
+    ) -> Result<Option<KeepExtension>> {
         if self.spans.is_empty() {
-            return false;
+            return Ok(None);
         }
-        // Stop coalescing if the user performed any other document edit or switched to loop.
         let seg = perf.heard_segment();
         if seg.region.is_some() || self.revision != doc.revision() {
-            self.spans.clear();
-            return false;
+            self.clear();
+            return Ok(None);
+        }
+        // Never publish an extension ahead of its quantized initial placement.
+        if perf
+            .pending()
+            .iter()
+            .any(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
+        {
+            return Ok(None);
         }
         let bar_map = doc.project().bar_map();
         let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
@@ -87,19 +148,10 @@ impl GrowingKeeps {
             perf.lane_state(k.lane)
                 .is_some_and(|st| st.anchor == k.anchor && st.entry == k.entry)
         });
-        if self.spans.is_empty() {
-            return false;
+        if !self.spans.iter().any(|k| target_end_for(k) > k.end_step) {
+            return Ok(None);
         }
-
-        let needs_grow = self.spans.iter().any(|k| target_end_for(k) > k.end_step);
-        if !needs_grow {
-            return false;
-        }
-
-        let Ok(fresh) = doc.fresh_ids(1) else {
-            return false;
-        };
-        let mut next_id = fresh[0];
+        let mut ids = doc.transaction_ids();
         let mut edits = Vec::new();
         let mut max_end = song_len_u32;
         let mut updated = Vec::new();
@@ -111,60 +163,16 @@ impl GrowingKeeps {
                 updated.push(keep.clone());
                 continue;
             }
-            let Some(lane_obj) = doc.project().lane(keep.lane).cloned() else {
-                continue;
-            };
-            let mut placements = lane_obj.placements.clone();
-            // Remove the earlier version of our growing placement, then lay down the extended span
-            // preserving the same placement ID cleanly.
-            placements.retain(|p| p.id != keep.placement_id);
-            let (song_phase, song_offset) = match keep.entry.phase {
-                PhaseMode::Section => {
-                    let origin = doc
-                        .project()
-                        .instance_at(u64::from(keep.start_step))
-                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
-                    (PhaseMode::Song, keep.entry.offset_steps - origin)
-                }
-                other => (other, keep.entry.offset_steps),
-            };
-            apply_placement_span_with_id(
-                &mut placements,
-                Placement {
-                    id: keep.placement_id,
-                    node: keep.entry.node,
-                    start_step: keep.start_step as i32,
-                    length_steps: now_end - keep.start_step,
-                    phase: song_phase,
-                    offset_steps: song_offset,
-                    context: ContextMode::Follow,
-                    voice: VoiceSlots::default(),
-                    exceptions: Vec::new(),
-                },
-                &mut next_id,
-            );
-            crate::sections::lift_kept_under_sections(
-                doc.project(),
-                keep.lane,
-                &mut placements,
-                &mut instances,
-                (keep.start_step, now_end),
-                &mut next_id,
-            );
-            edits.push(Edit::PutLane {
-                lane: Lane {
-                    placements,
-                    ..lane_obj
-                },
-            });
-            max_end = max_end.max(now_end);
             let mut grown = keep.clone();
             grown.end_step = now_end;
+            let (lane, _) = grown.write(doc.project(), &mut instances, &mut ids)?;
+            edits.push(Edit::PutLane { lane });
+            max_end = max_end.max(now_end);
             updated.push(grown);
         }
 
         if edits.is_empty() {
-            return false;
+            return Ok(None);
         }
         edits.extend(crate::sections::changed_instances(doc.project(), instances));
         if u64::from(max_end) > song_len {
@@ -175,16 +183,17 @@ impl GrowingKeeps {
                 },
             );
         }
-        let extension = KeepExtension {
+        Ok(Some(KeepExtension {
             revision: self.revision,
             edits,
-        };
-        if doc.extend_keep(extension).is_err() {
-            return false;
-        }
-        self.spans = updated;
-        self.revision = doc.revision();
-        true
+            next: GrowingKeeps {
+                revision: self
+                    .revision
+                    .checked_add(1)
+                    .context("Kept passage revision exhausted")?,
+                spans: updated,
+            },
+        }))
     }
 }
 
@@ -281,7 +290,7 @@ impl App {
     pub fn pending_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
         self.session
             .performance()
-            .pending
+            .pending()
             .iter()
             .filter_map(|p| match p.change {
                 cadence_core::live::Change::Launch { lane: l, entry } if l == lane => {
@@ -396,7 +405,7 @@ impl App {
         let bar_map = self.doc.project().bar_map();
         self.session
             .performance()
-            .pending
+            .pending()
             .iter()
             .filter(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
             .map(|p| bar_map.bar_at_step(self.song_position(p.at)).bar as u64)
@@ -439,8 +448,7 @@ impl App {
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
         let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
 
-        // Allocate an ID pool generous enough for splits + new placements.
-        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut ids = self.doc.transaction_ids();
         let mut edits = Vec::new();
         let mut max_end: u32 = song_len.min(u64::from(u32::MAX)) as u32;
         let mut new_growing = Vec::new();
@@ -503,66 +511,28 @@ impl App {
                     }
                 },
             };
-            let lane_object = self.lane(lane).context("Lane missing")?.clone();
-            let mut placements = lane_object.placements.clone();
-            let (song_phase, song_offset) = match entry.phase {
-                PhaseMode::Section => {
-                    let origin = self
-                        .doc
-                        .project()
-                        .instance_at(u64::from(start))
-                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
-                    (PhaseMode::Song, entry.offset_steps - origin)
-                }
-                other => (other, entry.offset_steps),
-            };
-            let placement_id = apply_placement_span(
-                &mut placements,
-                Placement {
-                    id: 0,
-                    node: entry.node,
-                    start_step: start as i32,
-                    length_steps: end - start,
-                    phase: song_phase,
-                    offset_steps: song_offset,
-                    context: ContextMode::Follow,
-                    voice: VoiceSlots::default(),
-                    exceptions: Vec::new(),
-                },
-                &mut next_id,
-            );
-            // Where a section plays this lane, what was kept becomes that instance's own.
-            lifted += crate::sections::lift_kept_under_sections(
-                self.doc.project(),
+            let keep = GrowingKeep {
                 lane,
-                &mut placements,
-                &mut instances,
-                (start, end),
-                &mut next_id,
-            );
-            edits.push(Edit::PutLane {
-                lane: Lane {
-                    placements,
-                    ..lane_object.clone()
-                },
-            });
+                placement_id: ids.allocate()?,
+                entry,
+                anchor: state.anchor,
+                start_step: start,
+                end_step: end,
+            };
+            let (lane, count) = keep.write(self.project(), &mut instances, &mut ids)?;
+            lifted += count;
+            let lane_name = lane.name.clone();
+            edits.push(Edit::PutLane { lane });
             max_end = max_end.max(end);
             if in_song {
-                new_growing.push(GrowingKeep {
-                    lane,
-                    placement_id,
-                    entry,
-                    anchor: state.anchor,
-                    start_step: start,
-                    end_step: end,
-                });
+                new_growing.push(keep);
             }
             let node_name = self
                 .node(entry.node)
                 .map_or_else(|| "the node".into(), |n| n.display_name());
             let start_bar = (bar_map.bar_at_step(u64::from(start)).bar + 1) as u32;
             let end_bar = bar_map.bars_covering(u64::from(end)) as u32;
-            summary.push((node_name, lane_object.name, start_bar, end_bar));
+            summary.push((node_name, lane_name, start_bar, end_bar));
         }
 
         if u64::from(max_end) > song_len {
@@ -614,19 +584,6 @@ impl App {
         Ok(out)
     }
 
-    /// Extend any active Song-mode kept overrides bar-by-bar in place without
-    /// creating extra undo entries. Returns `true` if the arrangement grew.
-    pub(super) fn grow_active_keeps(&mut self) -> bool {
-        if !self.session.grow_passage(&mut self.doc) {
-            return false;
-        }
-        if let Err(error) = self.refresh_audio() {
-            self.feedback
-                .show(format!("Kept passage audio update failed · {error:#}"));
-        }
-        true
-    }
-
     /// Keep an inclusive 1-based bar range `[start_bar..=end_bar]` from the active
     /// (or most recently sealed) take into the arrangement as one undoable edit:
     /// - Song-mode spans land at the song bars where they were heard.
@@ -670,7 +627,7 @@ impl App {
 
         let base_project = self.doc.project().clone();
         let base_bar_map = base_project.bar_map();
-        let mut resolver = KeepResolver::new(&base_project, self.doc.fresh_ids(1)?[0]);
+        let mut resolver = KeepResolver::new(&base_project, self.doc.transaction_ids());
         let mut lane_placements: HashMap<Id, Vec<Placement>> = base_project
             .lanes
             .iter()
@@ -785,8 +742,8 @@ impl App {
                             list,
                             dest_start,
                             dest_start + len,
-                            &mut resolver.next_id,
-                        );
+                            &mut resolver.ids,
+                        )?;
                         written.push((lane.id, dest_start, dest_start + len));
                         continue;
                     }
@@ -871,8 +828,8 @@ impl App {
                             list,
                             dest_start,
                             dest_start + len,
-                            &mut resolver.next_id,
-                        );
+                            &mut resolver.ids,
+                        )?;
                         written.push((lane.id, dest_start, dest_start + len));
                         continue;
                     };
@@ -884,7 +841,7 @@ impl App {
                     apply_placement_span(
                         list,
                         Placement {
-                            id: 0,
+                            id: resolver.ids.allocate()?,
                             node: resolved_node_id,
                             start_step: dest_start as i32,
                             length_steps: len,
@@ -894,8 +851,8 @@ impl App {
                             voice,
                             exceptions,
                         },
-                        &mut resolver.next_id,
-                    );
+                        &mut resolver.ids,
+                    )?;
                     coalesce_adjacent_placements(list);
                     max_end = max_end.max(dest_start + len);
                     spans_written += 1;
@@ -927,8 +884,8 @@ impl App {
                     list,
                     &mut instances,
                     (from, until),
-                    &mut resolver.next_id,
-                );
+                    &mut resolver.ids,
+                )?;
             }
         }
         let created_nodes = resolver.created_nodes;
@@ -985,8 +942,8 @@ pub(crate) fn clear_placement_range(
     placements: &mut Vec<Placement>,
     start: u32,
     end: u32,
-    next_id: &mut Id,
-) {
+    ids: &mut TransactionIds,
+) -> Result<()> {
     let start_i = start as i32;
     let end_i = end as i32;
     let existing = std::mem::take(placements);
@@ -1002,38 +959,26 @@ pub(crate) fn clear_placement_range(
         if to > end_i {
             let mut tail = pl.trimmed((end_i - from) as u32, (to - end_i) as u32);
             if from < start_i {
-                tail.id = *next_id;
-                *next_id += 1;
+                tail.id = ids.allocate()?;
             }
             placements.push(tail);
         }
     }
+    Ok(())
 }
 
-/// Insert `incoming` over `[start, end)`, trimming/splitting any covered placements,
-/// allocating a fresh placement ID and returning it.
-fn apply_placement_span(
-    placements: &mut Vec<Placement>,
-    mut incoming: Placement,
-    next_id: &mut Id,
-) -> Id {
-    let id = *next_id;
-    *next_id += 1;
-    incoming.id = id;
-    apply_placement_span_with_id(placements, incoming, next_id);
-    id
-}
-
-pub(crate) fn apply_placement_span_with_id(
+/// Insert an identified placement and allocate new identities only for split tails.
+pub(crate) fn apply_placement_span(
     placements: &mut Vec<Placement>,
     incoming: Placement,
-    next_id: &mut Id,
-) {
+    ids: &mut TransactionIds,
+) -> Result<()> {
     let start = incoming.start_step.max(0) as u32;
     let end = start + incoming.length_steps;
-    clear_placement_range(placements, start, end, next_id);
+    clear_placement_range(placements, start, end, ids)?;
     placements.push(incoming);
     placements.sort_by_key(|p| p.start_step);
+    Ok(())
 }
 
 /// Merge adjacent placements on the same lane that share identical node, phase,
@@ -1067,16 +1012,16 @@ fn coalesce_adjacent_placements(placements: &mut Vec<Placement>) {
 
 struct KeepResolver<'a> {
     base_project: &'a Project,
-    next_id: Id,
+    ids: TransactionIds,
     created_nodes: Vec<Node>,
     node_fork_cache: Vec<(Id, NodeBody, Id)>,
 }
 
 impl<'a> KeepResolver<'a> {
-    fn new(base_project: &'a Project, next_id: Id) -> Self {
+    fn new(base_project: &'a Project, ids: TransactionIds) -> Self {
         Self {
             base_project,
-            next_id,
+            ids,
             created_nodes: Vec::new(),
             node_fork_cache: Vec::new(),
         }
@@ -1109,8 +1054,7 @@ impl<'a> KeepResolver<'a> {
         {
             return Ok(*cached);
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.ids.allocate()?;
         let name = state_node.name_str().map(|orig_name| {
             let base_name = format!("{orig_name} take");
             crate::unique_name(
@@ -1137,6 +1081,36 @@ impl<'a> KeepResolver<'a> {
 mod tests {
     use super::*;
     use cadence_core::material::Boundary;
+
+    #[test]
+    fn keep_rejects_an_exhausted_split_without_replacing_the_playing_override() {
+        let mut project = Project::demo();
+        let lane = project.lanes[0].id;
+        let entry = project.lanes[0].launch[1];
+        project.lanes[0].placements[0].id = Id::MAX - 1;
+        let mut app = App::new_in_memory(project.clone(), "keep.json".into()).unwrap();
+        app.apply(Action::SetLoopRegion {
+            start_step: 16,
+            length_steps: 16,
+        })
+        .unwrap();
+        app.apply(Action::Launch {
+            lane,
+            entry,
+            at: Some(Boundary::Now),
+        })
+        .unwrap();
+        let before = app.live_state();
+        let revision = app.revision();
+        let error = app
+            .apply(Action::KeepOverride { lane: Some(lane) })
+            .unwrap_err();
+        assert!(error.to_string().contains("identity space exhausted"));
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.project(), &project);
+        assert_eq!(app.live_state(), before);
+        assert_eq!(app.doc.fresh_ids(1).unwrap(), [Id::MAX]);
+    }
 
     #[test]
     fn keep_override_and_grow_respect_end_rule_loop_without_extending_song() {

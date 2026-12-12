@@ -64,6 +64,8 @@ Use `T` → **Record & Bounce** → **Arm Take** before playback. Check the lowe
 - **Save.** In **File Hub** → **Save & Bundle**, choose the take row. A `.take.jsonl` file stores the performance separately from the project. Keep the matching song and assets with it. When a confirmation appears, check whether it names the take or the project.
 - **Reopen.** Choose a saved take through File Hub. Use **Discard Take** only when you are done with the current performance.
 
+If you see **Save failed**, keep Cadence open. Choose **Save Take…** in the Take lens, select a writable location in File Hub and save again. Your performance stays in memory while you retry. Closing File Hub leaves it there. You can also discard it deliberately. Save before starting another armed recording or quitting.
+
 A take contains timed musical changes. For an audio recording of a microphone or external instrument, use [Record Audio](06-devices-audio-and-midi.md#record-audio). To make a WAV from an existing performance, render it against the matching project. This example allows two extra bars for the release of the sound and effects.
 
 ```sh

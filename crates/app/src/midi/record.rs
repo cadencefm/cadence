@@ -172,17 +172,7 @@ impl App {
         );
         let now = Instant::now();
         let coalesce = self.midi().should_coalesce(now);
-        let mut out = self.commit_coalesced_immediate(
-            edits,
-            label.clone(),
-            document::CoalesceKey::MidiCcRecord { target, node },
-            coalesce,
-        )?;
-
-        // Even an unchanged point must take over from a live ride at this step.
-        if self.session.performance().live_value(target).is_some() {
-            out.merge(self.set_live_value(target, None, label)?);
-        }
+        let out = self.commit_midi_point(edits, label, target, node, coalesce)?;
         self.capture.accept_midi_gesture(now, Some(target_label));
         Ok(out)
     }

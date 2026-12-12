@@ -119,12 +119,12 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: None,
     })
     .unwrap();
-    assert_eq!(app.live().pending.len(), 1);
-    assert_eq!(app.live().pending[0].at, 16);
+    assert_eq!(app.live().pending().len(), 1);
+    assert_eq!(app.live().pending()[0].at, 16);
     advance(&mut app, 13);
-    assert_eq!(app.live().pending.len(), 1, "step 16 has not played yet");
+    assert_eq!(app.live().pending().len(), 1, "step 16 has not played yet");
     advance(&mut app, 1);
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
     assert_eq!(app.live().lane_state(bass_lane).unwrap().anchor, 16);
     // The downbeat just played: a press now still lands on it.
     let drums_lane = lane(&app, "Drums");
@@ -135,7 +135,7 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: None,
     })
     .unwrap();
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
     assert_eq!(app.live().lane_state(drums_lane).unwrap().anchor, 16);
     // A count chooses a longer boundary for one launch.
     advance(&mut app, 4);
@@ -147,7 +147,7 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: Some(Boundary::Bars { count: 4 }),
     })
     .unwrap();
-    assert_eq!(app.live().pending[0].at, 64);
+    assert_eq!(app.live().pending()[0].at, 64);
 }
 
 #[test]
@@ -226,8 +226,8 @@ fn edits_on_launch_timing_change_the_document_now_and_the_sound_on_the_bar() {
         app.project().lane(lead_lane).unwrap().voice.transpose,
         Some(12)
     );
-    assert_eq!(app.live().pending.len(), 1);
-    assert_eq!(app.live().pending[0].at, 80);
+    assert_eq!(app.live().pending().len(), 1);
+    assert_eq!(app.live().pending()[0].at, 80);
     let compiled = app.audio_compiled();
     let saw = compiled.rack_index(1).unwrap();
     let reference = app.compiled_project();
@@ -325,12 +325,12 @@ fn jam_keys_launch_slots_and_toggle_lanes_over_the_arrangement() {
     assert!(app.is_jam());
     advance(&mut app, 4);
     keys(&mut app, ["w", "1"]);
-    assert_eq!(app.live().pending.len(), 1);
+    assert_eq!(app.live().pending().len(), 1);
     advance(&mut app, 16);
     assert!(app.live().lane_state(lane(&app, "Bass")).is_some());
     keys(&mut app, ["w", "w"]);
     assert_eq!(
-        app.live().pending.len(),
+        app.live().pending().len(),
         1,
         "toggling a playing lane releases it"
     );
@@ -443,12 +443,15 @@ fn staging_collects_gestures_previews_them_and_fires_them_together() {
     advance(&mut app, 4);
     // Alt-Enter starts staging; launches and mutes collect instead of landing.
     keys(&mut app, ["Alt+Enter", "Alt+q", "1", "Alt+w", "Alt+m"]);
-    assert!(app.live().pending.is_empty(), "staged gestures do not land");
+    assert!(
+        app.live().pending().is_empty(),
+        "staged gestures do not land"
+    );
     assert!(!app.flags().lane_muted(lane(&app, "Bass")));
     assert_eq!(app.staging().unwrap().len(), 2);
     keys(&mut app, ["Alt+Enter", "Enter"]);
     assert!(app.staging().is_none());
-    assert!(app.live().pending.iter().all(|p| p.at == 16));
+    assert!(app.live().pending().iter().all(|p| p.at == 16));
     advance(&mut app, 16);
     assert!(app.live().lane_state(lane(&app, "Lead")).is_some());
     assert!(app.flags().lane_muted(lane(&app, "Bass")));
@@ -626,7 +629,7 @@ fn the_alt_layer_launches_slots_from_compose_without_leaving_it() {
     let cursor = app.cursor();
     keys(&mut app, ["Alt+w", "1"]);
     assert_eq!(
-        app.live().pending.len(),
+        app.live().pending().len(),
         1,
         "Alt-w and then 1 launches Bass's first slot"
     );
@@ -703,7 +706,11 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
     app.apply(Action::Play { playing: true }).unwrap();
     app.observe_transport(69, 70, true, false);
     keys(&mut app, ["Alt+q", "1"]);
-    assert_eq!(app.live().pending.len(), 1, "the launch waits for its bar");
+    assert_eq!(
+        app.live().pending().len(),
+        1,
+        "the launch waits for its bar"
+    );
     advance(&mut app, 16);
     assert!(
         app.overriding(),
@@ -1266,7 +1273,7 @@ fn growing_keep_preserves_pending_live_changes() {
     .unwrap();
     let queued_at = a
         .live()
-        .pending
+        .pending()
         .iter()
         .find_map(|p| match p.change {
             cadence_core::live::Change::Launch { lane, .. } if lane == bass_lane => Some(p.at),
@@ -1278,7 +1285,7 @@ fn growing_keep_preserves_pending_live_changes() {
     // Advance across step 32 so `grow_active_keeps` commits a kept bar without dropping pending launches.
     advance(&mut a, 16);
     assert!(
-        a.live().pending.iter().any(|p| matches!(
+        a.live().pending().iter().any(|p| matches!(
             p.change,
             cadence_core::live::Change::Launch { lane, .. } if lane == bass_lane && p.at == queued_at
         )),
@@ -1318,7 +1325,7 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
         choice: StageChoice::Fire,
     })
     .unwrap();
-    assert_eq!(a.live().pending.len(), 1);
+    assert_eq!(a.live().pending().len(), 1);
     assert!(a.flags().lane_muted(lead_lane));
 
     // Advance slightly inside bar 1, then stage and fire a mute on Bass -> queues Change::Flags #2.
@@ -1333,13 +1340,13 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
         choice: StageChoice::Fire,
     })
     .unwrap();
-    assert_eq!(a.live().pending.len(), 2);
+    assert_eq!(a.live().pending().len(), 2);
     assert!(a.flags().lane_muted(lead_lane));
     assert!(a.flags().lane_muted(bass_lane));
 
     // Cancel only the last pending Change::Flags -> Bass mute reverts while Lead mute stays pending.
     a.apply(Action::CancelPending { all: false }).unwrap();
-    assert_eq!(a.live().pending.len(), 1);
+    assert_eq!(a.live().pending().len(), 1);
     assert!(
         a.flags().lane_muted(lead_lane),
         "Remaining pending Lead mute must stay reflected in doc.flags()"
@@ -1351,7 +1358,7 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
 
     // Cancel all remaining pending changes -> Lead mute reverts to live.heard_flags().
     a.apply(Action::CancelPending { all: true }).unwrap();
-    assert!(a.live().pending.is_empty());
+    assert!(a.live().pending().is_empty());
     assert!(
         !a.flags().lane_muted(lead_lane),
         "Cancelling all pending flags must restore doc.flags() to heard_flags()"

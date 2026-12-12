@@ -1,8 +1,18 @@
 //! Bank focus, launch selection and scrolling. The launch grid and Material
 //! list remain independently pannable while sharing the song's transport.
-use super::Workspace;
+use super::{zoom::ListZoomChange, ListZoom, Workspace};
+use crate::input::MaterialQuery;
+use crate::layout::{DeckKind, TileId};
 use crate::pointer::{BankPane, HoveredEntity};
+use crate::view::BankCapacity;
 use crate::{App, EditScope, Id, Launchable, Project, RackRef};
+use cadence_core::material::Node;
+use std::collections::HashMap;
+
+/// Named and shared stages are addressable in the Bank. Other stages are inline.
+pub(crate) fn is_bank_material(node: &Node, pointers: &HashMap<Id, usize>) -> bool {
+    node.is_named() || pointers.get(&node.id).is_some_and(|&count| count >= 2)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Window {
@@ -36,13 +46,7 @@ impl Window {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Capacity {
-    lanes: Option<usize>,
-    material: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LaunchPosition {
     lane: usize,
     slot: usize,
@@ -96,11 +100,16 @@ pub(crate) enum BankTarget {
     Current,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BankUiState {
     launch: LaunchPosition,
+    /// Retain a chosen lane when song rows reorder. A fresh Bank has no explicit choice.
+    launch_lane: Option<Id>,
     material_active: bool,
-    capacity: Capacity,
+    material_node: Option<Id>,
+    query: MaterialQuery,
+    zoom: ListZoom,
+    capacity: Option<BankCapacity>,
     sections: Window,
     lanes: Window,
     parts: Window,
@@ -108,6 +117,29 @@ pub struct BankUiState {
 }
 
 impl BankUiState {
+    pub(super) fn new(material_node: Option<Id>) -> Self {
+        Self {
+            material_node,
+            ..Self::default()
+        }
+    }
+
+    pub fn zoom(&self) -> ListZoom {
+        self.zoom
+    }
+
+    pub(crate) fn query(&self) -> &MaterialQuery {
+        &self.query
+    }
+
+    pub(crate) fn selected_node(&self) -> Option<Id> {
+        self.material_node
+    }
+
+    pub(crate) fn projected_slots(&self) -> usize {
+        self.capacity.map_or(0, |c| c.slots)
+    }
+
     pub fn lane_index(&self) -> usize {
         self.launch.lane
     }
@@ -180,33 +212,87 @@ impl BankUiState {
             BankTarget::Slot { .. } => self.material_active = false,
             BankTarget::Edge { end } => {
                 self.lanes
-                    .edge(end, project.lanes.len(), self.capacity.lanes)
+                    .edge(end, project.lanes.len(), self.capacity.map(|c| c.lanes))
             }
             BankTarget::Current | BankTarget::Added { .. } => {}
         }
-        self.set_position(resolved.position());
+        self.set_position(resolved.position(), Some(resolved.lane));
         Some(resolved)
     }
 
-    fn set_position(&mut self, next: LaunchPosition) {
+    fn set_position(&mut self, next: LaunchPosition, lane: Option<Id>) {
         if self.launch.slot != next.slot {
             self.parts.panned = false;
         }
         self.launch = next;
+        self.launch_lane = lane;
     }
 
-    pub(super) fn reset_for_document(&self) -> Self {
+    fn repair(&mut self, project: &Project, node: Option<Id>) {
+        let lane = self
+            .launch_lane
+            .and_then(|id| project.lanes.iter().position(|lane| lane.id == id))
+            .unwrap_or(self.launch.lane);
+        let next = LaunchPosition {
+            lane,
+            ..self.launch
+        }
+        .bounded(project);
+        let chosen = self
+            .launch_lane
+            .and_then(|_| project.lanes.get(next.lane).map(|l| l.id));
+        self.set_position(next, chosen);
+        if self
+            .material_node
+            .is_none_or(|id| project.node(id).is_none())
+        {
+            self.material_node = node;
+        }
+    }
+
+    pub(super) fn reset_for_document(&self, node: Option<Id>) -> Self {
         Self {
             capacity: self.capacity,
-            ..Default::default()
+            ..Self::new(node)
         }
     }
 }
 
 impl App {
     pub fn bank_ui(&self) -> &BankUiState {
-        &self.workspace.bank
+        self.workspace.bank()
     }
+    pub fn bank_viewport_context(&self, tile: TileId) -> Option<crate::view::BankViewportContext> {
+        let bank = &self
+            .workspace
+            .lens_at(DeckKind::Bank, Some(tile))?
+            .state
+            .bank;
+        let project = self.project();
+        Some(crate::view::BankViewportContext {
+            zoom: bank.zoom(),
+            lanes: project.lanes.len(),
+            slots: project
+                .lanes
+                .iter()
+                .map(|l| l.launch.len())
+                .max()
+                .unwrap_or_default(),
+            has_material: project.nodes.iter().any(Node::is_named) || {
+                let pointers = project.pointer_counts();
+                project
+                    .nodes
+                    .iter()
+                    .any(|node| is_bank_material(node, &pointers))
+            },
+            section_scroll: (!bank.follows_sections()).then_some(bank.section_scroll()),
+        })
+    }
+
+    pub fn set_bank_viewport(&mut self, tile: TileId, capacity: BankCapacity) {
+        self.workspace.update_bank_viewport(Some(tile), capacity);
+    }
+
     pub(crate) fn bank_slot(&self) -> Option<BankSlot> {
         self.bank_ui().current(self.project())
     }
@@ -216,8 +302,76 @@ impl App {
 }
 
 impl Workspace {
+    pub(super) fn bank(&self) -> &BankUiState {
+        self.lens_at(DeckKind::Bank, None)
+            .map_or(&self.fallback_bank, |d| &d.state.bank)
+    }
+
+    fn bank_mut(&mut self) -> &mut BankUiState {
+        self.lens_id(DeckKind::Bank, None)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_bank, |d| &mut d.state.bank)
+    }
+
+    fn bank_at_mut(&mut self, tile: Option<TileId>) -> Option<&mut BankUiState> {
+        match tile {
+            Some(id) => self
+                .layout
+                .deck_mut(id)
+                .filter(|deck| deck.kind == DeckKind::Bank)
+                .map(|d| &mut d.state.bank),
+            None => Some(self.bank_mut()),
+        }
+    }
+
+    pub(super) fn follow_bank_material(&mut self, node: Option<Id>) {
+        if self
+            .layout
+            .focused()
+            .is_some_and(|d| d.kind == DeckKind::Bank)
+        {
+            self.bank_mut().material_node = node;
+        } else {
+            self.fallback_bank.material_node = node;
+            self.layout.for_each_bank_mut(|bank, pinned| {
+                if !pinned {
+                    bank.material_node = node;
+                }
+            });
+        }
+    }
+
+    pub(super) fn activate_bank(&mut self, project: &Project) {
+        let bank = self.bank();
+        let node = bank.material_node;
+        if !bank.material_active && bank.launch_lane.is_some() {
+            if let Some(slot) = bank.current(project) {
+                self.select_lane(Some(slot.lane));
+                self.select_rack(RackRef::Rack(slot.rack));
+            }
+        }
+        self.select_node(node);
+    }
+
+    pub(crate) fn accept_material_query(&mut self, query: MaterialQuery) {
+        let bank = self.bank_mut();
+        if bank.query != query {
+            bank.query = query;
+            bank.material = Window::default();
+        }
+    }
+
+    pub(crate) fn clear_material_query(&mut self) {
+        if self.layout.find_kind(DeckKind::Bank).is_none() {
+            self.accept_material_query(MaterialQuery::default());
+        }
+    }
+
     pub(super) fn repair_bank(&mut self, project: &Project) {
-        self.bank.set_position(self.bank.launch.bounded(project));
+        let node = self.subject.node();
+        self.fallback_bank.repair(project, node);
+        self.layout
+            .for_each_bank_mut(|bank, _| bank.repair(project, node));
     }
 
     pub(crate) fn focus_bank_slot(
@@ -225,7 +379,7 @@ impl Workspace {
         project: &Project,
         target: BankTarget,
     ) -> Option<BankSlot> {
-        let selected = self.bank.position(project, target)?;
+        let selected = self.bank_mut().position(project, target)?;
         self.select_lane(Some(selected.lane));
         self.select_rack(RackRef::Rack(selected.rack));
         if let Some(entry) = selected.entry {
@@ -245,61 +399,102 @@ impl Workspace {
     pub(crate) fn bank_lane_at(&mut self, project: &Project, index: usize) {
         let next = LaunchPosition {
             lane: index,
-            slot: self.bank.launch.slot,
+            slot: self.bank().launch.slot,
         }
         .bounded(project);
-        self.bank.set_position(next);
-        self.select_lane(project.lanes.get(next.lane).map(|l| l.id));
+        let lane = project.lanes.get(next.lane).map(|l| l.id);
+        self.bank_mut().set_position(next, lane);
+        self.select_lane(lane);
     }
 
     pub(crate) fn bank_pane(&self) -> BankPane {
-        match self.view().hovered.and_then(|h| h.entity) {
+        self.bank_pane_at(None)
+    }
+
+    pub(crate) fn bank_pane_at(&self, tile: Option<TileId>) -> BankPane {
+        let id = self.lens_id(DeckKind::Bank, tile);
+        let hovered = self
+            .hovered_context()
+            .filter(|h| h.tile.is_none() || h.tile == id);
+        match hovered.and_then(|h| h.entity) {
             Some(HoveredEntity::BankPane(pane)) => pane,
             Some(HoveredEntity::BankSection { .. }) => BankPane::Sections,
             Some(HoveredEntity::BankSlot { .. }) => BankPane::Launch,
             Some(HoveredEntity::BankMaterial { .. }) => BankPane::Material,
-            _ if self.bank.material_active => BankPane::Material,
+            _ if self
+                .lens_at(DeckKind::Bank, tile)
+                .map_or(&self.fallback_bank, |d| &d.state.bank)
+                .material_active =>
+            {
+                BankPane::Material
+            }
             _ => BankPane::Launch,
         }
     }
 
     pub(crate) fn focus_bank_pane(&mut self, pane: BankPane) {
-        self.bank.material_active = pane == BankPane::Material;
+        self.bank_mut().material_active = pane == BankPane::Material;
     }
 
     pub(crate) fn pick_bank_material(&mut self) {
         self.focus_bank_pane(BankPane::Material);
-        self.bank.material.panned = true;
+        self.bank_mut().material.panned = true;
     }
 
     pub(crate) fn reset_bank_pan(&mut self) {
-        self.bank.sections = Window::default();
-        self.bank.lanes = Window::default();
-        self.bank.parts = Window::default();
-        self.reset_bank_filter();
+        let bank = self.bank_mut();
+        bank.sections = Window::default();
+        bank.lanes = Window::default();
+        bank.parts = Window::default();
+        bank.material = Window::default();
     }
 
     pub(crate) fn reset_bank_filter(&mut self) {
-        self.bank.material = Window::default();
+        self.bank_mut().material = Window::default();
     }
 
-    pub(crate) fn update_bank_viewport(&mut self, lane_rows: usize, material_rows: usize) {
-        self.bank.capacity = Capacity {
-            lanes: Some(lane_rows.max(1)),
-            material: Some(material_rows.max(1)),
+    pub(super) fn zoom_bank(
+        &mut self,
+        tile: Option<TileId>,
+        change: ListZoomChange,
+    ) -> Option<f32> {
+        Some(self.bank_at_mut(tile)?.zoom.apply(change))
+    }
+
+    pub(super) fn update_bank_viewport(&mut self, tile: Option<TileId>, capacity: BankCapacity) {
+        if let Some(bank) = self.bank_at_mut(tile) {
+            bank.capacity = Some(capacity);
+        }
+    }
+
+    pub(crate) fn pan_bank_sections(&mut self, tile: Option<TileId>, count: usize, delta: isize) {
+        if let Some(bank) = self.bank_at_mut(tile) {
+            if let Some(c) = bank.capacity {
+                if !bank.sections.panned {
+                    bank.sections.first = c.section_start;
+                }
+                bank.sections
+                    .pan(delta, c.section_rows, Some(c.visible_sections), None);
+            } else {
+                bank.sections.pan(delta, count, None, None);
+            }
+        }
+    }
+
+    pub(crate) fn pan_bank_launch(
+        &mut self,
+        project: &Project,
+        tile: Option<TileId>,
+        dx: isize,
+        dy: isize,
+    ) {
+        let Some(b) = self.bank_at_mut(tile) else {
+            return;
         };
-    }
-
-    pub(crate) fn pan_bank_sections(&mut self, count: usize, delta: isize) {
-        self.bank.sections.pan(delta, count, None, None);
-    }
-
-    pub(crate) fn pan_bank_launch(&mut self, project: &Project, dx: isize, dy: isize) {
-        let b = &mut self.bank;
         b.lanes.pan(
             dy,
             project.lanes.len(),
-            b.capacity.lanes,
+            b.capacity.map(|c| c.lanes),
             Some(b.launch.lane),
         );
         if dx != 0 {
@@ -310,27 +505,31 @@ impl Workspace {
                 .max()
                 .unwrap_or_default();
             if !b.parts.panned {
-                b.parts.first = b.launch.slot;
+                b.parts.first = b
+                    .launch
+                    .slot
+                    .saturating_sub(b.capacity.map_or(0, |c| c.slots / 2));
             }
-            b.parts.pan(dx, slots, None, None);
+            b.parts.pan(dx, slots, b.capacity.map(|c| c.slots), None);
         }
     }
 
     pub(crate) fn pan_bank_material(
         &mut self,
+        tile: Option<TileId>,
         count: usize,
         selected: Option<usize>,
         delta: isize,
     ) {
-        self.bank
-            .material
-            .pan(delta, count, self.bank.capacity.material, selected);
+        if let Some(b) = self.bank_at_mut(tile) {
+            b.material
+                .pan(delta, count, b.capacity.map(|c| c.material), selected);
+        }
     }
 
     pub(crate) fn bank_material_edge(&mut self, count: usize, end: bool) {
-        self.bank
-            .material
-            .edge(end, count, self.bank.capacity.material);
+        let b = self.bank_mut();
+        b.material.edge(end, count, b.capacity.map(|c| c.material));
     }
 
     pub(crate) fn step_bank_material(&mut self, nodes: &[Id], delta: isize) -> Option<Id> {
@@ -341,9 +540,9 @@ impl Workspace {
             .position(|n| Some(*n) == selected)
             .unwrap_or_default();
         let next = current.saturating_add_signed(delta).min(last);
-        let b = &mut self.bank;
+        let b = self.bank_mut();
         b.material.panned = false;
-        if let Some(rows) = b.capacity.material {
+        if let Some(rows) = b.capacity.map(|c| c.material) {
             b.material.first = crate::view::mixer_detail_scroll_window(
                 Some(next),
                 nodes.len(),

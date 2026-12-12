@@ -81,6 +81,34 @@ pub struct Take {
     pub end_step: u64,
 }
 
+/// A failed write returns the complete in-memory performance for an explicit save.
+/// Only an empty, zero-duration journal can fail during discard.
+#[derive(Debug)]
+pub enum TakeSealError {
+    Discard(anyhow::Error),
+    Write {
+        source: anyhow::Error,
+        take: Box<Take>,
+    },
+}
+
+impl std::fmt::Display for TakeSealError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Discard(_) => f.write_str("Could not discard empty take"),
+            Self::Write { .. } => f.write_str("Could not seal recorded take"),
+        }
+    }
+}
+
+impl std::error::Error for TakeSealError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Discard(error) | Self::Write { source: error, .. } => Some(error.as_ref()),
+        }
+    }
+}
+
 /// Persistence sink for [`TakeJournal`] streaming writes.
 ///
 /// Edge codecs (such as `cadence-formats::take::DiskJournalSink`) stream JSONL
@@ -224,11 +252,14 @@ impl TakeJournal {
             flags: flags.clone(),
             segment,
         };
-        let mut capped = false;
-        if let Some(sink) = sink.as_mut() {
-            if !sink.write_header(&header) || sink.is_capped() {
-                capped = true;
+        if let Some(mut writer) = sink.take() {
+            if !writer.write_header(&header) || writer.is_capped() {
+                writer
+                    .discard()
+                    .context("Discarding rejected take header")?;
+                anyhow::bail!("Take header exceeds journal capacity");
             }
+            sink = Some(writer);
         }
         Ok(Self {
             path,
@@ -236,7 +267,7 @@ impl TakeJournal {
             events: Vec::new(),
             end_step: start_step,
             last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
-            capped,
+            capped: false,
             sink,
         })
     }
@@ -311,7 +342,7 @@ impl TakeJournal {
                 Change::Song {
                     edits: Some(edits), ..
                 } => TakeChange::Edits {
-                    edits: edits.clone(),
+                    edits: edits.to_vec(),
                 },
                 Change::Song { project, .. } => TakeChange::Replace {
                     project: Box::new((**project).clone()),
@@ -341,10 +372,6 @@ impl TakeJournal {
 
     pub fn record_flags(&mut self, at: u64, flags: LiveFlags, label: &str) {
         self.push(at, label.to_string(), TakeChange::Flags { flags });
-    }
-
-    pub fn record_segment(&mut self, at: u64, segment: Segment, label: &str) {
-        self.push(at, label.to_string(), TakeChange::Segment { segment });
     }
 
     fn push(&mut self, at: u64, label: String, change: TakeChange) {
@@ -389,23 +416,28 @@ impl TakeJournal {
 
     /// Seal the journal through its sink and return the finished [`Take`], or
     /// discard it if zero steps elapsed and no changes occurred.
-    pub fn seal(mut self, end_step: u64) -> Result<Option<Take>> {
+    pub fn seal(self, end_step: u64) -> Result<Option<Take>, TakeSealError> {
         let final_end = self.end_step.max(end_step);
         if final_end <= self.header.start_step && self.events.is_empty() {
-            if let Some(sink) = self.sink.take() {
-                sink.discard()?;
+            if let Some(sink) = self.sink {
+                sink.discard().map_err(TakeSealError::Discard)?;
             }
             return Ok(None);
         }
-        let end_step = final_end.max(self.header.start_step + 1);
-        if let Some(sink) = self.sink.take() {
-            sink.seal(end_step)?;
-        }
-        Ok(Some(Take {
+        let take = Take {
+            end_step: final_end.max(self.header.start_step + 1),
             header: self.header,
             events: self.events,
-            end_step,
-        }))
+        };
+        if let Some(sink) = self.sink {
+            if let Err(source) = sink.seal(take.end_step) {
+                return Err(TakeSealError::Write {
+                    source,
+                    take: Box::new(take),
+                });
+            }
+        }
+        Ok(Some(take))
     }
 }
 

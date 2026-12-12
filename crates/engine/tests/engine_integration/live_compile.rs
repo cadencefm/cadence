@@ -225,7 +225,7 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
         "intro".into(),
     );
     assert_eq!(
-        session.pending.len(),
+        session.pending().len(),
         1,
         "a second launch replaces the first"
     );
@@ -244,7 +244,7 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
     session.next_step = 33;
     session.land_due();
     assert_eq!(session.lane_state(LEAD).unwrap().entry, INTRO_ENTRY);
-    assert!(session.pending.is_empty());
+    assert!(session.pending().is_empty());
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn song_changes_never_overtake_each_other_and_compile_from_their_step() {
         "same".into(),
     );
     assert_eq!(
-        session.pending.iter().find(|p| p.id == later).unwrap().at,
+        session.pending().iter().find(|p| p.id == later).unwrap().at,
         128
     );
     let compiled = session.compile(&project, &flags, None).unwrap();

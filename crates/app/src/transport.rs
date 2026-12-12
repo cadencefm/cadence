@@ -4,7 +4,6 @@
 //! `[` and `]` in Arrange set the region at the cursor; `Action::SetLoopRegion` takes the exact
 //! same path. The song's end rule decides what song playback does at the end.
 use super::*;
-use cadence_core::live::Change;
 use cadence_core::music::EndRule;
 use cadence_core::timeline::Segment;
 
@@ -57,8 +56,7 @@ impl App {
         let now = self.session.performance().next_step;
         let song = self.song_position(now);
         let segment = Segment::new(now, song, None, self.end_rule());
-        self.session.replace_timeline(segment, "song");
-        self.refresh_audio()?;
+        self.session.replace_timeline(&self.doc, segment, "song")?;
         self.feedback.show("Playing the song".into());
         Ok(Outcome {
             changed: true,
@@ -68,12 +66,12 @@ impl App {
 
     /// Clear remembered `[` / `]` loop brackets and return to linear song playback.
     pub(super) fn clear_loop_region(&mut self) -> Result<Outcome> {
-        self.session.remember_loop(None);
         let out = if self.playing_loop().is_some() {
             self.disable_loop()?
         } else {
             Outcome::default()
         };
+        self.session.remember_loop(None);
         self.feedback.show("Cleared loop points".into());
         Ok(out)
     }
@@ -92,7 +90,6 @@ impl App {
             "The loop region starts past the song's end"
         );
         let region = (region.0, region.1.min(total).max(region.0 + 1));
-        self.session.remember_loop(Some(region));
         let start = u64::from(region.0);
         let end = u64::from(region.1);
         let len = end - start;
@@ -111,8 +108,8 @@ impl App {
                 Some((start, len)),
                 self.end_rule(),
             );
-            self.session.replace_timeline(segment, "loop");
-            self.refresh_audio()?;
+            self.session.replace_timeline(&self.doc, segment, "loop")?;
+            self.session.remember_loop(Some(region));
             self.feedback.show(label);
             return Ok(Outcome {
                 changed: true,
@@ -127,10 +124,8 @@ impl App {
         let segment = Segment::new(at, start, Some((start, len)), self.end_rule());
         let pending_id = self
             .session
-            .enqueue(at, Change::Timeline { segment }, label.clone());
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
+            .schedule_jump(&mut self.doc, segment, label.clone())?;
+        self.session.remember_loop(Some(region));
         self.feedback
             .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {

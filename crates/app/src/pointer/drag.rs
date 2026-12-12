@@ -225,10 +225,7 @@ impl DragOp {
             }
             Self::SetParamPairNormalized { a, b } => Self::set_param_pair_normalized(app, a, b),
             Self::SetRackFader { rack, norm } => {
-                if app.out_strip(rack).is_some() {
-                    app.set_selected_rack(rack);
-                    app.clamp_mixer_slot();
-                }
+                app.workspace.select_mixer_strip(app.doc.project(), rack);
                 app.pointer_set_param_normalized(
                     ParamRef::Out {
                         rack,
@@ -238,10 +235,7 @@ impl DragOp {
                 )
             }
             Self::SetRackPan { rack, norm } => {
-                if app.out_strip(rack).is_some() {
-                    app.set_selected_rack(rack);
-                    app.clamp_mixer_slot();
-                }
+                app.workspace.select_mixer_strip(app.doc.project(), rack);
                 app.pointer_set_param_normalized(
                     ParamRef::Out {
                         rack,

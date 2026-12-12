@@ -428,7 +428,7 @@ impl App {
                 self.push_back();
                 self.workspace
                     .focus_macro(self.doc.project(), usize::from(index), None);
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
             }
             ParamRef::Node { node, .. } => {
                 self.select_node(node)?;
@@ -614,7 +614,7 @@ impl App {
 
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
-            return match self.workspace.view().mixer_slot {
+            return match self.mixer_ui().slot() {
                 MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Send(_) => {
                     match self.focused_mixer_parameter() {
                         Some(address) => self.open_param_links_menu(address),
@@ -1287,7 +1287,7 @@ impl App {
                 self.push_back();
                 self.workspace
                     .focus_macro(self.doc.project(), usize::from(index), binding);
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 Ok(Outcome::default())
             }
             LinkMenuAction::JumpToNode(id) => {
@@ -1378,7 +1378,7 @@ impl App {
                 let mut entries: Vec<(LinkMenuAction, String, String)> = project
                     .nodes
                     .iter()
-                    .filter(|n| n.is_named() || counts.get(&n.id).copied().unwrap_or(0) >= 2)
+                    .filter(|n| crate::workspace::is_bank_material(n, &counts))
                     .filter(|n| {
                         project.node_type(n.id).ok()
                             == Some(NodeType::Values(ValueUnit::Normalized))

@@ -1236,13 +1236,7 @@ pub(crate) fn dispatch_pointer_on_frame(
 ) -> Result<PointerDispatchResult> {
     let gesture = req.to_synthetic_gesture()?;
     let viewport = cadence_gui::display::Rect::new(0.0, 0.0, logical_width, logical_height);
-    let metrics = cadence_gui::layout::compute_pane_metrics_scaled(
-        app.layout(),
-        viewport,
-        app.config().ui_scale,
-    );
-    app.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
-    app.set_bank_viewport_rows(metrics.bank_lane_rows, metrics.bank_material_rows);
+    cadence_gui::layout::apply_pane_metrics(app, viewport);
     let frame_view = app.frame_view(snapshot, audio_status);
     let mut controller = cadence_gui::pointer::PointerController::new();
     let res = cadence_gui::pointer::dispatch_pointer_gesture_on_frame(
@@ -1958,7 +1952,8 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
             }
         }
         let shutdown = app.shutdown();
-        let _ = apply_outcome_with_hooks(app, Some(audio), &shutdown, &mut hooks);
+        apply_outcome_with_hooks(app, Some(audio), &shutdown, &mut hooks)?;
+        app.takes().require_saved_recovery()?;
         if failed {
             bail!("one or more JSONL requests failed; successful requests remain applied");
         }
@@ -2018,7 +2013,8 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
         }
     }
     let shutdown = app.shutdown();
-    let _ = apply_outcome_with_hooks(app, None, &shutdown, &mut hooks);
+    apply_outcome_with_hooks(app, None, &shutdown, &mut hooks)?;
+    app.takes().require_saved_recovery()?;
     if failed {
         bail!("one or more JSONL requests failed; successful requests remain applied");
     }

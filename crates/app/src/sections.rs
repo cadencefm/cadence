@@ -6,7 +6,7 @@
 //! boundary outside any section); pressing the same key again brings it forward
 //! to the next launch boundary; Backspace cancels; Home clears.
 use super::*;
-use cadence_core::live::Change;
+use crate::document::TransactionIds;
 use cadence_core::material::{BlockKind, InstanceAt, Item, PlayedKind, Section, SectionInstance};
 use cadence_core::timeline::Segment;
 
@@ -76,10 +76,10 @@ pub(crate) fn clear_item_range(
     lane: Id,
     from: i32,
     until: i32,
-    next_id: &mut Id,
-) {
+    ids: &mut TransactionIds,
+) -> Result<()> {
     if from >= until {
-        return;
+        return Ok(());
     }
     let existing = std::mem::take(items);
     for item in existing {
@@ -116,26 +116,18 @@ pub(crate) fn clear_item_range(
         if b > until {
             let tail_skip = (until - a) as u32;
             let tail_len = (b - until) as u32;
-            let fresh_id = if a < from {
-                let id = *next_id;
-                *next_id += 1;
-                Some(id)
-            } else {
-                None
-            };
+            let tail_id = if a < from { ids.allocate()? } else { item.id() };
             match &item {
                 Item::Play { lane, placement } => {
                     let mut tail = placement.trimmed(tail_skip, tail_len);
-                    if let Some(id) = fresh_id {
-                        tail.id = id;
-                    }
+                    tail.id = tail_id;
                     items.push(Item::Play {
                         lane: *lane,
                         placement: tail,
                     });
                 }
-                Item::Silence { id, lane, .. } => items.push(Item::Silence {
-                    id: fresh_id.unwrap_or(*id),
+                Item::Silence { lane, .. } => items.push(Item::Silence {
+                    id: tail_id,
                     lane: *lane,
                     start_step: until,
                     length_steps: tail_len,
@@ -143,6 +135,7 @@ pub(crate) fn clear_item_range(
             }
         }
     }
+    Ok(())
 }
 
 /// Move kept music (or kept silence on a muted/empty lane) that lies over a section's items
@@ -159,8 +152,8 @@ pub(crate) fn lift_kept_under_sections(
     placements: &mut Vec<Placement>,
     instances: &mut [SectionInstance],
     (start, end): (u32, u32),
-    next_id: &mut Id,
-) -> usize {
+    ids: &mut TransactionIds,
+) -> Result<usize> {
     let mut lifted = 0;
     let keep_start = i64::from(start);
     let keep_end = i64::from(end);
@@ -225,7 +218,7 @@ pub(crate) fn lift_kept_under_sections(
         let rel_from = (i64::from(from) - origin) as i32;
         let rel_until = (i64::from(until) - origin) as i32;
         let before_overrides = instance.overrides.clone();
-        clear_item_range(&mut instance.overrides, lane, rel_from, rel_until, next_id);
+        clear_item_range(&mut instance.overrides, lane, rel_from, rel_until, ids)?;
         let cleared_existing = instance.overrides != before_overrides;
 
         // Compute uncovered gaps in `[from, until)` where the kept lane was silent/muted.
@@ -245,8 +238,7 @@ pub(crate) fn lift_kept_under_sections(
 
         // Write kept `Play` pieces as instance overrides.
         for mut piece in kept {
-            piece.id = *next_id;
-            *next_id += 1;
+            piece.id = ids.allocate()?;
             piece.context = ContextMode::Own;
             instance
                 .overrides
@@ -272,10 +264,8 @@ pub(crate) fn lift_kept_under_sections(
             }
         }
         for (a, b) in silence_spans {
-            let id = *next_id;
-            *next_id += 1;
             instance.overrides.push(Item::Silence {
-                id,
+                id: ids.allocate()?,
                 lane,
                 start_step: (i64::from(a) - origin) as i32,
                 length_steps: b - a,
@@ -286,9 +276,9 @@ pub(crate) fn lift_kept_under_sections(
             lifted += 1;
         }
 
-        crate::overrides::clear_placement_range(placements, from, until, next_id);
+        crate::overrides::clear_placement_range(placements, from, until, ids)?;
     }
-    lifted
+    Ok(lifted)
 }
 
 /// The edits that write back every instance that differs from the project's.
@@ -509,19 +499,20 @@ impl App {
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
         let len = u64::from(target.length_steps);
-        let region = target.region();
-        if looping {
-            self.session.remember_loop(Some(region));
-        }
         let now = self.session.performance().next_step;
         if !self.session.performance().playing {
-            self.move_score_cursor(None, target.start_step);
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
-            self.session
-                .replace_timeline(segment, &format!("section {}", target.name));
+            self.session.replace_timeline(
+                &self.doc,
+                segment,
+                &format!("section {}", target.name),
+            )?;
+            if looping {
+                self.session.remember_loop(Some(target.region()));
+            }
+            self.move_score_cursor(None, target.start_step);
             self.session.seek(now);
-            self.refresh_audio()?;
             self.feedback.show(target.name.clone());
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: now });
@@ -570,14 +561,11 @@ impl App {
         };
 
         let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
-        self.session.enqueue(
-            at,
-            Change::Timeline { segment },
-            format!("section {}", target.name),
-        );
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
+        self.session
+            .schedule_jump(&mut self.doc, segment, format!("section {}", target.name))?;
+        if looping {
+            self.session.remember_loop(Some(target.region()));
+        }
         let bar_map = self.doc.project().bar_map();
         let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
         let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
@@ -845,7 +833,7 @@ impl App {
             ),
         };
         let end = start + definition.length_steps;
-        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut ids = self.doc.transaction_ids();
         let mut items = if existing.is_some() {
             definition.items.clone()
         } else {
@@ -867,8 +855,7 @@ impl App {
                 };
                 let skip = (i64::from(from) - i64::from(whole.start_step)) as u32;
                 let mut piece = whole.trimmed(skip, until - from);
-                piece.id = next_id;
-                next_id += 1;
+                piece.id = ids.allocate()?;
                 let mut captured = Item::from_placed(lane.id, &piece, start);
                 if let Item::Play { placement, .. } = &mut captured {
                     placement.context = ContextMode::Own;
@@ -880,7 +867,7 @@ impl App {
                     }
                 }
                 items.push(captured);
-                crate::overrides::clear_placement_range(&mut placements, from, until, &mut next_id);
+                crate::overrides::clear_placement_range(&mut placements, from, until, &mut ids)?;
                 taken += 1;
             }
             if taken > before {
@@ -914,7 +901,7 @@ impl App {
         });
         if existing.is_none() {
             edits.push(Edit::PutInstance {
-                instance: SectionInstance::new(next_id, section, start),
+                instance: SectionInstance::new(ids.allocate()?, section, start),
             });
         }
         let out = self.commit_transaction(edits)?;
@@ -937,7 +924,7 @@ impl App {
             None => self.instance_in_view(section),
         }
         .with_context(|| format!("'{}' is not placed there", definition.name))?;
-        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut ids = self.doc.transaction_ids();
         let mut edits = Vec::new();
         let sheets = project.sheets();
         for lane in &project.lanes {
@@ -954,14 +941,13 @@ impl App {
                     PlayedKind::Play(whole) => {
                         let skip = (i64::from(played.from) - i64::from(whole.start_step)) as u32;
                         let mut placement = whole.trimmed(skip, played.until - played.from);
-                        placement.id = next_id;
-                        next_id += 1;
+                        placement.id = ids.allocate()?;
                         // What the song had under it was not heard; this takes its place.
-                        crate::overrides::apply_placement_span_with_id(
+                        crate::overrides::apply_placement_span(
                             &mut placements,
                             placement,
-                            &mut next_id,
-                        );
+                            &mut ids,
+                        )?;
                         written = true;
                     }
                     PlayedKind::Silence { .. } => {
@@ -970,8 +956,8 @@ impl App {
                             &mut placements,
                             played.from,
                             played.until,
-                            &mut next_id,
-                        );
+                            &mut ids,
+                        )?;
                         written = true;
                     }
                 }
@@ -1279,6 +1265,39 @@ mod tests {
             .open_lane_layer('e')
             .expect_err("empty Bank 2 lane slot must not leak Bank 1 Lane 3");
         assert!(format!("{err:#}").contains("No lane on e"));
+    }
+
+    #[test]
+    fn silence_split_exhaustion_keeps_the_last_identity_available_for_a_single_insert() {
+        let mut project = Project::demo();
+        let lane = project.lanes[0].id;
+        let section = project.sections[0].id;
+        project.sections[0].items.push(Item::Silence {
+            id: Id::MAX - 1,
+            lane,
+            start_step: 0,
+            length_steps: 32,
+        });
+        let mut app = App::new_in_memory(project.clone(), "silence.json".into()).unwrap();
+        let silence = |start_step| Action::SilenceLane {
+            lane,
+            start_step,
+            length_steps: 8,
+            section: Some(section),
+            instance: None,
+        };
+        let revision = app.revision();
+        let error = app.apply(silence(8)).unwrap_err();
+        assert!(error.to_string().contains("identity space exhausted"));
+        assert_eq!(app.project(), &project);
+        assert_eq!(app.revision(), revision);
+
+        app.apply(silence(0)).unwrap();
+        assert_eq!(app.project().max_id(), Id::MAX);
+        // Removing the exact span needs no ID, and its retired ID stays retired.
+        app.apply(silence(0)).unwrap();
+        assert_eq!(app.project().sections[0].items.len(), 1);
+        assert!(app.apply(silence(0)).is_err());
     }
 
     #[test]

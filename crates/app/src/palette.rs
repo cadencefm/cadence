@@ -1033,7 +1033,7 @@ impl App {
         for node in p
             .nodes
             .iter()
-            .filter(|n| n.is_named() || node_counts.get(&n.id).copied().unwrap_or(0) >= 2)
+            .filter(|n| crate::workspace::is_bank_material(n, &node_counts))
         {
             let name = node.display_name();
             let lbl = node.body.label();
@@ -1293,7 +1293,7 @@ impl App {
                 let id = match self.detail() {
                     Detail::Effect(id) => Some(id),
                     _ => self.focused_effect_for_reorder().or_else(|| {
-                        if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
+                        if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
                             self.mixer_focused_insert(idx)
                         } else {
                             self.rack_chain(self.selected_rack()).first().map(|d| d.id)
@@ -1639,7 +1639,7 @@ impl App {
             }
             PaletteAction::OpenNode(id) => {
                 self.select_node(id)?;
-                self.go_to_deck(self.workspace_deck(Workspace::Pattern));
+                self.go_to_deck(self.workspace_deck(Workspace::Pattern))?;
                 Ok(Outcome::default())
             }
             PaletteAction::OpenRack(r) => {
@@ -1654,7 +1654,7 @@ impl App {
                 ensure!(self.lane(id).is_some(), "Lane missing");
                 self.push_back();
                 self.workspace.select_lane(Some(id));
-                self.go_to_deck(self.workspace_deck(Workspace::Arrange));
+                self.go_to_deck(self.workspace_deck(Workspace::Arrange))?;
                 self.select_at_cursor();
                 Ok(Outcome::default())
             }

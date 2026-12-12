@@ -105,7 +105,7 @@ impl App {
     pub(crate) fn mixer_slot_status(&self) -> String {
         let rack_ref = self.selected_rack();
         let name = self.rack_name(rack_ref);
-        match self.workspace.view().mixer_slot {
+        match self.mixer_ui().slot() {
             MixerSlot::Fader => {
                 let db = self.out_strip(rack_ref).map_or_else(
                     || "0.0 dB".into(),
@@ -212,7 +212,7 @@ impl App {
         project
             .nodes
             .iter()
-            .filter(|n| n.is_named() || counts.get(&n.id).copied().unwrap_or(0) >= 2)
+            .filter(|n| crate::workspace::is_bank_material(n, &counts))
             .filter(|node| {
                 project
                     .node_type(node.id)

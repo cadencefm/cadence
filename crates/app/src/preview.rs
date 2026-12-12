@@ -304,8 +304,13 @@ impl App {
         self.session.advance_take(next_step);
         self.sync_arrange_viewport();
         let mut out = Outcome::default();
-        if playing && self.grow_active_keeps() {
-            out.changed = true;
+        if playing {
+            match self.grow_active_keeps() {
+                Ok(grew) => out.changed |= grew,
+                Err(error) => self
+                    .feedback
+                    .show(format!("Could not extend kept passage · {error:#}")),
+            }
         }
         if was_playing && !playing && !self.is_solo_auditioning() {
             let song_len = self.doc.project().arrangement_steps() as u64;
@@ -317,7 +322,10 @@ impl App {
                 .is_some_and(|stop| next_step >= stop)
             {
                 self.session.end_growth();
-                let _ = self.finish_active_take();
+                if let Err(error) = self.finish_active_take() {
+                    self.feedback
+                        .show(format!("Take could not be finalized · {error:#}"));
+                }
             }
         }
         if self.session.performance().needs_extension() {
@@ -585,17 +593,18 @@ impl App {
             let stopped = self.stop_audition()?;
             out.merge(stopped);
         }
-        out.live_notes_off
-            .extend(self.release_held().live_notes_off);
         let playing = play || self.session.performance().playing;
         let now = self.session.performance().next_step;
         let segment = Segment::new(now, step as u64, region, self.end_rule());
-        self.session.replace_timeline(segment, "cue");
         if playing {
-            self.ensure_take_open()?;
+            self.session
+                .cue_for_playback(&self.doc, segment, "cue", self.io.as_ref())?;
+        } else {
+            self.session.replace_timeline(&self.doc, segment, "cue")?;
         }
+        out.live_notes_off
+            .extend(self.release_held().live_notes_off);
         self.session.set_clock(now, now, playing);
-        self.refresh_audio()?;
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
         out.transport.push(TransportIntent::Play { playing });
@@ -672,14 +681,16 @@ impl App {
         self.rack_samples_ready(rack)?;
         self.stop_pending_browser_audition();
         if !self.session.performance().playing || self.is_solo_auditioning() {
-            self.session.set_score_audition(Audition {
-                node,
-                rack,
-                anchor: 0,
-                length,
-                solo: true,
-            });
-            self.refresh_audio()?;
+            self.session.start_score_audition(
+                &self.doc,
+                Audition {
+                    node,
+                    rack,
+                    anchor: 0,
+                    length,
+                    solo: true,
+                },
+            )?;
             self.feedback
                 .show(format!("AUDITION (SOLO) · {length} steps"));
             let mut out = self.release_held();
@@ -693,14 +704,16 @@ impl App {
                 .session
                 .performance()
                 .boundary(self.doc.project(), self.doc.project().timing.launch)?;
-            self.session.set_score_audition(Audition {
-                node,
-                rack,
-                anchor,
-                length,
-                solo: false,
-            });
-            self.refresh_audio()?;
+            self.session.start_score_audition(
+                &self.doc,
+                Audition {
+                    node,
+                    rack,
+                    anchor,
+                    length,
+                    solo: false,
+                },
+            )?;
             self.feedback.show(format!(
                 "AUDITION (LIVE) · {length} steps · joins at {}",
                 self.transport_step_position_label(anchor)
@@ -716,7 +729,7 @@ impl App {
     pub(super) fn stop_audition(&mut self) -> Result<Outcome> {
         self.stop_pending_browser_audition();
         let had_preview = self.session.take_preview_audition().is_some();
-        let Some(aud) = self.session.stop_score_audition() else {
+        let Some(aud) = self.session.stop_score_audition(&self.doc)? else {
             if had_preview {
                 self.feedback.show("Stopped audition".into());
                 return Ok(Outcome {
@@ -730,14 +743,12 @@ impl App {
         out.audition = Some(AuditionCommand::Stop);
         if aud.solo {
             let step = self.transport_step();
-            self.refresh_audio()?;
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step });
             self.feedback
                 .show("Stopped audition · returned to song".into());
         } else {
-            self.refresh_audio()?;
             out.changed = true;
             self.feedback
                 .show("Stopped audition · live playback continues".into());

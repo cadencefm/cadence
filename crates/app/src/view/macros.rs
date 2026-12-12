@@ -4,6 +4,23 @@ use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
 use cadence_core::params::ParamTargetKind;
 use cadence_core::runtime::AudioSnapshot;
 
+/// Keep the selected slot or binding centered until a manual pan takes over.
+pub fn macro_window_start(
+    total: usize,
+    selected: Option<usize>,
+    scroll: Option<usize>,
+    visible: usize,
+) -> usize {
+    scroll
+        .unwrap_or_else(|| {
+            selected
+                .unwrap_or_default()
+                .min(total.saturating_sub(1))
+                .saturating_sub(visible / 2)
+        })
+        .min(total.saturating_sub(visible))
+}
+
 /// One bound target parameter row inside a [`MacroSlotView`].
 #[derive(Clone, Debug)]
 pub struct MacroBindingView {
@@ -43,6 +60,9 @@ pub struct MacroSlotView {
 /// Complete semantic projection of the 8-slot Project Macros console.
 #[derive(Clone, Debug)]
 pub struct MacrosDeckView {
+    pub zoom: super::ListZoom,
+    pub strip_scroll: Option<usize>,
+    pub binding_scroll: Option<usize>,
     pub slots: Vec<MacroSlotView>,
     pub selected_index: usize,
     pub selected_binding: Option<usize>,
@@ -52,11 +72,15 @@ pub struct MacrosDeckView {
 }
 
 impl App {
-    pub(super) fn build_macros_view(&self, snapshot: &AudioSnapshot) -> MacrosDeckView {
+    pub(super) fn build_macros_view(
+        &self,
+        snapshot: &AudioSnapshot,
+        macros: &crate::MacroUiState,
+    ) -> MacrosDeckView {
         let project = self.project();
         let query_time = self.live_query_time(snapshot);
-        let selected_index = usize::from(self.macro_ui().slot());
-        let selected_binding = self.macro_ui().binding();
+        let selected_index = usize::from(macros.slot());
+        let selected_binding = macros.binding();
         let mut active_count = 0usize;
         let mut total_bindings = 0usize;
         let mut slots = Vec::with_capacity(MAX_PROJECT_MACROS);
@@ -132,6 +156,9 @@ impl App {
         }
 
         MacrosDeckView {
+            zoom: macros.zoom(),
+            strip_scroll: macros.strip_scroll(),
+            binding_scroll: macros.binding_scroll(),
             slots,
             selected_index,
             selected_binding,
@@ -203,7 +230,7 @@ mod tests {
             max: 1.0,
         })
         .unwrap();
-        let view = app.build_macros_view(&AudioSnapshot::default());
+        let view = app.build_macros_view(&AudioSnapshot::default(), app.macro_ui());
         let bindings = &view.slots[0].bindings;
         assert_eq!(bindings.len(), 3);
         // Cutoff min/max format in Hz/kHz, not raw %.

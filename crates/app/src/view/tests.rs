@@ -2067,8 +2067,11 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
-            app.status()
-                .contains("Arrange, Pattern, Sample, Graph, or Patchbay"),
+            if matches!(deck, DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros) {
+                app.status().contains("horizontal zoom 100%")
+            } else {
+                app.status().contains("Zoom applies to")
+            },
             "focus {deck:?} must report zoom hint, got {}",
             app.status()
         );
@@ -2974,14 +2977,15 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
 
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
-    app.session.ride(
+    app.set_live_value(
         ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         },
         Some(OutParam::Gain.normalize(0.5)),
         "Master Gain".into(),
-    );
+    )
+    .unwrap();
 
     let snap = AudioSnapshot {
         playing: true,
@@ -3581,16 +3585,11 @@ fn placement_density_bins_and_host_viewport_setters() {
     );
 
     let mut app = App::new_in_memory(project, "host-setters.json".into()).unwrap();
-    let total_racks = app.all_racks().len();
-    app.set_viewport_metrics(920.0, 540.0);
-    assert_eq!(
-        app.workspace.view().mixer_page_size,
-        mixer_bank_capacity_for_width(920.0, total_racks, true)
-    );
-    assert_eq!(
-        app.workspace.view().mixer_detail_rows,
-        mixer_detail_visible_rows_for_height(540.0)
-    );
+    app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
+    app.set_mixer_viewport(app.layout().focus(), MixerCapacity::new(8, 5, true));
+    app.sync_viewport_metrics();
+    assert_eq!(app.mixer_ui().page_size(), 8);
+    assert_eq!(app.mixer_ui().detail_rows(), 5);
     app.set_status("Audio ready");
     assert_eq!(app.status(), "Audio ready");
 }

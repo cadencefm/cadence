@@ -1,6 +1,7 @@
 //! The same strip order and row list drive selection, panning and frame projection.
-use super::Workspace;
-use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window};
+use super::{zoom::ListZoomChange, DeckKind, ListZoom, Target, TileId, Workspace};
+use crate::layout::Tile;
+use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity};
 use crate::{Id, MixerSlot, ParamRef, Project, RackRef, RackRole};
 
 pub(crate) fn racks(project: &Project) -> Vec<RackRef> {
@@ -91,114 +92,285 @@ fn resolve_slot(wanted: MixerSlot, rows: &[MixerSlot]) -> MixerSlot {
     }
 }
 
-pub(crate) struct MixerWindow {
-    pub selected_index: usize,
-    pub slot: MixerSlot,
-    pub bank_scroll: usize,
-    pub detail_scroll: usize,
+/// One Mixer tile's local cursor and scroll windows. The strip itself is the
+/// tile's rack target when pinned, and the workspace subject when following.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixerUiState {
+    zoom: ListZoom,
+    slot: MixerSlot,
+    capacity: MixerCapacity,
+    bank_scroll: usize,
+    detail_scroll: usize,
+    bank_follow: bool,
+    detail_follow: bool,
+    hovered_chip_scroll: Option<(RackRef, usize)>,
+    detail_rack: Option<RackRef>,
 }
 
-impl Workspace {
-    pub(crate) fn select_mixer_slot(&mut self, project: &Project, slot: MixerSlot) {
-        self.view.mixer_slot = resolve_slot(slot, &details(project, self.subject.rack()));
-        self.view.mixer_detail_follow_selection = true;
+impl Default for MixerUiState {
+    fn default() -> Self {
+        Self {
+            zoom: ListZoom::default(),
+            slot: MixerSlot::default(),
+            capacity: MixerCapacity::new(4, 3, true),
+            bank_scroll: 0,
+            detail_scroll: 0,
+            bank_follow: true,
+            detail_follow: true,
+            hovered_chip_scroll: None,
+            detail_rack: None,
+        }
+    }
+}
+
+impl MixerUiState {
+    pub fn zoom(&self) -> ListZoom {
+        self.zoom
     }
 
-    pub(crate) fn repair_mixer_slot(&mut self, project: &Project) {
-        self.view.mixer_slot =
-            resolve_slot(self.view.mixer_slot, &details(project, self.subject.rack()));
+    pub fn slot(&self) -> MixerSlot {
+        self.slot
+    }
+    pub fn page_size(&self) -> usize {
+        self.capacity.strips
+    }
+    pub fn detail_rows(&self) -> usize {
+        self.capacity.detail_rows
+    }
+    pub fn bank_scroll(&self) -> usize {
+        self.bank_scroll
+    }
+    pub fn detail_scroll(&self) -> usize {
+        self.detail_scroll
+    }
+    pub(crate) fn bank_follow(&self) -> bool {
+        self.bank_follow
+    }
+    pub(crate) fn detail_follow(&self) -> bool {
+        self.detail_follow
+    }
+    pub(crate) fn hovered_chip_scroll(&self) -> Option<(RackRef, usize)> {
+        self.hovered_chip_scroll
     }
 
-    pub(crate) fn mixer_window(&self, project: &Project, all: &[RackRef]) -> MixerWindow {
-        let rack = self.subject.rack();
-        let selected_index = all.iter().position(|&r| r == rack).unwrap_or(0);
-        let bank_len = project.racks.len();
-        let bank = (self.view.mixer_bank_follow_selection && selected_index < bank_len)
-            .then_some(selected_index);
-        let bank_scroll = mixer_bank_scroll_window(
-            bank,
-            bank_len,
-            self.view.mixer_page_size.max(1),
-            self.view.mixer_scroll,
-        );
+    fn resolved(mut self, project: &Project, rack: RackRef, selected_index: usize) -> Self {
+        if self.detail_rack != Some(rack) {
+            self.detail_rack = Some(rack);
+            self.bank_follow = true;
+            self.detail_follow = true;
+            self.detail_scroll = 0;
+            self.hovered_chip_scroll = None;
+        }
+        let bank_len = self.capacity.bank_len(project);
+        let bank = (self.bank_follow && selected_index < bank_len).then_some(selected_index);
+        self.bank_scroll =
+            mixer_bank_scroll_window(bank, bank_len, self.capacity.strips, self.bank_scroll);
         let rows = details(project, rack);
-        let slot = resolve_slot(self.view.mixer_slot, &rows);
-        let changed = self.view.mixer_detail_rack != Some(rack);
-        let previous = if changed {
-            0
-        } else {
-            self.view.mixer_detail_scroll
-        };
-        let focused = if changed || self.view.mixer_detail_follow_selection {
-            rows.iter().position(|&r| r == slot)
+        self.slot = resolve_slot(self.slot, &rows);
+        let focused = if self.detail_follow {
+            rows.iter().position(|&r| r == self.slot)
         } else {
             None
         };
-        let detail_scroll = mixer_detail_scroll_window(
+        self.detail_scroll = mixer_detail_scroll_window(
             focused,
             rows.len(),
-            self.view.mixer_detail_rows.max(1),
-            previous,
+            self.capacity.detail_rows,
+            self.detail_scroll,
         );
-        MixerWindow {
-            selected_index,
-            slot,
-            bank_scroll,
-            detail_scroll,
-        }
+        self
     }
 
-    pub(crate) fn sync_mixer(&mut self, project: &Project) {
-        let window = self.mixer_window(project, &racks(project));
-        if self.view.mixer_detail_rack != Some(self.subject.rack()) {
-            self.view.mixer_detail_follow_selection = true;
-        }
-        self.view.mixer_detail_rack = Some(self.subject.rack());
-        self.view.mixer_scroll = window.bank_scroll;
-        self.view.mixer_detail_scroll = window.detail_scroll;
-    }
-
-    pub(crate) fn reset_mixer_scroll(&mut self) {
-        self.view.mixer_scroll = 0;
-        self.view.mixer_detail_scroll = 0;
-        self.view.mixer_hovered_chip_scroll = None;
-    }
-
-    pub(crate) fn pan_mixer(&mut self, project: &Project, dx: isize, dy: isize) {
+    fn pan(&mut self, project: &Project, hovered: Option<RackRef>, dx: isize, dy: isize) {
         let pan = |current: usize, delta: isize, limit: usize| {
             current.min(limit).saturating_add_signed(delta).min(limit)
         };
         if dx != 0 && !project.racks.is_empty() {
-            let limit = project
-                .racks
-                .len()
-                .saturating_sub(self.view.mixer_page_size.max(1));
-            self.view.mixer_bank_follow_selection = false;
-            self.view.mixer_scroll = pan(self.view.mixer_scroll, dx, limit);
+            let limit = self
+                .capacity
+                .bank_len(project)
+                .saturating_sub(self.capacity.strips);
+            self.bank_follow = false;
+            self.bank_scroll = pan(self.bank_scroll, dx, limit);
         }
-        if dy == 0 {
+        if dy == 0 || self.capacity.detail_rows == 0 {
             return;
         }
-        let target = match self.view.hovered.as_ref().and_then(|h| h.entity) {
-            Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => rack,
-            _ => self.subject.rack(),
+        let Some(target) = hovered
+            .or(self.detail_rack)
+            .filter(|&r| project.rack_ref(r).is_some())
+        else {
+            return;
         };
-        if project.rack_ref(target).is_none() {
-            return;
-        }
         let limit = details(project, target)
             .len()
-            .saturating_sub(self.view.mixer_detail_rows.max(1));
-        if target == self.subject.rack() {
-            self.view.mixer_detail_follow_selection = false;
-            self.view.mixer_detail_scroll = pan(self.view.mixer_detail_scroll, dy, limit);
+            .saturating_sub(self.capacity.detail_rows);
+        if Some(target) == self.detail_rack {
+            self.detail_follow = false;
+            self.detail_scroll = pan(self.detail_scroll, dy, limit);
         } else {
             let previous = self
-                .view
-                .mixer_hovered_chip_scroll
+                .hovered_chip_scroll
                 .filter(|&(rack, _)| rack == target)
                 .map_or(0, |(_, row)| row);
-            self.view.mixer_hovered_chip_scroll = Some((target, pan(previous, dy, limit)));
+            self.hovered_chip_scroll = Some((target, pan(previous, dy, limit)));
+        }
+    }
+}
+
+fn strip(tile: &Tile, shared: RackRef) -> RackRef {
+    match tile.deck.target {
+        Target::Rack(rack) if tile.pinned => rack,
+        _ => shared,
+    }
+}
+
+fn window(
+    tile: &Tile,
+    shared: RackRef,
+    project: &Project,
+    all: &[RackRef],
+) -> (usize, MixerUiState) {
+    let rack = strip(tile, shared);
+    let index = all
+        .iter()
+        .position(|&r| r == rack)
+        .or_else(|| all.iter().position(|&r| r == shared))
+        .unwrap_or(0);
+    (
+        index,
+        tile.deck.state.mixer.resolved(project, all[index], index),
+    )
+}
+
+impl Workspace {
+    pub(crate) fn mixer(&self) -> &MixerUiState {
+        self.lens_at(DeckKind::Mixer, None)
+            .map_or(&self.fallback_mixer, |d| &d.state.mixer)
+    }
+
+    fn mixer_mut(&mut self) -> &mut MixerUiState {
+        self.layout
+            .active_tile_id_for_kind(DeckKind::Mixer)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_mixer, |deck| &mut deck.state.mixer)
+    }
+
+    pub(super) fn zoom_mixer(
+        &mut self,
+        tile: Option<TileId>,
+        change: ListZoomChange,
+    ) -> Option<f32> {
+        let id = self.lens_id(DeckKind::Mixer, tile)?;
+        Some(self.layout.deck_mut(id)?.state.mixer.zoom.apply(change))
+    }
+
+    pub(crate) fn update_mixer_viewport(&mut self, tile: TileId, capacity: MixerCapacity) {
+        if let Some(deck) = self
+            .layout
+            .deck_mut(tile)
+            .filter(|d| d.kind == DeckKind::Mixer)
+        {
+            deck.state.mixer.capacity = capacity;
+        }
+    }
+
+    pub(super) fn focused_mixer_strip(&self) -> Option<RackRef> {
+        let tile = self
+            .layout
+            .focused_tile()
+            .filter(|t| t.deck.kind == DeckKind::Mixer)?;
+        Some(strip(tile, self.subject.rack()))
+    }
+
+    /// Only explicit strip navigation can retarget a pinned Mixer.
+    pub(crate) fn select_mixer_strip(&mut self, project: &Project, rack: RackRef) -> bool {
+        if project.rack_ref(rack).is_none() {
+            return false;
+        }
+        if let Some(deck) = self
+            .layout
+            .focused_mut()
+            .filter(|d| d.kind == DeckKind::Mixer)
+        {
+            deck.target = Target::Rack(rack);
+        }
+        self.select_rack(rack);
+        self.repair_mixer_slot(project);
+        true
+    }
+
+    pub(crate) fn select_mixer_slot(&mut self, project: &Project, slot: MixerSlot) {
+        let state = self.mixer_mut();
+        state.slot = slot;
+        state.detail_follow = true;
+        self.repair_mixer_slot(project);
+    }
+
+    pub(crate) fn repair_mixer_slot(&mut self, project: &Project) {
+        let rack = self
+            .layout
+            .active_tile_id_for_kind(DeckKind::Mixer)
+            .and_then(|id| self.layout.tile(id))
+            .map_or(self.subject.rack(), |tile| strip(tile, self.subject.rack()));
+        let state = self.mixer_mut();
+        state.slot = resolve_slot(state.slot, &details(project, rack));
+    }
+
+    pub(crate) fn mixer_window(
+        &self,
+        tile: &Tile,
+        project: &Project,
+        all: &[RackRef],
+    ) -> (usize, MixerUiState) {
+        window(tile, self.subject.rack(), project, all)
+    }
+
+    pub(crate) fn sync_mixer(&mut self, project: &Project) {
+        if self.layout.find_kind(DeckKind::Mixer).is_none() {
+            return;
+        }
+        let shared = self.subject.rack();
+        let all = racks(project);
+        self.layout.sync_mixers(|tile| {
+            let (index, state) = window(tile, shared, project, &all);
+            (all[index], state)
+        });
+    }
+
+    pub(crate) fn reset_mixer_scroll(&mut self) {
+        let state = self.mixer_mut();
+        state.bank_scroll = 0;
+        state.detail_scroll = 0;
+        state.hovered_chip_scroll = None;
+    }
+
+    pub(crate) fn hovered_mixer_rack(&self, id: TileId) -> Option<RackRef> {
+        let hover = self.hovered_context()?;
+        if self.lens_id(DeckKind::Mixer, hover.tile) != Some(id) {
+            return None;
+        }
+        match hover.entity {
+            Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => Some(rack),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pan_mixer(
+        &mut self,
+        project: &Project,
+        tile: Option<TileId>,
+        dx: isize,
+        dy: isize,
+    ) {
+        let Some(id) = self.lens_id(DeckKind::Mixer, tile) else {
+            return;
+        };
+        let hovered = self.hovered_mixer_rack(id);
+        if let Some(tile) = self.layout.tile_mut(id) {
+            let (_, mut state) = window(tile, self.subject.rack(), project, &racks(project));
+            state.pan(project, hovered, dx, dy);
+            tile.deck.state.mixer = state;
         }
     }
 }

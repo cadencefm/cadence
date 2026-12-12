@@ -3,6 +3,14 @@
 use super::{Selection, Workspace};
 use crate::pointer::HoveredContext;
 
+/// Hovered musical context and the latch that blocks incidental cross-tile
+/// retargeting until the pointer moves after a keyboard focus change.
+#[derive(Clone, Debug, Default)]
+pub(super) struct HoverState {
+    context: Option<HoveredContext>,
+    suppressed_until_move: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewportAnchors {
     selection: Selection,
@@ -10,7 +18,6 @@ pub(crate) struct ViewportAnchors {
     arrange_step: u32,
     material_tile: Option<crate::layout::TileId>,
     pattern_cursor: usize,
-    mixer_slot: crate::MixerSlot,
 }
 
 impl Workspace {
@@ -23,7 +30,6 @@ impl Workspace {
                 .layout
                 .active_tile_id_for_kind(crate::layout::DeckKind::Pattern),
             pattern_cursor: self.pattern_state().position.step(),
-            mixer_slot: self.view.mixer_slot,
         }
     }
     pub(crate) fn follow_changed_cursors(&mut self, before: &ViewportAnchors) {
@@ -46,41 +52,37 @@ impl Workspace {
         {
             self.pattern_state_mut().pattern_free_pan = false;
         }
-        if self.subject.rack() != before.selection.rack() {
-            self.view.mixer_bank_follow_selection = true;
-            self.view.mixer_detail_follow_selection = true;
-            self.view.mixer_hovered_chip_scroll = None;
-        }
-        if self.view.mixer_slot != before.mixer_slot {
-            self.view.mixer_detail_follow_selection = true;
-        }
     }
 
-    pub(crate) fn update_mixer_viewport(&mut self, width: f32, height: f32, racks: usize) {
-        self.view.mixer_page_size =
-            crate::view::mixer_bank_capacity_for_width(width, racks, true).max(1);
-        self.view.mixer_detail_rows =
-            crate::view::mixer_detail_visible_rows_for_height(height).max(1);
+    pub(crate) fn invalidate_score_page(&mut self) {
         self.score_state_mut().page_steps = None;
+    }
+
+    pub(crate) fn hovered_context(&self) -> Option<HoveredContext> {
+        self.hover.context
+    }
+
+    pub(crate) fn hover_suppressed(&self) -> bool {
+        self.hover.suppressed_until_move
     }
 
     pub(crate) fn set_hover(&mut self, hovered: Option<HoveredContext>) {
         if hovered.is_some() {
-            self.view.hover_suppressed_until_move = false;
+            self.hover.suppressed_until_move = false;
         }
-        self.view.hovered = hovered;
+        self.hover.context = hovered;
     }
 
     pub(crate) fn allow_hover(&mut self) {
-        self.view.hover_suppressed_until_move = false;
+        self.hover.suppressed_until_move = false;
     }
 
     pub(crate) fn suppress_cross_deck_hover(&mut self) {
         let focused_tile = self.layout.focus();
         let focused_kind = self.layout.focused().map(|deck| deck.kind);
-        self.view.hovered = self.view.hovered.filter(|hover| {
+        self.hover.context = self.hover.context.filter(|hover| {
             hover.tile == Some(focused_tile) || (hover.tile.is_none() && hover.deck == focused_kind)
         });
-        self.view.hover_suppressed_until_move = true;
+        self.hover.suppressed_until_move = true;
     }
 }

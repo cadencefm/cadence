@@ -3,14 +3,15 @@
 //! glowing live modulated ghost arcs when automated via `ParamRef::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, MacroHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
-    MacroBindingView, MacroSlotView, MacrosDeckView, ParamTargetKind, UiModeKind,
+    macro_window_start, ListZoom, MacroBindingView, MacroSlotView, MacrosDeckView, ParamTargetKind,
+    UiModeKind,
 };
 
 fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
@@ -22,7 +23,69 @@ fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     shell
 }
 
-#[cfg(test)]
+const BINDING_GAP: f32 = 8.0;
+const PANEL_PAD_Y: f32 = 7.0;
+const PANEL_HEADER: f32 = 22.0;
+const ROWS_INSET: f32 = 5.0;
+const GUTTER_W: f32 = 18.0;
+
+#[derive(Clone, Copy)]
+struct MacroGeometry {
+    console_h: f32,
+    row_h: f32,
+    gap: f32,
+    slots: usize,
+}
+
+impl MacroGeometry {
+    fn new(w: f32, h: f32, total: usize, zoom: ListZoom) -> Self {
+        let console_h = if h >= 240.0 {
+            (h * 0.44).clamp(148.0, 224.0)
+        } else {
+            h
+        };
+        let gap = if w >= 900.0 { 8.0 } else { 6.0 };
+        let min_card_w = 100.0 * zoom.horizontal();
+        let all_fit_w = total as f32 * min_card_w + total.saturating_sub(1) as f32 * gap;
+        let slots = if w >= all_fit_w {
+            total
+        } else {
+            let inner_w = (w - GUTTER_W * 2.0).max(min_card_w);
+            (((inner_w + gap) / (min_card_w + gap)).floor() as usize)
+                .max(1)
+                .min(total)
+        };
+        Self {
+            console_h,
+            row_h: 26.0 * zoom.vertical(),
+            gap,
+            slots,
+        }
+    }
+
+    fn row_window(self, height: f32, total: usize) -> (usize, Option<f32>) {
+        let rows = |height: f32| (height / self.row_h).floor().max(1.0) as usize;
+        let footer = (total > rows(height) && height >= self.row_h + 16.0).then_some(15.0);
+        (rows(height - footer.unwrap_or_default()), footer)
+    }
+}
+
+pub(crate) fn update_macros_viewport(
+    app: &mut cadence_app::App,
+    tile: cadence_app::layout::TileId,
+    w: f32,
+    h: f32,
+) {
+    let Some((zoom, bindings)) = app.macro_viewport_context(tile) else {
+        return;
+    };
+    let geometry = MacroGeometry::new(w, h, cadence_app::view::MAX_PROJECT_MACROS, zoom);
+    let rows_h =
+        h - geometry.console_h - BINDING_GAP - PANEL_PAD_Y * 2.0 - PANEL_HEADER - ROWS_INSET;
+    let (rows, _) = geometry.row_window(rows_h, bindings);
+    app.set_macros_viewport(tile, geometry.slots, rows);
+}
+
 pub fn draw_macros(
     dl: &mut DisplayList,
     area: Rect,
@@ -31,23 +94,10 @@ pub fn draw_macros(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_macros_with_scroll(dl, area, view, None, None, focused, mode, theme);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_macros_with_scroll(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &MacrosDeckView,
-    strip_scroll: Option<usize>,
-    binding_scroll: Option<usize>,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
     let subtitle = format!(
-        "{}/8 active  ·  {} binding{}{}",
+        "{}/{} active  ·  {} binding{}{}",
         view.active_count,
+        view.slots.len(),
         view.total_bindings,
         if view.total_bindings == 1 { "" } else { "s" },
         if view.recording { "  ·  ● REC" } else { "" }
@@ -71,98 +121,47 @@ pub fn draw_macros_with_scroll(
         let body = inner;
 
         // Split top 1D horizontal Macro strip (M1–M8) and bottom scrollable Selected Macro Bindings panel.
-        let console_h = if body.h >= 240.0 {
-            (body.h * 0.44).clamp(148.0, 224.0)
-        } else {
-            body.h
-        };
-        let (console_rect, lower_raw) = body.split_top(console_h);
-
-        draw_macro_console(dl, console_rect, view, strip_scroll, focused, theme);
+        let geometry = MacroGeometry::new(body.w, body.h, view.slots.len(), view.zoom);
+        let (console_rect, lower_raw) = body.split_top(geometry.console_h);
+        draw_macro_console(dl, console_rect, view, geometry, focused, theme);
 
         if lower_raw.h >= 72.0 {
             let bindings_rect = Rect::new(
                 lower_raw.x,
-                lower_raw.y + 8.0,
+                lower_raw.y + BINDING_GAP,
                 lower_raw.w,
-                (lower_raw.h - 8.0).max(0.0),
+                (lower_raw.h - BINDING_GAP).max(0.0),
             );
             if let Some(selected) = view.slots.get(view.selected_index) {
-                draw_bindings_panel(dl, bindings_rect, selected, binding_scroll, theme);
+                draw_bindings_panel(
+                    dl,
+                    bindings_rect,
+                    selected,
+                    view.binding_scroll,
+                    geometry,
+                    theme,
+                );
             }
         }
     });
-}
-
-/// Compute horizontal `(first_slot, visible_slots)` window keeping `selected` (or explicit
-/// `strip_scroll`) in view across a single horizontal row of `total` slots.
-fn macro_strip_window(
-    area_w: f32,
-    total: usize,
-    selected: usize,
-    strip_scroll: Option<usize>,
-    min_card_w: f32,
-    gap: f32,
-    gutter_w: f32,
-) -> (usize, usize, bool) {
-    if total == 0 {
-        return (0, 0, false);
-    }
-    let all_fit_w = total as f32 * min_card_w + (total.saturating_sub(1)) as f32 * gap;
-    if area_w >= all_fit_w {
-        return (0, total, false);
-    }
-    let inner_w = (area_w - gutter_w * 2.0).max(min_card_w);
-    let visible = (((inner_w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total);
-    let first = if let Some(off) = strip_scroll {
-        off.min(total.saturating_sub(visible))
-    } else {
-        centered_window_start(selected, total, visible)
-    };
-    (first, visible, visible < total)
-}
-
-/// Compute vertical `(first_row, visible_rows)` window for the Bindings list keeping
-/// `selected` centered/visible (or honoring `binding_scroll`) when the list exceeds the panel viewport.
-fn bindings_scroll_window(
-    total: usize,
-    selected: Option<usize>,
-    binding_scroll: Option<usize>,
-    visible: usize,
-) -> usize {
-    if let Some(off) = binding_scroll {
-        return off.min(total.saturating_sub(visible));
-    }
-    match selected {
-        Some(sel) => centered_window_start(sel, total, visible),
-        None => 0,
-    }
 }
 
 fn draw_macro_console(
     dl: &mut DisplayList,
     area: Rect,
     view: &MacrosDeckView,
-    strip_scroll: Option<usize>,
+    geometry: MacroGeometry,
     deck_focused: bool,
     theme: &Theme,
 ) {
-    const MIN_CARD_W: f32 = 100.0;
-    const GUTTER_W: f32 = 18.0;
-    let total = view.slots.len().min(8);
+    let total = view.slots.len();
     if total == 0 {
         return;
     }
-    let gap = if area.w >= 900.0 { 8.0 } else { 6.0 };
-    let (first, visible, scrollable) = macro_strip_window(
-        area.w,
-        total,
-        view.selected_index,
-        strip_scroll,
-        MIN_CARD_W,
-        gap,
-        GUTTER_W,
-    );
+    let visible = geometry.slots;
+    let scrollable = visible < total;
+    let gap = geometry.gap;
+    let first = macro_window_start(total, Some(view.selected_index), view.strip_scroll, visible);
     let strip = if scrollable {
         Rect::new(
             area.x + GUTTER_W,
@@ -572,16 +571,17 @@ fn draw_bindings_panel(
     area: Rect,
     slot: &MacroSlotView,
     binding_scroll: Option<usize>,
+    geometry: MacroGeometry,
     theme: &Theme,
 ) {
     let accent = theme.track_color(usize::from(slot.index));
-    let inner = macro_glass_shell(theme.radii.panel, 10.0, 7.0).draw(dl, area, theme);
+    let inner = macro_glass_shell(theme.radii.panel, 10.0, PANEL_PAD_Y).draw(dl, area, theme);
     if inner.w < 120.0 || inner.h < 36.0 {
         return;
     }
 
     // Header row inside bindings matrix.
-    let (hdr, list_area) = inner.split_top(22.0);
+    let (hdr, list_area) = inner.split_top(PANEL_HEADER);
     let hdr_left = format!(
         "M{}  ·  {}   ({} BINDING{})",
         usize::from(slot.index) + 1,
@@ -636,9 +636,9 @@ fn draw_bindings_panel(
 
     let rows_rect = Rect::new(
         list_area.x,
-        list_area.y + 5.0,
+        list_area.y + ROWS_INSET,
         list_area.w,
-        (list_area.h - 5.0).max(0.0),
+        (list_area.h - ROWS_INSET).max(0.0),
     );
     if slot.bindings.is_empty() {
         let idx1 = usize::from(slot.index) + 1;
@@ -653,19 +653,17 @@ fn draw_bindings_panel(
         return;
     }
 
-    let row_h = 26.0;
+    let row_h = geometry.row_h;
     let total = slot.bindings.len();
-    let max_rows_full = (rows_rect.h / row_h).floor().max(1.0) as usize;
-    let needs_scroll = total > max_rows_full;
-    let (list_rect, footer_rect) = if needs_scroll && rows_rect.h >= row_h + 16.0 {
-        let (top, bot) = rows_rect.split_bottom(15.0);
-        (top, Some(bot))
+    let (visible, footer) = geometry.row_window(rows_rect.h, total);
+    let (list_rect, footer_rect) = if let Some(height) = footer {
+        let (top, bottom) = rows_rect.split_bottom(height);
+        (top, Some(bottom))
     } else {
         (rows_rect, None)
     };
-    let visible = (list_rect.h / row_h).floor().max(1.0) as usize;
     let selected_idx = slot.bindings.iter().position(|b| b.selected);
-    let first = bindings_scroll_window(total, selected_idx, binding_scroll, visible);
+    let first = macro_window_start(total, selected_idx, binding_scroll, visible);
     let automated = slot.effective_value.is_some();
 
     dl.with_clip(list_rect, |dl| {
@@ -991,6 +989,9 @@ mod tests {
             })
             .collect();
         MacrosDeckView {
+            zoom: ListZoom::default(),
+            strip_scroll: None,
+            binding_scroll: None,
             slots,
             selected_index: selected_slot,
             selected_binding,

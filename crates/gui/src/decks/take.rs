@@ -36,7 +36,11 @@ pub fn draw_take_with_scroll(
             "UNARMED".into()
         }
     } else {
-        let rec = if view.take_capped {
+        let rec = if view.recovery_required && view.active_recording {
+            "● REC · SAVE FAILED"
+        } else if view.recovery_required {
+            "SAVE FAILED"
+        } else if view.take_capped {
             "● REC · CAPPED"
         } else if view.active_recording {
             "● REC"
@@ -54,7 +58,7 @@ pub fn draw_take_with_scroll(
         };
         format!("{rec} · {} bars{range}", view.total_bars)
     };
-    let accent = if view.active_recording {
+    let accent = if view.active_recording || view.recovery_required {
         theme.accent.alert
     } else if view.visual_selecting || view.take_armed {
         theme.accent.warning_key
@@ -501,7 +505,9 @@ pub fn draw_take_with_scroll(
             }
         }
 
-        let footer_text = if view.visual_selecting {
+        let footer_text = if view.recovery_required {
+            "Take held in memory · choose a save location".to_owned()
+        } else if view.visual_selecting {
             match view.mark_range {
                 Some((start, end)) => format!("Selection  ·  bars {}–{}", start + 1, end + 1),
                 None => format!("Selection  ·  bar {}", view.cursor_bar + 1),
@@ -509,65 +515,70 @@ pub fn draw_take_with_scroll(
         } else {
             format!("Bar {} of {}", view.cursor_bar + 1, view.total_bars)
         };
-        // Right-aligned clickable `[● Arm Take]` / `[■ Disarm]` pill in the footer strip.
-        let arm_lbl = if view.take_armed {
-            "■ Disarm"
+        let (label, hit) = if view.recovery_required {
+            ("Save Take…", TakeHit::SaveAs)
+        } else if view.take_armed {
+            ("■ Disarm", TakeHit::ArmToggle)
         } else {
-            "● Arm Take"
+            ("● Arm Take", TakeHit::ArmToggle)
         };
-        let arm_font = theme.font.caption;
-        let arm_w = (arm_lbl.chars().count() as f32 * theme.char_width(arm_font) + 14.0)
+        let emphasized = view.take_armed || view.recovery_required;
+        let button_font = theme.font.caption;
+        let button_width = (label.chars().count() as f32 * theme.char_width(button_font) + 14.0)
             .clamp(theme.scale_px(68.0), theme.scale_px(116.0));
-        let (footer_text_r, arm_btn_r) = if footer.w >= arm_w + 48.0 {
-            let (left, right) = footer.split_right(arm_w);
-            (
-                Rect::new(left.x, left.y, (left.w - 8.0).max(0.0), left.h),
-                Some(Rect::new(
-                    right.x,
-                    right.y + 1.0,
-                    right.w,
-                    (right.h - 2.0).max(14.0),
-                )),
-            )
-        } else {
-            (footer, None)
-        };
+        let (footer_text_r, button_rect) =
+            if view.recovery_required || footer.w >= button_width + 48.0 {
+                let (left, right) = footer.split_right(button_width.min(footer.w));
+                (
+                    Rect::new(left.x, left.y, (left.w - 8.0).max(0.0), left.h),
+                    Some(Rect::new(
+                        right.x,
+                        right.y + 1.0,
+                        right.w,
+                        (right.h - 2.0).max(14.0),
+                    )),
+                )
+            } else {
+                (footer, None)
+            };
         let max_footer_c = (footer_text_r.w / theme.char_width(theme.font.small))
             .floor()
-            .max(12.0) as usize;
+            .max(0.0) as usize;
         dl.text(
             footer_text_r,
             trim_label(&footer_text, max_footer_c),
             theme.font.small,
             view.visual_selecting,
-            if view.visual_selecting {
+            if view.recovery_required {
+                theme.accent.alert
+            } else if view.visual_selecting {
                 theme.accent.warning_key
             } else {
                 theme.text.muted
             },
             TextAlign::Left,
         );
-        if let Some(btn_r) = arm_btn_r {
-            let btn_accent = if view.take_armed {
+        if let Some(btn_r) = button_rect {
+            let btn_accent = if emphasized {
                 theme.accent.alert
             } else {
                 theme.accent.warning_key
             };
-            let (bg, border, fg) = theme.pill_colors(btn_accent, view.take_armed);
+            let (bg, border, fg) = theme.pill_colors(btn_accent, emphasized);
             dl.panel(
                 btn_r,
                 bg,
                 border,
                 theme.radii.badge,
                 theme.stroke.hairline,
-                if view.take_armed {
+                if emphasized {
                     theme.glow.active
                 } else {
                     theme.glow.none
                 },
             );
-            dl.text(btn_r, arm_lbl, arm_font, true, fg, TextAlign::Center);
-            dl.push_hit_rect(btn_r, HitTarget::Take(TakeHit::ArmToggle));
+            dl.text(btn_r, label, button_font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(btn_r, HitTarget::Take(hit));
         }
     });
 }
@@ -599,6 +610,7 @@ mod tests {
             take_armed,
             active_recording,
             take_capped: false,
+            recovery_required: false,
             visual_selecting,
             empty: false,
             title: "Midnight Pulse".into(),
@@ -613,6 +625,36 @@ mod tests {
             ],
             events: Vec::new(),
         }
+    }
+
+    #[test]
+    fn failed_take_offers_save_instead_of_rearming() {
+        let mut view = sample_take_view(true, false, false);
+        view.recovery_required = true;
+        let area = Rect::new(0.0, 0.0, 420.0, 180.0);
+        let mut dl = DisplayList::new(area.w, area.h, 1.0);
+        draw_take(
+            &mut dl,
+            area,
+            &view,
+            true,
+            UiModeKind::Normal,
+            &Theme::cadence_dark(),
+        );
+        assert!(dl
+            .hits()
+            .find_target(HitTarget::Take(TakeHit::SaveAs))
+            .is_some());
+        assert!(dl
+            .hits()
+            .find_target(HitTarget::Take(TakeHit::ArmToggle))
+            .is_none());
+        assert!(dl.base.texts.iter().any(|text| text.text == "Save Take…"));
+        assert!(!dl
+            .base
+            .texts
+            .iter()
+            .any(|text| text.text.contains("SEALED")));
     }
 
     #[test]
@@ -777,6 +819,7 @@ mod tests {
             take_armed: true,
             active_recording: false,
             take_capped: false,
+            recovery_required: false,
             visual_selecting: false,
             empty: false,
             title: "Live Jam".into(),

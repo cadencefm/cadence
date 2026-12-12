@@ -473,44 +473,43 @@ impl App {
         let driven_b = self.driven_target(addr_b).is_some()
             || self.session.performance().live_value(addr_b).is_some();
 
-        let mut out = Outcome::default();
-        let mut edits = Vec::with_capacity(2);
-        if driven_a {
-            out.merge(self.ride(addr_a, &name_a, clamped_a)?);
-        } else {
-            let (param_edits, _) =
-                self.build_param_edits(addr_a, native_a, format!("{name_a} {val_a}"))?;
-            edits.extend(param_edits);
-        }
-        if driven_b {
-            out.merge(self.ride(addr_b, &name_b, clamped_b)?);
-        } else {
-            let (param_edits, _) =
-                self.build_param_edits(addr_b, native_b, format!("{name_b} {val_b}"))?;
-            edits.extend(param_edits);
-        }
-        if !edits.is_empty() {
-            let short_b = match (name_a.rsplit_once(" · "), name_b.rsplit_once(" · ")) {
-                (Some((pa, _)), Some((pb, tail_b))) if pa == pb => tail_b,
-                _ => name_b.as_str(),
-            };
-            let label = format!("{name_a} {val_a} · {short_b} {val_b}");
-            let committed = self.commit_coalesced(edits, label, key, true)?;
-            let suffix_a = (!driven_a)
-                .then(|| self.macro_override_status_suffix(addr_a))
-                .flatten();
-            let suffix_b = (!driven_b)
-                .then(|| self.macro_override_status_suffix(addr_b))
-                .flatten();
-            if let Some(ref sa) = suffix_a {
-                self.feedback.append(sa);
+        let mut rides = Vec::new();
+        let mut edits = Vec::new();
+        for (address, value, native, name, display, is_live) in [
+            (addr_a, clamped_a, native_a, &name_a, &val_a, driven_a),
+            (addr_b, clamped_b, native_b, &name_b, &val_b, driven_b),
+        ] {
+            if is_live {
+                rides.push(crate::live_session::Ride::set(
+                    address,
+                    value,
+                    self.ride_label(address, name, value),
+                )?);
+            } else {
+                let (changes, _) =
+                    self.build_param_edits(address, native, format!("{name} {display}"))?;
+                edits.extend(changes);
             }
-            if let Some(ref sb) = suffix_b {
-                if suffix_a.as_deref() != Some(sb.as_str()) {
-                    self.feedback.append(sb);
-                }
+        }
+        let short_b = match (name_a.rsplit_once(" · "), name_b.rsplit_once(" · ")) {
+            (Some((pa, _)), Some((pb, tail_b))) if pa == pb => tail_b,
+            _ => name_b.as_str(),
+        };
+        let label = format!("{name_a} {val_a} · {short_b} {val_b}");
+        let out = self.commit_control_pair(edits, label, key, rides)?;
+        let suffix_a = (!driven_a)
+            .then(|| self.macro_override_status_suffix(addr_a))
+            .flatten();
+        let suffix_b = (!driven_b)
+            .then(|| self.macro_override_status_suffix(addr_b))
+            .flatten();
+        if let Some(ref suffix) = suffix_a {
+            self.feedback.append(suffix);
+        }
+        if let Some(ref suffix) = suffix_b {
+            if suffix_a.as_ref() != Some(suffix) {
+                self.feedback.append(suffix);
             }
-            out.merge(committed);
         }
         Ok(out)
     }

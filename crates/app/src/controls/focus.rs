@@ -77,7 +77,7 @@ impl App {
     fn mixer_parameter(&self, intent: Intent) -> Option<ParamRef> {
         let rack = self.selected_rack();
         self.rack_ref(rack)?;
-        match self.workspace.view().mixer_slot {
+        match self.mixer_ui().slot() {
             MixerSlot::Fader => Some(ParamRef::Out {
                 rack,
                 param: OutParam::Gain,

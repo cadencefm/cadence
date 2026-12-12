@@ -1424,8 +1424,7 @@ impl Draft {
             let Ok(period) = project.node_period(n.id) else {
                 continue;
             };
-            let ptrs = counts.get(&n.id).copied().unwrap_or(0);
-            let is_visible = n.is_named() || ptrs >= 2;
+            let is_visible = crate::workspace::is_bank_material(n, &counts);
             let label = n.display_name();
             let detail = if is_visible {
                 format!("{} · {} steps · #{}", type_label(kind), period, n.id)

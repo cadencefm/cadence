@@ -489,7 +489,7 @@ fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     a.press_keys(["Alt+2"]).unwrap();
     let remap = a
         .live()
-        .pending
+        .pending()
         .iter()
         .find_map(|p| match p.change {
             Change::Timeline { segment } => Some((p.at, segment)),

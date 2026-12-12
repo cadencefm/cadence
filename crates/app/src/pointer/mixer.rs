@@ -15,9 +15,7 @@ impl MixerOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
             Self::SelectMixerRack(rack) => {
-                if app.out_strip(rack).is_some() {
-                    app.set_selected_rack(rack);
-                    app.clamp_mixer_slot();
+                if app.workspace.select_mixer_strip(app.doc.project(), rack) {
                     app.follow_deck();
                     app.feedback.show(app.mixer_slot_status());
                 }

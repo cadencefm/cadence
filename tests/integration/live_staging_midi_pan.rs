@@ -114,7 +114,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
     assert!(app.live().lane_state(drums).is_some());
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
 
     // 2. Enter staging via `Alt+Enter`, queue Launch (Lead slot 2), Release (Drums), Mute (Bass),
     // Solo (Lead), and Section jump (Alt-2 -> Motion).
@@ -136,7 +136,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     );
     assert_eq!(app.revision(), rev_before, "staging never alters song rev");
     assert!(
-        app.live().pending.is_empty(),
+        app.live().pending().is_empty(),
         "staged gestures must not enqueue pending until fired"
     );
     assert!(!app.flags().lane_muted(bass));
@@ -197,27 +197,27 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     keys(&mut app, ["Alt+Enter", "Enter"]);
     assert!(app.staging().is_none());
     assert!(
-        !app.live().pending.is_empty(),
+        !app.live().pending().is_empty(),
         "fired staged changes wait for bar 2"
     );
     assert!(
-        app.live().pending.iter().all(|p| p.at == 16),
+        app.live().pending().iter().all(|p| p.at == 16),
         "all staged changes including section jump must share exact boundary step 16: {:?}",
         app.live()
-            .pending
+            .pending()
             .iter()
             .map(|p| (p.at, &p.label))
             .collect::<Vec<_>>()
     );
     assert!(app
         .live()
-        .pending
+        .pending()
         .iter()
         .any(|p| matches!(p.change, Change::Timeline { segment } if segment.song == 64)));
 
     // 5. Advance across step 16 -> every staged change lands together atomically!
     app.apply(Action::Advance { steps: 13 }).unwrap();
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
     assert!(app.live().lane_state(lead).is_some());
     assert!(app.live().lane_state(drums).is_none());
     assert!(app.flags().lane_muted(bass));
@@ -243,7 +243,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     keys(&mut app, ["Esc"]);
     assert!(app.staging().is_none());
     assert!(!app.flags().lane_muted(bass));
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
 
     // 2. FinishStaging(Discard) discards staged changes cleanly.
     keys(&mut app, ["Alt+Enter", "Alt+q", "1"]);
@@ -253,7 +253,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     })
     .unwrap();
     assert!(app.staging().is_none());
-    assert!(app.live().pending.is_empty());
+    assert!(app.live().pending().is_empty());
 
     // 3. In Jam mode, `S` plays accented C# (never shadowing NOTE_KEYS!), while `Alt-Enter`
     // enters staging, collects section jump `2` + lane launch `q1`, and `Enter` fires!
@@ -290,8 +290,8 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     keys(&mut app, ["Enter"]);
     assert!(app.is_jam());
     assert!(app.staging().is_none());
-    assert!(app.live().pending.iter().all(|p| p.at == 16));
-    assert_eq!(app.live().pending.len(), 2);
+    assert!(app.live().pending().iter().all(|p| p.at == 16));
+    assert_eq!(app.live().pending().len(), 2);
     keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
 }

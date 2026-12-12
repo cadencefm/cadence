@@ -140,88 +140,37 @@ pub fn mixer_detail_scroll_window(
     first
 }
 
-/// Fixed visible row count for the bottom channel detail stack from Mixer inner height.
-pub fn mixer_detail_visible_rows_for_height(inner_h: f32) -> usize {
-    if !inner_h.is_finite() || inner_h < 220.0 {
-        0
-    } else if inner_h < 300.0 {
-        2
-    } else if inner_h < 380.0 {
-        3
-    } else if inner_h < 460.0 {
-        4
-    } else if inner_h < 580.0 {
-        5
-    } else {
-        6
-    }
+/// Capacity measured in strips and rows by the frontend for one Mixer tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixerCapacity {
+    pub(crate) strips: usize,
+    pub(crate) detail_rows: usize,
+    pub(crate) master_pinned: bool,
 }
 
-/// Number of scrollable bank strips visible in a Mixer pane of logical width `inner_w`.
-pub fn mixer_bank_capacity_for_width(
-    inner_w: f32,
-    total_channels: usize,
-    has_master: bool,
-) -> usize {
-    const MIN_STRIP_W: f32 = 88.0;
-    const STRIP_GAP: f32 = 4.0;
-    const MASTER_DIVIDER_W: f32 = 10.0;
-    const OVERFLOW_RAIL_W: f32 = 20.0;
-    const OVERFLOW_RAIL_NARROW_W: f32 = 16.0;
-    const OVERFLOW_RAIL_GAP: f32 = 4.0;
-    const MAX_CONSOLE_BANK_SLOTS: usize = 24;
-
-    let area_w = if inner_w.is_finite() {
-        inner_w.max(0.0)
-    } else {
-        0.0
-    };
-    let can_pin_master =
-        has_master && total_channels >= 2 && area_w >= 2.0 * MIN_STRIP_W + MASTER_DIVIDER_W;
-
-    if can_pin_master {
-        let bank_len = total_channels - 1;
-        let unscrolled_w = (area_w - MASTER_DIVIDER_W).max(0.0);
-        let max_unscrolled_bank = (((unscrolled_w - MIN_STRIP_W + STRIP_GAP)
-            / (MIN_STRIP_W + STRIP_GAP))
-            .floor() as usize)
-            .clamp(1, MAX_CONSOLE_BANK_SLOTS);
-        if bank_len <= max_unscrolled_bank {
-            return bank_len;
+impl MixerCapacity {
+    pub fn new(strips: usize, detail_rows: usize, master_pinned: bool) -> Self {
+        Self {
+            strips: strips.max(1),
+            detail_rows,
+            master_pinned,
         }
-        let rail_w = if area_w < 360.0 {
-            OVERFLOW_RAIL_NARROW_W
-        } else {
-            OVERFLOW_RAIL_W
-        };
-        let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP) + MASTER_DIVIDER_W;
-        let avail = (area_w - chrome_w).max(MIN_STRIP_W);
-        return (((avail - MIN_STRIP_W + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
-            .clamp(1, MAX_CONSOLE_BANK_SLOTS.min(bank_len));
     }
 
-    let bank_len = total_channels.max(1);
-    let max_unscrolled = (((area_w + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
-        .clamp(1, MAX_CONSOLE_BANK_SLOTS);
-    if bank_len <= max_unscrolled {
-        return bank_len;
+    pub(crate) fn bank_len(self, project: &cadence_core::material::Project) -> usize {
+        project.racks.len() + usize::from(!self.master_pinned)
     }
-    let rail_w = if area_w < 360.0 {
-        OVERFLOW_RAIL_NARROW_W
-    } else {
-        OVERFLOW_RAIL_W
-    };
-    let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP);
-    let avail = (area_w - chrome_w).max(64.0);
-    (((avail + STRIP_GAP) / (MIN_STRIP_W + STRIP_GAP)).floor() as usize)
-        .clamp(1, MAX_CONSOLE_BANK_SLOTS.min(bank_len))
 }
 
 #[derive(Clone, Debug)]
 pub struct MixerDeckView {
+    pub zoom: super::ListZoom,
     pub racks: Vec<MixerRackView>,
     pub selected_index: usize,
     pub hovered_rack: Option<RackRef>,
+    pub bank_follow_selection: bool,
+    pub detail_follow_selection: bool,
+    pub hovered_chip_scroll: Option<(RackRef, usize)>,
     pub focused_slot: crate::MixerSlot,
     /// Leftmost visible non-Master bank strip index (smoothly tracked across frames).
     pub bank_scroll: usize,
@@ -290,12 +239,15 @@ pub struct MixerRackView {
 }
 
 impl App {
-    pub(super) fn build_mixer_view(&self, snapshot: &AudioSnapshot) -> MixerDeckView {
+    pub(super) fn build_mixer_view(
+        &self,
+        tile: &crate::layout::Tile,
+        snapshot: &AudioSnapshot,
+    ) -> MixerDeckView {
         let project = self.project();
         let all = self.all_racks();
         let solo_audition = self.is_solo_auditioning();
-        let window = self.workspace.mixer_window(project, &all);
-        let selected_index = window.selected_index;
+        let (selected_index, window) = self.workspace.mixer_window(tile, project, &all);
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
@@ -488,7 +440,7 @@ impl App {
                     index,
                     name: self.rack_name(rack).to_string(),
                     role,
-                    selected: rack == self.selected_rack(),
+                    selected: index == selected_index,
                     gain,
                     gain_db: format_db(gain),
                     pan,
@@ -525,18 +477,17 @@ impl App {
             })
             .collect();
 
-        let hovered_rack = self.hovered_context().and_then(|h| match h.entity {
-            Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => Some(rack),
-            _ => None,
-        });
-
         MixerDeckView {
+            zoom: window.zoom(),
             racks,
             selected_index,
-            hovered_rack,
-            focused_slot: window.slot,
-            bank_scroll: window.bank_scroll,
-            detail_scroll: window.detail_scroll,
+            hovered_rack: self.workspace.hovered_mixer_rack(tile.id),
+            bank_follow_selection: window.bank_follow(),
+            detail_follow_selection: window.detail_follow(),
+            hovered_chip_scroll: window.hovered_chip_scroll(),
+            focused_slot: window.slot(),
+            bank_scroll: window.bank_scroll(),
+            detail_scroll: window.detail_scroll(),
             pending: snapshot.pending,
             solo_audition,
         }
@@ -747,8 +698,7 @@ mod tests {
         assert_eq!(mixer_detail_scroll_window(Some(2), 6, 3, 3), 2);
     }
 
-    #[test]
-    fn mixer_view_tracks_smooth_bank_scroll_and_resets_detail_scroll_on_rack_switch() {
+    fn mixer_project() -> Project {
         let mut project = Project::demo();
         // Add 6 extra Voice Racks so we have > 6 bank strips + Master.
         for i in 0..6 {
@@ -759,8 +709,7 @@ mod tests {
                 cadence_core::rack::RackPatch::default_synth(),
             ));
         }
-        // Add 4 FX devices onto Rack 0 (+ OUT = 5 detail rows > 3 visible).
-        let r0_id = project.racks[0].id;
+        // Four FX plus the output row exceed a compact strip's capacity.
         project.racks[0].chain.clear();
         for _ in 0..4 {
             let dev_id = project.max_id() + 1;
@@ -769,11 +718,109 @@ mod tests {
                 .push(cadence_core::mixer::EffectDevice::eq(dev_id));
         }
 
+        project
+    }
+
+    #[test]
+    fn mixer_twins_keep_their_strip_cursor_hover_and_viewport_across_focus_changes() {
+        use crate::layout::{DeckKind, SplitAxis};
+        use crate::pointer::{HoveredContext, HoveredEntity, MixerOp, WorkspaceOp};
+        use crate::MixerSlot;
+
+        let mut app = App::new_in_memory(mixer_project(), "mixers.json".into()).unwrap();
+        app.open_deck(DeckKind::Mixer).unwrap();
+        let first = app.layout().focus();
+        let strip = app.all_racks()[0];
+        app.apply_pointer_op(MixerOp::SelectMixerRack(strip))
+            .unwrap();
+        app.set_mixer_slot(MixerSlot::Pan);
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Mixer),
+        })
+        .unwrap();
+        let second = app.layout().focus();
+        app.set_mixer_viewport(first, super::MixerCapacity::new(1, 2, false));
+        app.set_mixer_viewport(second, super::MixerCapacity::new(5, 4, true));
+        app.sync_viewport_metrics();
+        app.apply_pointer_op(MixerOp::SelectMixerRack(RackRef::Master))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
+            .unwrap();
+
+        let mixer = |app: &App, id| {
+            let frame = app.frame_view(&AudioSnapshot::default(), "");
+            let tile = frame.decks.into_iter().find(|d| d.id == id).unwrap();
+            let DeckView::Mixer(view) = tile.view else {
+                panic!("Mixer tile")
+            };
+            view
+        };
+        let hover = |tile| HoveredContext {
+            tile: Some(tile),
+            deck: Some(DeckKind::Mixer),
+            entity: Some(HoveredEntity::MixerRack {
+                rack: strip,
+                slot: None,
+            }),
+            param: None,
+            radial_target: None,
+            cursor_pos: [0.0; 2],
+        };
+        app.set_hovered_context(Some(hover(first)));
+        app.scroll_deck(DeckKind::Mixer, 0.0, 9.0);
+        let a = mixer(&app, first);
+        let b = mixer(&app, second);
+        assert_eq!(app.layout().focus(), second);
+        assert_eq!(app.selected_rack(), RackRef::Master);
+        assert_eq!(a.selected_index, 0);
+        assert!(a.racks[0].selected);
+        assert!(b.racks.last().unwrap().selected);
+        assert_eq!(
+            (a.focused_slot, b.focused_slot),
+            (MixerSlot::Pan, MixerSlot::Fader)
+        );
+        assert_eq!((a.detail_scroll, b.detail_scroll), (3, 0));
+        assert_eq!((a.hovered_rack, b.hovered_rack), (Some(strip), None));
+        app.scroll_deck(DeckKind::Mixer, 100.0, 0.0);
+        assert_eq!(mixer(&app, first).bank_scroll, app.all_racks().len() - 1);
+        assert_eq!(mixer(&app, second).bank_scroll, 0);
+
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.selected_rack(), strip);
+        assert_eq!(app.mixer_ui().page_size(), 1);
+        assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
+        app.set_hovered_context(Some(hover(second)));
+        app.scroll_deck(DeckKind::Mixer, 0.0, 8.0);
+        assert_eq!(mixer(&app, second).hovered_chip_scroll, Some((strip, 1)));
+        assert_eq!(mixer(&app, first).hovered_chip_scroll, None);
+        assert_eq!(mixer(&app, first).detail_scroll, 3);
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
+            .unwrap();
+        assert_eq!(mixer(&app, second).selected_index, 0);
+        assert_eq!(mixer(&app, second).focused_slot, MixerSlot::Fader);
+        app.apply_pointer_op(WorkspaceOp::CloseTile(second))
+            .unwrap();
+        let before = *app.mixer_ui();
+        app.set_hovered_context(Some(hover(second)));
+        app.scroll_deck(DeckKind::Mixer, -2.0, -2.0);
+        app.set_mixer_viewport(second, super::MixerCapacity::new(8, 8, true));
+        assert_eq!(*app.mixer_ui(), before);
+    }
+
+    #[test]
+    fn mixer_view_tracks_smooth_bank_scroll_and_resets_detail_scroll_on_rack_switch() {
+        let project = mixer_project();
+        let r0_id = project.racks[0].id;
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
         app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
-        app.set_viewport_metrics(640.0, 340.0);
-        assert_eq!(app.view_state().mixer_page_size, 5);
-        assert_eq!(app.view_state().mixer_detail_rows, 3);
+        app.set_mixer_viewport(app.layout().focus(), super::MixerCapacity::new(5, 3, true));
+        app.sync_viewport_metrics();
+        assert_eq!(app.mixer_ui().page_size(), 5);
+        assert_eq!(app.mixer_ui().detail_rows(), 3);
         app.set_selected_rack(RackRef::Rack(r0_id));
 
         let snap = AudioSnapshot::default();
@@ -790,20 +837,20 @@ mod tests {
 
         // Visual top-to-bottom slot focus (`FX0 -> FX1 -> FX2 -> FX3 -> OUT -> Fader -> Pan`)
         // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on Rack switch.
-        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Fader);
+        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Fader);
         assert_eq!(get_mixer(&app).detail_scroll, 0);
         app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Pan,
         ))
         .unwrap();
-        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Pan);
+        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Pan);
 
         // Select Output (row 4 in chip bay), scrolling the 3-row chip window to offset 2.
         app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Output,
         ))
         .unwrap();
-        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Output);
+        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Output);
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select FX0 (row 0) -> chip window scrolls smoothly back to 0.
@@ -811,7 +858,7 @@ mod tests {
             crate::MixerSlot::Insert(0),
         ))
         .unwrap();
-        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Insert(0));
+        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Insert(0));
         assert_eq!(get_mixer(&app).detail_scroll, 0);
         app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Insert(2),

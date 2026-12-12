@@ -5,10 +5,7 @@ use cadence_core::domain::{NoteGate, Velocity};
 
 impl App {
     pub(super) fn navigation(&self) -> Navigation {
-        self.workspace.navigation(
-            self.input.material_query(),
-            self.is_arrangement_inspection(),
-        )
+        self.workspace.navigation(self.is_arrangement_inspection())
     }
     pub(super) fn restore_navigation(&mut self, n: Navigation) {
         let restored = self.workspace.restore_navigation(n, self.doc.project());
@@ -18,7 +15,6 @@ impl App {
         if restored.inspecting {
             self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         }
-        self.input.accept_material_query(restored.query);
         self.sync_view();
         self.normalize_focus();
     }
@@ -172,8 +168,7 @@ impl App {
             Some(layout::DeckKind::Mixer) => {
                 let racks = self.all_racks();
                 if let Some(&rack) = if end { racks.last() } else { racks.first() } {
-                    self.workspace.select_rack(rack);
-                    self.clamp_mixer_slot();
+                    self.workspace.select_mixer_strip(self.doc.project(), rack);
                 }
             }
             Some(layout::DeckKind::Midi) => {
@@ -230,7 +225,7 @@ impl App {
         self.workspace.select_node(Some(id));
         self.show_workspace(Workspace::Pattern);
         self.workspace.begin_material(EditScope::Definition);
-        self.input.clear_material_query();
+        self.workspace.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         Ok(())
     }
@@ -244,8 +239,10 @@ impl App {
     }
 
     pub(crate) fn open_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
-        self.push_back();
-        self.focus_score_material(lane, step)
+        let origin = self.navigation();
+        self.focus_score_material(lane, step)?;
+        self.workspace.push_navigation(origin);
+        Ok(())
     }
 
     fn focus_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
@@ -503,10 +500,9 @@ impl App {
                         .iter()
                         .position(|&r| r == self.selected_rack())
                         .unwrap_or(0);
-                    self.workspace.select_rack(
-                        ids[(at as isize + delta).clamp(0, ids.len() as isize - 1) as usize],
-                    );
-                    self.clamp_mixer_slot();
+                    let index = at.saturating_add_signed(delta).min(ids.len() - 1);
+                    self.workspace
+                        .select_mixer_strip(self.doc.project(), ids[index]);
                 }
             }
             _ => return,
@@ -574,7 +570,7 @@ impl App {
                     self.push_back();
                     self.workspace
                         .focus_macro(self.doc.project(), usize::from(index), None);
-                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 }
                 ControlTarget::MacroBinding { index, binding } => {
                     self.push_back();
@@ -583,7 +579,7 @@ impl App {
                         usize::from(index),
                         Some(binding),
                     );
-                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 }
                 ControlTarget::Rack(rack_ref) => self.open_rack(rack_ref)?,
                 ControlTarget::Effect(id) => self.open_effect(id)?,
@@ -722,7 +718,7 @@ impl App {
             }
             Some(layout::DeckKind::Mixer) => {
                 self.clamp_mixer_slot();
-                match self.workspace.view().mixer_slot {
+                match self.mixer_ui().slot() {
                     MixerSlot::Insert(idx) => {
                         if let Some(dev_id) = self.mixer_focused_insert(idx) {
                             self.open_effect(dev_id)?;

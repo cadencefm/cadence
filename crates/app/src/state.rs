@@ -11,9 +11,8 @@ pub(crate) use settings::{SettingsAction, SettingsCoreRow, SettingsDirKind, Sett
 
 use crate::{
     browser, file_hub, groove_browser, overrides, palette, picker, preset_browser, radial,
-    song_props, value_editor, ConfirmAction, MixerSlot, Navigation, PropertySheet, WorkflowDraft,
+    song_props, value_editor, ConfirmAction, Navigation, PropertySheet, WorkflowDraft,
 };
-use cadence_core::mixer::RackRef;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -605,6 +604,15 @@ pub(crate) struct TakeSummaryCache {
     pub events: Vec<crate::view::TakeEventMarker>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TakeRetention {
+    /// A rolling capture or an automatically kept session journal.
+    Unkept,
+    Saved,
+    /// Persistence failed. Only a successful explicit save or discard releases this take.
+    NeedsRecovery,
+}
+
 /// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
 pub struct TakeSession {
     pub cursor_bar: usize,
@@ -616,7 +624,8 @@ pub struct TakeSession {
     pub visual_anchor: Option<usize>,
     /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
     pub armed: bool,
-    pub(crate) saved: bool,
+    active_retention: TakeRetention,
+    last_retention: TakeRetention,
     pub(crate) active: Option<cadence_core::take::TakeJournal>,
     pub(crate) last: Option<cadence_core::take::Take>,
     pub(crate) last_sealed_path: Option<PathBuf>,
@@ -635,7 +644,8 @@ impl TakeSession {
             mark_end: None,
             visual_anchor: None,
             armed,
-            saved: false,
+            active_retention: TakeRetention::Unkept,
+            last_retention: TakeRetention::Unkept,
             active: None,
             last: None,
             last_sealed_path: None,
@@ -692,35 +702,157 @@ impl TakeSession {
         Some((first, last))
     }
 
-    pub(crate) fn bump_generation(&mut self) {
+    fn bump_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.summary_cache.get_mut().take();
     }
 
-    pub(crate) fn set_active(&mut self, journal: Option<cadence_core::take::TakeJournal>) {
-        self.active = journal;
+    fn retention(&self) -> TakeRetention {
+        if self.active.is_some() {
+            self.active_retention
+        } else {
+            self.last_retention
+        }
+    }
+
+    pub(crate) fn recovery_notice(&self) -> Option<&'static str> {
+        (self.retention() == TakeRetention::NeedsRecovery)
+            .then_some("Take write failed · use Save Take to retry or discard the take")
+    }
+
+    /// A failed write must be resolved before leaving or recording over this performance.
+    pub fn require_saved_recovery(&self) -> anyhow::Result<()> {
+        if let Some(message) = self.recovery_notice() {
+            anyhow::bail!(message);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn event_count(&self) -> Option<usize> {
+        match &self.active {
+            Some(journal) => Some(journal.len()),
+            None => self.last.as_ref().map(|take| take.events.len()),
+        }
+    }
+
+    /// A failed write protects even a performance with no changes.
+    pub(crate) fn needs_confirmation(&self) -> bool {
+        match self.retention() {
+            TakeRetention::Saved => false,
+            TakeRetention::NeedsRecovery => true,
+            TakeRetention::Unkept => self.event_count().is_some_and(|count| count > 0),
+        }
+    }
+
+    pub(crate) fn record(&mut self, landed: &[cadence_core::live::Landed]) {
+        let Some(journal) = &mut self.active else {
+            return;
+        };
+        let before = journal.len();
+        journal.record(landed);
+        if journal.len() != before && self.active_retention == TakeRetention::Saved {
+            self.active_retention = TakeRetention::Unkept;
+        }
+    }
+
+    pub(crate) fn snapshot(&self, next_step: u64) -> Option<cadence_core::take::Take> {
+        match &self.active {
+            Some(journal) => Some(journal.snapshot(next_step)),
+            None => self.last.clone(),
+        }
+    }
+
+    pub(crate) fn save(
+        &mut self,
+        io: &dyn crate::HostIo,
+        path: &std::path::Path,
+        next_step: u64,
+    ) -> anyhow::Result<cadence_core::take::Take> {
+        use anyhow::Context;
+        let take = self
+            .snapshot(next_step)
+            .context("No take has been recorded yet")?;
+        let retention = if self.active.is_some() {
+            &mut self.active_retention
+        } else {
+            &mut self.last_retention
+        };
+        if let Err(error) = io.save_take(path, &take) {
+            if *retention != TakeRetention::Saved {
+                *retention = TakeRetention::NeedsRecovery;
+            }
+            return Err(error.context("Could not save take · use Save Take to retry"));
+        }
+        *retention = TakeRetention::Saved;
+        Ok(take)
+    }
+
+    pub(crate) fn start_recording(&mut self, journal: cadence_core::take::TakeJournal) {
+        self.active = Some(journal);
+        self.active_retention = TakeRetention::Unkept;
         self.bump_generation();
     }
 
-    pub(crate) fn take_active(&mut self) -> Option<cadence_core::take::TakeJournal> {
-        let out = self.active.take();
-        if out.is_some() {
-            self.bump_generation();
+    /// Return whether a journal was sealed. A failed sink still hands its complete
+    /// performance to the Take deck, without publishing the partial file as sealed.
+    pub(crate) fn finish_recording(&mut self, end_step: u64) -> anyhow::Result<bool> {
+        use cadence_core::take::TakeSealError;
+        let Some(journal) = self.active.take() else {
+            return Ok(false);
+        };
+        self.bump_generation();
+        let path = journal.path.clone();
+        match journal.seal(end_step) {
+            Ok(None) => Ok(false),
+            Ok(Some(take)) => {
+                self.last = Some(take);
+                self.last_sealed_path = path;
+                self.last_retention = self.active_retention;
+                Ok(true)
+            }
+            Err(TakeSealError::Write { source, take }) => {
+                self.last = Some(*take);
+                self.last_sealed_path = None;
+                self.last_retention = TakeRetention::NeedsRecovery;
+                Err(source.context("Take retained in memory · use Save Take to retry"))
+            }
+            Err(TakeSealError::Discard(error)) => Err(error.context("Discarding empty take")),
         }
-        out
     }
 
-    pub(crate) fn set_last(&mut self, take: Option<cadence_core::take::Take>) {
-        self.last = take;
+    pub(crate) fn load(&mut self, take: cadence_core::take::Take, path: Option<PathBuf>) {
+        self.last = Some(take);
+        self.last_sealed_path = path;
+        self.last_retention = TakeRetention::Saved;
+        self.cursor_bar = 0;
+        self.clear_marks();
         self.bump_generation();
     }
 
-    pub(crate) fn take_last(&mut self) -> Option<cadence_core::take::Take> {
-        let out = self.last.take();
-        if out.is_some() {
-            self.bump_generation();
+    pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> bool {
+        let had_active = self.active.is_some();
+        let had_last = self.last.is_some();
+        let active = self.active.take().and_then(|journal| journal.path);
+        let sealed = self
+            .last_sealed_path
+            .take()
+            .filter(|_| self.last_retention != TakeRetention::Saved);
+        if let Some(dir) = &self.session_dir {
+            for path in active.iter().chain(sealed.iter()) {
+                if path.starts_with(dir) {
+                    let _ = io.remove_file(path);
+                }
+            }
         }
-        out
+        self.last = None;
+        self.last_retention = TakeRetention::Unkept;
+        self.cursor_bar = 0;
+        self.clear_marks();
+        if had_active && playing {
+            self.armed = false;
+        }
+        self.bump_generation();
+        had_active || had_last
     }
 }
 
@@ -764,52 +896,6 @@ impl SampleToolbarField {
             Self::GridDivisions => "GRID",
             Self::LoopXfade => "LOOP XFADE",
             Self::SnapZero => "SNAP",
-        }
-    }
-}
-
-/// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
-#[derive(Clone, Debug)]
-pub struct ViewState {
-    /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
-    pub mixer_slot: MixerSlot,
-    /// Number of scrollable bank channel strips visible in the current Mixer viewport, supplied by the frontend.
-    pub mixer_page_size: usize,
-    /// Number of visible detail rows in the Mixer's fixed-height inspector stack, supplied by the frontend.
-    pub mixer_detail_rows: usize,
-    /// Leftmost visible bank rack strip index for smooth horizontal Mixer scrolling.
-    pub mixer_scroll: usize,
-    /// True when `mixer_scroll` clamps around `selected_rack`; `false` during free horizontal pan.
-    pub mixer_bank_follow_selection: bool,
-    /// Top visible detail row index for smooth vertical scrolling inside the Mixer detail stack.
-    pub mixer_detail_scroll: usize,
-    /// True when `mixer_detail_scroll` clamps around `mixer_slot`; `false` during free vertical chip pan.
-    pub mixer_detail_follow_selection: bool,
-    /// Decoupled vertical chip-box scroll `(rack, top_row)` when hovering any overflowing strip.
-    pub mixer_hovered_chip_scroll: Option<(RackRef, usize)>,
-    /// Last rack whose Mixer detail stack was synced, so switching racks resets detail scroll cleanly.
-    pub mixer_detail_rack: Option<RackRef>,
-    /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
-    pub hovered: Option<crate::pointer::HoveredContext>,
-    /// Suppresses stale cross-deck pointer hover after an explicit deck/pane focus switch (`1..5`, `Tab`, `G` Pie)
-    /// until the mouse cursor physically moves again (`PointerEvent::Move`) or clicks.
-    pub hover_suppressed_until_move: bool,
-}
-
-impl Default for ViewState {
-    fn default() -> Self {
-        Self {
-            mixer_slot: MixerSlot::Fader,
-            mixer_page_size: 4,
-            mixer_detail_rows: 3,
-            mixer_scroll: 0,
-            mixer_bank_follow_selection: true,
-            mixer_detail_scroll: 0,
-            mixer_detail_follow_selection: true,
-            mixer_hovered_chip_scroll: None,
-            mixer_detail_rack: None,
-            hovered: None,
-            hover_suppressed_until_move: false,
         }
     }
 }

@@ -98,7 +98,7 @@ impl App {
 
     /// Focus the hovered tile (without overriding the deck's cursor/selection).
     pub(crate) fn focus_hovered_spot_for_action(&mut self) {
-        let Some(hov) = self.workspace.view().hovered else {
+        let Some(hov) = self.hovered_context() else {
             return;
         };
         let target_tile = hov.tile.or_else(|| self.layout().find_kind(hov.deck?));
@@ -111,7 +111,7 @@ impl App {
     /// a hover-first left-hand verb (preserving any active multi-selection on Pattern or Arrange).
     pub(crate) fn sync_hovered_selection_for_action(&mut self) {
         self.focus_hovered_spot_for_action();
-        let Some(hov) = self.workspace.view().hovered else {
+        let Some(hov) = self.hovered_context() else {
             return;
         };
         let Some(entity) = hov.entity else {
@@ -243,12 +243,9 @@ impl App {
                 }
             }
             HoveredEntity::MixerRack { rack, slot } => {
-                if self.all_racks().contains(&rack) {
-                    self.set_selected_rack(rack);
-                    if let Some(s) = slot {
-                        self.set_mixer_slot(s);
-                    } else {
-                        self.clamp_mixer_slot();
+                if self.workspace.select_mixer_strip(self.doc.project(), rack) {
+                    if let Some(slot) = slot {
+                        self.set_mixer_slot(slot);
                     }
                 }
             }
@@ -375,8 +372,8 @@ impl App {
             }
             NormalVerb::OpenSearch => {
                 let origin = self.navigation();
-                self.workspace.focus_bank_pane(crate::BankPane::Material);
                 self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
+                self.workspace.focus_bank_pane(crate::BankPane::Material);
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Search {
                     query: MaterialQuery::default(),
                     origin,
@@ -450,7 +447,7 @@ impl App {
                 let has_pending_live = self
                     .session
                     .performance()
-                    .pending
+                    .pending()
                     .iter()
                     .any(|p| !matches!(p.change, cadence_core::live::Change::Song { .. }));
                 if has_pending_live {
@@ -462,7 +459,7 @@ impl App {
     }
 
     fn play_from_hovered_or_selected_target(&mut self) -> Result<Outcome> {
-        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
         let target_step: u32 = match hovered_entity {
             Some(HoveredEntity::ArrangeStep { step }) => step,
@@ -506,7 +503,7 @@ impl App {
         if repeat {
             return Some(Ok(Outcome::default()));
         }
-        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
         }
@@ -574,7 +571,7 @@ impl App {
             }
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
+                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
                     if let Some(device) = self.mixer_focused_insert(idx) {
                         return Some(self.toggle_effect_bypass(device));
                     }
@@ -658,7 +655,7 @@ impl App {
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
-        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         if let Some(HoveredEntity::RackZone {
             rack_id, zone_id, ..
         }) = hovered_entity
@@ -738,8 +735,8 @@ impl App {
     }
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
-        let hovered_param = self.workspace.view().hovered.and_then(|h| h.param);
-        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
+        let hovered_param = self.hovered_context().and_then(|h| h.param);
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
 
         if let Some(address) = hovered_param {
@@ -807,7 +804,7 @@ impl App {
     }
 
     fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
-        let hovered_param = self.workspace.view().hovered.and_then(|h| h.param);
+        let hovered_param = self.hovered_context().and_then(|h| h.param);
         self.sync_hovered_selection_for_action();
 
         if let Some(address) = hovered_param {
@@ -818,7 +815,7 @@ impl App {
         match scope {
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                match self.workspace.view().mixer_slot {
+                match self.mixer_ui().slot() {
                     MixerSlot::Fader => Some(self.reset_param_default(ParamRef::Out {
                         rack: self.selected_rack(),
                         param: OutParam::Gain,
@@ -1062,16 +1059,18 @@ impl App {
                 self.fit_time_view(deck)
             }
             Some(
-                deck
-                @ (layout::DeckKind::Rack | layout::DeckKind::Sample | layout::DeckKind::Graph),
+                deck @ (layout::DeckKind::Rack
+                | layout::DeckKind::Sample
+                | layout::DeckKind::Graph
+                | layout::DeckKind::Macros),
             ) => self.reset_deck_zoom(deck),
             Some(layout::DeckKind::Mixer) => {
                 self.workspace.reset_mixer_scroll();
-                self.feedback.show("Mixer scroll reset".into());
+                self.reset_deck_zoom(layout::DeckKind::Mixer);
             }
             Some(layout::DeckKind::Bank) => {
                 self.workspace.reset_bank_pan();
-                self.feedback.show("Bank scroll reset".into());
+                self.reset_deck_zoom(layout::DeckKind::Bank);
             }
             _ => {
                 self.feedback.show("Zoom fit · 100%".into());
@@ -1300,7 +1299,7 @@ impl App {
 
     fn rename_mixer_target(&mut self) -> Result<Outcome> {
         self.clamp_mixer_slot();
-        match self.workspace.view().mixer_slot {
+        match self.mixer_ui().slot() {
             MixerSlot::Insert(idx) => {
                 if let Some(device) = self.mixer_focused_insert(idx) {
                     return self.begin_rename_entity(EntityRef::Effect(device));
@@ -1445,7 +1444,7 @@ impl App {
             }
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                match self.workspace.view().mixer_slot {
+                match self.mixer_ui().slot() {
                     MixerSlot::Insert(idx) => {
                         if let Some(device) = self.mixer_focused_insert(idx) {
                             let res = self.apply_delete_effect(device);
@@ -1727,15 +1726,18 @@ mod tests {
         record(&app, NormalScope::Mixer);
 
         // 9. Bank
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Bank))
+            .unwrap();
         record(&app, NormalScope::Bank);
 
         // 11. Take
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Take));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Take))
+            .unwrap();
         record(&app, NormalScope::Take);
 
         // 12-13. GraphSignal & GraphComposition
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Graph));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Graph))
+            .unwrap();
         app.set_graph_mode(GraphMode::Signal);
         record(&app, NormalScope::GraphSignal);
         app.set_graph_mode(GraphMode::Composition);
@@ -1743,11 +1745,13 @@ mod tests {
 
         // 14. Sample
         app.open_rack(RackRef::Rack(scope_kit)).unwrap();
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Sample));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Sample))
+            .unwrap();
         record(&app, NormalScope::Sample);
 
         // 15. Macros
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))
+            .unwrap();
         record(&app, NormalScope::Macros);
 
         // 16-17. DevicesAudio & DevicesMidi
@@ -1806,7 +1810,8 @@ mod tests {
         record(&app, NormalScope::Orbit);
 
         // Global (Output monitor)
-        app.go_to_deck(layout::Deck::song(layout::DeckKind::Output));
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Output))
+            .unwrap();
         record(&app, NormalScope::Global);
 
         assert_eq!(

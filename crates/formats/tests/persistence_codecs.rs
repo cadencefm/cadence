@@ -470,6 +470,27 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
 }
 
 #[test]
+fn take_journal_rejects_oversized_headers_and_never_truncates_an_existing_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.take.jsonl");
+    let sink = open_disk_journal_sink_with_limit(path.clone(), TAKE_END_RESERVE_BYTES).unwrap();
+    let result = TakeJournal::open_with_sink(
+        Some(path.clone()),
+        Some(sink),
+        &Project::demo(),
+        &LiveFlags::default(),
+        &[],
+        0,
+        None,
+    );
+    assert!(result.is_err());
+    assert!(!path.exists());
+    fs::write(&path, b"earlier take").unwrap();
+    assert!(open_disk_journal_sink(path.clone()).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"earlier take");
+}
+
+#[test]
 fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::demo();

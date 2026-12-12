@@ -74,7 +74,7 @@ Try `G` → `E` → `5` to show **Output**. Click its waveform to focus it. Doub
 - **Manage a tile.** Use `Z` → `Z` to maximize or restore the focused tile, `Z` → `W` to pin or unpin it, and `Z` → `X` to close it. `Z` → `S` keeps only the current tile.
 - **Split and rearrange.** Use **+ Tile** or a tile’s add control. Drag its header to a docking target to place it beside a neighbor or swap positions. Drag a boundary to resize both tiles.
 - **Keep a reference.** Pin the first Material Rack on a phrase. Open another one that follows selection. Choose a different placement in the Score and compare the two. A pinned tile still edits the music it shows. [Edit scope](02-patterns-and-algebra.md#choose-the-scope-before-editing) determines which uses change.
-- **Change scale.** Scroll or use two fingers to pan the view under the pointer. `Shift` with the wheel pans sideways. Pinch or use `Cmd/Ctrl` with the wheel for horizontal zoom. Use `Alt` with the wheel or pinch for vertical zoom in lenses that support it. `F` fits or resets the current view.
+- **Change scale.** Scroll or use two fingers to pan the view under the pointer. `Shift` with the wheel pans sideways. Pinch or use `Cmd/Ctrl` with the wheel for horizontal zoom. Use `Alt` with the wheel or pinch for vertical zoom in lenses that support it. `F` fits or resets the current view. In Mixer, Bank and Macros, you can zoom or scroll one tile without disturbing another. Try pinning a Mixer to a bus while a second Mixer follows your selection.
 - **Follow playback.** The global header’s **Follow** button controls whether the viewport moves with playback. Tile **Follow** controls which selection a lens displays.
 
 ## Make a groove

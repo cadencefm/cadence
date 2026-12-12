@@ -230,7 +230,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         }
         app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
             .unwrap();
-        app.set_viewport_metrics(1100.0, 660.0);
+        cadence_gui::layout::apply_pane_metrics(
+            &mut app,
+            cadence_gui::display::Rect::new(0.0, 0.0, 1100.0, 660.0),
+        );
         app.scroll_deck(cadence_app::DeckKind::Mixer, 2.0, 0.0);
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
         let px_scr_dark = render_checked(

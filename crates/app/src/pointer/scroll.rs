@@ -115,21 +115,35 @@ impl App {
             DeckKind::Sample => {
                 self.scroll_sample_viewport(delta_x, delta_y);
             }
-            DeckKind::Mixer => self.workspace.pan_mixer(self.doc.project(), dx, dy),
+            DeckKind::Mixer => {
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                self.workspace.pan_mixer(self.doc.project(), tile, dx, dy);
+            }
             DeckKind::Bank => {
                 let delta = if dy != 0 { dy } else { dx };
-                match self.workspace.bank_pane() {
-                    BankPane::Sections => self
-                        .workspace
-                        .pan_bank_sections(self.effective_bank_sections().len(), delta),
-                    BankPane::Launch => self.workspace.pan_bank_launch(self.doc.project(), dx, dy),
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                match self.workspace.bank_pane_at(tile) {
+                    BankPane::Sections => self.workspace.pan_bank_sections(
+                        tile,
+                        self.effective_bank_sections().len(),
+                        delta,
+                    ),
+                    BankPane::Launch => {
+                        self.workspace
+                            .pan_bank_launch(self.doc.project(), tile, dx, dy)
+                    }
                     BankPane::Material => {
-                        let nodes = self.visible_nodes();
+                        let bank = self
+                            .workspace
+                            .lens_at(DeckKind::Bank, tile)
+                            .map_or_else(|| self.bank_ui(), |deck| &deck.state.bank);
+                        let focused = tile.is_none_or(|id| id == self.layout().focus());
+                        let nodes = self.bank_visible_nodes(bank, focused);
                         let selected = nodes
                             .iter()
-                            .position(|node| Some(node.id) == self.selected_node());
+                            .position(|node| Some(node.id) == bank.selected_node());
                         self.workspace
-                            .pan_bank_material(nodes.len(), selected, delta);
+                            .pan_bank_material(tile, nodes.len(), selected, delta);
                     }
                 }
             }

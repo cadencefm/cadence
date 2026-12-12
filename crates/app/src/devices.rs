@@ -244,8 +244,10 @@ impl App {
 
     /// Open the unified Devices deck directly on `tab`.
     pub(crate) fn open_devices_deck(&mut self, tab: DevicesTab) {
-        self.capture.select_devices_tab(tab);
-        self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi));
+        match self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi)) {
+            Ok(()) => self.capture.select_devices_tab(tab),
+            Err(error) => self.feedback.show(error.to_string()),
+        }
     }
 
     pub(crate) fn set_audio_output_choice(&mut self, next: Option<String>) -> Outcome {

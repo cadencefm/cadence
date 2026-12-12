@@ -126,11 +126,11 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
 | **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
 | **`CaptureSession`** | MIDI connection state per direction, held hardware notes and their original destinations, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
-| **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
+| **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, tile-local selection, measured viewport capacity, hover lifetime, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
 | **`AssetCatalogs`** | Sample library, decode requests, waveform cache, preset catalog and groove bank. Only the current request may publish a result, audition it or complete a pending action. Cancellation, reload and project changes invalidate previous requests, including requests for the same path. Directory scans and path resolution use the injected host. Rebasing replaces only project-local roots. |
 | **`Preferences`** | Validated user configuration, settings adjustments and resets, MIDI mappings, pending writes and automatic save policy. The host persists a complete validated value. A failed write stays pending. The Settings overlay owns navigation and draft input. |
-| **`Input`** | Keyboard mode, held keys and their original destinations, Jam layers, accepted searches and gesture lifetime. A press captures the source tile and subject. Release resolves the destination against the visible frame. |
+| **`Input`** | Keyboard mode, held keys and their original destinations, Jam layers and gesture lifetime. A Bank tile owns its accepted filter. The active search overlay owns the draft text. A press captures the source tile and subject. Release resolves the destination against the visible frame. |
 | **`Feedback`** | Lifetime and restoration of transient messages, radial prompts and preview feedback. Capture owns hardware faults and recording state. Dismissing a prompt can reveal a fault but cannot clear it. |
 
 #### Designing a controller boundary
@@ -157,6 +157,16 @@ Each operation has one decision point. The input layer identifies the gesture an
 - Name a single operation for each musical action. A pointer gesture, radial command, MIDI binding, palette entry and host action that promise the same result converge before validation, identity allocation and history. Distinct intentions such as a globally addressed host edit and a visit-local editor gesture carry explicit scope.
 - The document checks references and resolves inherited edits. The live session prepares its matching playback window before publication. History advances only after both preparations succeed. The take records accepted changes at their audible boundary. One accepted gesture produces one history entry, including generated identities, rewiring and linked controls. Rejection leaves the original graph and history intact. Derived projections and controller selection never become a second persistence model.
 
+#### Publishing edits and performance changes
+
+An authored revision and the performance heard at a transport step can differ intentionally. A quantized song edit belongs to the document immediately and reaches the performance at its musical boundary. The live window must already include that transition before the document accepts the edit.
+
+1. `Document` validates the candidate project, allocates any new identities locally and prepares its arrangement score. Live mute and solo changes prepare flags and a matching score without creating an undo entry.
+2. `LiveSession` stages the corresponding performance and compiles the next window. The candidate shares immutable queued edits until a write requires a private queue. A mixed control gesture, a recorded CC point and its ride release, or one staged group must succeed together.
+3. Publish the prepared values before recording newly audible transitions. The take records the starting state and each accepted transition once. A rejected candidate preserves history, pending actions, staging, the last playable window and the journal. Observed hardware time continues independently.
+4. A kept passage can extend only its own current revision. Growth waits for the original placement to land and keeps the same undo entry. Each extension reaches the take at the corresponding performance step. A failed extension leaves the previous interval available for retry.
+5. Prepare replacement scores before changing documents, crossing document boundaries in history or installing a recovered snapshot. A failed take write keeps the performance available for explicit recovery. See [take persistence](docs/spec/protocols.md#take-persistence-and-recovery).
+
 The host enumerates hardware away from the GUI and audio callback. Capture owns the distinction between an intentionally disabled MIDI port, a connected port and a missing port that may return. A lost input releases its held notes against their original racks. Feedback reflects the active output connection. The standalone `cadence-midi` controller exercises this contract through the operating system with the same messages a physical controller can send.
 
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
@@ -173,6 +183,8 @@ The active overlay owns its input. Only its top frame can accept, cancel or dism
 #### Occurrence, selection and hardware context
 
 A placement retains its identity across the audible segments created by Silence, pickup overlaps and conductor changes. A lens binds to an occurrence and a clock as well as a node. Graph navigation preserves this context. A pin freezes the inspection target. Edit scope determines the recipients. Opening Sound Rack or Mixer from a pinned Material Rack follows that occurrence’s destination even when Score is on another use of the same source. A gesture addresses the initiating tile and precise voice, including repeated pitches at different offsets. Group changes use one bounded delta across the selected voices and commit together.
+
+Every viewport operation resolves a concrete tile before changing its state. The GUI reports capacity for each visible tile using the same scaled geometry as painting and hit testing. Hidden siblings retain their position. Mixer pins hold the addressed rack, Bank tiles keep their own filter and launch cursor, and each Macros tile owns its dial and binding selection. Transport and authored controls remain shared.
 
 A step query borrows the song and the musical context of the addressed Lens. Copying, transposing or moving a phrase resolves source and destination pitches at their respective steps, including across a conductor change. Reading an arbitrary step never moves the editing cursor. The Lens owns the bounded cursor, voice, source, marquee and pitch range locked for an edit. A change of subject or edit scope invalidates incompatible selection state.
 
@@ -199,7 +211,7 @@ Everyday creation is **zero-modal** (direct clicks, double-click to create/place
 Domain-specific operation types compose into one closed `PointerOp` enum. Each family handles its variants exhaustively. The session boundary owns gesture history, error feedback, viewport synchronization and follow policy. A target resolved during hover is provisional. Resolve the drop again on release and validate it against the live document before accepting an edit.
 
 - `cadence-gui` renders from immutable `(&FrameView, &Theme)` and co-emits typed `HitTarget` regions into `HitMap`.
-- Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** that read **strictly from `FrameView` + `HitMap`** — never reaching into `app.project()` or `app.view_state()`.
+- Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** that read **strictly from `FrameView` + `HitMap`** — without reaching into the session or document for additional decisions.
 - All interaction constants (drag sensitivities, deadzones, slop, zoom step, snap thresholds) live in one authoritative table (scaled by `ui_scale` for screen-space distances) and all musical/parameter bounds come directly from `cadence-core` domain constants.
 - Every state mutation flows through typed `PointerOp` / command entry points on `App` (with explicit drag-gesture begin/end bracketing for undo coalescing).
 

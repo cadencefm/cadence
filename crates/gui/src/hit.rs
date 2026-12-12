@@ -411,6 +411,7 @@ pub enum DevicesHit {
 pub enum TakeHit {
     BarCard(usize),
     ArmToggle,
+    SaveAs,
 }
 
 /// Interactive targets inside the standalone Conductor Orbit Lens (`DeckKind::Orbit`).

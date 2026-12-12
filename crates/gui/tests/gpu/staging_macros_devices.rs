@@ -449,6 +449,55 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
 }
 
 #[test]
+fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
+    use cadence_app::pointer::WorkspaceOp;
+    use cadence_gui::display::Rect;
+    use cadence_gui::layout::apply_pane_metrics;
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        for (scale, percent) in [(0.85, 85), (1.0, 100), (1.5, 150)] {
+            let mut app = setup_macro_showcase_app();
+            app.apply_config(cadence_core::config::UserConfig {
+                ui_scale: scale,
+                show_output_monitor: false,
+                ..app.config().clone()
+            })
+            .unwrap();
+            for (before, kind) in [
+                (DeckKind::Arrange, DeckKind::Bank),
+                (DeckKind::Pattern, DeckKind::Macros),
+            ] {
+                let tile = app.layout().find_kind(before).unwrap();
+                app.apply_pointer_op(WorkspaceOp::SetTileKind { tile, kind })
+                    .unwrap();
+            }
+            app.zoom_deck_horizontal(DeckKind::Bank, 1.25);
+            app.zoom_deck_vertical(DeckKind::Bank, 1.25);
+            app.zoom_deck_horizontal(DeckKind::Macros, 1.5);
+            app.zoom_deck_vertical(DeckKind::Macros, 1.15);
+            app.set_macro_slot(0);
+            let snap = build_snapshot(app.project(), 14);
+            apply_pane_metrics(
+                &mut app,
+                Rect::new(0.0, 0.0, DEFAULT_W as f32, DEFAULT_H as f32),
+            );
+            let frame = app.frame_view(&snap, STATUS);
+            for (name, theme) in [
+                ("dark", Theme::cadence_dark()),
+                ("light", Theme::studio_light()),
+            ] {
+                render_checked(
+                    gpu,
+                    &format!("bank-macros-{name}-{percent}.png"),
+                    &frame,
+                    &theme,
+                    0.20,
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();

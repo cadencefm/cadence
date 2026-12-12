@@ -89,7 +89,7 @@ mod value_editor;
 mod verbs;
 pub mod view;
 mod workspace;
-pub use workspace::{ArrangeUiState, BankUiState};
+pub use workspace::{ArrangeUiState, BankUiState, MixerUiState};
 mod zones;
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
@@ -144,9 +144,7 @@ pub use recording::{
     StartRecordingOpts,
 };
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
-pub use state::{
-    AssetCatalogs, HelpUiState, SampleToolbarField, SettingsUiState, TakeSession, ViewState,
-};
+pub use state::{AssetCatalogs, HelpUiState, SampleToolbarField, SettingsUiState, TakeSession};
 pub use transport::Transport;
 pub use value_editor::{ValueCursorView, ValueInputView};
 pub use view::HelpTab;
@@ -514,21 +512,25 @@ impl App {
         self.workspace.rack_ui_for_rack(rack_id)
     }
 
-    /// Update viewport-dependent paging and scroll metrics from the frontend's Mixer pane
-    /// inner dimensions so keyboard paging stays aligned without mutating `view_state` directly.
-    pub fn set_viewport_metrics(&mut self, mixer_inner_w: f32, mixer_inner_h: f32) {
-        let total_racks = self.all_racks().len();
-        self.workspace
-            .update_mixer_viewport(mixer_inner_w, mixer_inner_h, total_racks);
+    pub fn mixer_ui(&self) -> &MixerUiState {
+        self.workspace.mixer()
+    }
+
+    pub fn mixer_viewport_context(&self, tile: layout::TileId) -> Option<(view::ListZoom, usize)> {
+        let deck = self.workspace.lens_at(DeckKind::Mixer, Some(tile))?;
+        Some((deck.state.mixer.zoom(), self.doc.project().racks.len() + 1))
+    }
+
+    pub fn set_mixer_viewport(&mut self, tile: layout::TileId, capacity: view::MixerCapacity) {
+        self.workspace.update_mixer_viewport(tile, capacity);
+    }
+
+    /// Reconcile cursor windows once all visible tiles have received their dimensions.
+    pub fn sync_viewport_metrics(&mut self) {
+        self.workspace.invalidate_score_page();
         let page_steps = self.arrange_page_steps();
         self.set_arrange_page_size(page_steps);
         self.sync_viewports();
-    }
-
-    /// Update Bank pane visible row capacities from rendered GPU geometry for jump-free wheel scroll.
-    pub fn set_bank_viewport_rows(&mut self, lane_rows: usize, material_rows: usize) {
-        self.workspace
-            .update_bank_viewport(lane_rows, material_rows);
     }
 
     pub(crate) fn sync_viewports(&mut self) {
@@ -542,7 +544,7 @@ impl App {
     }
 
     pub fn status(&self) -> &str {
-        self.feedback.status(&self.capture)
+        self.feedback.status(&self.capture, self.takes())
     }
 
     pub fn prepend_status_warning(&mut self, warning: impl Into<String>) {
@@ -627,10 +629,6 @@ impl App {
         self.workspace.arrange()
     }
 
-    pub fn view_state(&self) -> &ViewState {
-        self.workspace.view()
-    }
-
     pub fn detail(&self) -> Detail {
         self.workspace.detail()
     }
@@ -708,11 +706,11 @@ impl App {
     }
 
     pub fn query(&self) -> &str {
-        self.input.material_query().as_str()
+        self.bank_ui().query().as_str()
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
-        self.input.set_material_query(query.into());
+        self.workspace.accept_material_query(query.into().into());
     }
 
     /// Configure a directory for streaming auto-recorded session take journals.
@@ -722,11 +720,7 @@ impl App {
     }
     /// Snapshot of the currently rolling take, or the most recently sealed take.
     pub fn current_take(&self) -> Option<cadence_core::take::Take> {
-        if let Some(journal) = &self.session.takes().active {
-            Some(journal.snapshot(self.session.performance().next_step))
-        } else {
-            self.session.takes().last.clone()
-        }
+        self.session.current_take()
     }
     /// Disk path of the currently open session take journal, if disk-backed.
     pub fn active_take_path(&self) -> Option<&Path> {
@@ -767,12 +761,8 @@ impl App {
     }
 
     /// Export the current (or most recently sealed) take to `path`.
-    pub fn save_take(&self, path: &Path) -> Result<cadence_core::take::Take> {
-        let take = self
-            .current_take()
-            .context("No take has been recorded yet")?;
-        self.io.save_take(path, &take)?;
-        Ok(take)
+    pub fn save_take(&mut self, path: &Path) -> Result<cadence_core::take::Take> {
+        self.session.save_take(self.io.as_ref(), path)
     }
     /// The authored project. Changes go through actions and commands.
     pub fn project(&self) -> &Project {
@@ -948,7 +938,7 @@ impl App {
     }
     #[inline]
     pub fn hovered_context(&self) -> Option<pointer::HoveredContext> {
-        self.workspace.view().hovered
+        self.workspace.hovered_context()
     }
     #[inline]
     pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) {
@@ -956,7 +946,7 @@ impl App {
     }
     #[inline]
     pub fn is_hover_suppressed_until_move(&self) -> bool {
-        self.workspace.view().hover_suppressed_until_move
+        self.workspace.hover_suppressed()
     }
     #[inline]
     pub fn clear_hover_suppression(&mut self) {
@@ -1035,7 +1025,7 @@ impl App {
                 }),
             ),
             ConfirmAction::ImportExternal(_) => ("Import", None),
-            ConfirmAction::LoadTake(_) if self.has_unsaved_take_events() => {
+            ConfirmAction::LoadTake(_) if self.session.takes().needs_confirmation() => {
                 ("Discard Take & Load", Some("Save Take & Load"))
             }
             ConfirmAction::LoadTake(_) => ("Load Take", None),
@@ -1097,9 +1087,9 @@ impl App {
                 };
                 ("UNSAVED MATERIAL", msg)
             }
-            ConfirmAction::LoadTake(_) if self.has_unsaved_take_events() => (
+            ConfirmAction::LoadTake(_) if self.session.takes().needs_confirmation() => (
                 "UNSAVED TAKE",
-                "Current take has unsaved events.\nSave the take before loading, or discard it and load?"
+                "The current take has not been saved.\nSave the take before loading, or discard it and load?"
                     .into(),
             ),
             ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
@@ -1230,10 +1220,7 @@ impl App {
         }
     }
     pub fn visible_nodes(&self) -> Vec<&Node> {
-        self.overlays
-            .search_query()
-            .unwrap_or(self.input.material_query())
-            .visible_nodes(self.doc.project())
+        self.bank_visible_nodes(self.bank_ui(), true)
     }
     pub fn node(&self, id: Id) -> Option<&Node> {
         self.doc.project().node(id)
@@ -1371,8 +1358,12 @@ impl App {
         };
         self.dismiss_transient_modals();
         out.merge(self.release_held());
-        if self.dirty() {
+        if let Err(error) = self.session.takes().require_saved_recovery() {
+            self.feedback.show(format!("{error:#}"));
+        } else if self.dirty() {
             self.open_confirm_overlay(ConfirmAction::Quit);
+        } else if let Err(error) = self.finish_take_for_exit() {
+            self.feedback.show(format!("{error:#}"));
         } else {
             out.quit = true;
         }

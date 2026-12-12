@@ -5,7 +5,7 @@
 //! shared by both pointer drag-drop and the translucent snap preview overlay.
 use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
-use crate::metrics::{effective_ui_scale, scaled_chrome_heights, LAYOUT_GAP, UI_SCALE_DEFAULT};
+use crate::metrics::{effective_ui_scale, scaled_chrome_heights, LAYOUT_GAP};
 use crate::widgets::layout_stack::Dock;
 use cadence_app::layout::{
     sanitize_ratio, DeckKind, DropZone, Layout, SplitAxis, SplitId, TileId, TileNode,
@@ -35,42 +35,6 @@ pub struct FrameLayoutRects {
     pub footer: Rect,
     pub decks: Vec<(usize, Rect)>,
     pub gutters: Vec<SplitGutterRect>,
-}
-
-/// Actual logical inner pane dimensions derived from the live BSP `Layout`,
-/// used to keep keyboard paging (`mixer_page_size`) and vertical detail scroll
-/// (`mixer_detail_rows`) aligned with rendered GPU deck geometry across resizes,
-/// zoom toggles, and DPI changes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewportPaneMetrics {
-    pub mixer_inner_w: f32,
-    pub mixer_inner_h: f32,
-    pub bank_lane_rows: usize,
-    pub bank_material_rows: usize,
-}
-
-fn bank_rows_for_pane(rect: Rect, zoomed: bool, inset_y: f32, scale: f32) -> (usize, usize) {
-    let inner_w = (rect.w - DECK_FRAME_INSET_X).max(0.0) / scale;
-    let inner_h = (rect.h - inset_y).max(0.0) / scale;
-    let sec_h = if inner_h >= 160.0 { 44.0 } else { 0.0 };
-    let parts_cap = if zoomed {
-        inner_h * 0.62 - sec_h
-    } else {
-        inner_h * 0.52 - sec_h
-    }
-    .max(0.0);
-    let parts_body = (parts_cap - if zoomed { 22.0 } else { 18.0 }).max(0.0);
-    let lane_row_h: f32 = if zoomed {
-        56.0
-    } else if inner_w >= 380.0 && parts_body >= 140.0 {
-        36.0
-    } else {
-        26.0
-    };
-    let lane_rows = (parts_body / lane_row_h).floor().max(1.0) as usize;
-    let mat_body = (inner_h - sec_h - parts_cap - 29.0).max(34.0);
-    let mat_rows = (mat_body / 34.0).floor().max(1.0) as usize;
-    (lane_rows, mat_rows)
 }
 
 fn solve_tree(
@@ -205,51 +169,57 @@ pub fn drop_zone_preview_rect(tile_rect: Rect, zone: DropZone) -> Rect {
     }
 }
 
-/// Compute actual logical inner width and height of the Mixer pane from `Layout` at default scale (`1.0`).
-pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetrics {
-    compute_pane_metrics_scaled(layout, viewport, UI_SCALE_DEFAULT)
+/// Project only displayed tiles. A maximized lens must never replace its
+/// hidden siblings' dimensions with those of the whole window.
+fn visible_tiles(
+    tree: &TileNode,
+    maximized: Option<TileId>,
+    body: Rect,
+    gutters: &mut Vec<SplitGutterRect>,
+) -> Vec<(TileId, Rect)> {
+    if let Some(id) = maximized {
+        return vec![(id, body)];
+    }
+    let mut tiles = Vec::new();
+    solve_tree(tree, body, &mut tiles, gutters);
+    tiles
 }
 
-/// Compute actual logical inner width and height of the Mixer pane from `Layout` and `ui_scale`.
-pub fn compute_pane_metrics_scaled(
+fn pane_metrics(
     layout: &Layout,
     viewport: Rect,
     ui_scale: f32,
-) -> ViewportPaneMetrics {
+) -> impl Iterator<Item = (TileId, f32, f32)> {
     let (_, body, _) = split_chrome(viewport, ui_scale);
     let inset_y = deck_frame_inset_y_scaled(ui_scale);
     let scale = effective_ui_scale(viewport, ui_scale);
-    if layout.zoomed() {
-        let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(body, true, inset_y, scale);
-        return ViewportPaneMetrics {
-            mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0) / scale,
-            mixer_inner_h: (body.h - inset_y).max(0.0) / scale,
-            bank_lane_rows,
-            bank_material_rows,
-        };
-    }
+    let maximized = layout.zoomed().then_some(layout.focus());
+    visible_tiles(layout.root(), maximized, body, &mut Vec::new())
+        .into_iter()
+        .map(move |(id, rect)| {
+            let width = (rect.w - DECK_FRAME_INSET_X).max(0.0) / scale;
+            let height = (rect.h - inset_y).max(0.0) / scale;
+            (id, width, height)
+        })
+}
 
-    let mut tiles = Vec::new();
-    let mut gutters = Vec::new();
-    solve_tree(layout.root(), body, &mut tiles, &mut gutters);
-    let mixer_rect = tiles
-        .iter()
-        .find(|&&(id, _)| layout.deck(id).is_some_and(|d| d.kind == DeckKind::Mixer))
-        .map(|&(_, r)| r)
-        .unwrap_or(body);
-    let bank_rect = tiles
-        .iter()
-        .find(|&&(id, _)| layout.deck(id).is_some_and(|d| d.kind == DeckKind::Bank))
-        .map(|&(_, r)| r)
-        .unwrap_or(body);
-    let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(bank_rect, false, inset_y, scale);
-
-    ViewportPaneMetrics {
-        mixer_inner_w: (mixer_rect.w - DECK_FRAME_INSET_X).max(0.0) / scale,
-        mixer_inner_h: (mixer_rect.h - inset_y).max(0.0) / scale,
-        bank_lane_rows,
-        bank_material_rows,
+/// Native redraws and control-socket pointer frames use the same tile geometry.
+pub fn apply_pane_metrics(app: &mut cadence_app::App, viewport: Rect) {
+    for (tile, width, height) in pane_metrics(app.layout(), viewport, app.config().ui_scale) {
+        match app.layout().deck(tile).map(|d| d.kind) {
+            Some(DeckKind::Mixer) => {
+                crate::decks::mixer::update_mixer_viewport(app, tile, width, height)
+            }
+            Some(DeckKind::Bank) => {
+                crate::decks::bank::update_bank_viewport(app, tile, width, height)
+            }
+            Some(DeckKind::Macros) => {
+                crate::decks::macros::update_macros_viewport(app, tile, width, height)
+            }
+            _ => {}
+        }
     }
+    app.sync_viewport_metrics();
 }
 
 /// Use identical workspace bounds when measuring visible rows and painting tiles.
@@ -264,26 +234,9 @@ fn split_chrome(viewport: Rect, ui_scale: f32) -> (Rect, Rect, Rect) {
 pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
     let (header, body, footer) = split_chrome(viewport, frame.chrome.ui_scale);
 
-    if frame.zoomed {
-        let decks = frame
-            .decks
-            .iter()
-            .enumerate()
-            .find(|(_, d)| d.id == frame.focused)
-            .map(|(i, _)| vec![(i, body)])
-            .unwrap_or_default();
-        return FrameLayoutRects {
-            header,
-            body,
-            footer,
-            decks,
-            gutters: Vec::new(),
-        };
-    }
-
-    let mut raw_tiles = Vec::new();
     let mut gutters = Vec::new();
-    solve_tree(&frame.tile_tree, body, &mut raw_tiles, &mut gutters);
+    let maximized = frame.zoomed.then_some(frame.focused);
+    let raw_tiles = visible_tiles(&frame.tile_tree, maximized, body, &mut gutters);
 
     let mut decks = Vec::with_capacity(raw_tiles.len());
     for (tile_id, rect) in raw_tiles {
@@ -324,9 +277,57 @@ mod tests {
             None,
         );
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        let m = compute_pane_metrics(&layout, vp);
-        assert!(m.mixer_inner_w > 1000.0);
-        assert!(m.mixer_inner_h > 300.0 && m.mixer_inner_h < 600.0);
+        let mixer = layout.find_kind(DeckKind::Mixer).unwrap();
+        let (_, width, height) = pane_metrics(&layout, vp, crate::metrics::UI_SCALE_DEFAULT)
+            .find(|&(tile, _, _)| tile == mixer)
+            .unwrap();
+        assert!(width > 1000.0);
+        assert!(height > 300.0 && height < 600.0);
+    }
+
+    #[test]
+    fn mixer_metrics_match_each_visible_split_and_preserve_hidden_tiles() {
+        use cadence_app::pointer::WorkspaceOp;
+        let mut app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            "mixer-panes.json".into(),
+        )
+        .unwrap();
+        app.apply_pointer_op(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+            .unwrap();
+        let first = app.layout().focus();
+        app.apply_pointer_op(WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Mixer),
+        })
+        .unwrap();
+        let second = app.layout().focus();
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
+        let split = compute_layout(&frame, viewport)
+            .gutters
+            .into_iter()
+            .find(|g| g.axis == SplitAxis::Horizontal)
+            .unwrap()
+            .split_id;
+        app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
+            .unwrap();
+        apply_pane_metrics(&mut app, viewport);
+        let wide_rows = app.mixer_ui().detail_rows();
+        assert!(app.mixer_ui().page_size() > 1);
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.mixer_ui().page_size(), 1);
+        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
+        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
+            .unwrap();
+        apply_pane_metrics(&mut app, viewport);
+        assert!(app.mixer_ui().detail_rows() > wide_rows);
+        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.mixer_ui().page_size(), 1);
+        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
     }
 
     #[test]

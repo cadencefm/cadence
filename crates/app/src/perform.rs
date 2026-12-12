@@ -1,6 +1,7 @@
 //! Performing: launching nodes over the arrangement, live mute and solo,
 //! live parameter values, staging, and live edits on the single performance clock.
 use super::{App, Outcome};
+use crate::live_session::{LiveBatch, Ride};
 use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
@@ -210,68 +211,31 @@ impl App {
         ));
     }
 
-    /// Propagate a live-flag change. Lane mutes/solos land on the boundary when
-    /// playing; rack mutes/solos affect the static mixer and take effect now
-    /// without landing pending launches, lane flags, or timeline remaps.
-    /// Returns `Some(pending_id)` when a lane-flag change remains queued for a future boundary.
-    fn live_flags_changed(
-        &mut self,
-        previous: &LiveFlags,
-        boundary: Boundary,
-        label: &str,
-    ) -> Result<Option<u64>> {
-        let mut pending_id = None;
-        if !previous.mixer_compatible(self.doc.flags()) {
-            self.session.apply_rack_flags(self.doc.flags(), label);
-        }
-        let lane_changed = previous.muted_lanes != self.doc.flags().muted_lanes
-            || previous.solo_lanes != self.doc.flags().solo_lanes;
-        if lane_changed {
-            let at = self
-                .session
-                .performance()
-                .boundary(self.doc.project(), boundary)?;
-            let id = self.session.enqueue(
-                at,
-                Change::Flags {
-                    flags: self.doc.flags().clone(),
-                },
-                label.to_string(),
-            );
-            let landed = self.session.land_due();
-            if self
-                .session
-                .performance()
-                .pending
-                .iter()
-                .any(|p| p.id == id)
-            {
-                pending_id = Some(id);
-            }
-            self.describe_landed(landed);
-        }
-        self.refresh_audio()?;
-        Ok(pending_id)
-    }
-
-    /// Lane and rack mute/solo are live state: saved as how you left them,
-    /// never undoable, and never a new song revision.
-    fn set_live_flags(&mut self, next: LiveFlags, label: String) -> Result<Outcome> {
-        let previous = self.doc.flags().clone();
-        if !self.doc.set_flags(next)? {
-            self.feedback.show(label);
-            return Ok(Outcome::default());
-        }
-        let boundary = self.doc.project().timing.launch;
-        let pending_id = self.live_flags_changed(&previous, boundary, &label)?;
-        self.feedback.show(match pending_id {
-            Some(id) => self.describe_landing(&label, id),
-            None => label,
-        });
+    fn schedule_live(&mut self, batch: LiveBatch, label: String) -> Result<Outcome> {
+        let id = self.session.schedule(&mut self.doc, batch)?;
+        self.feedback.show(self.describe_landing(&label, id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
         })
+    }
+
+    /// Rack switches are immediate and independent of lane quantization.
+    fn set_live_flags(&mut self, next: LiveFlags, label: String) -> Result<Outcome> {
+        if self.doc.flags() == &next {
+            self.feedback.show(label);
+            return Ok(Outcome::default());
+        }
+        let at = if self.doc.flags().mixer_compatible(&next) {
+            self.session
+                .performance()
+                .boundary(self.doc.project(), self.doc.project().timing.launch)?
+        } else {
+            self.session.performance().next_step
+        };
+        let mut batch = LiveBatch::at(at);
+        batch.flags(next, &label);
+        self.schedule_live(batch, label)
     }
 
     pub(super) fn set_lane_flags(
@@ -382,20 +346,15 @@ impl App {
         value: Option<f32>,
         label: String,
     ) -> Result<Outcome> {
-        self.doc.project().validate_address(target)?;
-        if let Some(value) = value {
-            ensure!(
-                value.is_finite() && (0.0..=1.0).contains(&value),
-                "A live value is within 0.0..=1.0 (or 0%..=100%)"
-            );
-        }
-        if value.is_none() && self.session.performance().live_value(target).is_none() {
+        let ride = match value {
+            Some(value) => Ride::set(target, value, label.clone())?,
+            None => Ride::release(target, label.clone()),
+        };
+        if !self.session.apply_rides(&self.doc, vec![ride])? {
             self.feedback
                 .show("That parameter has no live value".into());
             return Ok(Outcome::default());
         }
-        self.session.ride(target, value, label.clone());
-        self.refresh_audio()?;
         self.feedback.show(label);
         Ok(Outcome {
             changed: true,
@@ -435,22 +394,19 @@ impl App {
 
     /// Release every live value, returning each parameter to its written or driven value.
     pub(crate) fn release_live_values(&mut self) -> Result<Outcome> {
-        let targets: Vec<ParamRef> = self
-            .session
-            .performance()
-            .live_values()
-            .iter()
-            .map(|(target, _)| *target)
-            .collect();
+        let targets = self.session.performance().live_values();
         if targets.is_empty() {
             self.feedback.show("No live values to release".into());
             return Ok(Outcome::default());
         }
         let count = targets.len();
-        for target in targets {
-            self.session.ride(target, None, String::new());
-        }
-        self.refresh_audio()?;
+        let releases = targets
+            .iter()
+            .map(|&(target, _)| {
+                Ride::release(target, format!("Release {}", self.param_label(target)))
+            })
+            .collect();
+        self.session.apply_rides(&self.doc, releases)?;
         self.feedback.show(format!(
             "Released {count} live value{} · written/driven values play again",
             if count == 1 { "" } else { "s" }
@@ -633,15 +589,13 @@ impl App {
                 if flatten { " (flattened)" } else { "" }
             )
         };
-        let out = self.commit(edits, summary.clone())?;
-        for &(target, _) in &entries {
-            if self.session.performance().live_value(target).is_some() {
-                self.session.ride(target, None, String::new());
-            }
-        }
-        self.refresh_audio()?;
-        self.feedback.show(summary);
-        Ok(out)
+        let releases = entries
+            .into_iter()
+            .map(|(target, _)| {
+                Ride::release(target, format!("Release {}", self.param_label(target)))
+            })
+            .collect();
+        self.commit_with_rides(edits, summary, releases)
     }
 
     /// What drives `target` at the position being heard, or at the cursor when stopped.
@@ -656,13 +610,16 @@ impl App {
 
     /// Set any valid parameter address live by hand: `name` is how the status line calls it.
     pub(crate) fn ride(&mut self, target: ParamRef, name: &str, value: f32) -> Result<Outcome> {
-        self.doc.project().validate_address(target)?;
+        let label = self.ride_label(target, name, value);
+        self.set_live_value(target, Some(value), label)
+    }
+
+    pub(super) fn ride_label(&self, target: ParamRef, name: &str, value: f32) -> String {
         let formatted = self.format_param_normalized_value(target, value);
-        let label = match self.driven_now(target) {
+        match self.driven_now(target) {
             Some(driven) => format!("{name} live at {formatted} over {}", driven.curve),
             None => format!("{name} live at {formatted}"),
-        };
-        self.set_live_value(target, Some(value), label)
+        }
     }
 
     /// Nudge a parameter live by hand from where it is now (live value, active curve/section
@@ -704,14 +661,17 @@ impl App {
         self.set_live_value(target, None, label).map(Some)
     }
 
-    pub(super) fn describe_landing(&self, label: &str, pending_id: u64) -> String {
+    pub(super) fn describe_landing(&self, label: &str, pending_id: Option<u64>) -> String {
+        let Some(pending_id) = pending_id else {
+            return label.to_owned();
+        };
         if !self.session.performance().playing {
             return label.to_string();
         }
         let Some(pending) = self
             .session
             .performance()
-            .pending
+            .pending()
             .iter()
             .find(|p| p.id == pending_id)
         else {
@@ -731,7 +691,7 @@ impl App {
         if !self.session.performance().playing {
             return Outcome::default();
         }
-        let target = self.session.performance().next_step + steps;
+        let target = self.session.performance().next_step.saturating_add(steps);
         let stop = if self.is_solo_auditioning() {
             None
         } else {
@@ -751,8 +711,13 @@ impl App {
             .project()
             .bar_map()
             .snap_bar_down(self.session.performance().next_step.saturating_sub(1));
-        if self.session.performance().base != bar_start && self.refresh_audio().is_ok() {
-            out.changed = true;
+        if self.session.performance().base != bar_start {
+            match self.refresh_audio() {
+                Ok(()) => out.changed = true,
+                Err(error) => self
+                    .feedback
+                    .show(format!("Live window update failed · {error:#}")),
+            }
         }
         out
     }
@@ -774,18 +739,9 @@ impl App {
             .session
             .performance()
             .boundary(self.doc.project(), boundary)?;
-        let pending_id = self
-            .session
-            .enqueue(at, Change::Launch { lane, entry }, label.clone());
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
-        self.feedback
-            .show(self.describe_landing(&label, pending_id));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
+        let mut batch = LiveBatch::at(at);
+        batch.launch(lane, entry, label.clone());
+        self.schedule_live(batch, label)
     }
 
     pub(super) fn release_lane(&mut self, lane: Id, at: Option<Boundary>) -> Result<Outcome> {
@@ -809,18 +765,9 @@ impl App {
             self.doc.project(),
             at.unwrap_or(self.doc.project().timing.launch),
         )?;
-        let pending_id = self
-            .session
-            .enqueue(at, Change::Release { lane }, label.clone());
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
-        self.feedback
-            .show(self.describe_landing(&label, pending_id));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
+        let mut batch = LiveBatch::at(at);
+        batch.release(lane, label.clone());
+        self.schedule_live(batch, label)
     }
 
     pub(super) fn release_all(&mut self, at: Option<Boundary>) -> Result<Outcome> {
@@ -855,7 +802,7 @@ impl App {
             || self
                 .session
                 .performance()
-                .pending
+                .pending()
                 .iter()
                 .any(|p| matches!(p.change, Change::Launch { .. } | Change::Release { .. }));
         if !has_overrides {
@@ -866,34 +813,10 @@ impl App {
             self.doc.project(),
             at.unwrap_or(self.doc.project().timing.launch),
         )?;
-        let pending_id = self
-            .session
-            .enqueue(at, Change::ReleaseAll, "release all".into());
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
-        self.feedback
-            .show(self.describe_landing("Release all", pending_id));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
-    }
-
-    /// Re-derive `doc.flags()` from `live.heard_flags()` plus any remaining
-    /// pending `Change::Flags` in scheduled order so UI mute/solo stays synced with audio.
-    pub(super) fn sync_flags_from_live(&mut self) -> Result<()> {
-        let mut ordered: Vec<&cadence_core::live::Pending> =
-            self.session.performance().pending.iter().collect();
-        ordered.sort_by_key(|p| p.at);
-        let mut effective = self.session.performance().heard_flags().clone();
-        for pending in ordered {
-            if let Change::Flags { flags } = &pending.change {
-                effective = flags.clone();
-            }
-        }
-        self.doc.set_flags(effective)?;
-        Ok(())
+        let label = String::from("Release all");
+        let mut batch = LiveBatch::at(at);
+        batch.release_all();
+        self.schedule_live(batch, label)
     }
 
     /// Toggle a lane: release it if it plays (or is about to), otherwise relaunch
@@ -914,18 +837,14 @@ impl App {
     }
 
     pub(super) fn cancel_pending(&mut self, all: bool) -> Result<Outcome> {
-        let Some((labels, had_flags)) = self.session.cancel_pending(all) else {
-            self.feedback.show(if self.live().pending.is_empty() {
+        let Some(labels) = self.session.cancel_pending(&mut self.doc, all)? else {
+            self.feedback.show(if self.live().pending().is_empty() {
                 "Nothing pending".into()
             } else {
                 "Pending song edits stay · use Undo to remove them".into()
             });
             return Ok(Outcome::default());
         };
-        if had_flags {
-            self.sync_flags_from_live()?;
-        }
-        self.refresh_audio()?;
         self.feedback
             .show(format!("Cancelled {}", summarize_change_labels(&labels)));
         Ok(Outcome {
@@ -962,73 +881,51 @@ impl App {
                 _ => {}
             }
         }
-        if self.doc.set_flags(next_flags)? {
-            self.session.enqueue(
-                at,
-                Change::Flags {
-                    flags: self.doc.flags().clone(),
-                },
-                "staged change".into(),
-            );
-        }
-
-        let mut landed_section_start: Option<u32> = None;
-        for change in &changes {
+        let mut batch = LiveBatch::at(at);
+        batch.flags(next_flags, "staged change");
+        let mut jump = None;
+        let looping = self.playing_loop().is_some();
+        for change in changes {
             match change {
                 StagedChange::Launch { lane, entry } => {
-                    let label = self.lane_launch_label(*lane, entry.node);
-                    self.session.enqueue(
-                        at,
-                        Change::Launch {
-                            lane: *lane,
-                            entry: *entry,
-                        },
-                        label,
-                    );
+                    batch.launch(lane, entry, self.lane_launch_label(lane, entry.node));
                 }
                 StagedChange::Release { lane } => {
-                    let label = self
-                        .lane(*lane)
-                        .map_or("lane".into(), |l| format!("{} ■", l.name));
-                    self.session
-                        .enqueue(at, Change::Release { lane: *lane }, label);
+                    let name = &self.lane(lane).context("Staged lane missing")?.name;
+                    batch.release(lane, format!("{name} ■"));
                 }
                 StagedChange::JumpSection { section } => {
-                    if let Some(sec) = self.next_instance_of(*section) {
-                        let looping = self.playing_loop().is_some();
-                        let start = u64::from(sec.start_step);
-                        let len = u64::from(sec.length_steps);
-                        if looping {
-                            self.session.remember_loop(Some(sec.region()));
-                        }
-                        let segment = cadence_core::timeline::Segment::new(
-                            at,
-                            start,
-                            looping.then_some((start, len)),
-                            self.end_rule(),
-                        );
-                        self.session.enqueue(
-                            at,
-                            Change::Timeline { segment },
-                            format!("section {}", sec.name),
-                        );
-                        landed_section_start = Some(sec.start_step);
-                    }
+                    let sec = self
+                        .next_instance_of(section)
+                        .context("Staged section is no longer placed")?;
+                    let start = u64::from(sec.start_step);
+                    let len = u64::from(sec.length_steps);
+                    let segment = cadence_core::timeline::Segment::new(
+                        at,
+                        start,
+                        looping.then_some((start, len)),
+                        self.end_rule(),
+                    );
+                    batch.jump(segment, format!("section {}", sec.name));
+                    jump = Some(sec);
                 }
-                _ => {}
+                StagedChange::Mute { lane, .. } | StagedChange::Solo { lane, .. } => {
+                    ensure!(self.lane(lane).is_some(), "Staged lane missing");
+                }
             }
         }
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        if !self.session.performance().playing {
-            if let Some(start_step) = landed_section_start {
-                self.move_score_cursor(None, start_step);
+        self.session.schedule(&mut self.doc, batch)?;
+        if let Some(section) = jump {
+            if looping {
+                self.session.remember_loop(Some(section.region()));
+            }
+            if !self.session.performance().playing {
+                self.move_score_cursor(None, section.start_step);
                 self.session.seek(at);
                 out.transport
                     .push(cadence_core::runtime::TransportIntent::Seek { step: at });
             }
         }
-        self.refresh_audio()?;
         self.feedback.show(if self.session.performance().playing {
             let bar_map = self.project().bar_map();
             format!(
@@ -1142,8 +1039,8 @@ impl App {
 
     /// Fire, save or discard what has been staged.
     pub(super) fn finish_staging(&mut self, choice: StageChoice) -> Result<Outcome> {
-        let changes = self.session.take_staging().context("Not staging")?;
-        match choice {
+        let changes = self.session.staging().context("Not staging")?;
+        let out = match choice {
             StageChoice::Discard => {
                 self.feedback.show(format!(
                     "Discarded {} staged change{}",
@@ -1158,9 +1055,11 @@ impl App {
             }
             StageChoice::Fire => {
                 let boundary = self.doc.project().timing.launch;
-                self.fire_staged(changes, boundary)
+                self.fire_staged(changes.to_vec(), boundary)
             }
-        }
+        }?;
+        self.session.clear_staging();
+        Ok(out)
     }
 
     pub(super) fn add_launchable(&mut self, lane: Id, entry: Launchable) -> Result<Outcome> {
@@ -1192,38 +1091,40 @@ impl App {
     /// Arming while playing opens a fresh `TakeJournal` from the current step immediately;
     /// disarming while playing seals any active take cleanly.
     pub(crate) fn set_take_armed(&mut self, armed: bool) -> Result<Outcome> {
-        self.session.arm_take(armed);
-        if armed {
-            if self.session.performance().playing && !self.is_solo_auditioning() {
-                self.ensure_take_open()?;
-                self.feedback
-                    .show("Take recording started · disarm to finish".into());
+        let recording = self.session.takes().active.is_some();
+        self.session.arm_take(armed, self.io.as_ref())?;
+        let message = if armed {
+            if self.session.takes().active.is_some() {
+                "Take recording started · disarm to finish"
             } else {
-                self.feedback
-                    .show("Take armed · start playback to record".into());
+                "Take armed · start playback to record"
             }
-        } else if self.session.takes().active.is_some() {
-            self.finish_active_take()?;
-            self.feedback
-                .show("Take disarmed & sealed · open Take to review".into());
+        } else if recording {
+            "Take disarmed & sealed · open Take to review"
         } else {
-            self.feedback.show("Take disarmed".into());
-        }
+            "Take disarmed"
+        };
+        self.feedback.show(message.into());
         Ok(Outcome::default())
+    }
+
+    /// All accepted exits must either have sealed the take or resolved a previous write failure.
+    pub(crate) fn finish_take_for_exit(&mut self) -> Result<()> {
+        self.finish_active_take()?;
+        self.session.takes().require_saved_recovery()
     }
 
     /// Interactive `X` in Take deck: confirm before discarding an unsaved take with events.
     pub(crate) fn request_discard_take(&mut self) -> Result<Outcome> {
-        let Some(take) = self.current_take() else {
+        let Some(events) = self.session.takes().event_count() else {
             self.feedback.show("No take to discard".into());
             return Ok(Outcome::default());
         };
-        if !self.session.takes().saved && !take.events.is_empty() {
+        if self.session.takes().needs_confirmation() {
             self.open_confirm_overlay(super::ConfirmAction::DiscardTake);
             self.feedback.show(format!(
-                "Discard unsaved take ({} event{})?",
-                take.events.len(),
-                if take.events.len() == 1 { "" } else { "s" }
+                "Discard unsaved take ({events} event{})?",
+                if events == 1 { "" } else { "s" }
             ));
             return Ok(Outcome::default());
         }
@@ -1244,12 +1145,19 @@ impl App {
 
     /// Open a take journal when playback starts and take recording is armed.
     pub(super) fn ensure_take_open(&mut self) -> Result<()> {
-        if !self.session.takes().armed || self.session.takes().active.is_some() {
-            return Ok(());
-        }
-        let landed = self.session.land_due();
+        let landed = self.session.open_take(self.io.as_ref())?;
         self.describe_landed(landed);
-        self.session.open_take(self.io.as_ref())
+        Ok(())
+    }
+
+    /// Choose an unused path for both quick save and the Take recovery sheet.
+    pub(crate) fn suggested_take_path(&self) -> Option<PathBuf> {
+        const MAX_CANDIDATES: usize = 10_000;
+        let folder = self.doc.asset_base().join("takes");
+        let stem = crate::slugify(&self.doc.project().title, "take", Some(64));
+        (1..=MAX_CANDIDATES)
+            .map(|n| folder.join(format!("{stem}-{n:03}.take.jsonl")))
+            .find(|p| !self.io.exists(p))
     }
 
     /// Save the active (or most recently sealed) take to the project's `takes/`
@@ -1264,17 +1172,11 @@ impl App {
                     .join(format!("{stem}.take.jsonl"))
             }
             Some(p) => p,
-            None => {
-                let folder = self.doc.asset_base().join("takes");
-                let stem = crate::slugify(&self.doc.project().title, "take", Some(64));
-                (1..)
-                    .map(|n| folder.join(format!("{stem}-{n:03}.take.jsonl")))
-                    .find(|p| !self.io.exists(p))
-                    .expect("free take name")
-            }
+            None => self
+                .suggested_take_path()
+                .context("Choose a different filename in Save Take As")?,
         };
         let take = self.save_take(&target)?;
-        self.session.mark_take_saved();
         self.feedback.show(format!(
             "Saved take: {} bars, {} changes → {}",
             take.bars(),
@@ -1284,18 +1186,10 @@ impl App {
         Ok(Outcome::default())
     }
 
-    /// Whether an active or sealed take holds unsaved recorded performance events.
-    pub(crate) fn has_unsaved_take_events(&self) -> bool {
-        !self.session.takes().saved
-            && self
-                .current_take()
-                .is_some_and(|take| !take.events.is_empty())
-    }
-
     /// Guard interactive take loading behind `Confirm` whenever an unsaved take has
     /// recorded events, stacking above any open FileHub modal cleanly.
     pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
-        if self.has_unsaved_take_events() {
+        if self.session.takes().needs_confirmation() {
             self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
             self.feedback
                 .show("Save or discard the current take before loading another".into());
@@ -1324,8 +1218,8 @@ impl App {
         self.finish_active_take()?;
         let bars = take.bars();
         let events = take.events.len();
+        self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take))?;
         self.session.load_take(take, Some(resolved.clone()));
-        self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take));
         self.feedback.show(format!(
             "Loaded take · {bars} bars, {events} changes ← {} · mark a range to keep",
             resolved.display()
@@ -1344,7 +1238,7 @@ impl App {
             active: live.active().to_vec(),
             live_values: live.live_values().to_vec(),
             pending: live
-                .pending
+                .pending()
                 .iter()
                 .map(|p| LivePendingItem {
                     id: p.id,
@@ -1992,7 +1886,7 @@ mod tests {
         })
         .unwrap();
         assert!(app.status().contains("lands at"), "{}", app.status());
-        assert_eq!(app.session.performance().pending.len(), 1);
+        assert_eq!(app.session.performance().pending().len(), 1);
 
         // Trigger a Bar launch on lane1: late tolerance snaps it to step 16 (< next_step = 18),
         // so `land_due()` lands it immediately while lane0 stays pending at step 32.
@@ -2007,7 +1901,7 @@ mod tests {
             "immediate landing must not report earlier unrelated pending item: {}",
             app.status()
         );
-        assert_eq!(app.session.performance().pending.len(), 1);
+        assert_eq!(app.session.performance().pending().len(), 1);
     }
 
     #[test]

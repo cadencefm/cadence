@@ -1,10 +1,12 @@
 //! Semantic Bank deck view: sections strip, lane launchpad, and material library.
+use crate::workspace::is_bank_material;
 use crate::{App, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::material::{Id, Node, PhaseMode};
 
 #[derive(Clone, Debug)]
 pub struct BankDeckView {
+    pub zoom: super::ListZoom,
     pub jam_active: bool,
     pub zoomed: bool,
     pub staging_count: Option<usize>,
@@ -105,25 +107,90 @@ pub struct BankPatternItem {
     pub unused: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BankViewportContext {
+    pub zoom: super::ListZoom,
+    pub lanes: usize,
+    pub slots: usize,
+    pub has_material: bool,
+    pub section_scroll: Option<usize>,
+}
+
+/// Counts measured from this tile's actual sections, launch cards and library rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BankCapacity {
+    pub(crate) lanes: usize,
+    pub(crate) material: usize,
+    pub(crate) slots: usize,
+    pub(crate) section_rows: usize,
+    pub(crate) visible_sections: usize,
+    pub(crate) section_start: usize,
+}
+
+impl BankCapacity {
+    pub fn new(
+        lanes: usize,
+        material: usize,
+        slots: usize,
+        section_rows: usize,
+        visible_sections: usize,
+        section_start: usize,
+    ) -> Self {
+        Self {
+            lanes: lanes.max(1),
+            material: material.max(1),
+            slots: slots.max(1),
+            section_rows,
+            visible_sections: visible_sections.max(1),
+            section_start,
+        }
+    }
+}
+
 impl App {
-    pub(super) fn build_bank_view(&self) -> BankDeckView {
+    fn bank_query<'a>(
+        &'a self,
+        bank: &'a crate::BankUiState,
+        focused: bool,
+    ) -> &'a crate::input::MaterialQuery {
+        self.overlays
+            .search_query()
+            .filter(|_| focused)
+            .unwrap_or_else(|| bank.query())
+    }
+
+    pub(crate) fn bank_visible_nodes(
+        &self,
+        bank: &crate::BankUiState,
+        focused: bool,
+    ) -> Vec<&Node> {
+        let project = self.project();
+        let pointers = project.pointer_counts();
+        let query = self.bank_query(bank, focused);
+        project
+            .nodes
+            .iter()
+            .filter(|node| is_bank_material(node, &pointers) && query.matches(node))
+            .collect()
+    }
+
+    pub fn bank_sections_view(&self) -> Vec<BankSectionItem> {
         let project = self.project();
         let heard = self.song_step_heard();
         let heard_section = self.section_heard_at(heard);
-        let queued_section_start: Option<u64> =
-            self.session
-                .performance()
-                .pending
-                .iter()
-                .find_map(|p| match p.change {
-                    Change::Timeline { segment } => Some(segment.song),
-                    _ => None,
-                });
+        let queued_section_start: Option<u64> = self
+            .session
+            .performance()
+            .pending()
+            .iter()
+            .find_map(|p| match p.change {
+                Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            });
         let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
         let staged_section = self.staged_section();
         let bar_map = project.bar_map();
-        let sections: Vec<BankSectionItem> = self
-            .effective_bank_sections()
+        self.effective_bank_sections()
             .into_iter()
             .enumerate()
             .filter_map(|(i, id)| {
@@ -150,10 +217,16 @@ impl App {
                     staged: staged_section == Some(s.id),
                 })
             })
-            .collect();
+            .collect()
+    }
 
+    pub(super) fn build_bank_view(&self, bank: &crate::BankUiState, focused: bool) -> BankDeckView {
+        let project = self.project();
+        let heard = self.song_step_heard();
+        let sections = self.bank_sections_view();
+        let bar_map = project.bar_map();
         let bank_lanes = self.play_bank_lanes();
-        let bank = self.bank_ui();
+        let window = BANK_VISIBLE_LAUNCH_SLOTS.max(bank.projected_slots());
         let selected_lane_idx = bank.lane_index();
         let mut lanes = Vec::with_capacity(project.lanes.len());
         let sheets = project.sheets();
@@ -179,18 +252,17 @@ impl App {
                 .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
             let all_launch = &lane.launch;
             let total_launches = all_launch.len();
-            let launch_window_start = if total_launches <= BANK_VISIBLE_LAUNCH_SLOTS {
+            let launch_window_start = if total_launches <= window {
                 0
             } else if !bank.follows_parts() {
-                bank.part_scroll()
-                    .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
+                bank.part_scroll().min(total_launches - window)
             } else if index == selected_lane_idx {
                 bank.slot_index()
-                    .saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
-                    .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
+                    .saturating_sub(window / 2)
+                    .min(total_launches - window)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.session.performance().pending.iter().any(|p| {
+                    self.session.performance().pending().iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -203,17 +275,16 @@ impl App {
                         arranged.and_then(|arr| all_launch.iter().position(|e| e.node == arr))
                     });
                 focus_idx.map_or(0, |idx| {
-                    idx.saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
-                        .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
+                    idx.saturating_sub(window / 2).min(total_launches - window)
                 })
             };
             let parts = all_launch
                 .iter()
                 .enumerate()
                 .skip(launch_window_start)
-                .take(BANK_VISIBLE_LAUNCH_SLOTS)
+                .take(window)
                 .map(|(n, slot)| {
-                    let pending = self.session.performance().pending.iter().find(|p| {
+                    let pending = self.session.performance().pending().iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
@@ -259,14 +330,14 @@ impl App {
         }
 
         let pointers = project.pointer_counts();
-        let total_patterns = project
+        let query = self.bank_query(bank, focused);
+        let eligible = project
             .nodes
             .iter()
-            .filter(|n| n.is_named() || pointers.get(&n.id).copied().unwrap_or(0) >= 2)
-            .count();
-        let patterns = self
-            .visible_nodes()
-            .into_iter()
+            .filter(|node| is_bank_material(node, &pointers));
+        let total_patterns = eligible.clone().count();
+        let patterns = eligible
+            .filter(|node| query.matches(node))
             .map(|n| {
                 let pointer_count = pointers.get(&n.id).copied().unwrap_or(0);
                 let kind_summary = n.body.summary();
@@ -289,7 +360,7 @@ impl App {
                     period: self.node_period(n.id),
                     pointer_count,
                     pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),
-                    selected: Some(n.id) == self.selected_node(),
+                    selected: Some(n.id) == bank.selected_node(),
                     unused: pointer_count == 0,
                 }
             })
@@ -303,6 +374,7 @@ impl App {
         };
 
         BankDeckView {
+            zoom: bank.zoom(),
             jam_active: self.is_jam(),
             zoomed: self.layout().zoomed(),
             staging_count: self.staging().map(<[_]>::len),
@@ -316,7 +388,9 @@ impl App {
             material_follow_selection: bank.follows_material(),
             lane_scroll: bank.lane_scroll(),
             lane_follow_selection: bank.follows_lanes(),
-            search_query: self.search_line().map(str::to_owned),
+            search_query: (focused && self.overlays.search_query().is_some()
+                || !query.as_str().is_empty())
+            .then(|| query.as_str().to_owned()),
             section_bank,
             section_bank_count,
             sections,

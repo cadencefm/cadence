@@ -83,11 +83,11 @@ impl App {
 
     fn activate_config(&mut self, preferences: Preferences) -> Result<()> {
         let cfg = preferences.get();
+        let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
+        self.session
+            .arm_take(cfg.auto_record_takes, self.io.as_ref())?;
         let prev_status = self.feedback.suspend();
-        if cfg.default_preset != 1 {
-            self.apply_layout_preset(cfg.default_preset);
-        }
-        self.set_output_visible(cfg.show_output_monitor)?;
+        self.apply_config_layout(layout);
         self.preferences = preferences;
         let profile = self
             .config()
@@ -98,7 +98,6 @@ impl App {
         self.refresh_catalogs(state::CatalogRefresh::Settings);
         self.session
             .enable_follow(self.config().default_follow == FollowMode::Active);
-        let _ = self.set_take_armed(self.config().auto_record_takes);
         self.feedback.restore(prev_status);
         Ok(())
     }

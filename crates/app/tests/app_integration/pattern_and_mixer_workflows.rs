@@ -2398,7 +2398,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     assert_eq!(app.live().live_value(throw), Some(0.51));
     assert!(app.rack(r0_id).unwrap().out.sends.is_empty());
     assert_eq!(app.revision(), revision);
-    assert_eq!(app.view_state().mixer_slot, cadence_app::MixerSlot::Send(1));
+    assert_eq!(app.mixer_ui().slot(), cadence_app::MixerSlot::Send(1));
     app.press_keys(["0"]).unwrap();
     assert_eq!(app.live().live_value(throw), None);
 
@@ -2414,7 +2414,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     assert_eq!(sends[0].target, ret_mod_id);
     assert!((sends[0].amount - 0.01).abs() < 1e-4);
     assert_eq!(
-        app.view_state().mixer_slot,
+        app.mixer_ui().slot(),
         cadence_app::MixerSlot::Send(0),
         "focus must follow materialized send when it shifts into explicit sends"
     );

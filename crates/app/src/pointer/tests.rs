@@ -639,7 +639,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     assert_eq!(app.selected_rack(), r);
     app.apply_pointer_op(MixerOp::SelectMixerSlot(MixerSlot::Pan))
         .unwrap();
-    assert_eq!(app.workspace.view().mixer_slot, MixerSlot::Pan);
+    assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
     app.apply_pointer_op(DragOp::SetRackPan {
         rack: r,
         norm: 0.75,
@@ -952,7 +952,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.selected_lane(), lane_before);
     assert!(app.workspace.score_state().viewport_start_step > 0);
     let rack_before = app.selected_rack();
-    let slot_before = app.workspace.view().mixer_slot;
+    let slot_before = app.mixer_ui().slot();
     app.apply_pointer_op(ViewportOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 1.0,
@@ -960,7 +960,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     })
     .unwrap();
     assert_eq!(app.selected_rack(), rack_before);
-    assert_eq!(app.workspace.view().mixer_slot, slot_before);
+    assert_eq!(app.mixer_ui().slot(), slot_before);
     let graph_col_before = app.workspace.graph().signal().position().0;
     app.apply_pointer_op(ViewportOp::ScrollDeck {
         deck: DeckKind::Graph,

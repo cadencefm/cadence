@@ -44,7 +44,7 @@ impl App {
         }
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
-            return match self.workspace.view().mixer_slot {
+            return match self.mixer_ui().slot() {
                 MixerSlot::Fader => self.reset_param_default(ParamRef::Out {
                     rack: self.selected_rack(),
                     param: OutParam::Gain,

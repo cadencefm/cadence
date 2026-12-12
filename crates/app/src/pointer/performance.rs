@@ -18,6 +18,7 @@ pub enum PerformanceOp {
     MarqueeSelectTakeBars { start_bar: usize, end_bar: usize },
     KeepTakeSelection,
     ToggleTakeArmed,
+    OpenTakeSave,
     OpenDevices(DevicesTab),
     SelectDevicesTab(DevicesTab),
     SelectDevicesRow { row: usize, activate: bool },
@@ -127,6 +128,10 @@ impl PerformanceOp {
             }
             Self::KeepTakeSelection => app.keep_take_selection(),
             Self::ToggleTakeArmed => app.toggle_take_armed(),
+            Self::OpenTakeSave => {
+                app.open_file_hub_for_take_save();
+                Ok(Outcome::default())
+            }
             Self::OpenDevices(tab) => {
                 app.open_devices_tab(tab);
                 Ok(Outcome::default())

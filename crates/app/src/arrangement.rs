@@ -536,7 +536,7 @@ impl App {
         self.show_workspace(Workspace::Pattern);
         self.workspace.set_pattern_scope(EditScope::Definition);
         self.set_cursor(source.step);
-        self.input.clear_material_query();
+        self.workspace.clear_material_query();
         self.feedback.show(format!(
             "{} · source offset {} / step {}",
             source.name,

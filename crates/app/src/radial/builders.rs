@@ -380,7 +380,7 @@ impl App {
                 }
             }
             NormalScope::Mixer => {
-                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
+                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
                     if let Some(device_id) = self.mixer_focused_insert(idx) {
                         return RadialTarget::Effect {
                             rack: self.selected_rack(),

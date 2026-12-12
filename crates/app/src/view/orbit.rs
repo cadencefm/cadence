@@ -192,7 +192,7 @@ impl App {
             })
         });
 
-        let hovered = self.workspace.view().hovered.and_then(|hover| hover.entity);
+        let hovered = self.hovered_context().and_then(|hover| hover.entity);
 
         // Count every represented lane, but only sample the visible rings.
         // A selected part takes priority within its lane and across the window.

@@ -28,10 +28,16 @@ impl Feedback {
         }
     }
 
-    pub(crate) fn status<'a>(&'a self, capture: &'a CaptureSession) -> &'a str {
+    pub(crate) fn status<'a>(
+        &'a self,
+        capture: &'a CaptureSession,
+        take: &crate::TakeSession,
+    ) -> &'a str {
         let line = self.text();
         if line.is_empty() {
-            capture.active_fault().unwrap_or_default()
+            take.recovery_notice()
+                .or_else(|| capture.active_fault())
+                .unwrap_or_default()
         } else {
             line
         }

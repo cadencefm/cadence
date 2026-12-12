@@ -98,7 +98,7 @@ impl App {
             GraphTarget::Macro(index) => {
                 self.workspace
                     .focus_macro(self.doc.project(), usize::from(index), None);
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
             }
             GraphTarget::Rack(rack) => self.open_rack(rack)?,
             GraphTarget::Effect(id) => self.open_effect(id)?,

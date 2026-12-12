@@ -999,6 +999,9 @@ impl Click<'_> {
             HitTarget::Devices(DevicesHit::Tab(tab)) => {
                 apply_op(app, PerformanceOp::SelectDevicesTab(tab), outcome, redraw);
             }
+            HitTarget::Take(TakeHit::SaveAs) => {
+                apply_op(app, PerformanceOp::OpenTakeSave, outcome, redraw);
+            }
             HitTarget::Take(TakeHit::ArmToggle) => {
                 apply_op(app, PerformanceOp::ToggleTakeArmed, outcome, redraw);
             }

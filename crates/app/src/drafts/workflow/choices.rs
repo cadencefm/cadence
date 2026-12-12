@@ -215,8 +215,7 @@ fn push_typed_nodes(
         if project.node_type(n.id).ok() != Some(want) {
             continue;
         }
-        let ptrs = counts.get(&n.id).copied().unwrap_or(0);
-        let is_visible = n.is_named() || ptrs >= 2;
+        let is_visible = crate::workspace::is_bank_material(n, &counts);
         let label = n.display_name();
         let period = project.node_period(n.id).unwrap_or(0);
         let detail = if is_visible {

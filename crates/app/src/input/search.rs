@@ -16,22 +16,12 @@ impl MaterialQuery {
         &self.0
     }
 
-    pub(crate) fn visible_nodes<'a>(&self, project: &'a Project) -> Vec<&'a Node> {
-        let counts = project.pointer_counts();
-        project
-            .nodes
-            .iter()
-            .filter(|node| {
-                node.is_named() || counts.get(&node.id).copied().unwrap_or_default() >= 2
-            })
-            .filter(|node| {
-                self.0.is_empty()
-                    || matches_query(
-                        &self.0,
-                        &format!("{} {}", node.display_name(), kind_label(&node.body)),
-                    )
-            })
-            .collect()
+    pub(crate) fn matches(&self, node: &Node) -> bool {
+        self.0.is_empty()
+            || matches_query(
+                &self.0,
+                &format!("{} {}", node.display_name(), kind_label(&node.body)),
+            )
     }
 
     pub(crate) fn edit(&mut self, key: KeyEvent) -> SearchInput {
@@ -77,7 +67,7 @@ impl App {
         match self.overlays.edit_search(key) {
             SearchInput::Accept => {
                 if let Some((accepted, origin)) = self.overlays.take_search() {
-                    self.input.accept_material_query(accepted);
+                    self.workspace.accept_material_query(accepted);
                     self.workspace.push_navigation(origin);
                 }
             }

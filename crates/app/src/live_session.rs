@@ -1,8 +1,13 @@
 //! Encapsulated live performance, transport, staging, unified audition, and take session controller.
 
+mod changes;
+pub(crate) use changes::LiveBatch;
 mod clock;
 mod song;
+pub(crate) use song::{PreparedPlayback, Ride};
 mod takes;
+#[cfg(test)]
+mod tests;
 
 use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
 use crate::state::TakeSession;
@@ -152,10 +157,6 @@ impl LiveSession {
         self.from_here = active;
     }
 
-    pub(crate) fn take_from_here(&mut self) -> bool {
-        std::mem::take(&mut self.from_here)
-    }
-
     pub(crate) fn last_export(&self) -> Option<&ExportSummary> {
         self.last_export.as_ref()
     }
@@ -168,12 +169,8 @@ impl LiveSession {
 
     /// Lifetimes of staging, pending forks and export telemetry end together
     /// when the session adopts a different project.
-    pub(crate) fn reset_document_context(
-        &mut self,
-        project: &cadence_core::material::Project,
-        flags: &cadence_core::material::LiveFlags,
-    ) {
-        self.perf = Performance::new_with_flags(project, flags.clone());
+    pub(crate) fn reset_document_context(&mut self, prepared: PreparedPlayback) {
+        self.publish(prepared);
         self.follow.clear_anchors();
         self.clear_staging();
         self.from_here = false;
@@ -247,11 +244,6 @@ impl LiveSession {
     }
 
     #[inline]
-    pub(crate) fn take_staging(&mut self) -> Option<Vec<StagedChange>> {
-        self.staging.take()
-    }
-
-    #[inline]
     pub(crate) fn audition_mode(&self) -> AuditionMode<'_> {
         self.audition.mode(self.perf.audition)
     }
@@ -259,22 +251,6 @@ impl LiveSession {
     #[inline]
     pub(crate) fn has_any_audition(&self) -> bool {
         !matches!(self.audition_mode(), AuditionMode::Idle)
-    }
-
-    /// Install a timeline Score audition and clear any off-timeline preview audition
-    /// so the two audition modes remain mutually exclusive.
-    #[inline]
-    pub(crate) fn set_score_audition(&mut self, audition: Audition) {
-        self.audition.clear_preview();
-        if audition.solo {
-            self.transport.parked.get_or_insert((
-                self.transport.step,
-                self.perf.next_step,
-                self.perf.heard_segment(),
-            ));
-            self.set_clock(0, 0, true);
-        }
-        self.perf.audition = Some(audition);
     }
 
     #[inline]

@@ -1101,7 +1101,7 @@ impl App {
             RadialTarget::Effect { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
                     rack: self.selected_rack(),
-                    slot: self.workspace.view().mixer_slot,
+                    slot: self.mixer_ui().slot(),
                 }),
                 NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
                     self.workspace.control_cursor(),
@@ -1116,7 +1116,7 @@ impl App {
                 )),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
-                    slot: self.workspace.view().mixer_slot,
+                    slot: self.mixer_ui().slot(),
                 }),
             },
             RadialTarget::Sample { slice_index, .. } => {
@@ -1152,7 +1152,7 @@ impl App {
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
                     rack: self.selected_rack(),
-                    slot: self.workspace.view().mixer_slot,
+                    slot: self.mixer_ui().slot(),
                 }),
                 NormalScope::DetailRackPanel
                 | NormalScope::DetailRackZones

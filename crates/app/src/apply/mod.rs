@@ -410,7 +410,7 @@ impl App {
             Action::ToggleTakeArmed => self.toggle_take_armed(),
             Action::DiscardTake => self.discard_take_action(),
             Action::SaveTake { path } => self.save_take_action(path),
-            Action::LoadTake { path } => self.load_take_action(path),
+            Action::LoadTake { path } => self.load_or_confirm_take(path),
             Action::KeepOverride { lane } => match lane {
                 Some(lane) => self.keep_override(lane),
                 None => self.keep_all_overrides(),

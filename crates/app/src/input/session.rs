@@ -1,5 +1,5 @@
 //! Keyboard session, Jam layers and the live pointer gesture.
-use super::{keyboard, MaterialQuery, WorkspaceMode};
+use super::{keyboard, WorkspaceMode};
 use crate::navigation::KitZoneLayout;
 use crate::{Id, PointerDragSession, RackNoteOff};
 
@@ -18,9 +18,6 @@ pub(crate) struct Input {
     focused_lane: Option<Id>,
     /// Which bank of ten lanes and sections the performance keys address.
     bank: usize,
-    /// Accepted material-bank search. The current character edit belongs
-    /// to the active Search overlay until accepted.
-    material_query: MaterialQuery,
 }
 
 impl Default for Input {
@@ -33,7 +30,6 @@ impl Default for Input {
             lane_layer: None,
             focused_lane: None,
             bank: 0,
-            material_query: MaterialQuery::default(),
         }
     }
 }
@@ -119,13 +115,6 @@ impl Input {
         self.drag.observe(before, after);
     }
 
-    pub(crate) fn set_material_query(&mut self, query: String) {
-        self.material_query = MaterialQuery::from(query);
-    }
-    pub(crate) fn clear_material_query(&mut self) {
-        self.material_query = MaterialQuery::default();
-    }
-
     pub(crate) fn held_pitches(&self) -> impl Iterator<Item = u8> + '_ {
         self.held.values().map(|n| n.midi)
     }
@@ -144,14 +133,5 @@ impl Input {
         self.enter_studio();
         self.focused_lane = None;
         self.bank = 0;
-        self.clear_material_query();
-    }
-
-    pub(crate) fn material_query(&self) -> &MaterialQuery {
-        &self.material_query
-    }
-
-    pub(crate) fn accept_material_query(&mut self, query: MaterialQuery) {
-        self.material_query = query;
     }
 }

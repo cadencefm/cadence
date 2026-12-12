@@ -322,10 +322,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 }))
         }
         HitTarget::Bank(h) => {
-            let bank = frame.decks.iter().find_map(|d| match &d.view {
-                DeckView::Bank(b) => Some(b),
-                _ => None,
-            })?;
+            let bank = find_bank_view_for_tile(frame, tile)?;
             let current = RadialTarget::Bank {
                 lane_idx: bank.selected_lane_idx,
                 slot_idx: None,
@@ -494,31 +491,16 @@ fn radial_target_for_deck_tile(
             .unwrap_or(RadialTarget::DeckGeneric {
                 deck: DeckKind::Sample,
             }),
-        DeckKind::Bank => frame
-            .decks
-            .iter()
-            .find_map(|d| match &d.view {
-                DeckView::Bank(b) => Some(RadialTarget::Bank {
-                    lane_idx: b.selected_lane_idx,
-                    slot_idx: None,
-                }),
-                _ => None,
+        DeckKind::Bank => find_bank_view_for_tile(frame, tile)
+            .map(|bank| RadialTarget::Bank {
+                lane_idx: bank.selected_lane_idx,
+                slot_idx: None,
             })
-            .unwrap_or(RadialTarget::DeckGeneric {
-                deck: DeckKind::Bank,
-            }),
-        DeckKind::Macros => frame
-            .decks
-            .iter()
-            .find_map(|d| match &d.view {
-                DeckView::Macros(m) => Some(RadialTarget::MacroSlot {
-                    index: m.selected_index.min(7) as u8,
-                }),
-                _ => None,
-            })
-            .unwrap_or(RadialTarget::DeckGeneric {
-                deck: DeckKind::Macros,
-            }),
+            .unwrap_or(RadialTarget::DeckGeneric { deck: kind }),
+        DeckKind::Macros => find_macros_view_for_tile(frame, tile)
+            .and_then(|macros| macros.slots.get(macros.selected_index))
+            .map(|slot| RadialTarget::MacroSlot { index: slot.index })
+            .unwrap_or(RadialTarget::DeckGeneric { deck: kind }),
         DeckKind::Output | DeckKind::Take | DeckKind::Midi => {
             RadialTarget::DeckGeneric { deck: kind }
         }

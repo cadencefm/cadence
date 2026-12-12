@@ -10,6 +10,12 @@ use crate::*;
 /// Maximum number of breadcrumb entries projected into the UI trail bar.
 const MAX_TRAIL_CRUMBS: usize = 6;
 
+/// A complete layout that has passed the output monitor and capacity checks.
+pub(crate) struct ConfiguredLayout {
+    layout: Layout,
+    preset: Option<WorkspacePreset>,
+}
+
 impl DeckKind {
     /// Resolve the same subject when opening a lens and when following a selection.
     /// A missing subject leaves an existing lens alone. A new lens starts on the song.
@@ -21,14 +27,13 @@ impl DeckKind {
     ) -> Option<Target> {
         match self {
             Self::Pattern => selection.node().map(Target::Node),
-            Self::Rack => Some(Target::Rack(selection.rack())),
+            Self::Rack | Self::Mixer => Some(Target::Rack(selection.rack())),
             Self::Orbit => Some(Target::Orbit(visit())),
             Self::Sample => {
                 sampler().map(|(rack, zone, module)| Target::Sample { rack, zone, module })
             }
             Self::Arrange
             | Self::Bank
-            | Self::Mixer
             | Self::Output
             | Self::Take
             | Self::Graph
@@ -61,6 +66,14 @@ impl TileWorkspace {
     fn activate_focused_lens(&mut self, project: &Project) -> Option<EditScope> {
         self.activate_score(project);
         let deck = self.layout.focused()?;
+        if deck.kind == DeckKind::Bank {
+            self.activate_bank(project);
+            return None;
+        }
+        if let (DeckKind::Mixer, Target::Rack(rack)) = (deck.kind, deck.target) {
+            self.select_rack(rack);
+            return None;
+        }
         let (DeckKind::Pattern, Target::Node(id)) = (deck.kind, deck.target) else {
             return None;
         };
@@ -105,34 +118,68 @@ impl TileWorkspace {
         let mut deck = Deck::new(kind, target);
         if kind == DeckKind::Arrange {
             deck.state.score.position = self.arrange().fork();
+        } else if kind == DeckKind::Bank {
+            deck.state.bank = self.bank().clone();
+        } else if kind == DeckKind::Macros {
+            deck.state.macros = *self.macros();
         }
         deck
     }
 
-    fn show_lens(&mut self, mut deck: Deck) {
-        if deck.kind == DeckKind::Arrange {
-            if let Some(tile) = self.active_score_tile() {
-                self.layout.set_zoom(false);
-                self.layout.set_focus(tile);
-                return;
+    /// A detached cursor is relevant only after the last tile of its kind leaves.
+    fn remember_removed(&mut self, deck: &Deck) {
+        if self.layout.find_kind(deck.kind).is_some() {
+            return;
+        }
+        match deck.kind {
+            DeckKind::Arrange => self.fallback_score_state = deck.state.score.clone(),
+            DeckKind::Bank => self.fallback_bank = deck.state.bank.clone(),
+            DeckKind::Macros => self.fallback_macros = deck.state.macros,
+            DeckKind::Mixer => self.fallback_mixer = deck.state.mixer,
+            DeckKind::Rack
+            | DeckKind::Effect
+            | DeckKind::Orbit
+            | DeckKind::Output
+            | DeckKind::Take
+            | DeckKind::Midi
+            | DeckKind::Graph
+            | DeckKind::Pattern
+            | DeckKind::Sample => {}
+        }
+    }
+
+    fn close_lens(&mut self, id: TileId) -> Result<Deck> {
+        let deck = self
+            .layout
+            .close_tile(id)
+            .context("Cannot close the last remaining tile")?;
+        self.remember_removed(&deck);
+        Ok(deck)
+    }
+
+    fn show_lens(&mut self, mut deck: Deck) -> Result<()> {
+        let existing = match deck.kind {
+            DeckKind::Arrange => self.active_score_tile(),
+            DeckKind::Bank | DeckKind::Macros => self.lens_id(deck.kind, None),
+            _ => None,
+        };
+        if let Some(tile) = existing {
+            self.layout.set_zoom(false);
+            self.layout.set_focus(tile);
+            return Ok(());
+        }
+        match deck.kind {
+            DeckKind::Arrange => deck.state.score = self.fallback_score_state.clone(),
+            DeckKind::Bank | DeckKind::Macros => deck = self.new_lens(deck.kind, deck.target),
+            DeckKind::Mixer if self.layout.find_kind(deck.kind).is_none() => {
+                deck.state.mixer = self.fallback_mixer;
             }
-            deck.state.score = self.fallback_score_state.clone();
+            _ => {}
         }
-        let old = self.active_score_tile();
-        let preserved = old
-            .filter(|_| {
-                self.layout
-                    .tiles()
-                    .iter()
-                    .filter(|t| t.deck.kind == DeckKind::Arrange)
-                    .count()
-                    == 1
-            })
-            .map(|_| self.score_state().clone());
-        self.layout.show(deck);
-        if let Some(score) = preserved.filter(|_| self.active_score_tile().is_none()) {
-            self.fallback_score_state = score;
+        if let Some(previous) = self.layout.show(deck)? {
+            self.remember_removed(&previous);
         }
+        Ok(())
     }
 
     fn change_lens(&mut self, id: TileId, kind: DeckKind, target: Target) -> bool {
@@ -142,11 +189,17 @@ impl TileWorkspace {
         if current.kind == kind {
             return self.layout.set_focus(id);
         }
-        if current.kind == DeckKind::Arrange {
-            self.fallback_score_state = current.state.score.clone();
-        }
         let deck = self.new_lens(kind, target);
-        self.layout.replace_deck(id, deck)
+        let Some(previous) = self.layout.replace_deck(id, deck) else {
+            return false;
+        };
+        self.remember_removed(&previous);
+        true
+    }
+
+    fn keep_only_focused(&mut self) {
+        self.remember_current_lenses();
+        self.layout.only();
     }
 
     /// Report the focused canvas first, then prefer a following canvas over a pin.
@@ -199,8 +252,8 @@ impl TileWorkspace {
                     .split_tile(existing, layout::SplitAxis::Horizontal, deck)
                     .context("No space for a following Material Rack")?
             } else {
-                layout.show(deck);
-                layout.focus()
+                self.show_lens(deck)?;
+                self.layout.focus()
             }
         };
         self.layout.set_focus(tile);
@@ -354,7 +407,7 @@ impl App {
     /// Open the lens requested by the keyboard, a menu, a pointer or the host.
     pub fn open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
         match kind {
-            DeckKind::Arrange => self.go_to_deck(self.workspace_deck(Workspace::Arrange)),
+            DeckKind::Arrange => self.go_to_deck(self.workspace_deck(Workspace::Arrange))?,
             DeckKind::Pattern => {
                 if self.selected_node().is_none() {
                     self.workspace
@@ -363,12 +416,17 @@ impl App {
                 if let Some((at, output, cursor)) =
                     self.workspace.material_from_score(self.project())
                 {
-                    if self.layout().find_kind(kind).is_none() {
-                        self.push_back();
-                    }
+                    let origin = self
+                        .layout()
+                        .find_kind(kind)
+                        .is_none()
+                        .then(|| self.navigation());
                     self.focus_material_occurrence(at, output, cursor)?;
+                    if let Some(origin) = origin {
+                        self.workspace.push_navigation(origin);
+                    }
                 } else {
-                    self.go_to_deck(self.workspace_deck(Workspace::Pattern));
+                    self.go_to_deck(self.workspace_deck(Workspace::Pattern))?;
                 }
             }
             DeckKind::Mixer => {
@@ -376,10 +434,8 @@ impl App {
                     .then(|| self.active_track_rack())
                     .flatten()
                     .filter(|&rack| self.rack_ref(rack).is_some());
-                self.go_to_deck(self.workspace_deck(Workspace::Mixer));
-                if let Some(rack) = rack {
-                    self.set_selected_rack(rack);
-                }
+                let target = Target::Rack(rack.unwrap_or_else(|| self.selected_rack()));
+                self.go_to_deck(Deck::new(DeckKind::Mixer, target))?;
             }
             DeckKind::Rack => self.open_rack(
                 self.active_track_rack()
@@ -395,7 +451,7 @@ impl App {
             DeckKind::Sample => return self.open_sample_deck(),
             DeckKind::Output => return self.set_monitor_visible(true),
             DeckKind::Take => {
-                self.go_to_deck(Deck::song(kind));
+                self.go_to_deck(Deck::song(kind))?;
                 if let Some(take) = self.current_take() {
                     let last = (take.bars() as usize).saturating_sub(1);
                     self.session
@@ -403,7 +459,7 @@ impl App {
                 }
             }
             DeckKind::Graph | DeckKind::Midi | DeckKind::Bank | DeckKind::Macros => {
-                self.go_to_deck(Deck::song(kind));
+                self.go_to_deck(Deck::song(kind))?;
             }
         }
         self.normalize_focus();
@@ -492,22 +548,33 @@ impl App {
     /// focus, anything else opens in the working spot. Callers record the trail
     /// with `push_back` first.
     pub(crate) fn show_deck(&mut self, deck: Deck) {
-        self.feedback.clear();
-        self.workspace.show_lens(deck);
-        self.finish_tile_navigation();
+        if let Err(error) = self.present_deck(deck, None) {
+            self.feedback.show(error.to_string());
+        }
     }
 
     pub(crate) fn show_workspace(&mut self, workspace: Workspace) {
         self.show_deck(self.workspace_deck(workspace));
     }
 
-    /// `g` and a deck letter: like `show_deck`, but replacing a tile
-    /// adds a step to the trail, so Esc returns to what was there.
-    pub(crate) fn go_to_deck(&mut self, deck: Deck) {
-        if self.workspace.layout.find(deck.kind, deck.target).is_none() {
-            self.push_back();
+    pub(crate) fn go_to_deck(&mut self, deck: Deck) -> Result<()> {
+        let origin = self
+            .layout()
+            .find(deck.kind, deck.target)
+            .is_none()
+            .then(|| self.navigation());
+        self.present_deck(deck, origin)
+    }
+
+    /// Record the previous layout only after the new target is available.
+    fn present_deck(&mut self, deck: Deck, origin: Option<Navigation>) -> Result<()> {
+        self.workspace.show_lens(deck)?;
+        if let Some(origin) = origin {
+            self.workspace.push_navigation(origin);
         }
-        self.show_deck(deck);
+        self.feedback.clear();
+        self.finish_tile_navigation();
+        Ok(())
     }
 
     fn finish_tile_navigation(&mut self) {
@@ -600,15 +667,7 @@ impl App {
     }
 
     pub(crate) fn close_tile(&mut self, tile_id: TileId) -> Result<()> {
-        let closed = self
-            .workspace
-            .layout
-            .close_tile(tile_id)
-            .context("Cannot close the last remaining tile")?;
-        if closed.kind == DeckKind::Arrange && self.layout().find_kind(DeckKind::Arrange).is_none()
-        {
-            self.workspace.fallback_score_state = closed.state.score.clone();
-        }
+        let closed = self.workspace.close_lens(tile_id)?;
         self.feedback
             .show(format!("Closed {}", self.deck_label(&closed)));
         self.finish_tile_navigation();
@@ -662,7 +721,7 @@ impl App {
         self.workspace
             .inspect_stage(self.doc.project(), tile_id, node_id, step, promote_output)?;
         self.suspend_follow();
-        self.input.clear_material_query();
+        self.workspace.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         self.sync_view();
         let name = self
@@ -687,21 +746,53 @@ impl App {
     }
 
     pub(crate) fn only_deck(&mut self) {
-        self.workspace.layout.only();
+        self.workspace.keep_only_focused();
         self.finish_tile_navigation();
         self.feedback.show("Closed the other tiles".into());
     }
 
-    /// Apply one of the 4 curated BSP workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`).
-    pub(crate) fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
+    fn preset_layout(&self, preset: WorkspacePreset) -> Layout {
         self.workspace
-            .apply_preset(preset, !self.doc.project().racks.is_empty());
-        if preset == WorkspacePreset::SongMap {
-            self.sync_graph_cursors_from_selection(self.layout().focus());
-        }
-        self.finish_tile_navigation();
+            .preset_layout(preset, !self.project().racks.is_empty())
+    }
+
+    pub(crate) fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
+        self.apply_config_layout(ConfiguredLayout {
+            layout: self.preset_layout(preset),
+            preset: Some(preset),
+        });
         self.feedback
             .show(format!("Workspace → {}", preset.label()));
+    }
+
+    /// The default Compose setting preserves the current working arrangement.
+    pub(crate) fn prepare_config_layout(
+        &self,
+        preset: u8,
+        show_output: bool,
+    ) -> Result<ConfiguredLayout> {
+        let preset = WorkspacePreset::from_index(preset)
+            .filter(|preset| *preset != WorkspacePreset::Compose);
+        let mut layout = preset.map_or_else(
+            || self.layout().clone(),
+            |preset| self.preset_layout(preset),
+        );
+        layout.set_output_visible(show_output)?;
+        Ok(ConfiguredLayout { layout, preset })
+    }
+
+    pub(crate) fn apply_config_layout(&mut self, change: ConfiguredLayout) {
+        if let Some(preset) = change.preset {
+            self.workspace.install_preset(change.layout);
+            if preset == WorkspacePreset::SongMap {
+                self.sync_graph_cursors_from_selection(self.layout().focus());
+            }
+            self.finish_tile_navigation();
+        } else {
+            let focus = self.layout().focus();
+            self.workspace.layout = change.layout;
+            self.finish_monitor_change(focus);
+        }
     }
 
     /// Apply a saved workspace preset by its configuration index.
@@ -719,13 +810,17 @@ impl App {
     pub(crate) fn set_output_visible(&mut self, visible: bool) -> Result<()> {
         let focus = self.workspace.layout.focus();
         self.workspace.layout.set_output_visible(visible)?;
+        self.finish_monitor_change(focus);
+        Ok(())
+    }
+
+    fn finish_monitor_change(&mut self, focus: TileId) {
         if self.workspace.layout.focus() != focus {
             self.sync_selection_from_focused_tile();
             self.suppress_cross_deck_hover_on_focus();
             self.reset_midi_pickup();
         }
         self.sync_view();
-        Ok(())
     }
 
     /// A short name for a deck, for the trail and status messages.
@@ -855,6 +950,31 @@ mod tests {
     }
 
     #[test]
+    fn full_pinned_layout_rejects_inspection_without_rebinding_the_score() {
+        let mut app = test_app();
+        app.only_deck();
+        let score = app.layout().focus();
+        if !app.layout().is_pinned(score) {
+            app.toggle_tile_pin(score).unwrap();
+        }
+        for _ in 1..layout::MAX_TILES {
+            app.split_tile(score, SplitAxis::Vertical, Some(DeckKind::Graph))
+                .unwrap();
+            app.toggle_deck_pin().unwrap();
+        }
+        app.focus_tile(score);
+        let lane = app.project().lanes[0].id;
+        app.set_arrange_cursor(Some(lane), 0);
+        assert!(app.selected_placement().is_some());
+        app.set_zoomed(true);
+        let before = app.layout().clone();
+        let trail = app.trail();
+        assert!(app.open_deck(DeckKind::Pattern).is_err());
+        assert_eq!(app.layout(), &before);
+        assert_eq!(app.trail(), trail);
+    }
+
+    #[test]
     fn trail_collapses_revisit_cycles_while_preserving_esc_back_navigation() {
         let mut app = test_app();
         let node_id = app.project().nodes[0].id;
@@ -862,9 +982,10 @@ mod tests {
         app.apply(Action::SelectNode { node: node_id }).unwrap();
 
         for _ in 0..8 {
-            app.go_to_deck(Deck::song(DeckKind::Mixer));
-            app.go_to_deck(Deck::song(DeckKind::Graph));
-            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Node(node_id)));
+            app.go_to_deck(Deck::song(DeckKind::Mixer)).unwrap();
+            app.go_to_deck(Deck::song(DeckKind::Graph)).unwrap();
+            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Node(node_id)))
+                .unwrap();
         }
 
         let trail = app.trail();

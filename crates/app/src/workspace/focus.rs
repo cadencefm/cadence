@@ -4,7 +4,7 @@
 use super::*;
 use crate::document::HistoryStep;
 use crate::layout::{Deck, WorkspacePreset};
-use crate::{Detail, MixerSlot};
+use crate::Detail;
 use cadence_core::material::Project;
 
 const MAX_BACK_ENTRIES: usize = 32;
@@ -109,10 +109,10 @@ pub(crate) struct Navigation {
     fallback_control_cursor: usize,
     score_tile: Option<TileId>,
     subject: Subject,
-    mixer_slot: MixerSlot,
-    macros: MacroUiState,
+    fallback_mixer: MixerUiState,
+    fallback_macros: MacroUiState,
+    fallback_bank: BankUiState,
     inspecting: bool,
-    query: crate::input::MaterialQuery,
 }
 
 impl Navigation {
@@ -124,14 +124,13 @@ impl Navigation {
 pub(crate) struct RestoredNavigation {
     pub(crate) moved: bool,
     pub(crate) inspecting: bool,
-    pub(crate) query: crate::input::MaterialQuery,
 }
 
 impl Workspace {
     /// Preserve the musical subject of a surviving lens when the user
     /// changes the geometry. A focused upstream stage and its downstream
     /// output are different identities, even if the stage is also playable.
-    pub(crate) fn apply_preset(&mut self, preset: WorkspacePreset, has_racks: bool) {
+    pub(super) fn preset_layout(&self, preset: WorkspacePreset, has_racks: bool) -> Layout {
         let continuing = |kind, target| {
             self.lens_at(kind, None)
                 .filter(|deck| deck.target == target)
@@ -156,9 +155,21 @@ impl Workspace {
         {
             graph.state.graph = *self.graph();
         }
-        if next.find_kind(DeckKind::Arrange).is_none() {
-            self.fallback_score_state = self.score_state().clone();
-        }
+        next.sync_mixers(|_| (self.subject.rack(), *self.mixer()));
+        next.for_each_bank_mut(|bank, _| *bank = self.bank().clone());
+        next.for_each_macro_mut(|macros| *macros = *self.macros());
+        next
+    }
+
+    pub(super) fn remember_current_lenses(&mut self) {
+        self.fallback_score_state = self.score_state().clone();
+        self.fallback_mixer = *self.mixer();
+        self.fallback_bank = self.bank().clone();
+        self.fallback_macros = *self.macros();
+    }
+
+    pub(super) fn install_preset(&mut self, next: Layout) {
+        self.remember_current_lenses();
         self.score_tile = next.find_kind(DeckKind::Arrange);
         self.layout = next;
         self.clear_back();
@@ -176,13 +187,11 @@ impl Workspace {
 
     pub(crate) fn select_node(&mut self, node: Option<Id>) {
         self.subject.node = node;
+        self.follow_bank_material(node);
     }
 
     pub(crate) fn select_rack(&mut self, rack: RackRef) {
-        if self.subject.rack != rack {
-            self.subject.rack = rack;
-            self.view.mixer_hovered_chip_scroll = None;
-        }
+        self.subject.rack = rack;
     }
 
     /// Reconcile subjects before updating followers. Cursor bounds depend on
@@ -190,6 +199,8 @@ impl Workspace {
     pub(crate) fn repair_focus(&mut self, doc: &crate::Document) {
         let project = doc.project();
         self.repair_selection(project);
+        // A removed rack invalidates a strip selection, never the whole console.
+        self.sync_mixer(project);
         self.retain_decks(project);
         self.repair_rack_chain_focus(project);
         self.reconcile_focus(project);
@@ -246,7 +257,9 @@ impl Workspace {
         let lane = block
             .map(|b| b.lane)
             .or_else(|| score_focused.then_some(self.arrange().lane).flatten());
-        if let Some(lane) = lane.and_then(|id| project.lane(id)) {
+        if let Some(rack) = self.focused_mixer_strip() {
+            self.select_rack(rack);
+        } else if let Some(lane) = lane.and_then(|id| project.lane(id)) {
             self.select_rack(RackRef::Rack(lane.rack));
         }
     }
@@ -332,11 +345,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn navigation(
-        &self,
-        query: &crate::input::MaterialQuery,
-        inspecting: bool,
-    ) -> Navigation {
+    pub(crate) fn navigation(&self, inspecting: bool) -> Navigation {
         Navigation {
             layout: self.layout.clone(),
             fallback_pattern_state: self.fallback_pattern_state.clone(),
@@ -345,10 +354,10 @@ impl Workspace {
             fallback_control_cursor: self.fallback_control_cursor,
             score_tile: self.score_tile,
             subject: self.subject,
-            mixer_slot: self.view.mixer_slot,
-            macros: self.macros,
+            fallback_mixer: self.fallback_mixer,
+            fallback_macros: self.fallback_macros,
+            fallback_bank: self.fallback_bank.clone(),
             inspecting,
-            query: query.to_owned(),
         }
     }
 
@@ -363,10 +372,11 @@ impl Workspace {
         let old_scope = self.pattern_scope();
         self.subject = n.subject;
         self.score_tile = n.score_tile;
-        self.select_mixer_slot(project, n.mixer_slot);
-        self.macros = n.macros;
-        self.repair_macro_focus(project);
+        self.fallback_mixer = n.fallback_mixer;
+        self.fallback_macros = n.fallback_macros;
+        self.fallback_bank = n.fallback_bank;
         self.layout = n.layout;
+        self.repair_macro_focus(project);
         self.fallback_pattern_state = n.fallback_pattern_state;
         self.fallback_rack_ui = n.fallback_rack_ui;
         self.fallback_score_state = n.fallback_score_state;
@@ -379,7 +389,6 @@ impl Workspace {
                 || old_cursor != self.pattern_state().position.step()
                 || old_scope != self.pattern_scope(),
             inspecting: n.inspecting,
-            query: n.query,
         }
     }
 
@@ -459,8 +468,7 @@ mod tests {
         workspace.select_at_cursor(&project);
         workspace.select_score_range(&project, super::super::ScoreRange::All);
         assert!(workspace.arrange().selection().has_multi_selection());
-        workspace.update_bank_viewport(8, 8);
-        workspace.view.mixer_page_size = 12;
+        workspace.update_bank_viewport(None, crate::view::BankCapacity::new(8, 8, 1, 1, 1, 0));
         workspace.pan_graph(&project, None, 4, 0);
         workspace.open_sample((1, 1, 1), 24_000, 120);
         workspace.reset_for_document(&Project::empty());
@@ -469,9 +477,8 @@ mod tests {
         assert_eq!(workspace.selection().placement(), None);
         assert_eq!(workspace.selection().rack(), RackRef::Master);
         assert!(!workspace.arrange().selection().has_multi_selection());
-        workspace.pan_bank_material(9, None, isize::MAX);
-        assert_eq!(workspace.bank.material_scroll(), 1);
-        assert_eq!(workspace.view.mixer_page_size, 12);
+        workspace.pan_bank_material(None, 9, None, isize::MAX);
+        assert_eq!(workspace.bank().material_scroll(), 1);
     }
 }
 

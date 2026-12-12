@@ -257,7 +257,7 @@ impl SoundOp {
                 }
                 if app.mixer_canvas_focused() {
                     app.clamp_mixer_slot();
-                    if let MixerSlot::Insert(idx) = app.workspace.view().mixer_slot {
+                    if let MixerSlot::Insert(idx) = app.mixer_ui().slot() {
                         if let Some(device) = app.mixer_focused_insert(idx) {
                             return app.toggle_effect_bypass(device);
                         }

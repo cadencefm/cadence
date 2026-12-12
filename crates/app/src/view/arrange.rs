@@ -367,15 +367,15 @@ impl App {
         }
 
         let heard_step = self.song_step_heard() as u32;
-        let queued_section_start: Option<u64> =
-            self.session
-                .performance()
-                .pending
-                .iter()
-                .find_map(|p| match p.change {
-                    cadence_core::live::Change::Timeline { segment } => Some(segment.song),
-                    _ => None,
-                });
+        let queued_section_start: Option<u64> = self
+            .session
+            .performance()
+            .pending()
+            .iter()
+            .find_map(|p| match p.change {
+                cadence_core::live::Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            });
         let bank_lanes = self.play_bank_lanes();
         let bank_sections = self.effective_bank_sections();
         // A staged jump lands on the section's next instance, so that band shows it.

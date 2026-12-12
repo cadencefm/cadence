@@ -463,6 +463,16 @@ pub(super) fn find_mixer_view_for_tile(
     })
 }
 
+pub(super) fn find_bank_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&cadence_app::view::BankDeckView> {
+    view_for_tile(frame, tile, |view| match view {
+        DeckView::Bank(value) => Some(value),
+        _ => None,
+    })
+}
+
 pub(super) fn find_macros_view_for_tile(
     frame: &FrameView,
     tile: Option<TileId>,

@@ -1087,7 +1087,7 @@ impl App {
                 self.clear_pattern_pitch_row(node_id, midi)
             }
             RadialCommand::KeepTakeSelection => self.keep_take_selection(),
-            RadialCommand::DiscardTake => self.discard_take_action(),
+            RadialCommand::DiscardTake => self.request_discard_take(),
             RadialCommand::DevicesRescan => self.apply_rescan_audio(),
             RadialCommand::DevicesRestartAudio => self.apply_restart_audio(),
             RadialCommand::DevicesAudioPanic => self.apply_audio_panic(),

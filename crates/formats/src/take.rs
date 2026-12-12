@@ -191,21 +191,18 @@ impl JsonlLineBudget {
         Some(line)
     }
 
-    fn encode_end_line(&mut self, end_step: u64) -> Option<Vec<u8>> {
-        if self.bytes_written == 0 {
-            return None;
-        }
-        let mut line = Vec::with_capacity(32);
-        if serde_json::to_writer(&mut line, &TakeEndDto { end: end_step }).is_err() {
-            return None;
-        }
+    fn encode_end_line(&self, end_step: u64) -> Result<Vec<u8>> {
+        ensure!(
+            self.bytes_written != 0,
+            "Cannot seal a take without a header"
+        );
+        let mut line = serde_json::to_vec(&TakeEndDto { end: end_step })?;
         line.push(b'\n');
-        let len = line.len() as u64;
-        if self.bytes_written.saturating_add(len) > self.max_bytes {
-            return None;
-        }
-        self.bytes_written = self.bytes_written.saturating_add(len);
-        Some(line)
+        ensure!(
+            self.bytes_written.saturating_add(line.len() as u64) <= self.max_bytes,
+            "Take end exceeds journal capacity"
+        );
+        Ok(line)
     }
 }
 
@@ -213,7 +210,7 @@ impl JsonlLineBudget {
 
 enum DiskCmd {
     WriteLine(Vec<u8>),
-    Seal(Option<Vec<u8>>),
+    Seal(Vec<u8>),
     Discard,
 }
 
@@ -238,8 +235,7 @@ impl DiskJournalSink {
         }
         let file = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&path)
             .with_context(|| format!("Opening take journal {}", path.display()))?;
         let (tx, rx) = mpsc::sync_channel::<DiskCmd>(JOURNAL_CHANNEL_CAPACITY);
@@ -255,12 +251,10 @@ impl DiskJournalSink {
                             writer.write_all(&line)?;
                             writer.flush()?;
                         }
-                        DiskCmd::Seal(end_line) => {
-                            if let Some(line) = end_line {
-                                writer.write_all(&line)?;
-                                writer.flush()?;
-                                writer.get_ref().sync_data()?;
-                            }
+                        DiskCmd::Seal(line) => {
+                            writer.write_all(&line)?;
+                            writer.flush()?;
+                            writer.get_ref().sync_data()?;
                             break;
                         }
                         DiskCmd::Discard => {
@@ -271,7 +265,8 @@ impl DiskJournalSink {
                 }
                 drop(writer);
                 if discarded {
-                    let _ = fs::remove_file(&worker_path);
+                    fs::remove_file(&worker_path)
+                        .with_context(|| format!("Discarding take {}", worker_path.display()))?;
                 }
                 Ok(())
             })
@@ -281,6 +276,18 @@ impl DiskJournalSink {
             budget: JsonlLineBudget::new(max_bytes),
             handle: Some(handle),
         })
+    }
+
+    /// Only the byte budget stops in-memory capture. A disconnected writer
+    /// reports its I/O error when joined, including events accepted after it failed.
+    fn append(&mut self, record: &impl Serialize) -> bool {
+        let Some(line) = self.budget.encode_body_line(record) else {
+            return false;
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(DiskCmd::WriteLine(line));
+        }
+        true
     }
 
     fn finish(mut self, cmd: DiskCmd) -> Result<()> {
@@ -309,25 +316,11 @@ impl Drop for DiskJournalSink {
 
 impl TakeJournalSink for DiskJournalSink {
     fn write_header(&mut self, header: &TakeHeader) -> bool {
-        let dto = TakeHeaderDto::from(header);
-        let Some(line) = self.budget.encode_body_line(&dto) else {
-            return false;
-        };
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(DiskCmd::WriteLine(line));
-        }
-        true
+        self.append(&TakeHeaderDto::from(header))
     }
 
     fn write_event(&mut self, event: &TakeEvent) -> bool {
-        let dto = TakeEventDto::from(event);
-        let Some(line) = self.budget.encode_body_line(&dto) else {
-            return false;
-        };
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(DiskCmd::WriteLine(line));
-        }
-        true
+        self.append(&TakeEventDto::from(event))
     }
 
     fn write_mark(&mut self, step: u64) -> bool {
@@ -344,8 +337,8 @@ impl TakeJournalSink for DiskJournalSink {
         self.budget.capped
     }
 
-    fn seal(mut self: Box<Self>, end_step: u64) -> Result<()> {
-        let end_line = self.budget.encode_end_line(end_step);
+    fn seal(self: Box<Self>, end_step: u64) -> Result<()> {
+        let end_line = self.budget.encode_end_line(end_step)?;
         (*self).finish(DiskCmd::Seal(end_line))
     }
 
@@ -411,33 +404,27 @@ impl MemoryJsonlSink {
         self.budget = JsonlLineBudget::new(max_bytes);
         self
     }
+
+    fn append(&mut self, record: &impl Serialize) -> bool {
+        let Some(line) = self.budget.encode_body_line(record) else {
+            return false;
+        };
+        self.buf.extend_from_slice(&line);
+        true
+    }
 }
 
 impl TakeJournalSink for MemoryJsonlSink {
     fn write_header(&mut self, header: &TakeHeader) -> bool {
-        let dto = TakeHeaderDto::from(header);
-        let Some(line) = self.budget.encode_body_line(&dto) else {
-            return false;
-        };
-        self.buf.extend_from_slice(&line);
-        true
+        self.append(&TakeHeaderDto::from(header))
     }
 
     fn write_event(&mut self, event: &TakeEvent) -> bool {
-        let dto = TakeEventDto::from(event);
-        let Some(line) = self.budget.encode_body_line(&dto) else {
-            return false;
-        };
-        self.buf.extend_from_slice(&line);
-        true
+        self.append(&TakeEventDto::from(event))
     }
 
     fn write_mark(&mut self, step: u64) -> bool {
-        let Some(line) = self.budget.encode_body_line(&TakeMarkDto { mark: step }) else {
-            return false;
-        };
-        self.buf.extend_from_slice(&line);
-        true
+        self.append(&TakeMarkDto { mark: step })
     }
 
     fn is_capped(&self) -> bool {
@@ -445,9 +432,8 @@ impl TakeJournalSink for MemoryJsonlSink {
     }
 
     fn seal(mut self: Box<Self>, end_step: u64) -> Result<()> {
-        if let Some(end_line) = self.budget.encode_end_line(end_step) {
-            self.buf.extend_from_slice(&end_line);
-        }
+        self.buf
+            .extend_from_slice(&self.budget.encode_end_line(end_step)?);
         if let Some(cb) = self.on_seal.take() {
             cb(self.buf)?;
         }
@@ -456,5 +442,47 @@ impl TakeJournalSink for MemoryJsonlSink {
 
     fn discard(self: Box<Self>) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{LiveFlags, Project};
+    use cadence_core::take::{TakeJournal, TakeSealError};
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn writer_disconnect_preserves_events_after_the_last_flushed_line() {
+        let (tx, rx) = mpsc::sync_channel(0);
+        let handle = thread::spawn(move || {
+            assert!(matches!(rx.recv(), Ok(DiskCmd::WriteLine(_))));
+            Err(Error::from(ErrorKind::StorageFull).into())
+        });
+        let sink = DiskJournalSink {
+            tx: Some(tx),
+            budget: JsonlLineBudget::new(MAX_TAKE_BYTES),
+            handle: Some(handle),
+        };
+        let project = Project::demo();
+        let flags = LiveFlags::default();
+        let mut journal =
+            TakeJournal::open_with_sink(None, Some(Box::new(sink)), &project, &flags, &[], 0, None)
+                .unwrap();
+        journal.record_flags(4, flags.clone(), "first");
+        journal.advance_to(16);
+        journal.record_flags(20, flags, "second");
+        let TakeSealError::Write { source, take } = journal.seal(24).unwrap_err() else {
+            panic!("A failed writer must return the recorded performance");
+        };
+        assert_eq!(
+            source.downcast_ref::<Error>().unwrap().kind(),
+            ErrorKind::StorageFull
+        );
+        let recovered = parse_take_jsonl(&write_take_jsonl(&take).unwrap(), false).unwrap();
+        assert_eq!(recovered.end_step, 24);
+        assert_eq!(recovered.events.len(), 2);
+        assert_eq!(recovered.events[0].at, 4);
+        assert_eq!(recovered.events[1].at, 20);
     }
 }

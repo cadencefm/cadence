@@ -51,7 +51,8 @@ impl Workspace {
                 .node()
                 .and_then(node_voice)
                 .or_else(selected_voice),
-            DeckKind::Bank => self
+            DeckKind::Bank => deck
+                .state
                 .bank
                 .current(project)
                 .map(|slot| slot.rack)

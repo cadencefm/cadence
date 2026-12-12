@@ -615,7 +615,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 
     // Mixer slot & Macro slot & Arrange cursor.
     app.set_mixer_slot(MixerSlot::Pan);
-    assert_eq!(app.workspace.view().mixer_slot, MixerSlot::Pan);
+    assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
     app.open_deck(DeckKind::Macros).unwrap();
     app.set_macro_slot(3);
     assert_eq!(app.macro_ui().slot(), 3);

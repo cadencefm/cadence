@@ -542,12 +542,15 @@ pub struct DeckState {
     pub pattern_free_pan: bool,
     /// Sound Rack tiles: self-contained tab, panel slot, zone cursor, and 2D Patchbay state.
     pub rack: RackUiState,
+    pub(crate) mixer: crate::MixerUiState,
     pub(crate) sample: crate::SampleDeckUiState,
     /// Material Rack tiles: self-contained tab, stage chain anchor, edit scope, trace, and live monitors.
     pub material: MaterialRackState,
     /// Score tiles: Compare transform overlay and inline contextual bar focus.
     pub score: ScoreLensState,
     pub(crate) graph: GraphLensState,
+    pub(crate) bank: crate::BankUiState,
+    pub(crate) macros: crate::MacroUiState,
 }
 
 impl DeckState {
@@ -1386,18 +1389,16 @@ impl Layout {
         false
     }
 
-    /// Switch a tile's lens kind and target in place.
-    pub(crate) fn replace_deck(&mut self, tile_id: TileId, deck: Deck) -> bool {
-        let Some(tile) = self.tile_mut(tile_id) else {
-            return false;
-        };
-        tile.deck = deck;
+    /// Return the displaced lens so its owner can retain detached state.
+    pub(crate) fn replace_deck(&mut self, tile_id: TileId, deck: Deck) -> Option<Deck> {
+        let tile = self.tile_mut(tile_id)?;
+        let previous = std::mem::replace(&mut tile.deck, deck);
         if tile.deck.kind == DeckKind::Arrange {
             tile.show_form = true;
         }
         self.active_preset = None;
         self.focus = tile_id;
-        true
+        Some(previous)
     }
 
     /// Toggle `Follow` (`false`) ↔ `Pinned` (`true`) on `tile_id`.
@@ -1464,27 +1465,25 @@ impl Layout {
     /// 3. Best unpinned non-`Arrange` tile -> replace its deck & focus it.
     /// 4. Otherwise split the focused tile cleanly and focus the new tile.
     ///
-    /// Returns `true` when an existing slot was replaced or newly split (for breadcrumb trail).
-    pub fn show(&mut self, deck: Deck) -> bool {
-        self.zoomed = false;
+    /// A full pinned workspace rejects the request without changing focus or maximization.
+    pub(crate) fn show(&mut self, deck: Deck) -> anyhow::Result<Option<Deck>> {
         if let Some(id) = self.find(deck.kind, deck.target) {
+            self.zoomed = false;
             self.set_focus(id);
-            return false;
+            return Ok(None);
         }
         if let Some(id) = self
-            .tiles()
-            .into_iter()
-            .find(|t| !t.pinned && t.deck.kind == deck.kind)
-            .map(|t| t.id)
+            .root
+            .first_matching(&|tile| !tile.pinned && tile.deck.kind == deck.kind)
+            .map(|tile| tile.id)
         {
             if let Some(t) = self.tile_mut(id) {
-                if t.deck.target != deck.target {
-                    t.deck.target = deck.target;
-                    t.deck.state.reset_for_retarget();
-                }
+                t.deck.target = deck.target;
+                t.deck.state.reset_for_retarget();
             }
+            self.zoomed = false;
             self.set_focus(id);
-            return false;
+            return Ok(None);
         }
         // Prefer replacing the currently focused unpinned non-Arrange tile, else the last unpinned non-Arrange tile.
         let replace_id = self
@@ -1507,12 +1506,11 @@ impl Layout {
             });
 
         if let Some(id) = replace_id {
-            if let Some(t) = self.tile_mut(id) {
-                t.deck = deck;
-            }
-            self.active_preset = None;
-            self.set_focus(id);
-            return true;
+            let replaced = self
+                .replace_deck(id, deck)
+                .ok_or_else(|| anyhow::anyhow!("Tile no longer exists"))?;
+            self.zoomed = false;
+            return Ok(Some(replaced));
         }
 
         // Every tile is pinned: split the focused tile cleanly.
@@ -1521,11 +1519,9 @@ impl Layout {
         } else {
             SplitAxis::Horizontal
         };
-        if let Some(id) = self.split_tile(self.focus, axis, deck) {
-            self.set_focus(id);
-            return true;
-        }
-        false
+        self.split_tile(self.focus, axis, deck)
+            .ok_or_else(|| anyhow::anyhow!("Unpin or close a tile to open another lens"))?;
+        Ok(None)
     }
 
     /// Rebind scoped stages after a document transaction or a history step.
@@ -1553,19 +1549,47 @@ impl Layout {
         });
     }
 
-    pub(crate) fn following_materials_mut(&mut self, mut visit: impl FnMut(&mut Deck)) {
+    fn visit_kind_mut(&mut self, kind: DeckKind, mut visit: impl FnMut(&mut Tile)) {
         self.root.visit_leaves_mut(&mut |tile| {
-            if !tile.pinned && tile.deck.kind == DeckKind::Pattern {
+            if tile.deck.kind == kind {
+                visit(tile);
+            }
+        });
+    }
+
+    pub(crate) fn following_materials_mut(&mut self, mut visit: impl FnMut(&mut Deck)) {
+        self.visit_kind_mut(DeckKind::Pattern, |tile| {
+            if !tile.pinned {
                 visit(&mut tile.deck);
             }
         });
     }
 
+    pub(crate) fn for_each_bank_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut crate::BankUiState, bool),
+    ) {
+        self.visit_kind_mut(DeckKind::Bank, |tile| {
+            visit(&mut tile.deck.state.bank, tile.pinned)
+        });
+    }
+
+    pub(crate) fn for_each_macro_mut(&mut self, mut visit: impl FnMut(&mut crate::MacroUiState)) {
+        self.visit_kind_mut(DeckKind::Macros, |tile| visit(&mut tile.deck.state.macros));
+    }
+
     pub(crate) fn for_each_score_mut(&mut self, mut visit: impl FnMut(&mut ScoreLensState)) {
-        self.root.visit_leaves_mut(&mut |tile| {
-            if tile.deck.kind == DeckKind::Arrange {
-                visit(&mut tile.deck.state.score);
-            }
+        self.visit_kind_mut(DeckKind::Arrange, |tile| visit(&mut tile.deck.state.score));
+    }
+
+    pub(crate) fn sync_mixers(
+        &mut self,
+        mut resolve: impl FnMut(&Tile) -> (RackRef, crate::MixerUiState),
+    ) {
+        self.visit_kind_mut(DeckKind::Mixer, |tile| {
+            let (rack, state) = resolve(tile);
+            tile.deck.target = Target::Rack(rack);
+            tile.deck.state.mixer = state;
         });
     }
 

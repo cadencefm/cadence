@@ -11,9 +11,8 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_dashed_polyline, draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
 use cadence_app::view::{
-    mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
-    mixer_detail_visible_rows_for_height, MixerDeckView, MixerRackView, MixerRole, MixerSlot,
-    RackRef, UiModeKind, METER_SCALE_MARKS,
+    mixer_bank_scroll_window, mixer_detail_scroll_window, ListZoom, MixerCapacity, MixerDeckView,
+    MixerRackView, MixerRole, MixerSlot, RackRef, UiModeKind, METER_SCALE_MARKS,
 };
 
 /// Minimum logical width of a single vertical mixer channel strip.
@@ -30,13 +29,157 @@ const OVERFLOW_RAIL_GAP: f32 = 4.0;
 
 const STRIP_CHIP_H: f32 = 16.0;
 const STRIP_CHIP_GAP: f32 = 2.0;
-const STRIP_CHIP_PITCH: f32 = STRIP_CHIP_H + STRIP_CHIP_GAP;
+const STRIP_INSET_Y: f32 = 5.0;
+const STRIP_HEADER_H: f32 = 35.0;
+const STRIP_BOTTOM_H: f32 = 58.0;
+const MIN_FADER_H: f32 = 56.0;
+const CHIP_BAY_PAD: f32 = 2.0;
+const MIN_CHIP_H: f32 = 14.0;
+const MIN_CONTROL_W: f32 = 64.0;
 const CONSOLE_TELEMETRY_H: f32 = 22.0;
 
-/// Fixed visible routing/FX chip count inside each channel strip, delegated to the
-/// single source of truth in `cadence_app::view`.
+pub(crate) fn update_mixer_viewport(
+    app: &mut cadence_app::App,
+    tile: cadence_app::layout::TileId,
+    width: f32,
+    height: f32,
+) {
+    let Some((zoom, strips)) = app.mixer_viewport_context(tile) else {
+        return;
+    };
+    let geometry = MixerGeometry::new(Rect::new(0.0, 0.0, width, height), strips, true, zoom);
+    app.set_mixer_viewport(tile, geometry.capacity());
+}
+
+#[derive(Clone, Copy)]
+struct ChipGeometry {
+    height: f32,
+    rows: usize,
+}
+
+impl ChipGeometry {
+    fn new(inner_h: f32, strip_h: f32, zoom: ListZoom) -> Self {
+        // Increase row pitch inside the chip budget, never by stealing fader travel.
+        let available = (strip_h
+            - 2.0 * STRIP_INSET_Y
+            - STRIP_HEADER_H
+            - STRIP_BOTTOM_H
+            - MIN_FADER_H
+            - CHIP_BAY_PAD)
+            .max(0.0);
+        let height = (STRIP_CHIP_H * zoom.vertical()).max(MIN_CHIP_H);
+        let pitch = height + STRIP_CHIP_GAP;
+        let baseline = mixer_detail_visible_rows(inner_h);
+        let budget = baseline as f32 * (STRIP_CHIP_H + STRIP_CHIP_GAP);
+        let requested = ((budget / pitch).round() as usize).max(usize::from(baseline != 0));
+        let rows = requested.min((available / pitch).floor() as usize);
+        Self { height, rows }
+    }
+
+    fn pitch(self) -> f32 {
+        self.height + STRIP_CHIP_GAP
+    }
+
+    fn bay_height(self) -> f32 {
+        if self.rows == 0 {
+            0.0
+        } else {
+            self.rows as f32 * self.pitch() + CHIP_BAY_PAD
+        }
+    }
+}
+
+struct MixerGeometry {
+    layout: MixerStripLayout,
+    strips_area: Rect,
+    routing_area: Rect,
+    telemetry_area: Rect,
+    chips: ChipGeometry,
+}
+
+impl MixerGeometry {
+    fn new(inner: Rect, channels: usize, has_master: bool, zoom: ListZoom) -> Self {
+        let telemetry_h = if inner.h >= 120.0 {
+            CONSOLE_TELEMETRY_H
+        } else {
+            0.0
+        };
+        let (console, telemetry_area) = inner.split_bottom(telemetry_h);
+        let routing_h = if console.h >= 240.0 && channels >= 2 {
+            30.0
+        } else {
+            0.0
+        };
+        let (mut strips_area, routing_area) = console.split_bottom(routing_h);
+        strips_area.h = (strips_area.h - 4.0).max(0.0);
+        let layout = compute_strip_layout(inner.x, inner.w, channels, has_master, zoom);
+        let chips = ChipGeometry::new(inner.h, strips_area.h, zoom);
+        Self {
+            layout,
+            strips_area,
+            routing_area,
+            telemetry_area,
+            chips,
+        }
+    }
+
+    fn capacity(&self) -> MixerCapacity {
+        MixerCapacity::new(
+            self.layout.bank_slots,
+            self.chips.rows,
+            self.layout.master_pinned,
+        )
+    }
+}
+
+fn overflow_rail_width(width: f32) -> f32 {
+    if width < 360.0 {
+        OVERFLOW_RAIL_NARROW_W
+    } else {
+        OVERFLOW_RAIL_W
+    }
+}
+
+/// Fixed visible row count for the bottom channel detail stack from Mixer inner height.
 pub fn mixer_detail_visible_rows(inner_h: f32) -> usize {
-    mixer_detail_visible_rows_for_height(inner_h)
+    if !inner_h.is_finite() || inner_h < 220.0 {
+        0
+    } else if inner_h < 300.0 {
+        2
+    } else if inner_h < 380.0 {
+        3
+    } else if inner_h < 460.0 {
+        4
+    } else if inner_h < 580.0 {
+        5
+    } else {
+        6
+    }
+}
+
+fn mixer_bank_capacity_for_width(
+    area_w: f32,
+    total_channels: usize,
+    master_pinned: bool,
+    min_strip_w: f32,
+) -> usize {
+    const MAX_CONSOLE_BANK_SLOTS: usize = 24;
+    let bank_len = total_channels
+        .saturating_sub(usize::from(master_pinned))
+        .max(1);
+    let reserved = if master_pinned {
+        min_strip_w + MASTER_DIVIDER_W
+    } else {
+        0.0
+    };
+    let capacity = |width: f32| {
+        (((width - reserved + STRIP_GAP) / (min_strip_w + STRIP_GAP)).floor() as usize)
+            .clamp(1, MAX_CONSOLE_BANK_SLOTS.min(bank_len))
+    };
+    if capacity(area_w) == bank_len {
+        return bank_len;
+    }
+    capacity(area_w - 2.0 * (overflow_rail_width(area_w) + OVERFLOW_RAIL_GAP))
 }
 
 /// Deterministic horizontal console strip geometry computed solely from viewport width
@@ -55,30 +198,30 @@ pub struct MixerStripLayout {
     pub master_x: f32,
 }
 
-/// Compute uniform horizontal console layout for the Mixer strip bay.
-///
-/// - Pins `Master` on the right behind a console divider whenever `has_master && total_channels >= 2`
-///   and at least two strips fit (`area_w >= 2 * MIXER_MIN_STRIP_W + MASTER_DIVIDER_W`).
-/// - Caps strip width at `MIXER_MAX_STRIP_W` (`112px`) so strips keep consistent console geometry
-///   whether a project has 3 channels or 24.
-/// - Delegates bank slot capacity directly to `cadence_app::view::mixer_bank_capacity_for_width`.
-pub fn compute_strip_layout(
+/// Scale the card width independently of fonts, meters and pointer handles.
+fn compute_strip_layout(
     area_x: f32,
     area_w: f32,
     total_channels: usize,
     has_master: bool,
+    zoom: ListZoom,
 ) -> MixerStripLayout {
-    let min_strip_w = MIXER_MIN_STRIP_W;
-    let max_strip_w = MIXER_MAX_STRIP_W;
-    let fallback_min_w = 64.0;
+    let min_strip_w = (MIXER_MIN_STRIP_W * zoom.horizontal()).max(MIN_CONTROL_W);
+    let max_strip_w = MIXER_MAX_STRIP_W * zoom.horizontal();
     let safe_w = if area_w.is_finite() {
         area_w.max(0.0)
     } else {
         0.0
     };
-    let can_pin_master =
-        has_master && total_channels >= 2 && safe_w >= 2.0 * min_strip_w + MASTER_DIVIDER_W;
-    let bank_slots = mixer_bank_capacity_for_width(safe_w, total_channels, has_master);
+    let can_pin_master = has_master
+        && total_channels >= 2
+        && safe_w >= 2.0 * min_strip_w + MASTER_DIVIDER_W
+        && (total_channels == 2
+            || safe_w
+                >= 2.0 * (MIN_CONTROL_W + overflow_rail_width(safe_w) + OVERFLOW_RAIL_GAP)
+                    + MASTER_DIVIDER_W);
+    let bank_slots =
+        mixer_bank_capacity_for_width(safe_w, total_channels, can_pin_master, min_strip_w);
 
     if can_pin_master {
         let bank_len = total_channels - 1;
@@ -105,16 +248,12 @@ pub fn compute_strip_layout(
             };
         }
 
-        let rail_w = if safe_w < 360.0 {
-            OVERFLOW_RAIL_NARROW_W
-        } else {
-            OVERFLOW_RAIL_W
-        };
+        let rail_w = overflow_rail_width(safe_w);
         let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP) + MASTER_DIVIDER_W;
         let avail = (safe_w - chrome_w).max(min_strip_w);
         let gaps = bank_slots.saturating_sub(1) as f32 * STRIP_GAP;
         let fit_w = (avail - gaps) / (bank_slots + 1) as f32;
-        let strip_w = fit_w.clamp(fallback_min_w, max_strip_w);
+        let strip_w = fit_w.clamp(MIN_CONTROL_W, max_strip_w);
         let left_rail_x = area_x;
         let bank_x = left_rail_x + rail_w + OVERFLOW_RAIL_GAP;
         let master_x = area_x + safe_w - strip_w;
@@ -140,7 +279,7 @@ pub fn compute_strip_layout(
     if !bank_overflows {
         let gaps = bank_len.saturating_sub(1) as f32 * STRIP_GAP;
         let fit_w = (safe_w - gaps) / bank_len as f32;
-        let strip_w = fit_w.clamp(fallback_min_w, max_strip_w).min(safe_w);
+        let strip_w = fit_w.clamp(MIN_CONTROL_W, max_strip_w).min(safe_w);
         return MixerStripLayout {
             master_pinned: false,
             bank_overflows: false,
@@ -155,16 +294,12 @@ pub fn compute_strip_layout(
         };
     }
 
-    let rail_w = if safe_w < 360.0 {
-        OVERFLOW_RAIL_NARROW_W
-    } else {
-        OVERFLOW_RAIL_W
-    };
+    let rail_w = overflow_rail_width(safe_w);
     let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP);
-    let avail = (safe_w - chrome_w).max(fallback_min_w);
+    let avail = (safe_w - chrome_w).max(MIN_CONTROL_W);
     let gaps = bank_slots.saturating_sub(1) as f32 * STRIP_GAP;
     let fit_w = (avail - gaps) / bank_slots as f32;
-    let strip_w = fit_w.clamp(fallback_min_w, max_strip_w).min(avail);
+    let strip_w = fit_w.clamp(MIN_CONTROL_W, max_strip_w).min(avail);
     let left_rail_x = area_x;
     let bank_x = left_rail_x + rail_w + OVERFLOW_RAIL_GAP;
     let right_rail_x = area_x + safe_w - rail_w;
@@ -348,17 +483,13 @@ fn draw_master_divider(
     );
 }
 
-fn resolve_bank_window(
-    view: &MixerDeckView,
-    layout: &MixerStripLayout,
-    bank_follow_selection: bool,
-) -> (usize, usize, usize) {
+fn resolve_bank_window(view: &MixerDeckView, layout: &MixerStripLayout) -> (usize, usize, usize) {
     let bank_len = if layout.master_pinned {
         view.racks.len().saturating_sub(1)
     } else {
         view.racks.len()
     };
-    let selected_bank_idx = if !bank_follow_selection
+    let selected_bank_idx = if !view.bank_follow_selection
         || (layout.master_pinned && view.selected_index >= bank_len)
         || bank_len == 0
     {
@@ -376,26 +507,10 @@ fn resolve_bank_window(
     (bank_len, first, shown)
 }
 
-#[cfg(test)]
 pub fn draw_mixer(
     dl: &mut DisplayList,
     area: Rect,
     view: &MixerDeckView,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    draw_mixer_with_scroll(dl, area, view, true, true, None, focused, mode, theme);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_mixer_with_scroll(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &MixerDeckView,
-    bank_follow_selection: bool,
-    detail_follow_selection: bool,
-    hovered_chip_scroll: Option<(RackRef, usize)>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -405,9 +520,9 @@ pub fn draw_mixer_with_scroll(
         .racks
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
-    let pre_layout = compute_strip_layout(0.0, est_inner_w, view.racks.len(), has_master);
-    let (pre_bank_len, pre_first, pre_shown) =
-        resolve_bank_window(view, &pre_layout, bank_follow_selection);
+    let pre_layout =
+        compute_strip_layout(0.0, est_inner_w, view.racks.len(), has_master, view.zoom);
+    let (pre_bank_len, pre_first, pre_shown) = resolve_bank_window(view, &pre_layout);
     let badge = if pre_layout.bank_overflows && pre_shown > 0 {
         if pre_layout.master_pinned {
             format!(
@@ -444,26 +559,15 @@ pub fn draw_mixer_with_scroll(
     }
     dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
         let selected_ch = view.racks.get(view.selected_index);
-        let visible_chip_rows = mixer_detail_visible_rows(inner.h);
-        let telemetry_h = if inner.h >= 120.0 {
-            CONSOLE_TELEMETRY_H
-        } else {
-            0.0
-        };
-        let (strips_and_routing, telemetry_area) = inner.split_bottom(telemetry_h);
-        let show_routing_gutter = strips_and_routing.h >= 240.0 && view.racks.len() >= 2;
-        let routing_h = if show_routing_gutter {
-            theme.scale_px(30.0)
-        } else {
-            0.0
-        };
-        let (strips_area, routing_area) = strips_and_routing.split_bottom(routing_h);
-        let strip_h = (strips_area.h - 4.0).max(0.0);
-
-        let layout =
-            compute_strip_layout(strips_area.x, strips_area.w, view.racks.len(), has_master);
-        let (bank_len, first, shown_bank) =
-            resolve_bank_window(view, &layout, bank_follow_selection);
+        let MixerGeometry {
+            layout,
+            strips_area,
+            routing_area,
+            telemetry_area,
+            chips,
+        } = MixerGeometry::new(inner, view.racks.len(), has_master, view.zoom);
+        let strip_h = strips_area.h;
+        let (bank_len, first, shown_bank) = resolve_bank_window(view, &layout);
         let left_hidden = first;
         let right_hidden = bank_len.saturating_sub(first + shown_bank);
         let mut visible_pins: Vec<(RackRef, f32, MixerRole, bool)> =
@@ -488,26 +592,7 @@ pub fn draw_mixer_with_scroll(
             let x = layout.bank_x + slot as f32 * (layout.strip_w + STRIP_GAP);
             let rect = Rect::new(x, strips_area.y, layout.strip_w, strip_h);
             visible_pins.push((ch.rack, rect.center()[0], ch.role, ch.selected));
-            let active_slot = ch.selected.then_some(view.focused_slot);
-            let chip_follow = ch.selected && detail_follow_selection;
-            let chip_scroll = if ch.selected {
-                view.detail_scroll
-            } else {
-                hovered_chip_scroll
-                    .filter(|(c, _)| *c == ch.rack)
-                    .map_or(0, |(_, s)| s)
-            };
-            draw_strip(
-                dl,
-                rect,
-                ch,
-                focused,
-                active_slot,
-                chip_follow,
-                visible_chip_rows,
-                chip_scroll,
-                theme,
-            );
+            draw_strip(dl, rect, ch, view, focused, chips, theme);
         }
 
         if layout.bank_overflows {
@@ -532,30 +617,11 @@ pub fn draw_mixer_with_scroll(
                 );
                 let mrect = Rect::new(layout.master_x, strips_area.y, layout.strip_w, strip_h);
                 visible_pins.push((master.rack, mrect.center()[0], master.role, master.selected));
-                let active_slot = master.selected.then_some(view.focused_slot);
-                let chip_follow = master.selected && detail_follow_selection;
-                let chip_scroll = if master.selected {
-                    view.detail_scroll
-                } else {
-                    hovered_chip_scroll
-                        .filter(|(c, _)| *c == master.rack)
-                        .map_or(0, |(_, s)| s)
-                };
-                draw_strip(
-                    dl,
-                    mrect,
-                    master,
-                    focused,
-                    active_slot,
-                    chip_follow,
-                    visible_chip_rows,
-                    chip_scroll,
-                    theme,
-                );
+                draw_strip(dl, mrect, master, view, focused, chips, theme);
             }
         }
 
-        if show_routing_gutter {
+        if routing_area.h > 0.0 {
             let off_left_x = if layout.bank_overflows {
                 layout.left_rail_x + layout.rail_w * 0.5
             } else {
@@ -585,9 +651,9 @@ pub fn draw_mixer_with_scroll(
                     telemetry_area,
                     ch,
                     view.focused_slot,
-                    detail_follow_selection,
+                    view.detail_follow_selection,
                     view.detail_scroll,
-                    visible_chip_rows,
+                    chips.rows,
                     theme,
                 );
             }
@@ -951,12 +1017,23 @@ fn draw_console_telemetry_bar(
         .as_ref()
         .map_or(0.0, |s| s.chars().count() as f32 * cw + 12.0);
     let scroll_badge_gap = if scroll_badge.is_some() { 6.0 } else { 0.0 };
-    let header_line = format!(
-        "{} · trim {} dB{live_gain_str} · pan {}{live_pan_str} · {meter_str}",
-        ch.name, ch.gain_db, ch.pan_label
-    );
     let hdr_w = (area.w - scroll_badge_w - scroll_badge_gap - 6.0).max(40.0);
     let max_h_chars = (hdr_w / theme.char_width(theme.font.small)).max(12.0) as usize;
+    let readout = format!(
+        "{} dB{live_gain_str} · pan {}{live_pan_str} · {meter_str}",
+        ch.gain_db, ch.pan_label
+    );
+    let header_line =
+        if ch.name.chars().count() + " · trim ".chars().count() + readout.chars().count()
+            <= max_h_chars
+        {
+            format!("{} · trim {readout}", ch.name)
+        } else {
+            let max_name = max_h_chars
+                .saturating_sub(readout.chars().count() + 3)
+                .max(5);
+            format!("{} · {readout}", trim_label(&ch.name, max_name))
+        };
     dl.text(
         Rect::new(area.x + 2.0, area.y + 3.0, hdr_w, 18.0),
         trim_label(&header_line, max_h_chars),
@@ -1000,10 +1077,11 @@ fn draw_strip_chip_bay(
     focused_slot: Option<MixerSlot>,
     chip_follow: bool,
     prev_detail_scroll: usize,
-    visible_rows: usize,
+    chips: ChipGeometry,
     deck_focused: bool,
     theme: &Theme,
 ) {
+    let visible_rows = chips.rows;
     if bay.is_empty() || visible_rows == 0 || rows.is_empty() {
         return;
     }
@@ -1018,11 +1096,11 @@ fn draw_strip_chip_bay(
 
     dl.with_clip(bay, |dl| {
         for (vis_idx, row) in rows.iter().skip(scroll).take(visible_rows).enumerate() {
-            let cy = bay.y + vis_idx as f32 * STRIP_CHIP_PITCH;
-            if cy + STRIP_CHIP_H > bay.bottom() + 0.5 {
+            let cy = bay.y + vis_idx as f32 * chips.pitch();
+            if cy + chips.height > bay.bottom() + 0.5 {
                 break;
             }
-            let cr = Rect::new(bay.x, cy, bay.w, STRIP_CHIP_H);
+            let cr = Rect::new(bay.x, cy, bay.w, chips.height);
             let is_active = deck_focused && focused_slot == Some(row.slot);
             let chip_accent = if is_active { slot_accent } else { row.accent };
             let (bg, border, _) = if is_active {
@@ -1156,9 +1234,9 @@ fn draw_strip_chip_bay(
             && ch.ducks.is_empty()
             && rows.len() < visible_rows
         {
-            let hy = bay.y + rows.len() as f32 * STRIP_CHIP_PITCH;
-            if hy + STRIP_CHIP_H <= bay.bottom() + 0.5 {
-                let hr = Rect::new(bay.x, hy, bay.w, STRIP_CHIP_H);
+            let hy = bay.y + rows.len() as f32 * chips.pitch();
+            if hy + chips.height <= bay.bottom() + 0.5 {
+                let hr = Rect::new(bay.x, hy, bay.w, chips.height);
                 let hint = match ch.role {
                     MixerRole::Voice | MixerRole::Bus => "+ fx · snd",
                     MixerRole::Return | MixerRole::Master => "+ fx · duck",
@@ -1216,18 +1294,23 @@ fn strip_control(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_strip(
     dl: &mut DisplayList,
     rect: Rect,
     ch: &MixerRackView,
+    view: &MixerDeckView,
     deck_focused: bool,
-    focused_slot: Option<MixerSlot>,
-    chip_follow: bool,
-    visible_chip_rows: usize,
-    chip_scroll: usize,
+    chips: ChipGeometry,
     theme: &Theme,
 ) {
+    let focused_slot = ch.selected.then_some(view.focused_slot);
+    let chip_scroll = if ch.selected {
+        view.detail_scroll
+    } else {
+        view.hovered_chip_scroll
+            .filter(|(rack, _)| *rack == ch.rack)
+            .map_or(0, |(_, row)| row)
+    };
     let slot_accent = theme.accent.focus;
     let slot_glow = theme.glow.focus_border.max(0.24);
     let fader_focused = deck_focused && focused_slot == Some(MixerSlot::Fader);
@@ -1289,18 +1372,12 @@ fn draw_strip(
     draw_glass_top_sheen(dl, rect, theme.radii.pill + 1.0, theme.glass.highlight);
     dl.push_hit_rect(rect, HitTarget::Mixer(MixerHit::Strip(ch.rack)));
 
-    let inner = rect.inset(6.0, 5.0);
+    let inner = rect.inset(6.0, STRIP_INSET_Y);
     if inner.h < 64.0 {
         return;
     }
-    let (hdr, rest_after_hdr) = inner.split_top(35.0);
-    let max_fit_rows = ((rest_after_hdr.h - 116.0).max(0.0) / STRIP_CHIP_PITCH).floor() as usize;
-    let effective_chip_rows = visible_chip_rows.min(max_fit_rows);
-    let chip_bay_h = if effective_chip_rows > 0 {
-        effective_chip_rows as f32 * STRIP_CHIP_PITCH + 2.0
-    } else {
-        0.0
-    };
+    let (hdr, rest_after_hdr) = inner.split_top(STRIP_HEADER_H);
+    let chip_bay_h = chips.bay_height();
     let (chip_bay, rest) = rest_after_hdr.split_top(chip_bay_h);
     if chip_bay_h > 0.0 {
         let strip_rows = build_detail_rows(ch, theme);
@@ -1308,21 +1385,21 @@ fn draw_strip(
             dl,
             Rect::new(
                 chip_bay.x,
-                chip_bay.y + 2.0,
+                chip_bay.y + CHIP_BAY_PAD,
                 chip_bay.w,
-                (chip_bay.h - 4.0).max(0.0),
+                (chip_bay.h - 2.0 * CHIP_BAY_PAD).max(0.0),
             ),
             ch,
             &strip_rows,
             focused_slot,
-            chip_follow,
+            ch.selected && view.detail_follow_selection,
             chip_scroll,
-            effective_chip_rows,
+            chips,
             deck_focused,
             theme,
         );
     }
-    let (meter_fader_area, bottom) = rest.split_bottom(58.0);
+    let (meter_fader_area, bottom) = rest.split_bottom(STRIP_BOTTOM_H);
 
     // Channel name.
     let max_c = (hdr.w / theme.char_width(theme.font.small)) as usize;
@@ -2005,9 +2082,13 @@ mod tests {
         // Render with many rows to verify scrolling, vertical stacking order, and non-empty draw list.
         let crowded = sample_rack(MixerRole::Voice, 6, 3, 2);
         let view = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: vec![crowded],
             selected_index: 0,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Duck(1),
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2072,7 +2153,7 @@ mod tests {
 
         // 1. Standard Mix split width (1060px): 13 bank + pinned Master overflows -> 9 bank + Master + `<` & `>` rails.
         let area = Rect::new(0.0, 0.0, 1075.0, 400.0);
-        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true);
+        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true, ListZoom::default());
         assert!(layout_a.master_pinned);
         assert!(layout_a.bank_overflows);
         assert_eq!(layout_a.bank_slots, 9);
@@ -2080,9 +2161,13 @@ mod tests {
 
         // Render at scroll 0 (Ch00 selected): Ch00..Ch08 + Master visible, `>` rail shows 4 hidden strips!
         let view0 = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: make_console(0),
             selected_index: 0,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2104,9 +2189,13 @@ mod tests {
         // Render at scroll 2 (Ch05 selected — crowded rack with 9 detail rows):
         // Ch02..Ch10 + Master visible, `<` shows 2 hidden, `>` shows 2 hidden, and Master X/Y + detail divider Y stay IDENTICAL!
         let view2 = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: make_console(5),
             selected_index: 5,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 2,
             detail_scroll: 0,
@@ -2156,7 +2245,7 @@ mod tests {
         );
 
         // 2. Small 4-rack project caps strips at MIXER_MAX_STRIP_W (112px) without ballooning.
-        let small = compute_strip_layout(0.0, 1060.0, 4, true);
+        let small = compute_strip_layout(0.0, 1060.0, 4, true, ListZoom::default());
         assert!(small.master_pinned && !small.bank_overflows);
         assert!((small.strip_w - MIXER_MAX_STRIP_W).abs() < 0.01);
         assert!((small.master_x - (1060.0 - MIXER_MAX_STRIP_W)).abs() < 0.01);
@@ -2175,9 +2264,13 @@ mod tests {
         let theme = Theme::cadence_dark();
         let ch = sample_rack(MixerRole::Voice, 0, 0, 0);
         let view = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: vec![ch],
             selected_index: 0,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2214,9 +2307,13 @@ mod tests {
             racks_4.push(c);
         }
         let view_narrow = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: racks_4,
             selected_index: 0,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2315,9 +2412,13 @@ mod tests {
             .map(cadence_app::view::StereoMeterNorms::from_rack_meter);
 
         let view = MixerDeckView {
+            zoom: ListZoom::default(),
             racks: vec![hot_voice, clipped_master],
             selected_index: 0,
             hovered_rack: None,
+            bank_follow_selection: true,
+            detail_follow_selection: true,
+            hovered_chip_scroll: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,

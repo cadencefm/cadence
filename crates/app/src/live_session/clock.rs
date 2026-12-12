@@ -1,12 +1,11 @@
 //! Authoritative performance transitions shared by transport, launches and capture.
 use super::{LiveSession, Transport};
 use crate::Document;
+use crate::HostIo;
+use anyhow::Result;
 use cadence_core::follow::FollowState;
-use cadence_core::live::{Change, Landed, Performance};
+use cadence_core::live::{Landed, Performance};
 use cadence_core::material::Audition;
-use cadence_core::mixer::LiveFlags;
-use cadence_core::music::EndRule;
-use cadence_core::params::ParamRef;
 use cadence_core::playback::{LiveProjection, PlaybackRequest};
 use cadence_core::timeline::Segment;
 
@@ -66,91 +65,91 @@ impl LiveSession {
         self.transport.loop_region = region;
     }
 
-    pub(crate) fn set_segment(&mut self, segment: Segment, label: &str) {
-        self.perf.set_segment(segment);
-        if let Some(take) = self.takes.active.as_mut() {
-            take.record_segment(segment.from, segment, label);
-            self.takes.saved = false;
-        }
-    }
+    /// Stop discards future performance gestures, but any already authored
+    /// song edits must play on the next pass even if their boundary was ahead.
+    pub(crate) fn rewind_song(
+        &mut self,
+        doc: &mut Document,
+        io: &dyn HostIo,
+    ) -> Result<Option<anyhow::Error>> {
+        let mut performance = self.perf.clone();
+        performance.land_due();
+        let mut flags = performance.heard_flags().clone();
+        doc.project().prune_flags(&mut flags);
+        performance.clear_active();
+        performance.reset_heard(doc.project(), &flags);
+        performance.audition = None;
+        performance.set_segment(Segment::new(0, 0, None, doc.project().end));
+        performance.next_step = 0;
+        performance.playing = false;
+        let mix = self.prepare_mix(doc, doc.prepare_flags(flags)?, performance, Vec::new())?;
 
-    pub(crate) fn replace_timeline(&mut self, segment: Segment, label: &str) {
-        self.perf.cancel_pending_timeline();
-        self.set_segment(segment, label);
-    }
-
-    pub(crate) fn rewind_song(&mut self, end: EndRule) {
+        // The journal closes at the old clock. Its recoverable I/O failure
+        // must still allow the host to receive the stop and seek commands.
+        let warning = self.finish_take(io).err();
+        self.publish_mix(doc, mix);
         self.follow.clear_anchors();
-        self.takes.growing_keeps.clear();
+        self.end_growth();
         self.clear_staging();
-        self.perf.clear_active();
-        self.perf.pending.clear();
-        self.perf.audition = None;
-        self.perf.set_segment(Segment::new(0, 0, None, end));
-        self.set_clock(0, 0, false);
+        self.transport.step = 0;
         self.transport.parked = None;
+        Ok(warning)
     }
 
-    pub(crate) fn stop_score_audition(&mut self) -> Option<Audition> {
-        let audition = self.perf.audition.take()?;
+    pub(crate) fn start_score_audition(
+        &mut self,
+        doc: &Document,
+        audition: Audition,
+    ) -> Result<()> {
+        let mut performance = self.perf.clone();
+        if audition.solo {
+            performance.next_step = 0;
+            performance.playing = true;
+        }
+        performance.audition = Some(audition);
+        let prepared =
+            self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())?;
+        if audition.solo {
+            self.transport.parked.get_or_insert((
+                self.transport.step,
+                self.perf.next_step,
+                self.perf.heard_segment(),
+            ));
+            self.transport.step = 0;
+        }
+        self.audition.clear_preview();
+        self.publish(prepared);
+        Ok(())
+    }
+
+    pub(crate) fn stop_score_audition(&mut self, doc: &Document) -> Result<Option<Audition>> {
+        let Some(audition) = self.perf.audition else {
+            return Ok(None);
+        };
+        let mut performance = self.perf.clone();
+        let mut transport = self.transport;
+        performance.audition = None;
         if audition.solo {
             let (step, next, segment) =
-                self.transport
+                transport
                     .parked
                     .take()
-                    .unwrap_or((0, 0, self.perf.heard_segment()));
-            self.set_clock(step, next, false);
-            self.perf.set_segment(segment);
+                    .unwrap_or((0, 0, performance.heard_segment()));
+            transport.step = step;
+            performance.next_step = next;
+            performance.playing = false;
+            performance.set_segment(segment);
         }
-        Some(audition)
-    }
-
-    pub(crate) fn enqueue(&mut self, at: u64, change: Change, label: String) -> u64 {
-        self.perf.enqueue(at, change, label)
+        let prepared =
+            self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())?;
+        self.transport = transport;
+        self.publish(prepared);
+        Ok(Some(audition))
     }
 
     pub(crate) fn land_due(&mut self) -> Vec<Landed> {
         let landed = self.perf.land_due();
         self.record_changes(&landed);
         landed
-    }
-
-    pub(crate) fn cancel_pending(&mut self, all: bool) -> Option<(Vec<String>, bool)> {
-        let mut pending = self
-            .perf
-            .pending
-            .iter()
-            .rev()
-            .filter(|p| !matches!(p.change, Change::Song { .. }))
-            .take(if all { usize::MAX } else { 1 })
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            return None;
-        }
-        pending.reverse();
-        let flags = pending
-            .iter()
-            .any(|p| matches!(p.change, Change::Flags { .. }));
-        let labels = pending.iter().map(|p| p.label.clone()).collect();
-        let ids = pending.iter().map(|p| p.id).collect::<Vec<_>>();
-        self.perf.remove_pending(&ids);
-        Some((labels, flags))
-    }
-
-    pub(crate) fn reset_heard(&mut self, doc: &Document) {
-        self.perf.reset_heard(doc.project(), doc.flags());
-    }
-
-    pub(crate) fn apply_rack_flags(&mut self, flags: &LiveFlags, label: &str) {
-        self.perf.apply_rack_flags(flags);
-        if let Some(take) = self.takes.active.as_mut() {
-            take.record_flags(self.perf.next_step, self.perf.heard_flags().clone(), label);
-            self.takes.saved = false;
-        }
-    }
-
-    pub(crate) fn ride(&mut self, target: ParamRef, value: Option<f32>, label: String) {
-        let landed = self.perf.set_live_value(target, value, label);
-        self.record_changes(&[landed]);
     }
 }

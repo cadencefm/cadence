@@ -8,9 +8,190 @@ use crate::overlays::{draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_dashed_rect_outline, draw_glass_top_sheen};
 use cadence_app::view::{
-    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem, PhaseMode,
-    UiModeKind,
+    BankCapacity, BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankSectionItem,
+    ListZoom, PhaseMode, UiModeKind,
 };
+
+const PART_ARROW_W: f32 = 12.0;
+const SECTION_HEADER: f32 = 18.0;
+const PILL_H: f32 = 20.0;
+const PILL_GAP: f32 = 4.0;
+const PARTS_GAP: f32 = 6.0;
+const MATERIAL_PAD: f32 = 5.0;
+const MATERIAL_HEADER: f32 = 18.0;
+
+fn material_row_h(zoom: ListZoom) -> f32 {
+    34.0 * zoom.vertical()
+}
+
+fn section_limit(h: f32, zoomed: bool) -> usize {
+    if h < 160.0 {
+        0
+    } else if zoomed {
+        3
+    } else {
+        2
+    }
+}
+
+fn launch_height(
+    h: f32,
+    section_h: f32,
+    zoomed: bool,
+    lanes: usize,
+    has_material: bool,
+) -> Option<f32> {
+    if (lanes == 0 && !zoomed) || h - section_h < 92.0 {
+        return None;
+    }
+    let end = if zoomed && !has_material {
+        h
+    } else if zoomed {
+        h * 0.62
+    } else {
+        h * 0.52
+    };
+    Some((end - section_h).max(0.0))
+}
+
+fn slot_capacity(strip_w: f32, min_card_w: f32, gap: f32, total: usize) -> usize {
+    let fit = |w: f32| ((w + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
+    let raw = fit(strip_w);
+    if total > raw {
+        fit(strip_w - PART_ARROW_W * 2.0)
+    } else {
+        raw
+    }
+}
+
+struct LaunchGeometry {
+    header_h: f32,
+    row_h: f32,
+    card_h: f32,
+    rows: usize,
+    consumed_h: f32,
+    lane_hdr_w: f32,
+    cards_offset: f32,
+    strip_w: f32,
+    card_gap: f32,
+    min_card_w: f32,
+    max_card_w: f32,
+}
+
+impl LaunchGeometry {
+    fn new(w: f32, h: f32, zoomed: bool, lanes: usize, zoom: ListZoom) -> Self {
+        let header_h = if zoomed { 22.0 } else { 18.0 };
+        let body_h = (h - header_h).max(0.0);
+        let base_row = if zoomed {
+            56.0
+        } else if w >= 380.0 && body_h >= 140.0 {
+            36.0
+        } else {
+            26.0
+        };
+        let gap = if zoomed { 6.0 } else { 4.0 };
+        let row_h = (base_row * zoom.vertical()).max(20.0 + gap);
+        let card_h = row_h - gap;
+        let rows = (body_h / row_h).floor().max(1.0) as usize;
+        let body_used = if lanes == 0 {
+            32.0
+        } else if card_h > body_h + 1.0 {
+            0.0
+        } else {
+            lanes.min(rows) as f32 * row_h
+        };
+        let consumed_h = if h < 36.0 || w < 80.0 {
+            0.0
+        } else {
+            (header_h + body_used).min(h)
+        };
+        let lane_hdr_w = if zoomed {
+            (w * 0.19).clamp(156.0, 220.0)
+        } else {
+            (w * 0.30).clamp(84.0, 134.0)
+        };
+        let cards_offset = lane_hdr_w + if zoomed { 8.0 } else { 6.0 };
+        let scrollbar = if lanes > rows {
+            SCROLLBAR_RESERVE_PX
+        } else {
+            0.0
+        };
+        Self {
+            header_h,
+            row_h,
+            card_h,
+            rows,
+            consumed_h,
+            lane_hdr_w,
+            cards_offset,
+            strip_w: (w - cards_offset - scrollbar).max(0.0),
+            card_gap: gap,
+            min_card_w: (if zoomed { 104.0 } else { 66.0 }) * zoom.horizontal(),
+            max_card_w: (if zoomed { 196.0 } else { 152.0 }) * zoom.horizontal(),
+        }
+    }
+}
+
+pub(crate) fn update_bank_viewport(
+    app: &mut cadence_app::App,
+    tile: cadence_app::layout::TileId,
+    w: f32,
+    h: f32,
+) {
+    let Some(context) = app.bank_viewport_context(tile) else {
+        return;
+    };
+    let zoomed = app.layout().zoomed();
+    let family = app.config().font_family;
+    let metrics = crate::font::global_slug_atlas().metrics_for(family, false);
+    let font = crate::metrics::FontTokens::from_family(family, metrics, 1.0);
+    let limit = section_limit(h, zoomed);
+    let sections = if limit > 0 {
+        app.bank_sections_view()
+    } else {
+        Vec::new()
+    };
+    let window = paginate_section_pills(
+        &sections,
+        app.is_jam(),
+        context.section_scroll,
+        w,
+        font.small * font.mono_advance_ratio,
+        limit,
+    );
+    let section_h = window.height();
+    let parts = launch_height(h, section_h, zoomed, context.lanes, context.has_material);
+    let geometry = LaunchGeometry::new(
+        w,
+        parts.unwrap_or_default(),
+        zoomed,
+        context.lanes,
+        context.zoom,
+    );
+    let slots = slot_capacity(
+        geometry.strip_w,
+        geometry.min_card_w,
+        geometry.card_gap,
+        context.slots,
+    );
+    let material_h = h
+        - section_h
+        - parts.map_or(0.0, |_| geometry.consumed_h + PARTS_GAP)
+        - MATERIAL_PAD
+        - MATERIAL_HEADER;
+    let material = (material_h / material_row_h(context.zoom)).floor().max(1.0) as usize;
+    app.set_bank_viewport(
+        tile,
+        BankCapacity::new(
+            geometry.rows,
+            material,
+            slots,
+            window.total_rows,
+            limit,
+            window.first_row,
+        ),
+    );
+}
 
 fn draw_bank_empty_create_row(
     dl: &mut DisplayList,
@@ -94,9 +275,9 @@ pub fn draw_bank(
 
         // 1. Sections quick-jump strip, row-paginated so the active/queued/staged section
         // stays visible while supporting independent pointer wheel scrolling.
-        if !view.sections.is_empty() && inner.h >= 160.0 {
+        let max_rows = section_limit(inner.h, view.zoomed);
+        if !view.sections.is_empty() && max_rows > 0 {
             let cw = theme.char_width(theme.font.small);
-            let max_rows = if view.zoomed { 3 } else { 2 };
             let section_scroll = (!view.section_follow_active).then_some(view.section_scroll);
             let section_window = paginate_section_pills(
                 &view.sections,
@@ -106,17 +287,11 @@ pub fn draw_bank(
                 cw,
                 max_rows,
             );
-            let pill_h = 20.0;
-            let row_gap = 4.0;
-            let sec_rows_h = if section_window.rows.is_empty() {
-                0.0
-            } else {
-                section_window.rows.len() as f32 * pill_h
-                    + section_window.rows.len().saturating_sub(1) as f32 * row_gap
-                    + 8.0
-            };
+            let pill_h = PILL_H;
+            let row_gap = PILL_GAP;
+            let sec_rows_h = section_window.height() - SECTION_HEADER;
             dl.push_hit_rect(
-                Rect::new(inner.x, y, inner.w, 18.0 + sec_rows_h),
+                Rect::new(inner.x, y, inner.w, SECTION_HEADER + sec_rows_h),
                 HitTarget::Bank(BankHit::SectionsPane),
             );
 
@@ -205,7 +380,7 @@ pub fn draw_bank(
                     TextAlign::Right,
                 );
             }
-            y += 18.0;
+            y += SECTION_HEADER;
 
             for (row_idx, row) in section_window.rows.iter().enumerate() {
                 let ry = y + row_idx as f32 * (pill_h + row_gap);
@@ -288,28 +463,26 @@ pub fn draw_bank(
         }
 
         // 2. Simultaneously live row-oriented Lane × Part Launchpad strip above Material library.
-        if (!view.lanes.is_empty() || view.zoomed) && inner.bottom() - y >= 92.0 {
-            let max_parts_y = if view.zoomed && view.patterns.is_empty() && view.total_patterns == 0
-            {
-                inner.bottom()
-            } else if view.zoomed {
-                inner.y + inner.h * 0.62
-            } else {
-                inner.y + inner.h * 0.52
-            };
-            let parts_area = Rect::new(inner.x, y, inner.w, (max_parts_y - y).max(0.0));
+        if let Some(parts_h) = launch_height(
+            inner.h,
+            y - inner.y,
+            view.zoomed,
+            view.lanes.len(),
+            view.total_patterns > 0,
+        ) {
+            let parts_area = Rect::new(inner.x, y, inner.w, parts_h);
             let used_h = draw_bank_parts_rows(dl, parts_area, view, focused, view.zoomed, theme);
             if view.zoomed && view.patterns.is_empty() && view.total_patterns == 0 {
                 return;
             }
-            y += used_h + 6.0;
+            y += used_h + PARTS_GAP;
         }
 
         // 3. Simultaneously live Material pattern library below.
         let mat_pane_rect = Rect::new(inner.x, y, inner.w, (inner.bottom() - y).max(0.0));
         dl.push_hit_rect(mat_pane_rect, HitTarget::Bank(BankHit::MaterialPane));
         dl.fill(Rect::new(inner.x, y, inner.w, 1.0), theme.border.subtle);
-        y += 5.0;
+        y += MATERIAL_PAD;
         let mat_hdr = "MATERIAL";
         let max_mat_hdr = (inner.w / theme.char_width(theme.font.small)) as usize;
         dl.text(
@@ -324,7 +497,7 @@ pub fn draw_bank(
             },
             TextAlign::Left,
         );
-        y += 18.0;
+        y += MATERIAL_HEADER;
 
         if view.patterns.is_empty() {
             if view.total_patterns == 0 {
@@ -348,7 +521,7 @@ pub fn draw_bank(
             return;
         }
 
-        let item_h = 34.0;
+        let item_h = material_row_h(view.zoom);
         let list_top = y;
         let list_h = (inner.bottom() - list_top).max(0.0);
         let visible = (list_h / item_h).floor().max(1.0) as usize;
@@ -526,37 +699,18 @@ fn draw_bank_parts_rows(
     if area.h < 36.0 || area.w < 80.0 {
         return 0.0;
     }
-    let header_h = if zoomed { 22.0 } else { 18.0 };
-    let body_h_est = (area.h - header_h).max(0.0);
-    let row_h_est: f32 = if zoomed {
-        56.0
-    } else if area.w >= 380.0 && body_h_est >= 140.0 {
-        36.0
-    } else {
-        26.0
-    };
-    let avail_est = (body_h_est / row_h_est).floor().max(1.0) as usize;
-    let exact_h = if view.lanes.is_empty() {
-        (header_h + 32.0).min(area.h)
-    } else {
-        (header_h + view.lanes.len().min(avail_est) as f32 * row_h_est).min(area.h)
-    };
+    let geometry = LaunchGeometry::new(area.w, area.h, zoomed, view.lanes.len(), view.zoom);
     dl.push_hit_rect(
-        Rect::new(area.x, area.y, area.w, exact_h),
+        Rect::new(area.x, area.y, area.w, geometry.consumed_h),
         HitTarget::Bank(BankHit::LaunchPane),
     );
     let mut y = area.y;
-
-    let lane_hdr_w = if zoomed {
-        (area.w * 0.19).clamp(156.0, 220.0)
-    } else {
-        (area.w * 0.30).clamp(84.0, 134.0)
-    };
-    let cards_x = area.x + lane_hdr_w + if zoomed { 8.0 } else { 6.0 };
-    let cards_w = (area.right() - cards_x).max(0.0);
-    let card_gap = if zoomed { 6.0 } else { 4.0 };
-    let min_card_w = if zoomed { 104.0 } else { 66.0 };
-    let max_card_w = if zoomed { 196.0 } else { 152.0 };
+    let lane_hdr_w = geometry.lane_hdr_w;
+    let cards_x = area.x + geometry.cards_offset;
+    let cards_w = geometry.strip_w;
+    let card_gap = geometry.card_gap;
+    let min_card_w = geometry.min_card_w;
+    let max_card_w = geometry.max_card_w;
     let part_scroll = (!view.part_follow_selection).then_some(view.part_scroll);
 
     // Header strip with axis-aligned horizontal scroll indicator (`◀`/`▶`) reflecting the actual visible slice.
@@ -620,7 +774,7 @@ fn draw_bank_parts_rows(
             TextAlign::Right,
         );
     }
-    y += if zoomed { 22.0 } else { 18.0 };
+    y += geometry.header_h;
 
     if view.lanes.is_empty() {
         draw_bank_empty_create_row(
@@ -635,24 +789,12 @@ fn draw_bank_parts_rows(
 
     let body_top = y;
     let body_h = (area.bottom() - body_top).max(0.0);
-    let row_h: f32 = if zoomed {
-        56.0
-    } else if area.w >= 380.0 && body_h >= 140.0 {
-        36.0
-    } else {
-        26.0
-    };
-    let row_gap: f32 = if zoomed { 6.0 } else { 4.0 };
-    let card_h = (row_h - row_gap).max(20.0);
-
-    let avail_lanes = (body_h / row_h).floor().max(1.0) as usize;
+    let row_h = geometry.row_h;
+    let card_h = geometry.card_h;
+    let avail_lanes = geometry.rows;
     let total_lanes = view.lanes.len();
     let lanes_overflow = total_lanes > avail_lanes;
-    let strip_cards_w = if lanes_overflow {
-        (cards_w - SCROLLBAR_RESERVE_PX).max(0.0)
-    } else {
-        cards_w
-    };
+    let strip_cards_w = cards_w;
     let first_lane = if view.lane_follow_selection {
         cadence_app::view::mixer_detail_scroll_window(
             Some(view.selected_lane_idx),
@@ -676,7 +818,7 @@ fn draw_bank_parts_rows(
             break;
         }
         let lane_col = theme.track_color(li);
-        let lane_sel = (focused || zoomed) && li == view.selected_lane_idx;
+        let lane_sel = li == view.selected_lane_idx;
         let hdr = Rect::new(area.x, y, lane_hdr_w, card_h);
         draw_lane_row_header(
             dl,
@@ -1137,7 +1279,7 @@ fn draw_lane_part_cards(
     }
 
     let clamped_cursor = selected_launch_idx.min(lane.total_launches.saturating_sub(1));
-    let arrow_w = 12.0;
+    let arrow_w = PART_ARROW_W;
     let (visible, has_left, has_right) = visible_part_slice(
         lane,
         lane_sel,
@@ -1457,17 +1599,7 @@ fn visible_part_slice(
             })
             .unwrap_or(0)
     };
-    let arrow_w = 12.0;
-    let raw_fit = ((strip_w + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
-    let needs_scroll = lane.launches.len() > raw_fit
-        || lane.launch_window_start > 0
-        || lane.launch_window_start + lane.launches.len() < lane.total_launches;
-    let inner_w = if needs_scroll {
-        (strip_w - arrow_w * 2.0).max(min_card_w * 0.75)
-    } else {
-        strip_w
-    };
-    let fit_slots = ((inner_w + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
+    let fit_slots = slot_capacity(strip_w, min_card_w, gap, lane.total_launches);
     let max_local = lane.launches.len().saturating_sub(fit_slots);
     let local_start = if let Some(scroll) = part_scroll {
         scroll
@@ -1490,8 +1622,22 @@ struct SectionPillLayout {
 }
 
 struct SectionRowsWindow {
+    first_row: usize,
+    total_rows: usize,
     rows: Vec<Vec<SectionPillLayout>>,
     range_label: Option<String>,
+}
+
+impl SectionRowsWindow {
+    fn height(&self) -> f32 {
+        if self.rows.is_empty() {
+            return 0.0;
+        }
+        SECTION_HEADER
+            + self.rows.len() as f32 * PILL_H
+            + self.rows.len().saturating_sub(1) as f32 * PILL_GAP
+            + 8.0
+    }
 }
 
 /// Lay out all section pills into logical rows inside `inner_w`, choose a visible page of up
@@ -1508,6 +1654,8 @@ fn paginate_section_pills(
 ) -> SectionRowsWindow {
     if sections.is_empty() || max_rows == 0 {
         return SectionRowsWindow {
+            first_row: 0,
+            total_rows: 0,
             rows: Vec::new(),
             range_label: None,
         };
@@ -1571,6 +1719,7 @@ fn paginate_section_pills(
             .unwrap_or(0);
         (focus_row / max_rows) * max_rows
     };
+    let total_rows = all_rows.len();
     let end_row = (start_row + max_rows).min(all_rows.len());
     let has_prev = start_row > 0;
     let has_next = end_row < all_rows.len();
@@ -1603,6 +1752,8 @@ fn paginate_section_pills(
     };
 
     SectionRowsWindow {
+        first_row: start_row,
+        total_rows,
         rows: visible_rows,
         range_label,
     }
@@ -1658,6 +1809,7 @@ mod tests {
 
     fn sample_bank_view(zoomed: bool, lanes: Vec<BankLaneGroup>) -> BankDeckView {
         BankDeckView {
+            zoom: ListZoom::default(),
             zoomed,
             jam_active: false,
             staging_count: None,

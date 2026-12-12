@@ -473,3 +473,111 @@ fn apply_config_preserves_initial_status_when_auto_record_takes_is_disabled() {
     app.apply_config(cfg).unwrap();
     assert_eq!(app.status(), "Blank workspace ready");
 }
+
+#[test]
+fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    app.set_session_takes_dir(blocked);
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    let clock = app.live_state();
+    let window = app.audio_project().clone();
+    let segment = app.live().heard_segment();
+    assert!(app
+        .apply(Action::CueSong {
+            step: 8,
+            play: true
+        })
+        .is_err());
+    assert_eq!(app.live_state(), clock);
+    assert_eq!(app.audio_project(), &window);
+    assert_eq!(app.live().heard_segment(), segment);
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(12);
+    assert!(app.apply(Action::SetTakeArmed { armed: true }).is_err());
+    assert!(!app.takes().armed);
+    assert!(app.take_recording().is_none());
+
+    let before = app.config().clone();
+    let visible = app.monitor_visible();
+    let changed = cadence_core::config::UserConfig {
+        auto_record_takes: true,
+        show_output_monitor: !visible,
+        default_preset: 3,
+        ..before.clone()
+    };
+    app.set_status("Before settings");
+    assert!(app.apply_config(changed.clone()).is_err());
+    assert_eq!(app.config(), &before);
+    assert_eq!(app.monitor_visible(), visible);
+    assert_eq!(app.status(), "Before settings");
+    assert!(!app.config_dirty());
+    assert!(!app.takes().armed);
+    assert!(app.take_recording().is_none());
+
+    app.set_session_takes_dir(dir.path().join("available"));
+    app.apply_config(changed.clone()).unwrap();
+    assert_eq!(app.config(), &changed);
+    assert_eq!(app.monitor_visible(), !visible);
+    assert!(app.takes().armed);
+    assert_eq!(app.take_recording(), Some((12, 0)));
+    app.apply(Action::Stop).unwrap();
+}
+
+#[test]
+fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
+    app.advance(32);
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let invalid = blocked.join("take.jsonl");
+    assert!(app.save_take(&invalid).is_err());
+    app.apply(Action::SetTempo { bpm: 155.0 }).unwrap();
+    app.advance(32);
+    app.apply(Action::Stop).unwrap();
+    let take = app.current_take().unwrap();
+    assert_eq!(take.events.len(), 2);
+    for _ in 0..2 {
+        assert!(app
+            .apply(Action::SaveTake {
+                path: Some(invalid.clone())
+            })
+            .is_err());
+        assert!(app.apply(Action::Play { playing: true }).is_err());
+        assert!(!app.request_quit().quit);
+        assert_eq!(app.current_take().unwrap().events.len(), 2);
+    }
+    app.open_deck(DeckKind::Take).unwrap();
+    let recovery_required = |app: &App| {
+        snap_view(app)
+            .decks
+            .iter()
+            .any(|deck| matches!(&deck.view, DeckView::Take(view) if view.recovery_required))
+    };
+    assert!(recovery_required(&app));
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::OpenTakeSave)
+        .unwrap();
+    assert_eq!(app.mode_name(), "FILES");
+    app.press_keys(["Esc"]).unwrap();
+    assert!(recovery_required(&app));
+    let path = dir.path().join("rescued.take.jsonl");
+    app.apply(Action::SaveTake {
+        path: Some(path.clone()),
+    })
+    .unwrap();
+    assert!(!recovery_required(&app));
+    let saved = cadence_formats::take::load_take(&path).unwrap();
+    assert_eq!(
+        cadence_formats::take::write_take_jsonl(&saved).unwrap(),
+        cadence_formats::take::write_take_jsonl(&take).unwrap()
+    );
+    app.apply(Action::Play { playing: true }).unwrap();
+    assert_eq!(app.take_recording(), Some((0, 0)));
+}

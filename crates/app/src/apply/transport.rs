@@ -15,12 +15,13 @@ impl App {
                 .is_some_and(|stop| now >= stop)
             {
                 let seg = cadence_core::timeline::Segment::new(now, 0, None, self.end_rule());
-                self.session.set_segment(seg, "restart");
-                self.refresh_audio()?;
+                self.session
+                    .cue_for_playback(&self.doc, seg, "restart", self.io.as_ref())?;
                 out.changed = true;
                 out.transport.push(TransportIntent::Seek { step: now });
+            } else {
+                self.ensure_take_open()?;
             }
-            self.ensure_take_open()?;
         }
         if !playing {
             self.handle_recording_on_transport_stop(&mut out);
@@ -64,9 +65,9 @@ impl App {
                 Some((u64::from(start), u64::from(end - start))),
                 self.end_rule(),
             );
-            self.session.replace_timeline(seg, "loop start");
+            self.session
+                .replace_timeline(&self.doc, seg, "loop start")?;
             self.session.set_clock(now, now, false);
-            self.refresh_audio()?;
             let start_bar = self
                 .doc
                 .project()
@@ -89,11 +90,11 @@ impl App {
             {
                 self.close_radial();
             }
-            self.finish_active_take()?;
-            self.session.rewind_song(self.end_rule());
-            self.sync_flags_from_live()?;
-            self.refresh_audio()?;
-            self.feedback.show("Stopped · song start".into());
+            let warning = self.session.rewind_song(&mut self.doc, self.io.as_ref())?;
+            self.feedback.show(match warning {
+                None => "Stopped · song start".into(),
+                Some(error) => format!("Stopped · {error:#}"),
+            });
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step: 0 });
@@ -117,9 +118,8 @@ impl App {
         let region = loop_region.map(|(s, e)| (u64::from(s), u64::from(e - s)));
         let now = self.session.performance().next_step;
         let seg = cadence_core::timeline::Segment::new(now, target, region, self.end_rule());
-        self.session.replace_timeline(seg, "restart");
+        self.session.replace_timeline(&self.doc, seg, "restart")?;
         self.session.seek(now);
-        self.refresh_audio()?;
         self.feedback
             .show("Restarted active loop · play/pause preserved".into());
         out.changed = true;
@@ -138,14 +138,9 @@ impl App {
         let at = bar_map.snap_bar_up(now);
         let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
-        let pending_id = self.session.enqueue(
-            at,
-            cadence_core::live::Change::Timeline { segment: seg },
-            label.clone(),
-        );
-        let landed = self.session.land_due();
-        self.describe_landed(landed);
-        self.refresh_audio()?;
+        let pending_id = self
+            .session
+            .schedule_jump(&mut self.doc, seg, label.clone())?;
         self.feedback
             .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {
@@ -198,7 +193,7 @@ mod tests {
         assert!(!via_cue_bar.is_auditioning());
         assert!(!via_cue_bar.playing());
         assert_eq!(via_cue_bar.song_step_heard(), 32);
-        assert!(via_cue_bar.session.performance().pending.is_empty());
+        assert!(via_cue_bar.session.performance().pending().is_empty());
         assert!(bar_out.changed);
         assert!(bar_out
             .transport

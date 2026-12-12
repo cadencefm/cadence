@@ -1,7 +1,7 @@
 //! Material, arrangement, modulation, and ducking action handlers.
 use crate::*;
 use cadence_core::material::{
-    ConductorSlots, ContextMode, Node, NodeBody, TransformOp, VoiceSlots,
+    ConductorSlots, ContextMode, Item, Node, NodeBody, TransformOp, VoiceSlots,
 };
 use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
@@ -1601,42 +1601,36 @@ impl App {
             end_step <= cadence_core::material::MAX_SONG_STEPS as u32,
             "Silence range exceeds arrangement bounds"
         );
-        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut ids = self.doc.transaction_ids();
         let project = self.doc.project();
-
-        let toggle_or_insert =
-            |items: &mut Vec<cadence_core::material::Item>, rel_start: i32, next_id: &mut Id| {
-                if let Some(pos) = items.iter().position(|item| {
-                    matches!(
-                        item,
-                        cadence_core::material::Item::Silence {
-                            lane: l,
-                            start_step: s,
-                            length_steps: len,
-                            ..
-                        } if *l == lane && *s == rel_start && *len == length_steps
-                    )
-                }) {
-                    items.remove(pos);
-                    return false;
-                }
-                crate::sections::clear_item_range(
-                    items,
-                    lane,
-                    rel_start,
-                    rel_start + length_steps as i32,
-                    next_id,
-                );
-                let id = *next_id;
-                *next_id += 1;
-                items.push(cadence_core::material::Item::Silence {
-                    id,
-                    lane,
-                    start_step: rel_start,
-                    length_steps,
-                });
-                true
-            };
+        let silence_at = |rel_start: i32| {
+            move |item: &Item| {
+                item.is_silence()
+                    && item.lane() == lane
+                    && item.start_step() == rel_start
+                    && item.length_steps() == length_steps
+            }
+        };
+        let mut toggle_or_insert = |items: &mut Vec<Item>, rel_start: i32| -> Result<bool> {
+            if let Some(pos) = items.iter().position(silence_at(rel_start)) {
+                items.remove(pos);
+                return Ok(false);
+            }
+            crate::sections::clear_item_range(
+                items,
+                lane,
+                rel_start,
+                rel_start + length_steps as i32,
+                &mut ids,
+            )?;
+            items.push(Item::Silence {
+                id: ids.allocate()?,
+                lane,
+                start_step: rel_start,
+                length_steps,
+            });
+            Ok(true)
+        };
 
         let (edit, label) = if let Some(inst_id) = instance {
             let mut inst = project
@@ -1651,7 +1645,7 @@ impl App {
                 .name
                 .clone();
             let rel_start = start_step as i32 - inst.start_step as i32;
-            let added = toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
+            let added = toggle_or_insert(&mut inst.overrides, rel_start)?;
             let label = if added {
                 format!("Silenced {} in this {sec_name}", lane_obj.name)
             } else {
@@ -1667,7 +1661,7 @@ impl App {
                 .or_else(|| project.instances_of(sec_id).into_iter().next())
                 .map_or(0u32, |i| i.start_step);
             let rel_start = start_step as i32 - origin as i32;
-            let added = toggle_or_insert(&mut sec.items, rel_start, &mut next_id);
+            let added = toggle_or_insert(&mut sec.items, rel_start)?;
             let sec_name = sec.name.clone();
             let label = if added {
                 format!("Silenced {} in every {sec_name}", lane_obj.name)
@@ -1687,17 +1681,7 @@ impl App {
             .or_else(|| project.instance_at(u64::from(start_step)))
         {
             let rel_start = start_step as i32 - inst_ref.start_step as i32;
-            let matches_silence = |item: &cadence_core::material::Item| {
-                matches!(
-                    item,
-                    cadence_core::material::Item::Silence {
-                        lane: l,
-                        start_step: s,
-                        length_steps: len,
-                        ..
-                    } if *l == lane && *s == rel_start && *len == length_steps
-                )
-            };
+            let matches_silence = silence_at(rel_start);
             if inst_ref.overrides.iter().any(matches_silence) {
                 let mut inst = inst_ref.clone();
                 inst.overrides.retain(|item| !matches_silence(item));
@@ -1716,7 +1700,7 @@ impl App {
                 (Edit::PutSection { section: sec }, label)
             } else {
                 let mut inst = inst_ref.clone();
-                toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
+                toggle_or_insert(&mut inst.overrides, rel_start)?;
                 let label = format!("Silenced {} in this {}", lane_obj.name, sec_ref.name);
                 (Edit::PutInstance { instance: inst }, label)
             }
@@ -1726,8 +1710,8 @@ impl App {
                 &mut placements,
                 start_step,
                 end_step,
-                &mut next_id,
-            );
+                &mut ids,
+            )?;
             let bar = project.bar_map().bar_at_step(u64::from(start_step)).bar + 1;
             ensure!(
                 placements != lane_obj.placements,

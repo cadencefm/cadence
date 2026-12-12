@@ -3030,8 +3030,8 @@ mod tests {
             ..AudioSnapshot::default()
         };
         let page = |app: &App, pinned| {
-            let DeckView::Pattern(pattern) = app.build_deck_view(&deck, false, pinned, &snap)
-            else {
+            let tile = crate::layout::Tile::new(app.layout().focus(), deck.clone(), pinned);
+            let DeckView::Pattern(pattern) = app.build_deck_view(&tile, false, &snap) else {
                 panic!("expected a Material Rack");
             };
             assert!(!pattern.focused);

@@ -1,3 +1,5 @@
+mod list_tiles;
+
 use super::*;
 use cadence_app::view::RackTab;
 use cadence_app::Action;
@@ -3521,7 +3523,7 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
         .unwrap();
     app.apply_pointer_op(MixerOp::SelectMixerSlot(MixerSlot::Insert(last_idx)))
         .unwrap();
-    assert_eq!(app.view_state().mixer_slot, MixerSlot::Insert(last_idx));
+    assert_eq!(app.mixer_ui().slot(), MixerSlot::Insert(last_idx));
     assert!(
         app.status().contains(&last_name),
         "selecting Mixer Insert({last_idx}) must report '{last_name}' in status, got: {}",

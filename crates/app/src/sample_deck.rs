@@ -265,7 +265,7 @@ impl App {
         if let Some((rack, zone, module)) = self.resolve_sample_deck_target() {
             return self.open_sample_deck_for(rack, zone, module);
         }
-        self.go_to_deck(Deck::song(DeckKind::Sample));
+        self.go_to_deck(Deck::song(DeckKind::Sample))?;
         self.normalize_focus();
         self.feedback.show(
             if self.capture.recording().phase == cadence_core::runtime::CapturePhase::Idle {
@@ -288,13 +288,6 @@ impl App {
             self.sampler_module_at(rack, zone, module).is_some(),
             "Target module is not a Sampler"
         );
-        self.set_selected_rack(RackRef::Rack(rack));
-        self.workspace.select_zone(
-            self.doc.project(),
-            rack,
-            crate::workspace::ZoneChoice::Id(zone),
-            None,
-        );
         let target = (rack, zone, module);
         let frames = self
             .loaded_sample_for(rack, zone, module)
@@ -305,7 +298,15 @@ impl App {
         self.go_to_deck(Deck::new(
             DeckKind::Sample,
             Target::Sample { rack, zone, module },
-        ));
+        ))?;
+        self.set_selected_rack(RackRef::Rack(rack));
+        self.workspace.select_zone(
+            self.doc.project(),
+            rack,
+            crate::workspace::ZoneChoice::Id(zone),
+            None,
+        );
+        self.sync_view();
         self.workspace.open_sample(target, frames, start);
         self.update_sample_deck_status(rack, zone, module);
         Ok(Outcome::default())

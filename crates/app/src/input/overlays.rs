@@ -138,7 +138,7 @@ impl App {
         match binding.verb {
             ConfirmVerb::SaveAndContinue => {
                 if matches!(action, ConfirmAction::LoadTake(_)) {
-                    if !self.has_unsaved_take_events() {
+                    if !self.session.takes().needs_confirmation() {
                         return Ok(Outcome::default());
                     }
                     self.overlays.take_confirm();
@@ -180,11 +180,14 @@ impl App {
 
     pub(crate) fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
         match action {
-            ConfirmAction::Quit => Ok(Outcome {
-                quit: true,
-                discard_recovery: true,
-                ..Outcome::default()
-            }),
+            ConfirmAction::Quit => {
+                self.finish_take_for_exit()?;
+                Ok(Outcome {
+                    quit: true,
+                    discard_recovery: true,
+                    ..Outcome::default()
+                })
+            }
             ConfirmAction::New(title) => self.apply_new(title),
             ConfirmAction::Open(path) => self.apply_load(path),
             ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
