@@ -5,7 +5,7 @@
 //!
 //! Layout, node cards, offscreen stubs and cable rendering come from the shared
 //! [`crate::decks::cable_graph`] module.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use super::graph::GraphHeader;
 use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
 };
@@ -51,27 +51,12 @@ pub(crate) fn draw_composition(
 ) {
     let viewport = view.viewport;
     let (zh, zv) = (viewport.horizontal, viewport.vertical);
-    let zoom_badge = super::graph::zoom_badge(&view.selected_summary, zh, zv);
-    let inner = draw_deck_frame(
-        dl,
-        area,
-        &DeckFrameSpec {
-            title: "COMPOSITION GRAPH",
-            right_badge: Some(&zoom_badge),
-            accent: theme.accent.focus,
-            focused,
-            mode,
-        },
-        theme,
-    );
-    crate::decks::graph::draw_graph_mode_pills(
-        dl,
-        area,
-        "COMPOSITION GRAPH",
-        cadence_app::GraphMode::Composition,
-        &zoom_badge,
-        theme,
-    );
+    let inner = GraphHeader {
+        active: cadence_app::GraphMode::Composition,
+        summary: &view.selected_summary,
+        viewport,
+    }
+    .draw(dl, area, focused, mode, theme);
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }

@@ -1,5 +1,9 @@
 //! Encapsulated live performance, transport, staging, unified audition, and take session controller.
 
+mod clock;
+mod song;
+mod takes;
+
 use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
 use crate::state::TakeSession;
 use crate::{ExportSummary, Transport};
@@ -113,10 +117,10 @@ impl AuditionController {
 /// `ScoreWindow`, the staging buffer, unified score/preview audition state, follow state,
 /// and the armed take session.
 pub(crate) struct LiveSession {
-    pub(crate) perf: Performance,
-    pub(crate) transport: Transport,
-    pub(crate) follow: FollowState,
-    pub(crate) takes: TakeSession,
+    perf: Performance,
+    transport: Transport,
+    follow: FollowState,
+    takes: TakeSession,
     audio_score: ScoreWindow,
     staging: Option<Vec<StagedChange>>,
     audition: AuditionController,
@@ -190,9 +194,16 @@ impl LiveSession {
         &self.audio_score
     }
 
-    #[inline]
-    pub(crate) fn set_audio_score(&mut self, score: ScoreWindow) {
-        self.audio_score = score;
+    pub(crate) fn refresh_audio(
+        &mut self,
+        doc: &crate::Document,
+        grooves: Arc<[CompiledFilterPattern]>,
+    ) -> anyhow::Result<()> {
+        let patch = self.preview_patch();
+        self.audio_score =
+            self.perf
+                .compile_with_grooves(doc.project(), doc.flags(), Some(patch), grooves)?;
+        Ok(())
     }
 
     #[inline]
@@ -210,9 +221,27 @@ impl LiveSession {
         self.staging.as_deref()
     }
 
-    #[inline]
-    pub(crate) fn staging_mut(&mut self) -> Option<&mut Vec<StagedChange>> {
-        self.staging.as_mut()
+    pub(crate) fn pop_staged(&mut self) -> Option<(StagedChange, usize)> {
+        let changes = self.staging.as_mut()?;
+        Some((changes.pop()?, changes.len()))
+    }
+
+    pub(crate) fn stage(&mut self, change: StagedChange) -> Option<usize> {
+        let staging = self.staging.as_mut()?;
+        // A later gesture for the same lane (or a newer section jump) replaces an earlier one of its kind.
+        let same = |a: &StagedChange, b: &StagedChange| match (a, b) {
+            (StagedChange::Mute { lane: x, .. }, StagedChange::Mute { lane: y, .. })
+            | (StagedChange::Solo { lane: x, .. }, StagedChange::Solo { lane: y, .. }) => x == y,
+            (
+                StagedChange::Launch { lane: x, .. } | StagedChange::Release { lane: x },
+                StagedChange::Launch { lane: y, .. } | StagedChange::Release { lane: y },
+            ) => x == y,
+            (StagedChange::JumpSection { .. }, StagedChange::JumpSection { .. }) => true,
+            _ => false,
+        };
+        staging.retain(|existing| !same(existing, &change));
+        staging.push(change);
+        Some(staging.len())
     }
 
     #[inline]
@@ -245,6 +274,14 @@ impl LiveSession {
     #[inline]
     pub(crate) fn set_score_audition(&mut self, audition: Audition) {
         self.audition.clear_preview();
+        if audition.solo {
+            self.transport.parked.get_or_insert((
+                self.transport.step,
+                self.perf.next_step,
+                self.perf.heard_segment(),
+            ));
+            self.set_clock(0, 0, true);
+        }
         self.perf.audition = Some(audition);
     }
 

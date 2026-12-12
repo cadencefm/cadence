@@ -201,13 +201,15 @@ impl App {
                 }
             }
             Some(layout::DeckKind::Midi) => {
-                if self.capture.devices.tab == DevicesTab::Audio {
+                if self.capture.devices().tab == DevicesTab::Audio {
                     let total = AudioDeckRow::ALL.len();
-                    self.capture.devices.cursor = if end { total.saturating_sub(1) } else { 0 };
+                    self.capture
+                        .select_audio_row(if end { total.saturating_sub(1) } else { 0 });
                 } else {
-                    let total =
-                        crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.capture.midi.cursor = if end { total.saturating_sub(1) } else { 0 };
+                    let mappings = self.effective_midi_mappings().len();
+                    let last = crate::midi::MidiDeckRow::last_index(mappings);
+                    self.capture
+                        .select_midi_row(if end { last } else { 0 }, mappings);
                 }
             }
             Some(layout::DeckKind::Graph) => {
@@ -220,7 +222,7 @@ impl App {
             Some(layout::DeckKind::Take) => {
                 let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
                 let bar = if end { total_bars.saturating_sub(1) } else { 0 };
-                self.session.takes.move_cursor(bar);
+                self.session.move_take_cursor(bar);
             }
             Some(layout::DeckKind::Macros) => {
                 self.workspace.view_mut().macro_cursor = if end {
@@ -710,7 +712,7 @@ impl App {
             self.sync_pattern_pitch_for_switched_node(prev_node, self.workspace.pattern_scope());
         }
         self.normalize_arrangement_event();
-        if !self.session.follow.active() {
+        if !self.session.follow().active() {
             self.sync_arrange_viewport();
         }
         if self.focused_deck_kind() == Some(DeckKind::Arrange) {
@@ -1519,7 +1521,11 @@ mod tests {
 
         app.workspace.select_rack(RackRef::Rack(other_rack));
         app.placement_audition(pl0_id).unwrap();
-        let aud = app.session.perf.audition.expect("audition started");
+        let aud = app
+            .session
+            .performance()
+            .audition
+            .expect("audition started");
         assert_eq!(
             aud.rack, lane0_rack,
             "placement_audition must audition on placement's lane.rack, not selected_rack"

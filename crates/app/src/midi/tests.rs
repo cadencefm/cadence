@@ -18,7 +18,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     // 1. Arm MIDI Learn, send CC 74 on ch 0 -> binds immediately!
     app.toggle_midi_learn();
     assert_eq!(
-        app.capture.midi.learn,
+        app.midi().learn_target(),
         Some(MidiTarget::Param {
             address: target_addr
         })
@@ -30,7 +30,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
             value: 64,
         })
         .unwrap();
-    assert!(app.capture.midi.learn.is_none());
+    assert!(app.midi().learn_target().is_none());
     assert_eq!(
         app.midi_badge_for_param(target_addr).as_deref(),
         Some("CC 74")
@@ -173,7 +173,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
 
     // Enable MIDI record.
     app.toggle_midi_record();
-    assert!(app.capture.midi.record);
+    assert!(app.midi().recording());
 
     // Stopped: step entry writes step 0 and advances cursor to 1!
     let out1 = app
@@ -275,7 +275,7 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
     let (mut app, controls) = armed_cc_recording(project);
     let take_events = |app: &App| {
         app.session
-            .takes
+            .takes()
             .active
             .as_ref()
             .unwrap()
@@ -292,22 +292,19 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
         })
         .unwrap();
         let revision = app.revision();
-        let sequence = app.session.perf.sequence;
+        let sequence = app.session.performance().sequence;
         let events = take_events(&app);
         let error = app
             .handle_midi(message)
             .expect_err("a new automation curve would exceed the project node limit");
         assert!(error.to_string().contains("workspace bounds"), "{error:#}");
-        assert_eq!(app.session.perf.live_value(target), Some(0.25));
-        assert_eq!(app.session.perf.sequence, sequence);
+        assert_eq!(app.session.performance().live_value(target), Some(0.25));
+        assert_eq!(app.session.performance().sequence, sequence);
         assert_eq!(take_events(&app), events);
         assert_eq!(app.revision(), revision);
         assert!(app.doc.peek_step(document::HistoryStep::Undo).is_none());
         assert_eq!(app.midi_cc_last_recorded(), None);
-        assert_eq!(
-            app.capture.midi.feedback_cache.cc_rec.last_gesture_tick,
-            None
-        );
+        assert_eq!(app.midi().last_gesture_tick(), None);
     }
 }
 
@@ -327,10 +324,10 @@ fn rerecording_the_same_cc_point_releases_one_ride_without_an_authored_change() 
         })
         .unwrap();
         assert!(app.handle_midi(message).unwrap().changed);
-        assert_eq!(app.session.perf.live_value(target), None);
+        assert_eq!(app.session.performance().live_value(target), None);
         assert!(!app.handle_midi(message).unwrap().changed);
         assert_eq!(app.revision(), revision);
-        let take = app.session.takes.active.as_ref().unwrap();
+        let take = app.session.takes().active.as_ref().unwrap();
         let release = TakeChange::LiveValue {
             target,
             value: None,
@@ -497,7 +494,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // The knob is heard over the curve, and the song is not edited.
     let out = app.handle_midi(knob(127)).unwrap();
-    assert_eq!(app.session.perf.live_value(target), Some(1.0));
+    assert_eq!(app.session.performance().live_value(target), Some(1.0));
     assert_eq!(app.revision(), revision);
     assert_eq!(app.project().macro_control(0).unwrap().value, written);
     assert!(out.midi_feedback.iter().any(|f| matches!(
@@ -509,7 +506,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     app.handle_midi(knob(64)).unwrap();
-    assert_eq!(app.session.perf.live_value(target), None);
+    assert_eq!(app.session.performance().live_value(target), None);
     assert!(app.revision() > revision);
 }
 

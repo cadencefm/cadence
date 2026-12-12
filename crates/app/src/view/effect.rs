@@ -915,7 +915,7 @@ impl App {
         let project = self.project();
         let sr = effective_sr(snapshot.sample_rate);
         let query_step = query_time.max(0.0).floor() as u64;
-        let bpm = project.tempo_at(query_step, self.session.perf.live_values());
+        let bpm = project.tempo_at(query_step, self.session.performance().live_values());
 
         // Resolve any active Effect parameter modulations, Macro bindings, or Rack Modulators.
         let mut modulated_kind = device.kind;

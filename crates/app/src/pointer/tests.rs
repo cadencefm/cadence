@@ -836,13 +836,13 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     app.open_deck(DeckKind::Midi).unwrap();
     app.apply_pointer_op(PerformanceOp::SelectDevicesTab(DevicesTab::Audio))
         .unwrap();
-    assert_eq!(app.capture.devices.tab, DevicesTab::Audio);
+    assert_eq!(app.capture.devices().tab, DevicesTab::Audio);
     app.apply_pointer_op(PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: false,
     })
     .unwrap();
-    assert_eq!(app.capture.devices.cursor, 3);
+    assert_eq!(app.capture.devices().cursor, 3);
     app.apply_pointer_op(PerformanceOp::SelectDevicesTab(DevicesTab::Midi))
         .unwrap();
     app.apply_pointer_op(PerformanceOp::SelectDevicesRow {
@@ -850,7 +850,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         activate: true,
     })
     .unwrap();
-    assert_eq!(app.capture.midi.cursor, 4);
+    assert_eq!(app.midi().cursor(), 4);
 
     // Overlays: Help tabs + scroll + dismiss, Settings row select + dismiss
     app.open_help_view(None, 0);
@@ -1302,13 +1302,13 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
     }
 
     // ToggleTakeArmed PointerOp arms & disarms Take cleanly.
-    assert!(!app.session.takes.armed);
+    assert!(!app.session.takes().armed);
     app.apply_pointer_op(PerformanceOp::ToggleTakeArmed)
         .unwrap();
-    assert!(app.session.takes.armed);
+    assert!(app.session.takes().armed);
     app.apply_pointer_op(PerformanceOp::ToggleTakeArmed)
         .unwrap();
-    assert!(!app.session.takes.armed);
+    assert!(!app.session.takes().armed);
 }
 
 #[test]

@@ -117,16 +117,14 @@ impl PerformanceOp {
             } => {
                 let total_bars = app.current_take().map_or(0, |t| t.bars() as usize);
                 app.session
-                    .takes
-                    .select_bar(bar_index, extend_mark, total_bars);
+                    .select_take_bar(bar_index, extend_mark, total_bars);
                 Ok(Outcome::default())
             }
             Self::MarqueeSelectTakeBars { start_bar, end_bar } => {
                 let total_bars = app.current_take().map_or(0, |t| t.bars() as usize);
                 if let Some((b0, b1)) = app
                     .session
-                    .takes
-                    .select_range(start_bar, end_bar, total_bars)
+                    .select_take_range(start_bar, end_bar, total_bars)
                 {
                     let count = b1 - b0 + 1;
                     app.status = format!(
@@ -148,13 +146,13 @@ impl PerformanceOp {
                 app.select_devices_tab(tab);
                 Ok(Outcome::default())
             }
-            Self::SelectDevicesRow { row, activate } => match app.capture.devices.tab {
+            Self::SelectDevicesRow { row, activate } => match app.capture.devices().tab {
                 DevicesTab::Audio => {
                     let total = AudioDeckRow::ALL.len();
                     if row >= total {
                         return Ok(Outcome::default());
                     }
-                    app.capture.devices.cursor = row;
+                    app.capture.select_audio_row(row);
                     if activate {
                         app.activate_audio_deck_row()
                     } else {
@@ -162,12 +160,11 @@ impl PerformanceOp {
                     }
                 }
                 DevicesTab::Midi => {
-                    let total =
-                        crate::midi::MidiDeckRow::COUNT + app.effective_midi_mappings().len();
-                    if row >= total {
+                    let mappings = app.effective_midi_mappings().len();
+                    if row > crate::midi::MidiDeckRow::last_index(mappings) {
                         return Ok(Outcome::default());
                     }
-                    app.capture.midi.cursor = row;
+                    app.capture.select_midi_row(row, mappings);
                     if activate {
                         app.activate_midi_deck_row()
                     } else {

@@ -3734,14 +3734,14 @@ impl App {
             let petals = vec![
                 RadialPetal::action(
                     't',
-                    if self.session.takes.armed {
+                    if self.session.takes().armed {
                         "Disarm Take"
                     } else {
                         "Arm Take"
                     },
                     RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
                     Some(
-                        if self.session.takes.armed {
+                        if self.session.takes().armed {
                             "ARMED"
                         } else {
                             "OFF"
@@ -3763,7 +3763,7 @@ impl App {
                     "Record Audio",
                     RadialCommand::Transport(crate::TransportCommand::ToggleAudioRecord),
                     Some(
-                        if self.capture.recording.is_active() {
+                        if self.capture.recording().is_active() {
                             "REC"
                         } else {
                             "OFF"
@@ -3792,7 +3792,7 @@ impl App {
         }
 
         if deck == DeckKind::Midi {
-            let cur = self.capture.devices.tab;
+            let cur = self.capture.devices().tab;
             let petals = vec![
                 RadialPetal::action(
                     '1',

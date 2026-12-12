@@ -9,7 +9,7 @@
 use crate::bounce::{BounceTarget, SampleLandingSpec};
 use crate::*;
 use cadence_core::music::note_name;
-use cadence_core::runtime::{AudioInputStatus, AudioSnapshot, CaptureArmSpec, CapturePhase};
+use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec, CapturePhase};
 
 cadence_core::define_choice_enum! {
     /// Timing strategy for live audio input capture.
@@ -114,7 +114,7 @@ impl App {
     /// Publish bounded growing recording peaks from the off-RT host drainer (`HostRecorder`)
     /// so `DeckKind::Sample` renders the captured waveform in real time while recording.
     pub fn set_recording_preview_peaks(&mut self, peaks: Vec<(f32, f32)>) {
-        self.capture.recording.live_peaks = peaks;
+        self.capture.update_recording_peaks(peaks);
     }
 
     /// Default recording destination matching `default_bounce_target()` 1:1:
@@ -154,7 +154,7 @@ impl App {
     /// - `Armed` → disarm cleanly
     /// - `Recording` → stop & finalize into a 24-bit WAV
     pub(crate) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording.phase {
+        match self.capture.recording().phase {
             CapturePhase::Idle => {
                 if self.config.audio_input_device.is_none() {
                     self.status =
@@ -176,10 +176,9 @@ impl App {
     /// Arm or start live audio input recording with explicit or smart-default options.
     pub(crate) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
         ensure!(
-            self.capture.recording.phase == CapturePhase::Idle
-                && self.capture.recording.active_request.is_none(),
+            !self.capture.recording().is_active(),
             "Audio recording is already {} · stop or cancel it first",
-            self.capture.recording.phase.label()
+            self.capture.recording().phase.label()
         );
         ensure!(
             self.config.audio_input_device.is_some(),
@@ -204,18 +203,18 @@ impl App {
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
             RecordingMode::Free => {
                 let song_step = self.workspace.arrange().step;
-                (self.session.perf.next_step, song_step, None, false)
+                (self.session.performance().next_step, song_step, None, false)
             }
             RecordingMode::Quantized | RecordingMode::CountIn => {
                 let bar_map = self.doc.project().bar_map();
                 let loop_region = self.playing_loop().filter(|(s, e)| e > s);
-                if self.session.perf.playing {
+                if self.session.performance().playing {
                     let base_punch_in =
                         if let Some((ls, _)) = loop_region.filter(|_| opts.bars.is_none()) {
                             self.next_abs_step_at_song_step(u64::from(ls))
                         } else {
                             self.session
-                                .perf
+                                .performance()
                                 .boundary(self.doc.project(), self.doc.project().timing.launch)?
                         };
                     let count_in_steps: u64 = if mode == RecordingMode::CountIn {
@@ -282,7 +281,7 @@ impl App {
                     let cue_out =
                         self.cue_song_with_region(cue_step as usize, true, preserve_region)?;
                     out.merge(cue_out);
-                    let start_abs = self.session.perf.next_step;
+                    let start_abs = self.session.performance().next_step;
                     let punch_in = start_abs + lead_in_steps;
                     let punch_in_song =
                         self.song_position_opt(punch_in)
@@ -342,10 +341,10 @@ impl App {
         let (relative_path, output_path) =
             self.unique_sample_paths("samples/recordings", &file_slug_base, "rec");
 
-        let inv = &self.capture.devices.inventory;
+        let inv = &self.capture.devices().inventory;
         let in_sr = inv
             .active_input_sample_rate
-            .max(self.capture.recording.input_sample_rate)
+            .max(self.capture.recording().input_sample_rate)
             .max(self.effective_audio_sample_rate(0));
         let in_ms = if inv.active_input_buffer_frames > 0 && in_sr > 0 {
             inv.active_input_buffer_frames as f32 * 1000.0 / in_sr as f32
@@ -383,16 +382,6 @@ impl App {
             arm_spec,
         };
 
-        self.capture.recording.phase = if quantized {
-            CapturePhase::Armed
-        } else {
-            CapturePhase::Recording
-        };
-        self.capture.recording.captured_frames = 0;
-        self.capture.recording.dropped_frames = 0;
-        self.capture.recording.live_peaks.clear();
-        self.capture.recording.active_request = Some(request.clone());
-
         self.status = match mode {
             RecordingMode::Free => {
                 format!("● Recording {rack_name} (free) · T → R → R finishes")
@@ -427,25 +416,22 @@ impl App {
             }
         };
 
-        out.recording_command = Some(RecordingHostCommand::Arm {
-            request: Box::new(request),
-        });
+        out.recording_command = Some(self.capture.begin_recording(request));
         Ok(out)
     }
 
     /// Stop an active recording cleanly (finalizing into WAV) or disarm if armed.
     pub(crate) fn stop_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording.phase {
+        match self.capture.recording().phase {
             CapturePhase::Idle => {
                 self.status = "No audio recording is active".into();
                 Ok(Outcome::default())
             }
             CapturePhase::Armed => self.cancel_audio_recording(),
             CapturePhase::Recording | CapturePhase::Finishing => {
-                self.capture.recording.phase = CapturePhase::Finishing;
                 self.status = "Finalizing audio recording…".into();
                 Ok(Outcome {
-                    recording_command: Some(RecordingHostCommand::Stop),
+                    recording_command: Some(self.capture.finish_recording()),
                     ..Outcome::default()
                 })
             }
@@ -454,8 +440,8 @@ impl App {
 
     /// Cancel an armed or active recording immediately without writing a WAV.
     pub(crate) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
-        let was_active = self.capture.recording.is_active();
-        self.capture.recording.reset();
+        let was_active = self.capture.recording().is_active();
+        self.capture.reset_recording();
         self.status = if was_active {
             "Audio recording cancelled".into()
         } else {
@@ -470,22 +456,8 @@ impl App {
     /// Hook called by `apply_stop` and `apply_play(false)` so stopping transport cleanly
     /// finalizes an active recording (or disarms an armed quantized recording).
     pub(crate) fn handle_recording_on_transport_stop(&mut self, out: &mut Outcome) {
-        let Some(req) = &self.capture.recording.active_request else {
-            return;
-        };
-        if req.mode == RecordingMode::Free {
-            return;
-        }
-        match self.capture.recording.phase {
-            CapturePhase::Armed => {
-                self.capture.recording.reset();
-                out.recording_command = Some(RecordingHostCommand::Cancel);
-            }
-            CapturePhase::Recording => {
-                self.capture.recording.phase = CapturePhase::Finishing;
-                out.recording_command = Some(RecordingHostCommand::Stop);
-            }
-            CapturePhase::Idle | CapturePhase::Finishing => {}
+        if let Some(command) = self.capture.stop_synced_recording() {
+            out.recording_command = Some(command);
         }
     }
 
@@ -493,7 +465,7 @@ impl App {
     /// `SampleLibrary`, load into `SampleBank`, land into a `Sampler` Rack (+ optional
     /// arranged `Placement`) or target `RackZone` in ONE atomic undoable commit.
     pub fn complete_recording(&mut self, completed: CompletedRecording) -> Result<Outcome> {
-        self.capture.recording.reset();
+        self.capture.reset_recording();
 
         let req = &completed.request;
         let step_secs = self.doc.compiled().step_seconds().max(0.01);
@@ -564,47 +536,14 @@ impl App {
     /// Clear active recording state and report an actionable status if the host fails
     /// to finalize or write the recorded WAV.
     pub fn fail_recording(&mut self, message: impl Into<String>) {
-        self.capture.recording.reset();
+        self.capture.reset_recording();
         self.status = format!("Audio recording failed: {}", message.into());
     }
 
     /// Sync live `RecordingState` with [`AudioSnapshot::input`] each frame.
     pub fn observe_audio_recording(&mut self, snapshot: &AudioSnapshot) {
-        let inp = snapshot.input;
-        if inp.sample_rate > 0 {
-            self.capture.recording.input_sample_rate = inp.sample_rate;
-        }
-        let failed = inp.status == AudioInputStatus::Failed;
-        if failed && !self.capture.recording.last_input_failed {
-            let err = self
-                .capture
-                .devices
-                .inventory
-                .input_last_error
-                .as_deref()
-                .unwrap_or("check microphone permissions or reconnect device");
-            self.status = format!("Audio input error: {err} · Ctrl+d (Audio) to reconfigure");
-        }
-        self.capture.recording.last_input_failed = failed;
-
-        if self.capture.recording.active_request.is_some() {
-            let prev = self.capture.recording.phase;
-            self.capture.recording.captured_frames = inp.captured_frames;
-            self.capture.recording.dropped_frames = inp.dropped_frames;
-            if prev == CapturePhase::Armed && inp.capture_phase == CapturePhase::Recording {
-                self.capture.recording.phase = CapturePhase::Recording;
-                if let Some(req) = &self.capture.recording.active_request {
-                    self.status =
-                        format!("● Recording {}… · T → R → R or Space stops", req.rack_name);
-                }
-            } else if prev == CapturePhase::Recording
-                && inp.capture_phase == CapturePhase::Finishing
-            {
-                self.capture.recording.phase = CapturePhase::Finishing;
-                self.status = "Finalizing audio recording…".into();
-            }
-        } else {
-            self.capture.recording.phase = CapturePhase::Idle;
+        if let Some(message) = self.capture.observe_input(snapshot.input) {
+            self.status = message;
         }
     }
 
@@ -617,8 +556,8 @@ impl App {
     /// Compute the next monotonic absolute step at or after `live.next_step` whose song
     /// position aligns with `target_song_step` (used for Loop Region punch-in).
     fn next_abs_step_at_song_step(&self, target_song_step: u64) -> u64 {
-        let now = self.session.perf.next_step;
-        let seg = self.session.perf.heard_segment();
+        let now = self.session.performance().next_step;
+        let seg = self.session.performance().heard_segment();
         if let Some((_, loop_len)) = seg.region {
             if loop_len > 0 {
                 let cur_song = self.song_position_opt(now).unwrap_or(0);

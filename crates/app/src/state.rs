@@ -9,19 +9,18 @@ pub use settings::SettingsUiState;
 pub(crate) use settings::{SettingsAction, SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
 
 use crate::{
-    arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
-    preset_browser, radial, song_props, value_editor, ArrangeView, ConfirmAction, MixerSlot,
-    Navigation, PropertySheet, RackTab, WorkflowDraft,
+    arrangement, browser, file_hub, groove_browser, overrides, palette, picker, preset_browser,
+    radial, song_props, value_editor, ArrangeView, ConfirmAction, MixerSlot, Navigation,
+    PropertySheet, RackTab, WorkflowDraft,
 };
 use cadence_core::arrangement_view::EventKey;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
 use cadence_core::sampler::SampleData;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
-use std::time::Instant;
 
 /// Minimum and maximum vertical row-height zoom for the Arrange deck.
 pub const ARRANGE_V_ZOOM_MIN: f32 = 0.5;
@@ -479,61 +478,6 @@ impl OverlayStack {
         {
             ActiveOverlay::Search { query, origin } => Some((query, origin)),
             _ => None,
-        }
-    }
-}
-
-/// Hardware MIDI ports, learn/record arms, live CC snapshots, tap-tempo, and feedback diff state.
-pub struct MidiState {
-    /// Connected MIDI input port, set by the frontend.
-    pub port: Option<String>,
-    /// Connected MIDI output port for LED/OLED feedback, set by the frontend.
-    pub out_port: Option<String>,
-    /// Discovered OS MIDI input port names (updated on startup & rescan).
-    pub in_ports: Vec<String>,
-    /// Discovered OS MIDI output port names (updated on startup & rescan).
-    pub out_ports: Vec<String>,
-    /// Custom loaded MIDI device profile (overrides built-in `config.midi_profile` when set).
-    pub custom_profile: Option<cadence_core::midi_map::MidiProfile>,
-    /// Armed 1-key MIDI Learn target (`M`).
-    pub learn: Option<cadence_core::midi_map::MidiTarget>,
-    /// Live MIDI note recording (`R`: step-entry when stopped, quantized overdub when playing).
-    pub record: bool,
-    pub(crate) last_rec_step: Option<u64>,
-    /// Selected mapping row in the MIDI Devices tab.
-    pub cursor: usize,
-    /// Decoupled viewport row scroll offset on the MIDI Devices tab.
-    pub scroll_offset: Option<usize>,
-    /// Recent incoming MIDI activity monitor (newest first).
-    pub log: VecDeque<midi::MidiLogEntry>,
-    /// Live incoming CC value snapshot (`0..=127`) per CC number.
-    pub cc_live: [Option<u8>; 128],
-    pub(crate) pickup_latched: HashMap<u64, bool>,
-    pub(crate) tap_instants: VecDeque<Instant>,
-    pub(crate) feedback_cache: midi::MidiFeedbackCache,
-    /// Last MIDI message received, for display.
-    pub last: Option<String>,
-}
-
-impl Default for MidiState {
-    fn default() -> Self {
-        Self {
-            port: None,
-            out_port: None,
-            in_ports: Vec::new(),
-            out_ports: Vec::new(),
-            custom_profile: None,
-            learn: None,
-            record: false,
-            last_rec_step: None,
-            cursor: 0,
-            scroll_offset: None,
-            log: midi::new_midi_log(),
-            cc_live: [None; 128],
-            pickup_latched: HashMap::new(),
-            tap_instants: VecDeque::new(),
-            feedback_cache: midi::MidiFeedbackCache::default(),
-            last: None,
         }
     }
 }

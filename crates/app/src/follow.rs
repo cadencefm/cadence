@@ -6,20 +6,15 @@ use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, Pla
 
 impl App {
     pub fn follow_mode(&self) -> FollowMode {
-        self.session.follow.mode()
+        self.session.follow().mode()
     }
 
     pub fn live_projection(&self, observed_step: u64) -> LiveProjection<'_> {
-        LiveProjection {
-            transport_step: observed_step,
-            segment: Some(self.session.perf.timeline().segment_at(observed_step)),
-            active: self.session.perf.active(),
-            audition: self.session.perf.audition,
-        }
+        self.session.projection(observed_step)
     }
 
     fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
-        if let Some(aud) = self.session.perf.audition.filter(|a| a.solo) {
+        if let Some(aud) = self.session.performance().audition.filter(|a| a.solo) {
             return PlaybackClock::Audition {
                 node: aud.node,
                 step: observed_step.saturating_sub(aud.anchor) as f64,
@@ -80,7 +75,7 @@ impl App {
     ) -> Option<FollowPage> {
         let length = self.length_of(node, scope).max(1);
         let page_steps = self.pattern_visible_steps(length);
-        if !self.session.follow.active()
+        if !self.session.follow().active()
             && self.workspace.pattern_state().pattern_free_pan
             && node == self.selected_node()
             && scope == self.workspace.pattern_scope()
@@ -99,7 +94,7 @@ impl App {
             });
         }
         self.session
-            .follow
+            .follow()
             .pattern_page_live_sized(
                 self.doc.project(),
                 self.doc.flags(),
@@ -124,7 +119,7 @@ impl App {
         let prev = score.viewport_start_step;
         let project = self.doc.project();
         let bar_map = project.bar_map();
-        if !self.session.follow.active() && !score.viewport_follow_cursor {
+        if !self.session.follow().active() && !score.viewport_follow_cursor {
             let song_bars = project.bars.get();
             let vis_bars = visible_bars.clamp(1, MAX_BARS).min(song_bars);
             let song_steps = project.arrangement_steps().max(1);
@@ -159,7 +154,7 @@ impl App {
             };
         }
         arrange_page(
-            self.session.follow.mode(),
+            self.session.follow().mode(),
             self.playback_clock(observed_step),
             self.workspace.arrange().step as usize,
             Some(prev),
@@ -173,12 +168,12 @@ impl App {
     /// Commit the Arrange horizontal scrolloff anchor from current cursor/follow state (`&mut self`).
     pub(crate) fn sync_arrange_viewport(&mut self) {
         let visible_bars = self.arrange_visible_bars();
-        let page = self.arrange_view_page(self.session.transport.step, visible_bars);
+        let page = self.arrange_view_page(self.session.transport().step, visible_bars);
         self.workspace.score_state_mut().viewport_start_step = page.start;
     }
 
     pub(super) fn describe_follow(&mut self) {
-        self.status = match self.session.follow.mode() {
+        self.status = match self.session.follow().mode() {
             FollowMode::Off => "Follow off · viewport uses editing position",
             FollowMode::Active => "Follow on · viewport tracks playhead",
             FollowMode::Suspended => "Follow suspended at playhead",
@@ -190,13 +185,13 @@ impl App {
     /// before suspending Follow via manual scroll/pan/navigation, so the viewport hands off
     /// seamlessly at the playhead instead of snapping back to an old parked cursor.
     pub(crate) fn seed_cursor_from_playhead_for_deck(&mut self, deck: crate::layout::DeckKind) {
-        if !self.session.follow.active() || self.is_jam() {
+        if !self.session.follow().active() || self.is_jam() {
             return;
         }
         match deck {
             crate::layout::DeckKind::Arrange => {
                 if let PlaybackClock::Song { step } =
-                    self.playback_clock(self.session.transport.step)
+                    self.playback_clock(self.session.transport().step)
                 {
                     let horizon = self.doc.project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
@@ -213,7 +208,7 @@ impl App {
             }
             crate::layout::DeckKind::Pattern => {
                 if let Some(step) = self
-                    .pattern_view_page(self.session.transport.step)
+                    .pattern_view_page(self.session.transport().step)
                     .and_then(|page| page.anchor)
                 {
                     let max_step = self.current_length().saturating_sub(1);
@@ -228,8 +223,8 @@ impl App {
     /// an instrument, so the view keeps following the performance, even through
     /// a typed Action.
     pub(super) fn suspend_follow(&mut self) {
-        if self.session.follow.active() && !self.is_jam() {
-            self.session.follow.suspend();
+        if self.session.follow().active() && !self.is_jam() {
+            self.session.suspend_follow();
             self.describe_follow();
         }
     }
@@ -250,9 +245,8 @@ impl App {
     pub(crate) fn capture_cursor_follow_snapshot(&self) -> CursorFollowSnapshot {
         CursorFollowSnapshot {
             workspace: self.workspace.viewport_anchors(),
-            take_bar: self.session.takes.cursor_bar,
-            audio_cursor: self.capture.devices.cursor,
-            midi_cursor: self.capture.midi.cursor,
+            take_bar: self.session.takes().cursor_bar,
+            audio_cursor: self.capture.devices().cursor,
         }
     }
 
@@ -262,15 +256,10 @@ impl App {
         let voice_rack_active = self.active_voice_rack_id().is_some();
         self.workspace
             .follow_changed_cursors(&before.workspace, voice_rack_active);
-        if self.session.takes.cursor_bar != before.take_bar {
-            self.session.takes.bar_scroll_offset = None;
+        if self.session.takes().cursor_bar != before.take_bar {
+            self.session.set_take_scroll(None);
         }
-        if self.capture.devices.cursor != before.audio_cursor {
-            self.capture.devices.scroll_offset = None;
-        }
-        if self.capture.midi.cursor != before.midi_cursor {
-            self.capture.midi.scroll_offset = None;
-        }
+        self.capture.follow_audio_row(before.audio_cursor);
     }
 
     pub(crate) fn reset_active_overlay_scroll_for_key(&mut self, key: KeyEvent) {
@@ -305,7 +294,6 @@ pub(crate) struct CursorFollowSnapshot {
     workspace: crate::workspace::ViewportAnchors,
     take_bar: usize,
     audio_cursor: usize,
-    midi_cursor: usize,
 }
 
 /// Sound and mixer parameter edits remain playable while following. Material,

@@ -210,7 +210,7 @@ impl App {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.session.perf.live_values();
+        let live_values = self.session.performance().live_values();
 
         let smooth_pos = snapshot
             .playing

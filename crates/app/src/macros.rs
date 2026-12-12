@@ -70,7 +70,9 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         let target = ParamRef::Macro { index };
-        if !self.doc.project().is_driven(target) && self.session.perf.live_value(target).is_none() {
+        if !self.doc.project().is_driven(target)
+            && self.session.performance().live_value(target).is_none()
+        {
             return self.commit_macro_value(index, value, coalesce);
         }
         let name = self
@@ -90,7 +92,7 @@ impl App {
     pub(crate) fn macro_position(&self, index: u8) -> f32 {
         let target = ParamRef::Macro { index };
         self.session
-            .perf
+            .performance()
             .live_value(target)
             .or_else(|| self.driven_now(target).map(|driven| driven.value))
             .or_else(|| self.doc.project().macro_control(index).map(|m| m.value))
@@ -441,7 +443,7 @@ impl App {
                     driven.curve
                 ),
                 Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
-                None => match self.session.perf.live_value(target) {
+                None => match self.session.performance().live_value(target) {
                     Some(v) => format!("live {:.0}% · 0 releases", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),
                 },

@@ -534,7 +534,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             if key.code == KeyCode::Char(' ') && key.kind != KeyEventKind::Repeat {
-                return self.apply_play(!self.session.perf.playing);
+                return self.apply_play(!self.session.performance().playing);
             }
             return self.handle_file_hub_export_key(hub, key);
         }
@@ -549,7 +549,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             KeyCode::Char(' ') if key.kind != KeyEventKind::Repeat => {
-                return self.apply_play(!self.session.perf.playing);
+                return self.apply_play(!self.session.performance().playing);
             }
             KeyCode::Char('0') => {
                 hub.cursor = 0;
@@ -861,11 +861,7 @@ mod tests {
         );
         assert!(app.status.contains("Studio Rig"));
         assert_eq!(
-            app.capture
-                .midi
-                .custom_profile
-                .as_ref()
-                .map(|p| p.name.as_str()),
+            app.midi().custom_profile().map(|p| p.name.as_str()),
             Some("Studio Rig")
         );
 
@@ -915,11 +911,7 @@ mod tests {
             "FileHub overlay must stay open on corrupt .midi.json"
         );
         assert_eq!(
-            app.capture
-                .midi
-                .custom_profile
-                .as_ref()
-                .map(|p| p.name.as_str()),
+            app.midi().custom_profile().map(|p| p.name.as_str()),
             Some("Studio Rig"),
             "failed load must preserve previously loaded MIDI profile"
         );

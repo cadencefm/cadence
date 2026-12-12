@@ -325,6 +325,18 @@ pub(crate) struct DeckHeaderGeometry {
 }
 
 impl DeckHeaderGeometry {
+    const BADGE_PADDING: f32 = 16.0;
+
+    /// Starting with an unbadged header, leave the requested width for actions
+    /// and give only the remaining space to the trailing summary.
+    pub(crate) fn badge_capacity_after(&self, action_width: f32, theme: &Theme) -> usize {
+        let available = self.actions.w - action_width - theme.space.gap;
+        theme.fit_chars(
+            available - theme.scale_px(Self::BADGE_PADDING),
+            theme.font.small,
+        )
+    }
+
     pub(crate) fn measure(
         hdr: Rect,
         title: &str,
@@ -341,7 +353,8 @@ impl DeckHeaderGeometry {
         let separator = theme.scale_px(14.0);
         let badge_budget = (right - title_x - title_min - separator).max(0.);
         let badge_w = right_badge.map_or(0., |label| {
-            (label.chars().count() as f32 * cw + theme.scale_px(16.)).min(badge_budget)
+            (label.chars().count() as f32 * cw + theme.scale_px(Self::BADGE_PADDING))
+                .min(badge_budget)
         });
         let badge = if badge_w >= theme.scale_px(24.0) {
             Rect::new(right - badge_w - theme.space.gap, hdr.y, badge_w, hdr.h)

@@ -28,7 +28,7 @@ impl App {
             return self.reset_sample_deck_focused();
         }
         if self.devices_focused() {
-            return if self.capture.devices.tab == DevicesTab::Audio {
+            return if self.capture.devices().tab == DevicesTab::Audio {
                 self.reset_audio_deck_row()
             } else {
                 self.reset_midi_deck_row()

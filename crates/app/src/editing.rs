@@ -616,7 +616,7 @@ impl App {
             song_step,
             owner,
             project.inheritance_in(root_node, scope),
-            self.session.perf.live_values(),
+            self.session.performance().live_values(),
         );
         let voice_transpose = i32::from(lane.and_then(|l| l.voice.transpose).unwrap_or(0))
             + i32::from(active_pl.and_then(|pl| pl.voice.transpose).unwrap_or(0));

@@ -402,7 +402,7 @@ fn sounding_lanes(
         .filter_map(|lane| {
             let (node, context, owner) = app
                 .session
-                .perf
+                .performance()
                 .lane_state(lane.id)
                 .map(|state| (state.entry.node, ContextMode::Follow, None))
                 .or_else(|| {
@@ -847,7 +847,7 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.session.perf.playing {
+        if self.session.performance().playing {
             let heard = self.song_step_heard();
             for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
             {
@@ -1027,7 +1027,7 @@ impl App {
                         false,
                     );
                 };
-                let live = self.session.perf.lane_state(id).is_some();
+                let live = self.session.performance().lane_state(id).is_some();
                 let badge = if self.flags().lane_muted(id) {
                     "MUTED"
                 } else if live {

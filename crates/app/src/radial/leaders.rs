@@ -163,7 +163,7 @@ impl App {
     }
 
     fn build_transport_leader_ring(&self) -> RadialRing {
-        let take_label = if self.session.takes.armed {
+        let take_label = if self.session.takes().armed {
             "Disarm Take"
         } else {
             "Arm Take"
@@ -503,7 +503,7 @@ impl App {
                 RadialRing::new("LENS · SAMPLE & BANK", Some("Deck Sub-View".into()), petals)
             }
             DeckKind::Midi => {
-                let cur = self.capture.devices.tab;
+                let cur = self.capture.devices().tab;
                 let petals = vec![
                     RadialPetal::action(
                         'w',

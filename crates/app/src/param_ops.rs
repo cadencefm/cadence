@@ -88,7 +88,7 @@ impl App {
     /// active live value, or per-note `TransformOp::Control` lock.
     pub(crate) fn param_is_controlled(&self, address: ParamRef) -> bool {
         self.doc.project().is_driven(address)
-            || self.session.perf.live_value(address).is_some()
+            || self.session.performance().live_value(address).is_some()
             || self.param_has_note_control(address)
     }
 
@@ -387,7 +387,7 @@ impl App {
         if labels.is_empty() {
             return None;
         }
-        let query_step = if self.session.perf.playing {
+        let query_step = if self.session.performance().playing {
             self.song_step_heard()
         } else {
             u64::from(self.workspace.arrange().step)
@@ -395,7 +395,11 @@ impl App {
         let live = self
             .doc
             .project()
-            .resolve_param_at(address, Some(query_step), self.session.perf.live_values())
+            .resolve_param_at(
+                address,
+                Some(query_step),
+                self.session.performance().live_values(),
+            )
             .map(|norm| self.format_param_normalized_value(address, norm));
         let drivers = labels.join(", ");
         Some(match live {
@@ -432,7 +436,8 @@ impl App {
         }
         let clamped = norm.clamp(0.0, 1.0);
         let (native, short_name, _) = self.resolve_param_normalized_display(address, clamped)?;
-        if self.driven_target(address).is_some() || self.session.perf.live_value(address).is_some()
+        if self.driven_target(address).is_some()
+            || self.session.performance().live_value(address).is_some()
         {
             return self.ride(address, &short_name, clamped);
         }
@@ -468,10 +473,10 @@ impl App {
         let (native_a, name_a, val_a) = self.resolve_param_normalized_display(addr_a, clamped_a)?;
         let (native_b, name_b, val_b) = self.resolve_param_normalized_display(addr_b, clamped_b)?;
 
-        let driven_a =
-            self.driven_target(addr_a).is_some() || self.session.perf.live_value(addr_a).is_some();
-        let driven_b =
-            self.driven_target(addr_b).is_some() || self.session.perf.live_value(addr_b).is_some();
+        let driven_a = self.driven_target(addr_a).is_some()
+            || self.session.performance().live_value(addr_a).is_some();
+        let driven_b = self.driven_target(addr_b).is_some()
+            || self.session.performance().live_value(addr_b).is_some();
 
         let mut out = Outcome::default();
         let mut edits = Vec::with_capacity(2);
@@ -531,7 +536,9 @@ impl App {
         );
         let clamped = value.clamp(0.0, 1.0);
         let target = ParamRef::Macro { index };
-        if self.doc.project().is_driven(target) || self.session.perf.live_value(target).is_some() {
+        if self.doc.project().is_driven(target)
+            || self.session.performance().live_value(target).is_some()
+        {
             return self.set_macro_by_hand(index, clamped, true);
         }
         match key {
@@ -635,7 +642,7 @@ impl App {
     /// An address holding a live value is released back to its written/driven value instead.
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
     pub(crate) fn reset_param_default(&mut self, address: ParamRef) -> Result<Outcome> {
-        if self.session.perf.live_value(address).is_some() {
+        if self.session.performance().live_value(address).is_some() {
             let name = self.param_label(address);
             if let Some(released) = self.release_live_value(address, &name)? {
                 return Ok(released);
@@ -1005,7 +1012,11 @@ mod tests {
             cutoff_addr,
             app.doc
                 .project()
-                .resolve_param_at(cutoff_addr, Some(0), app.session.perf.live_values())
+                .resolve_param_at(
+                    cutoff_addr,
+                    Some(0),
+                    app.session.performance().live_values(),
+                )
                 .expect("macro live value"),
         );
 
@@ -1131,7 +1142,7 @@ mod tests {
         assert!((app.read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6);
         assert!(
             (app.session
-                .perf
+                .performance()
                 .live_value(pan_addr)
                 .expect("live ride installed")
                 - 0.85)

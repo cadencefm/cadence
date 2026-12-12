@@ -673,7 +673,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),
             KeyCode::Char('o') => return self.follow_arrangement_local(),
             KeyCode::Char('i') => return self.follow_arrangement_rack(),
-            KeyCode::Char(' ') => return self.apply_play(!self.session.perf.playing),
+            KeyCode::Char(' ') => return self.apply_play(!self.session.performance().playing),
             _ => {}
         }
         Ok(Outcome::default())
@@ -824,7 +824,8 @@ impl App {
         self.workspace.pattern_state_mut().cursor = 0;
         // Align the transport playhead to the snapped start of the newly created clip
         // instead of leaving it stranded at the first click's sub-bar step.
-        if let Ok(cue_out) = self.cue_song(start_step as usize, self.session.perf.playing) {
+        if let Ok(cue_out) = self.cue_song(start_step as usize, self.session.performance().playing)
+        {
             out.transport.extend(cue_out.transport);
         }
         self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);

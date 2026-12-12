@@ -12,68 +12,133 @@ use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
     CableRouting,
 };
-use crate::display::{DisplayList, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{GraphHit, HitTarget};
 use crate::theme::{Color, Theme};
+use crate::widgets::HStack;
+use cadence_app::layout::GraphViewport;
 use cadence_app::view::{GraphDeckView, GraphEdgeKind, GraphNode, GraphTarget, UiModeKind};
 use cadence_app::GraphMode;
 
-/// Draw compact clickable `[Signal]` / `[Composition]` switcher pills inside the Graph deck header
-/// right after the title without colliding with right badges or tile controls.
-pub(super) fn draw_graph_mode_pills(
-    dl: &mut DisplayList,
-    area: Rect,
-    title: &str,
-    active_mode: GraphMode,
-    right_badge: &str,
-    theme: &Theme,
-) {
-    let hdr = deck_frame_header_rect_scaled(area, theme.ui_scale());
-    if hdr.w < theme.scale_px(360.0) || hdr.h < 18.0 {
-        return;
-    }
-    let actions =
-        DeckHeaderGeometry::measure(hdr, title, Some(right_badge), dl.tile_zoomed, theme).actions;
-    let mut x = actions.x;
-    let max_x = actions.right();
-    let font = theme.font.caption;
-    let cw = theme.char_width(font).max(1.0);
-    let pill_h = actions.h;
-    let py = actions.y;
-    let gap = theme.scale_px(4.0).max(3.0);
+/// Graph mode controls take priority over selection and zoom details.
+pub(super) struct GraphHeader<'a> {
+    pub active: GraphMode,
+    pub summary: &'a str,
+    pub viewport: GraphViewport,
+}
 
-    for (mode, label, accent) in [
-        (GraphMode::Signal, "Signal", theme.accent.routing),
-        (GraphMode::Composition, "Composition", theme.accent.focus),
-    ] {
-        let w =
-            (label.chars().count() as f32 * cw + theme.scale_px(12.0)).max(theme.scale_px(48.0));
-        if x + w > max_x {
-            break;
+impl GraphHeader<'_> {
+    /// Preserve the zoom readout when only part of a long selection fits.
+    fn badge(&self, capacity: usize) -> Option<String> {
+        let horizontal = self.viewport.horizontal;
+        let vertical = self.viewport.vertical;
+        if (horizontal - 1.0).abs() > 0.02 || (vertical - 1.0).abs() > 0.02 {
+            let zoom = format!("H {:.0}% V {:.0}%", horizontal * 100., vertical * 100.);
+            let zoom_len = zoom.chars().count();
+            if zoom_len <= capacity {
+                let remaining = capacity.saturating_sub(zoom_len + 3);
+                return Some(if remaining >= 4 && !self.summary.is_empty() {
+                    format!("{} · {zoom}", trim_label(self.summary, remaining))
+                } else {
+                    zoom
+                });
+            }
         }
-        let r = Rect::new(x, py, w, pill_h);
-        let active = active_mode == mode;
-        let (bg, border, fg) = if active {
-            let (bg, _, fg) = theme.pill_colors(accent, false);
-            (bg, theme.subtle_border(accent), fg)
-        } else {
-            (
-                theme.surface.recessed,
-                theme.border.hairline,
-                theme.text.secondary,
-            )
+        (capacity >= 4 && !self.summary.is_empty()).then(|| trim_label(self.summary, capacity))
+    }
+
+    pub(super) fn draw(
+        self,
+        dl: &mut DisplayList,
+        area: Rect,
+        focused: bool,
+        mode: UiModeKind,
+        theme: &Theme,
+    ) -> Rect {
+        let hdr = deck_frame_header_rect_scaled(area, theme.ui_scale());
+        const COMPOSITION_TITLE: &str = "COMPOSITION GRAPH";
+        let (title, accent) = match self.active {
+            GraphMode::Signal => ("SIGNAL GRAPH", theme.accent.routing),
+            GraphMode::Composition => (COMPOSITION_TITLE, theme.accent.focus),
         };
-        dl.panel(
-            r,
-            bg,
-            border,
-            theme.radii.badge,
-            theme.stroke.hairline,
-            theme.glow.none,
-        );
-        dl.text(r, label, font, true, fg, TextAlign::Center);
-        dl.push_hit_rect(r, HitTarget::Graph(GraphHit::ModeToggle(mode)));
-        x += w + gap;
+        let mut spec = DeckFrameSpec {
+            title,
+            accent,
+            focused,
+            mode,
+            right_badge: None,
+        };
+        let font = theme.font.caption;
+        let cell = theme.char_width(font);
+        let gap = theme.space.xs;
+        let full = ["Signal", "Composition"];
+        let compact = ["Sig", "Comp"];
+        // Reserve the longer mode title in both modes, so switching the
+        // graph never moves the controls under the pointer.
+        let variants = [
+            (title, COMPOSITION_TITLE, full),
+            ("GRAPH", "GRAPH", full),
+            ("GRAPH", "GRAPH", compact),
+            ("", "", compact),
+            ("", "", ["S", "C"]),
+        ];
+        let layout = variants
+            .into_iter()
+            .find_map(|(heading, measured_title, labels)| {
+                let geometry =
+                    DeckHeaderGeometry::measure(hdr, measured_title, None, dl.tile_zoomed, theme);
+                let widths = labels.map(|text| {
+                    (text.chars().count() as f32 * cell + theme.space.md).max(theme.space.pill_h)
+                });
+                let needed = widths.iter().sum::<f32>() + gap;
+                (needed <= geometry.actions.w && !geometry.actions.is_empty()).then(|| {
+                    let capacity = geometry.badge_capacity_after(needed, theme);
+                    (
+                        heading,
+                        labels,
+                        widths,
+                        geometry.actions.split_left(needed).0,
+                        capacity,
+                    )
+                })
+            });
+        let Some((heading, labels, widths, actions, capacity)) = layout else {
+            return draw_deck_frame(dl, area, &spec, theme);
+        };
+        spec.title = heading;
+        let badge = self.badge(capacity);
+        spec.right_badge = badge.as_deref();
+        let inner = draw_deck_frame(dl, area, &spec, theme);
+        let mut row = HStack::new(actions, gap);
+        for ((mode, accent), (label, width)) in [
+            (GraphMode::Signal, theme.accent.routing),
+            (GraphMode::Composition, theme.accent.focus),
+        ]
+        .into_iter()
+        .zip(labels.into_iter().zip(widths))
+        {
+            let rect = row.take_full(width);
+            let (bg, border, fg) = if self.active == mode {
+                theme.pill_colors(accent, true)
+            } else {
+                (
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                rect,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(rect, label, font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(rect, HitTarget::Graph(GraphHit::ModeToggle(mode)));
+        }
+        inner
     }
 }
 
@@ -102,18 +167,6 @@ fn node_accent(node: &GraphNode, theme: &Theme) -> Color {
     }
 }
 
-pub(super) fn zoom_badge(summary: &str, horizontal: f32, vertical: f32) -> String {
-    if (horizontal - 1.0).abs() > 0.02 || (vertical - 1.0).abs() > 0.02 {
-        format!(
-            "{summary} · H {:.0}% V {:.0}%",
-            horizontal * 100.0,
-            vertical * 100.0
-        )
-    } else {
-        summary.into()
-    }
-}
-
 pub(crate) fn draw_graph(
     dl: &mut DisplayList,
     area: Rect,
@@ -124,27 +177,12 @@ pub(crate) fn draw_graph(
 ) {
     let viewport = view.viewport;
     let (zh, zv) = (viewport.horizontal, viewport.vertical);
-    let zoom_badge = super::graph::zoom_badge(&view.selected_summary, zh, zv);
-    let inner = draw_deck_frame(
-        dl,
-        area,
-        &DeckFrameSpec {
-            title: "SIGNAL GRAPH",
-            right_badge: Some(&zoom_badge),
-            accent: theme.accent.routing,
-            focused,
-            mode,
-        },
-        theme,
-    );
-    draw_graph_mode_pills(
-        dl,
-        area,
-        "SIGNAL GRAPH",
-        GraphMode::Signal,
-        &zoom_badge,
-        theme,
-    );
+    let inner = GraphHeader {
+        active: GraphMode::Signal,
+        summary: &view.selected_summary,
+        viewport,
+    }
+    .draw(dl, area, focused, mode, theme);
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }

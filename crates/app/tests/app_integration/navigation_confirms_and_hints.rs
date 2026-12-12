@@ -1028,11 +1028,11 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
 
     // 1. Modeless Studio: `Q → t` arms MIDI Learn on M1, and Esc cancels armed MIDI Learn emitting OLED "Learn cancelled".
     app.press_keys(["q", "t"]).unwrap();
-    assert!(app.midi().learn.is_some());
+    assert!(app.midi().learn_target().is_some());
     let out_norm = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.midi().learn.is_none());
+    assert!(app.midi().learn_target().is_none());
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.status(), "MIDI Learn cancelled");
     assert!(out_norm.midi_feedback.iter().any(|f| matches!(
@@ -1054,11 +1054,11 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     })
     .unwrap();
     app.press_keys(["t"]).unwrap();
-    assert!(app.midi().learn.is_some());
+    assert!(app.midi().learn_target().is_some());
     let out_param = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert!(app.midi().learn.is_none());
+    assert!(app.midi().learn_target().is_none());
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(out_param.midi_feedback.iter().any(|f| matches!(
         f,

@@ -145,8 +145,7 @@ impl App {
         if self.take_focused() {
             let total = self.current_take().map_or(0, |t| t.bars() as usize);
             if total > 0 {
-                self.session.takes.mark_start = Some(0);
-                self.session.takes.mark_end = Some(total - 1);
+                self.session.select_take_range(0, total - 1, total);
                 self.status = format!("Selected all {total} take bars");
             }
             return Ok(Outcome::default());

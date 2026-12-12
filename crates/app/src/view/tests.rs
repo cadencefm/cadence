@@ -2974,7 +2974,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
 
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
-    app.session.perf.set_live_value(
+    app.session.ride(
         ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
@@ -3341,19 +3341,22 @@ fn take_deck_caches_summary_replay_across_frames() {
     use cadence_core::take::{Take, TakeHeader};
 
     let mut app = demo_app();
-    app.session.takes.last = Some(Take {
-        header: TakeHeader {
-            take: 1,
-            title: "Cache Take".into(),
-            start_step: 0,
-            active: Vec::new(),
-            project: Box::new(app.project().clone()),
-            flags: Default::default(),
-            segment: None,
+    app.session.load_take(
+        Take {
+            header: TakeHeader {
+                take: 1,
+                title: "Cache Take".into(),
+                start_step: 0,
+                active: Vec::new(),
+                project: Box::new(app.project().clone()),
+                flags: Default::default(),
+                segment: None,
+            },
+            events: Vec::new(),
+            end_step: 32,
         },
-        events: Vec::new(),
-        end_step: 32,
-    });
+        None,
+    );
     app.open_deck(DeckKind::Take).unwrap();
 
     let snap = AudioSnapshot::default();
@@ -3370,7 +3373,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
     let bars_ptr_before = app
         .session
-        .takes
+        .takes()
         .summary_cache
         .borrow()
         .as_ref()
@@ -3379,7 +3382,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .as_ptr();
 
     // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
-    app.session.takes.cursor_bar = 1;
+    app.session.move_take_cursor(1);
     let fv2 = app.frame_view(&snap, "silent");
     let tv2 = fv2
         .decks
@@ -3392,7 +3395,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
     let bars_ptr_after = app
         .session
-        .takes
+        .takes()
         .summary_cache
         .borrow()
         .as_ref()

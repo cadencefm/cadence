@@ -115,7 +115,7 @@ impl App {
         let feel = project.conductor_feel_at(
             song_step,
             project.conductor_at(song_step),
-            self.session.perf.live_values(),
+            self.session.performance().live_values(),
         );
         if feel > 0.0 {
             parts.push(format!("swing {:.0}%", feel * 100.0));
@@ -489,7 +489,7 @@ impl App {
                 let addr = ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 };
-                if self.session.perf.live_value(addr).is_some() {
+                if self.session.performance().live_value(addr).is_some() {
                     let name = self.param_label(addr);
                     if let Some(released) = self.release_live_value(addr, &name)? {
                         return Ok(released);

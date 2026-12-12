@@ -405,7 +405,7 @@ impl App {
     }
 
     pub(crate) fn current_section_index(&self) -> Option<usize> {
-        let step = if self.session.perf.playing {
+        let step = if self.session.performance().playing {
             self.song_step_heard() as u32
         } else {
             self.workspace.arrange().step
@@ -424,7 +424,7 @@ impl App {
         let active_sec = self.current_section_index();
         let pending_section = self
             .session
-            .perf
+            .performance()
             .pending_timeline()
             .and_then(|(_, seg)| self.section_starting_at(seg.song));
         std::array::from_fn(|i| match self.config.midi_pad_mode {
@@ -493,8 +493,7 @@ impl App {
         }
         let pads = self.compute_pad_states();
         for (i, (_, rgb, _)) in pads.iter().enumerate() {
-            if self.capture.midi.feedback_cache.pads[i] != Some(*rgb) {
-                self.capture.midi.feedback_cache.pads[i] = Some(*rgb);
+            if self.capture.midi_pad_changed(i, *rgb) {
                 outcome.midi_feedback.push(MidiFeedback::PadRgb {
                     index: i as u8,
                     r: rgb.0,
@@ -505,17 +504,13 @@ impl App {
         }
         let transport_states = [
             (TransportLedKind::Loop, self.playing_loop().is_some()),
-            (TransportLedKind::Stop, !self.session.perf.playing),
-            (TransportLedKind::Play, self.session.perf.playing),
-            (TransportLedKind::Record, self.capture.midi.record),
-            (
-                TransportLedKind::Tap,
-                !self.capture.midi.tap_instants.is_empty(),
-            ),
+            (TransportLedKind::Stop, !self.session.performance().playing),
+            (TransportLedKind::Play, self.session.performance().playing),
+            (TransportLedKind::Record, self.midi().recording()),
+            (TransportLedKind::Tap, self.midi().tapping()),
         ];
         for (idx, (kind, active)) in transport_states.into_iter().enumerate() {
-            if self.capture.midi.feedback_cache.transport[idx] != Some(active) {
-                self.capture.midi.feedback_cache.transport[idx] = Some(active);
+            if self.capture.midi_transport_changed(idx, active) {
                 outcome
                     .midi_feedback
                     .push(MidiFeedback::TransportLed { kind, active });
@@ -525,7 +520,7 @@ impl App {
 
     /// Reset LED diff cache and emit full DAW handshake + welcome OLED + every pad & transport LED.
     pub fn force_midi_feedback_sync(&mut self) -> Vec<MidiFeedback> {
-        self.capture.midi.feedback_cache.reset();
+        self.capture.reset_midi_feedback();
         let mut out = Outcome::default();
         if self.active_midi_feedback_protocol() != FeedbackProtocol::None {
             out.midi_feedback.push(MidiFeedback::InitDawMode(true));

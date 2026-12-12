@@ -1495,7 +1495,7 @@ mod tests {
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",
         );
-        app.capture.devices.tab = DevicesTab::Midi;
+        app.open_devices_tab(DevicesTab::Midi);
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::DevicesMidi",

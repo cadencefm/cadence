@@ -120,10 +120,10 @@ impl App {
     /// `Space` handler: when stopped with an active preview audition, stops the preview cleanly
     /// instead of launching song playback; otherwise toggles transport play/pause normally.
     pub(crate) fn toggle_play_or_stop_preview(&mut self) -> Result<Outcome> {
-        if !self.session.perf.playing && self.has_preview_audition() {
+        if !self.session.performance().playing && self.has_preview_audition() {
             return Ok(self.stop_preview_audition());
         }
-        self.apply_play(!self.session.perf.playing)
+        self.apply_play(!self.session.performance().playing)
     }
 
     fn install_preview_state(
@@ -162,7 +162,7 @@ impl App {
         {
             return Ok(self.stop_preview_audition());
         }
-        let mut out = if self.session.perf.audition.is_some() {
+        let mut out = if self.session.performance().audition.is_some() {
             self.stop_audition()?
         } else {
             Outcome::default()
@@ -202,7 +202,7 @@ impl App {
         spec: SamplePreview,
         label: String,
     ) -> Result<Outcome> {
-        let mut out = if self.session.perf.audition.is_some() {
+        let mut out = if self.session.performance().audition.is_some() {
             self.stop_audition()?
         } else {
             Outcome::default()
@@ -230,7 +230,7 @@ impl App {
         {
             return Ok(self.stop_preview_audition());
         }
-        let mut out = if self.session.perf.audition.is_some() {
+        let mut out = if self.session.performance().audition.is_some() {
             self.stop_audition()?
         } else {
             Outcome::default()
@@ -304,13 +304,11 @@ impl App {
         if pending {
             return Outcome::default();
         }
-        let was_playing = self.session.perf.playing;
-        self.set_clock(step, next_step, playing);
-        let landed = self.session.perf.land_due();
-        self.record_landed(landed);
-        if let Some(take) = &mut self.session.takes.active {
-            take.advance_to(next_step);
-        }
+        let was_playing = self.session.performance().playing;
+        self.session.set_clock(step, next_step, playing);
+        let landed = self.session.land_due();
+        self.describe_landed(landed);
+        self.session.advance_take(next_step);
         self.sync_arrange_viewport();
         let mut out = Outcome::default();
         if playing && self.grow_active_keeps() {
@@ -320,16 +318,16 @@ impl App {
             let song_len = self.doc.project().arrangement_steps() as u64;
             if self
                 .session
-                .perf
+                .performance()
                 .timeline()
                 .stop_at(next_step, song_len)
                 .is_some_and(|stop| next_step >= stop)
             {
-                self.session.takes.growing_keeps.clear();
+                self.session.end_growth();
                 let _ = self.finish_active_take();
             }
         }
-        if self.session.perf.needs_extension() {
+        if self.session.performance().needs_extension() {
             match self.refresh_audio() {
                 Ok(()) => out.changed = true,
                 Err(error) => self.status = format!("Live: {error:#}"),
@@ -340,27 +338,16 @@ impl App {
     }
 
     pub(super) fn observe_follow(&mut self, step: u64) {
-        if self.session.follow.active() {
+        if self.session.follow().active() {
             let visible_bars = self.arrange_visible_bars();
             let _ = self.arrange_view_page(step, visible_bars);
         }
-        if self.session.follow.active()
+        if self.session.follow().active()
             && self.workspace() == Workspace::Pattern
             && !self.deck_zoomed()
         {
             if let Some(request) = self.playback_request(step) {
-                let live = cadence_core::playback::LiveProjection {
-                    transport_step: step,
-                    segment: Some(self.session.perf.timeline().segment_at(step)),
-                    active: self.session.perf.active(),
-                    audition: self.session.perf.audition,
-                };
-                let _ = self.session.follow.observe_live(
-                    self.doc.project(),
-                    self.doc.flags(),
-                    live,
-                    request,
-                );
+                self.session.observe_follow(&self.doc, step, request);
             }
         }
     }
@@ -607,18 +594,14 @@ impl App {
         }
         out.live_notes_off
             .extend(self.release_held().live_notes_off);
-        let playing = play || self.session.perf.playing;
-        self.session.perf.cancel_pending_timeline();
-        let now = self.session.perf.next_step;
+        let playing = play || self.session.performance().playing;
+        let now = self.session.performance().next_step;
         let segment = Segment::new(now, step as u64, region, self.end_rule());
-        self.session.perf.set_segment(segment);
-        if let Some(take) = &mut self.session.takes.active {
-            take.record_segment(now, segment, "cue");
-        }
+        self.session.replace_timeline(segment, "cue");
         if playing {
             self.ensure_take_open()?;
         }
-        self.set_clock(now, now, playing);
+        self.session.set_clock(now, now, playing);
         self.refresh_audio()?;
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
@@ -694,14 +677,7 @@ impl App {
         );
         self.rack_samples_ready(rack)?;
         self.stop_pending_browser_audition();
-        if !self.session.perf.playing || self.is_solo_auditioning() {
-            if self.session.transport.parked.is_none() {
-                self.session.transport.parked = Some((
-                    self.session.transport.step,
-                    self.session.perf.next_step,
-                    self.session.perf.heard_segment(),
-                ));
-            }
+        if !self.session.performance().playing || self.is_solo_auditioning() {
             self.session.set_score_audition(Audition {
                 node,
                 rack,
@@ -709,7 +685,6 @@ impl App {
                 length,
                 solo: true,
             });
-            self.set_clock(0, 0, true);
             self.refresh_audio()?;
             self.status = format!("AUDITION (SOLO) · {length} steps");
             let mut out = self.release_held();
@@ -721,7 +696,7 @@ impl App {
         } else {
             let anchor = self
                 .session
-                .perf
+                .performance()
                 .boundary(self.doc.project(), self.doc.project().timing.launch)?;
             self.session.set_score_audition(Audition {
                 node,
@@ -746,7 +721,7 @@ impl App {
     pub(super) fn stop_audition(&mut self) -> Result<Outcome> {
         self.stop_pending_browser_audition();
         let had_preview = self.session.take_preview_audition().is_some();
-        let Some(aud) = self.session.perf.audition.take() else {
+        let Some(aud) = self.session.stop_score_audition() else {
             if had_preview {
                 self.status = "Stopped audition".into();
                 return Ok(Outcome {
@@ -759,13 +734,7 @@ impl App {
         let mut out = self.release_held();
         out.audition = Some(AuditionCommand::Stop);
         if aud.solo {
-            let (step, next_step, segment) = self.session.transport.parked.take().unwrap_or((
-                0,
-                0,
-                self.session.perf.heard_segment(),
-            ));
-            self.set_clock(step, next_step, false);
-            self.session.perf.set_segment(segment);
+            let step = self.transport_step();
             self.refresh_audio()?;
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
@@ -782,7 +751,7 @@ impl App {
     /// Re-validate an active audition after a document edit or undo/redo; stop
     /// cleanly if its node or sample disappeared.
     pub(super) fn validate_active_audition(&mut self, out: &mut Outcome) -> Result<()> {
-        let Some(aud) = self.session.perf.audition else {
+        let Some(aud) = self.session.performance().audition else {
             return Ok(());
         };
         let node_ok = self
@@ -959,9 +928,8 @@ mod tests {
             end_step: 0,
         };
         assert_eq!(take.bars(), 1);
-        app.session.takes.last = Some(take);
-        app.session.takes.mark_start = Some(0);
-        app.session.takes.mark_end = Some(2);
+        app.session.load_take(take, None);
+        app.session.select_take_range(0, 2, 3);
         app.open_deck(DeckKind::Take).unwrap();
         let snap = cadence_core::runtime::AudioSnapshot {
             input: cadence_core::runtime::AudioInputTelemetry {

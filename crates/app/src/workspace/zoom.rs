@@ -226,7 +226,7 @@ impl App {
                 let visible = span.visible(viewport.zoom);
                 let page = self.score_page(
                     self.workspace.score_at(tile),
-                    self.session.transport.step,
+                    self.session.transport().step,
                     visible,
                 );
                 self.workspace.score_at_mut(tile).viewport_start_step = page.start;

@@ -19,7 +19,7 @@ impl App {
         match self.overlays.handle_help_key(key) {
             crate::state::HelpAction::Handled => Ok(Outcome::default()),
             crate::state::HelpAction::ToggleTransport => {
-                self.apply_play(!self.session.perf.playing)
+                self.apply_play(!self.session.performance().playing)
             }
         }
     }

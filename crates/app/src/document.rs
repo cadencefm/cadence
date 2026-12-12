@@ -1008,12 +1008,12 @@ impl App {
             return Ok(None);
         };
         let bar_map = project.bar_map();
-        let from_step = if self.session.perf.playing {
+        let from_step = if self.session.performance().playing {
             let at = self
                 .session
-                .perf
+                .performance()
                 .boundary(project, project.timing.launch)
-                .unwrap_or(self.session.perf.next_step);
+                .unwrap_or(self.session.performance().next_step);
             bar_map.snap_bar_down(self.song_position(at)) as u32
         } else {
             bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32
@@ -1517,28 +1517,31 @@ impl App {
         let previous = self.doc.project().clone();
         let prepared = self.doc.prepare(&edits)?;
         let next = &prepared.project;
+        let live = (next != self.doc.project())
+            .then(|| {
+                self.session
+                    .prepare_song(&self.doc, next, edits.clone(), live_boundary, &label)
+            })
+            .transpose()?;
+        // Point entry returns to the edit cursor even when the value is unchanged.
         if follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits) {
             self.suspend_follow();
         }
-        if next == self.doc.project() {
+        let Some(live) = live else {
             self.status = label;
             return Ok(preview);
-        }
+        };
         let samples_changed = sample_bindings_changed(&previous, next);
         self.doc
             .record_edit(prepared, self.workspace.selection(), coalesce_key);
+        self.session.publish_song(live, &label);
         self.workspace
             .rebind_materials(&previous, self.doc.project());
-        self.workspace.last_edit = Some(edits.clone());
+        self.workspace.last_edit = Some(edits);
         if samples_changed {
             self.sync_loaded_samples();
         }
         self.normalize_focus();
-        if let Some(boundary) = live_boundary {
-            self.live_song_changed(&previous, Some(edits), boundary, &label)?;
-        } else {
-            self.live_after_commit(&previous, Some(edits), &label)?;
-        }
         self.status = label;
         let mut out = Outcome {
             changed: true,
@@ -1551,21 +1554,7 @@ impl App {
     }
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
     pub(super) fn finish_active_take(&mut self) -> Result<()> {
-        if let Some(mut journal) = self.session.takes.take_active() {
-            let path = journal.path.clone();
-            let landed = self.session.perf.land_due();
-            journal.record(&landed);
-            if let Some(sealed) = journal.seal(self.session.perf.next_step)? {
-                self.session.takes.set_last(Some(sealed));
-                self.session.takes.last_sealed_path = path;
-                if let Some(dir) = &self.session.takes.session_dir {
-                    let _ = self
-                        .io
-                        .prune_takes_dir(dir, cadence_core::store::DEFAULT_UNKEPT_TAKES);
-                }
-            }
-        }
-        Ok(())
+        self.session.finish_take(self.io.as_ref())
     }
 
     /// One shutdown path run on every clean exit: seals an active take,
@@ -1577,7 +1566,7 @@ impl App {
         let mut out = self.release_held();
         out.live_notes_off
             .extend(self.release_midi().live_notes_off);
-        self.session.perf.playing = false;
+        self.session.set_playing(false);
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         out
@@ -1621,7 +1610,7 @@ impl App {
     /// Undo or redo one transaction.
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
         let mut preview = self.cancel_active_preview_browser()?;
-        self.session.takes.growing_keeps.clear();
+        self.session.end_growth();
         let Some(peeked) = self.doc.peek_step(step) else {
             self.status = match step {
                 HistoryStep::Undo => "Nothing to undo",
@@ -1631,7 +1620,7 @@ impl App {
             return Ok(preview);
         };
         let boundary = peeked.identity() != self.doc.identity();
-        let cancel_rec = if boundary && self.capture.recording.is_active() {
+        let cancel_rec = if boundary && self.capture.recording().is_active() {
             self.cancel_audio_recording()?
         } else {
             Outcome::default()
@@ -1660,16 +1649,24 @@ impl App {
         Ok(preview)
     }
     pub(super) fn restore_history(&mut self, step: HistoryStep) -> Result<(Option<Outcome>, bool)> {
-        let (boundary, material_changed) = {
-            let entry = self.doc.peek_step(step).context("History entry missing")?;
-            let boundary = entry.identity() != self.doc.identity();
-            let changed =
-                !boundary && follow::material_changed(self.doc.project(), entry.project());
-            (boundary, changed)
-        };
+        let entry = self.doc.peek_step(step).context("History entry missing")?;
+        let boundary = entry.identity() != self.doc.identity();
+        let material_changed =
+            !boundary && follow::material_changed(self.doc.project(), entry.project());
         let previous = (!boundary).then(|| self.doc.project().clone());
+        let live = previous
+            .as_ref()
+            .map(|old| {
+                let edits = cadence_core::take::diff_project_edits(old, entry.project());
+                self.session
+                    .prepare_song(&self.doc, entry.project(), edits, None, "Undo/redo")
+            })
+            .transpose()?;
         let current_sel = self.workspace.selection();
         let (restored_boundary, restored_sel) = self.doc.apply_step(step, current_sel)?;
+        if let Some(live) = live {
+            self.session.publish_song(live, "Undo/redo");
+        }
         if material_changed {
             self.suspend_follow();
         }
@@ -1689,8 +1686,6 @@ impl App {
             self.workspace
                 .rebind_materials(previous_proj, self.doc.project());
             self.sync_selection_from_focused_tile();
-            let edits = cadence_core::take::diff_project_edits(previous_proj, self.doc.project());
-            self.live_after_commit(previous_proj, Some(edits), "Undo/redo")?;
         }
         let restored_selection_focus =
             restored_sel
@@ -1717,9 +1712,7 @@ impl App {
     pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
         self.doc.install_recovered(project, flags)?;
         self.sync_loaded_samples();
-        self.session
-            .perf
-            .reset_heard(self.doc.project(), self.doc.flags());
+        self.session.reset_heard(&self.doc);
         self.normalize_focus();
         if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
@@ -1737,7 +1730,7 @@ impl App {
         path: PathBuf,
         is_new: bool,
     ) -> Result<Outcome> {
-        let cancel_rec = if self.capture.recording.is_active() {
+        let cancel_rec = if self.capture.recording().is_active() {
             self.cancel_audio_recording()?
         } else {
             Outcome::default()

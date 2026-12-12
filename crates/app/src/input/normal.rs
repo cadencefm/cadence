@@ -20,7 +20,7 @@ impl App {
             };
         }
         if self.devices_focused() {
-            return match self.capture.devices.tab {
+            return match self.capture.devices().tab {
                 DevicesTab::Audio => NormalScope::DevicesAudio,
                 DevicesTab::Midi => NormalScope::DevicesMidi,
             };
@@ -281,22 +281,20 @@ impl App {
                 let max_bar = self
                     .current_take()
                     .map_or(0, |t| t.bars().saturating_sub(1) as usize);
-                self.session.takes.move_cursor(bar_index.min(max_bar));
+                self.session.move_take_cursor(bar_index.min(max_bar));
             }
             HoveredEntity::SampleToolbar { field_idx } => {
                 if let Some(&field) = crate::state::SampleToolbarField::ALL.get(field_idx) {
                     self.workspace.sample_mut().toolbar_field = field;
                 }
             }
-            HoveredEntity::DevicesRow { row } => match self.capture.devices.tab {
+            HoveredEntity::DevicesRow { row } => match self.capture.devices().tab {
                 DevicesTab::Audio => {
-                    let total = crate::AudioDeckRow::ALL.len();
-                    self.capture.devices.cursor = row.min(total.saturating_sub(1));
+                    self.capture.select_audio_row(row);
                 }
                 DevicesTab::Midi => {
-                    let total =
-                        crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.capture.midi.cursor = row.min(total.saturating_sub(1));
+                    self.capture
+                        .select_midi_row(row, self.effective_midi_mappings().len());
                 }
             },
         }
@@ -306,7 +304,7 @@ impl App {
         self.input.count = None;
         let repeat = key.kind == KeyEventKind::Repeat;
 
-        if self.capture.midi.learn.is_some()
+        if self.midi().learn_target().is_some()
             && !repeat
             && matches!(
                 key.code,
@@ -450,7 +448,7 @@ impl App {
             NormalVerb::ResetDefault => self.execute_hover_reset_default(),
             NormalVerb::RenameOrProperties => self.execute_hover_rename_or_properties(),
             NormalVerb::MidiLearn => {
-                if self.capture.midi.learn.is_none() {
+                if self.midi().learn_target().is_none() {
                     let hovered = self.hovered_context().and_then(|h| h.param);
                     self.sync_hovered_selection_for_action();
                     if let Some(address) = hovered {
@@ -483,7 +481,7 @@ impl App {
                 }
                 let has_pending_live = self
                     .session
-                    .perf
+                    .performance()
                     .pending
                     .iter()
                     .any(|p| !matches!(p.change, cadence_core::live::Change::Song { .. }));
@@ -514,7 +512,7 @@ impl App {
                 self.doc
                     .project()
                     .bar_map()
-                    .bar_start(self.session.takes.cursor_bar) as u32
+                    .bar_start(self.session.takes().cursor_bar) as u32
             }
             _ => self.workspace.arrange().step,
         };
@@ -627,7 +625,7 @@ impl App {
                 None
             }
             NormalScope::DevicesMidi => {
-                if self.capture.midi.cursor == crate::midi::MidiDeckRow::Pickup.index() {
+                if self.midi().cursor() == crate::midi::MidiDeckRow::Pickup.index() {
                     Some(Ok(self.set_midi_pickup_choice(!self.config.midi_pickup)))
                 } else {
                     self.toggle_focused_midi_mapping_invert();
@@ -1582,8 +1580,13 @@ impl App {
                     return Some(self.delete_arrange_multi_selection());
                 }
                 if let Some(lane) = self.selected_lane() {
-                    if self.session.perf.lane_state(lane).is_some()
-                        || self.session.perf.pending_for_lane(lane).next().is_some()
+                    if self.session.performance().lane_state(lane).is_some()
+                        || self
+                            .session
+                            .performance()
+                            .pending_for_lane(lane)
+                            .next()
+                            .is_some()
                         || self.staged_launch_on_lane(lane).is_some()
                     {
                         return Some(self.release_lane(lane, None));
@@ -1674,26 +1677,26 @@ mod tests {
         app.handle_key(repeat).unwrap();
         assert!(app.is_param_learning(hovered));
         app.press_keys(["M"]).unwrap();
-        assert!(app.capture.midi.learn.is_none());
+        assert!(app.midi().learn_target().is_none());
 
         app.set_hovered_context(None);
         app.open_deck(DeckKind::Macros).unwrap();
         app.press_keys(["m"]).unwrap();
         assert!(app.is_macro_learning(0));
         app.press_keys(["Esc"]).unwrap();
-        assert!(app.capture.midi.learn.is_none());
+        assert!(app.midi().learn_target().is_none());
     }
 
     #[test]
     fn midi_record_palette_action_is_independent_of_audio_and_take_recording() {
         let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
-        let armed = app.session.takes.armed;
+        let armed = app.session.takes().armed;
         for expected in [true, false] {
             app.open_palette_view("Toggle MIDI Note + CC Recording");
             app.press_keys(["Enter"]).unwrap();
-            assert_eq!(app.capture.midi.record, expected);
-            assert_eq!(app.session.takes.armed, armed);
-            assert!(!app.capture.recording.is_active());
+            assert_eq!(app.midi().recording(), expected);
+            assert_eq!(app.session.takes().armed, armed);
+            assert!(!app.capture.recording().is_active());
         }
     }
 

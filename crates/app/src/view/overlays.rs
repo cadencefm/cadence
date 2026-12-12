@@ -1218,9 +1218,9 @@ impl App {
             | RadialTarget::MaterialNode { .. }
             | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
-                crate::layout::DeckKind::Take => {
-                    Some(FocusedEntityAnchor::TakeBar(self.session.takes.cursor_bar))
-                }
+                crate::layout::DeckKind::Take => Some(FocusedEntityAnchor::TakeBar(
+                    self.session.takes().cursor_bar,
+                )),
                 _ => None,
             },
             RadialTarget::Leader(_) => match scope {

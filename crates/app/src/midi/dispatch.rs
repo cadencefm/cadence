@@ -1,5 +1,5 @@
 //! MIDI mapping execution: transport, launches, mutes/solos, Project Macros, continuous params, and tap tempo.
-use super::{PICKUP_TOLERANCE, RELATIVE_STEP};
+use super::RELATIVE_STEP;
 use crate::*;
 use cadence_core::midi_map::{
     MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiTransportAction, MidiValueMode,
@@ -57,32 +57,20 @@ impl App {
             MidiValueMode::Absolute => {
                 let raw_norm = f32::from(raw_u8) / 127.0;
                 let mapped = mapping.map_normalized(raw_norm);
-                if mapping.pickup && self.config.midi_pickup {
-                    let latched = self
-                        .capture
-                        .midi
-                        .pickup_latched
-                        .get(&mapping.id)
-                        .copied()
-                        .unwrap_or(false);
-                    if !latched {
-                        if (mapped - current).abs() <= PICKUP_TOLERANCE {
-                            self.capture.midi.pickup_latched.insert(mapping.id, true);
-                        } else {
-                            let arrow = if mapped < current { "->" } else { "<-" };
-                            let hint = format!(
-                                "Pickup {pickup_hint_label} {arrow} {:.0}%",
-                                current * 100.0
-                            );
-                            self.status = hint.clone();
-                            let fb = MidiFeedback::Display {
-                                line1: format!("Pickup {pickup_display_label}"),
-                                line2: format!("{arrow} {:.0}%", current * 100.0),
-                                value_bar: Some((current * 127.0).round() as u8),
-                            };
-                            return ContinuousMidiStep::PickupWait(fb, hint);
-                        }
-                    }
+                if mapping.pickup
+                    && self.config.midi_pickup
+                    && !self.capture.midi_pickup_ready(mapping.id, mapped, current)
+                {
+                    let arrow = if mapped < current { "->" } else { "<-" };
+                    let hint =
+                        format!("Pickup {pickup_hint_label} {arrow} {:.0}%", current * 100.0);
+                    self.status = hint.clone();
+                    let fb = MidiFeedback::Display {
+                        line1: format!("Pickup {pickup_display_label}"),
+                        line2: format!("{arrow} {:.0}%", current * 100.0),
+                        value_bar: Some((current * 127.0).round() as u8),
+                    };
+                    return ContinuousMidiStep::PickupWait(fb, hint);
                 }
                 ContinuousMidiStep::Apply(mapped)
             }
@@ -218,7 +206,7 @@ impl App {
         // A knob picks up from where the parameter is heard: a live ride, a driving curve, or base.
         let current = self
             .session
-            .perf
+            .performance()
             .live_value(address)
             .or_else(|| {
                 self.driven_target(address)
@@ -247,8 +235,8 @@ impl App {
             ContinuousMidiStep::Apply(v) => v,
         };
 
-        let (mut out, short_name, val_str) = if self.capture.midi.record
-            && self.session.perf.playing
+        let (mut out, short_name, val_str) = if self.midi().recording()
+            && self.session.performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -309,8 +297,8 @@ impl App {
             ContinuousMidiStep::Apply(v) => v,
         };
 
-        let (mut out, short_name, val_str) = if self.capture.midi.record
-            && self.session.perf.playing
+        let (mut out, short_name, val_str) = if self.midi().recording()
+            && self.session.performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -365,43 +353,27 @@ impl App {
                 );
                 line1 = format!("M{} {name}", self.workspace.view().macro_cursor + 1);
                 line2 = format!("{:.0}%", val * 100.0);
-            } else if self.devices_focused() && self.capture.devices.tab == DevicesTab::Audio {
-                let total = AudioDeckRow::ALL.len();
-                self.capture.devices.cursor = if down {
-                    (self.capture.devices.cursor + steps).min(total - 1)
-                } else {
-                    self.capture.devices.cursor.saturating_sub(steps)
-                };
-                if let Some(row) = AudioDeckRow::from_index(self.capture.devices.cursor) {
-                    line1 = "Audio Device".into();
-                    line2 = row.label().into();
-                }
+            } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Audio {
+                let row = self.capture.step_audio_row(down, steps);
+                line1 = "Audio Device".into();
+                line2 = row.label().into();
             } else if self.devices_focused() {
                 let mappings = self.effective_midi_mappings();
-                let total = super::MidiDeckRow::COUNT + mappings.len();
-                self.capture.midi.cursor = if down {
-                    (self.capture.midi.cursor + steps).min(total.saturating_sub(1))
+                let cursor = self.midi().cursor();
+                let row = if down {
+                    cursor.saturating_add(steps)
                 } else {
-                    self.capture.midi.cursor.saturating_sub(steps)
+                    cursor.saturating_sub(steps)
                 };
-                match super::MidiDeckRow::from_index(self.capture.midi.cursor) {
+                self.capture.select_midi_row(row, mappings.len());
+                match super::MidiDeckRow::from_index(self.midi().cursor()) {
                     Some(super::MidiDeckRow::In) => {
                         line1 = "MIDI IN".into();
-                        line2 = self
-                            .capture
-                            .midi
-                            .port
-                            .clone()
-                            .unwrap_or_else(|| "Off".into());
+                        line2 = self.midi().input_port().unwrap_or("Off").to_owned();
                     }
                     Some(super::MidiDeckRow::Out) => {
                         line1 = "MIDI OUT".into();
-                        line2 = self
-                            .capture
-                            .midi
-                            .out_port
-                            .clone()
-                            .unwrap_or_else(|| "Off".into());
+                        line2 = self.midi().output_port().unwrap_or("Off").to_owned();
                     }
                     Some(super::MidiDeckRow::Profile) => {
                         line1 = "Profile".into();
@@ -417,7 +389,7 @@ impl App {
                     }
                     None => {
                         if let Some((m, _)) =
-                            mappings.get(self.capture.midi.cursor - super::MidiDeckRow::COUNT)
+                            mappings.get(self.midi().cursor() - super::MidiDeckRow::COUNT)
                         {
                             line1 = m.source.short_badge();
                             line2 = m.label.clone();
@@ -463,7 +435,9 @@ impl App {
             return Ok((Outcome::default(), String::new()));
         }
         let mut out = match action {
-            MidiTransportAction::PlayPause => self.apply_play(!self.session.perf.playing)?,
+            MidiTransportAction::PlayPause => {
+                self.apply_play(!self.session.performance().playing)?
+            }
             MidiTransportAction::Stop => self.apply_stop()?,
             MidiTransportAction::Record => self.toggle_midi_record(),
             MidiTransportAction::LoopToggle => {
@@ -493,7 +467,7 @@ impl App {
                 if self.macros_focused() {
                     self.toggle_midi_learn()
                 } else if self.devices_focused() {
-                    if self.capture.devices.tab == DevicesTab::Audio {
+                    if self.capture.devices().tab == DevicesTab::Audio {
                         self.activate_audio_deck_row()?
                     } else {
                         self.activate_midi_deck_row()?
@@ -501,7 +475,7 @@ impl App {
                 } else if self.deck_focused() {
                     self.open_current()?
                 } else {
-                    self.apply_play(!self.session.perf.playing)?
+                    self.apply_play(!self.session.performance().playing)?
                 }
             }
             MidiTransportAction::KeepLive => self.keep_all_overrides()?,
@@ -519,17 +493,8 @@ impl App {
     }
 
     fn handle_tap_tempo(&mut self) -> Result<Outcome> {
-        let now = Instant::now();
-        if let Some(&prev) = self.capture.midi.tap_instants.back() {
-            if now.duration_since(prev).as_secs_f64() > 2.5 {
-                self.capture.midi.tap_instants.clear();
-            }
-        }
-        self.capture.midi.tap_instants.push_back(now);
-        while self.capture.midi.tap_instants.len() > 5 {
-            self.capture.midi.tap_instants.pop_front();
-        }
-        if self.capture.midi.tap_instants.len() < 2 {
+        let taps = self.capture.tap_tempo(Instant::now());
+        if taps.len() < 2 {
             self.status = "Tap Tempo: tap again…".into();
             return Ok(Outcome {
                 midi_feedback: vec![MidiFeedback::Display {
@@ -542,7 +507,6 @@ impl App {
         }
         let mut sum = 0.0;
         let mut count = 0usize;
-        let taps: Vec<Instant> = self.capture.midi.tap_instants.iter().copied().collect();
         for w in taps.windows(2) {
             let dt = w[1].duration_since(w[0]).as_secs_f64();
             if (0.2..=2.0).contains(&dt) {

@@ -423,7 +423,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
 
     // Arm MIDI Record while STOPPED: CC adjusts live param without creating a modulation lane.
     app.toggle_midi_record();
-    assert!(app.midi().record);
+    assert!(app.midi().recording());
     let mods_initial = app.project().modulations.len();
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -1099,7 +1099,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let pad_before = app.config().midi_pad_mode;
     let pickup_before = app.config().midi_pickup;
     keys(&mut app, ["h", "l"]);
-    assert_eq!(app.midi().cursor, 0);
+    assert_eq!(app.midi().cursor(), 0);
     assert_eq!(app.config().midi_pad_mode, pad_before);
     assert_eq!(app.config().midi_pickup, pickup_before);
 
@@ -1109,13 +1109,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         activate: false,
     })
     .unwrap();
-    assert_eq!(app.midi().cursor, 5);
+    assert_eq!(app.midi().cursor(), 5);
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
     .unwrap();
-    assert_eq!(app.midi().cursor, 0);
+    assert_eq!(app.midi().cursor(), 0);
 
     // 2. Global `t` (Transport pie), `i` (no-op), and `Backspace` (back trail / unzoom).
     let in_before = app.config().midi_in_port.clone();
@@ -1188,14 +1188,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert!(picker_labels.iter().any(|l| l.contains("Smart Macro 1")));
     assert!(picker_labels.iter().any(|l| l.contains("Project Macro M1")));
     keys(&mut app, ["Enter"]); // Arm Learn on first target (Transport: Play / Pause)
-    assert!(app.midi().learn.is_some());
+    assert!(app.midi().learn_target().is_some());
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 64,
         value: 127,
     })
     .unwrap();
-    assert!(app.midi().learn.is_none());
+    assert!(app.midi().learn_target().is_none());
     assert_eq!(app.config().midi_mappings.len(), 1);
     let user_id = app.config().midi_mappings[0].id;
 

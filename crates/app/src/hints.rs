@@ -691,9 +691,9 @@ impl App {
                 ],
                 WorkspaceMode::Normal => {
                     let flags = NormalHintFlags {
-                        recording: self.capture.recording.is_active(),
-                        visual_take: self.session.takes.visual_anchor.is_some(),
-                        take_armed: self.session.takes.armed,
+                        recording: self.capture.recording().is_active(),
+                        visual_take: self.session.takes().visual_anchor.is_some(),
+                        take_armed: self.session.takes().armed,
                     };
                     normal_hints_for_scope(self.normal_scope(), flags)
                 }

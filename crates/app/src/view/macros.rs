@@ -148,7 +148,7 @@ impl App {
             selected_binding,
             active_count,
             total_bindings,
-            recording: self.capture.midi.record,
+            recording: self.midi().recording(),
         }
     }
 }

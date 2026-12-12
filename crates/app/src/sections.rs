@@ -460,12 +460,12 @@ impl App {
 
     /// The song step being heard while playing, otherwise the Arrange cursor.
     fn position_for_sections(&self) -> u64 {
-        if self.session.perf.playing {
+        if self.session.performance().playing {
             let song_len = self.doc.project().arrangement_steps().max(1) as u64;
             self.session
-                .perf
+                .performance()
                 .timeline()
-                .song_step(self.session.perf.next_step, song_len)
+                .song_step(self.session.performance().next_step, song_len)
                 .unwrap_or(u64::from(self.workspace.arrange().step))
         } else {
             u64::from(self.workspace.arrange().step)
@@ -488,7 +488,12 @@ impl App {
             .cloned()
     }
 
-    pub(super) fn jump_to_section_id(&mut self, id: Id, key_hint: Option<char>) -> Result<Outcome> {
+    pub(super) fn jump_to_section_id(
+        &mut self,
+        id: Id,
+        key_hint: Option<char>,
+        boundary: Option<cadence_core::material::Boundary>,
+    ) -> Result<Outcome> {
         ensure!(self.section(id).is_some(), "Section missing");
         let target = self.next_instance_of(id).with_context(|| {
             format!(
@@ -506,22 +511,17 @@ impl App {
         let len = u64::from(target.length_steps);
         let region = target.region();
         if looping {
-            self.session.transport.loop_region = Some(region);
+            self.session.remember_loop(Some(region));
         }
-        let now = self.session.perf.next_step;
-        if !self.session.perf.playing {
-            self.session.perf.cancel_pending_timeline();
+        let now = self.session.performance().next_step;
+        if !self.session.performance().playing {
             self.workspace.arrange_mut().step = target.start_step;
             self.select_at_cursor();
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
-            self.session.perf.set_segment(segment);
-            if let Some(take) = &mut self.session.takes.active {
-                take.record_segment(now, segment, &format!("section {}", target.name));
-            }
-            self.session.transport.step = now;
-            self.session.perf.next_step = now;
-            self.session.perf.next_step = now;
+            self.session
+                .replace_timeline(segment, &format!("section {}", target.name));
+            self.session.seek(now);
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);
             out.changed = true;
@@ -532,28 +532,31 @@ impl App {
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
         let launch_at = self
             .session
-            .perf
-            .boundary(self.doc.project(), self.doc.project().timing.launch)?
+            .performance()
+            .boundary(
+                self.doc.project(),
+                boundary.unwrap_or(self.doc.project().timing.launch),
+            )?
             .max(now);
         let again = self
             .session
-            .perf
+            .performance()
             .pending_timeline()
             .is_some_and(|(_, seg)| {
                 seg.song == start && seg.region == looping.then_some((start, len))
             });
-        let at = if again {
+        let at = if boundary.is_some() || again {
             launch_at
         } else if looping {
             self.session
-                .perf
+                .performance()
                 .timeline()
                 .pass_end(now, song_len)
                 .filter(|&end| end > now)
                 .unwrap_or(launch_at)
         } else {
             self.session
-                .perf
+                .performance()
                 .timeline()
                 .song_step(now, song_len)
                 .and_then(|cur| {
@@ -568,18 +571,18 @@ impl App {
         };
 
         let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
-        self.session.perf.enqueue(
+        self.session.enqueue(
             at,
             Change::Timeline { segment },
             format!("section {}", target.name),
         );
-        let landed = self.session.perf.land_due();
-        self.record_landed(landed);
+        let landed = self.session.land_due();
+        self.describe_landed(landed);
         self.refresh_audio()?;
         let bar_map = self.doc.project().bar_map();
         let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
         let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
-        self.status = if again {
+        self.status = if boundary.is_some() || again {
             format!("{} at bar {bar}", target.name)
         } else {
             match key_hint {
@@ -1011,7 +1014,7 @@ impl App {
             .section_at_cursor()
             .context("No section under the cursor · press nt to add one")?;
         let out = self.activate_loop(section.region())?;
-        if self.session.perf.pending_timeline().is_none() {
+        if self.session.performance().pending_timeline().is_none() {
             self.status = format!("Looping {}", section.name);
         }
         Ok(out)

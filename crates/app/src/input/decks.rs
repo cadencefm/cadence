@@ -3,28 +3,31 @@ use super::*;
 
 impl App {
     pub(crate) fn keep_take_selection(&mut self) -> Result<Outcome> {
-        let (a, b) = match (self.session.takes.mark_start, self.session.takes.mark_end) {
+        let (a, b) = match (
+            self.session.takes().mark_start,
+            self.session.takes().mark_end,
+        ) {
             (Some(s), Some(e)) => (s.min(e) + 1, s.max(e) + 1),
             (Some(s), None) => (
-                s.min(self.session.takes.cursor_bar) + 1,
-                s.max(self.session.takes.cursor_bar) + 1,
+                s.min(self.session.takes().cursor_bar) + 1,
+                s.max(self.session.takes().cursor_bar) + 1,
             ),
             (None, Some(e)) => (
-                e.min(self.session.takes.cursor_bar) + 1,
-                e.max(self.session.takes.cursor_bar) + 1,
+                e.min(self.session.takes().cursor_bar) + 1,
+                e.max(self.session.takes().cursor_bar) + 1,
             ),
             (None, None) => (
-                self.session.takes.cursor_bar + 1,
-                self.session.takes.cursor_bar + 1,
+                self.session.takes().cursor_bar + 1,
+                self.session.takes().cursor_bar + 1,
             ),
         };
         let out = self.keep_take_range(a, b)?;
-        self.session.takes.visual_anchor = None;
+        self.session.finish_take_selection();
         Ok(out)
     }
 
     pub(super) fn take_clear_marks(&mut self) {
-        self.session.takes.clear_marks();
+        self.session.clear_take_marks();
         self.status = "Cleared take range marks".into();
     }
 

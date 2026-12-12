@@ -104,7 +104,7 @@ impl App {
         let sec_value = project.section_value_at(target, step);
         let sec_label = self.active_section_value_label(target, step);
 
-        if let Some(value) = self.session.perf.live_value(target) {
+        if let Some(value) = self.session.performance().live_value(target) {
             let curve = mod_driver
                 .map(|m| {
                     project
@@ -123,8 +123,11 @@ impl App {
             let curve = project
                 .node(m.node)
                 .map_or_else(|| m.name.clone(), |n| n.display_name());
-            let value =
-                project.modulation_at(target, query_time, self.session.perf.live_values())?;
+            let value = project.modulation_at(
+                target,
+                query_time,
+                self.session.performance().live_values(),
+            )?;
             return Some(Driven {
                 value,
                 curve,
@@ -171,7 +174,7 @@ impl App {
         let frac = (query_time - query_time.floor()).clamp(0.0, 0.9999);
 
         let mut active_roots: Vec<(Id, f64)> = Vec::new();
-        if let Some(aud) = self.session.perf.audition {
+        if let Some(aud) = self.session.performance().audition {
             if aud.rack == rack_id {
                 active_roots.push((aud.node, query_time));
             }
@@ -193,7 +196,7 @@ impl App {
                     continue;
                 }
                 if let (Some(state), Some(from_step)) = (
-                    self.session.perf.lane_state(lane.id),
+                    self.session.performance().lane_state(lane.id),
                     self.override_from(lane.id),
                 ) {
                     if step >= from_step {
@@ -327,7 +330,7 @@ impl App {
     ) -> Option<f32> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
-        let live_values = self.session.perf.live_values();
+        let live_values = self.session.performance().live_values();
 
         // Direct out-gain modulation (and any live value riding it) compiles to
         // multiplicative `OutGainScale` via `evaluate_rack_gain_scale_at`.
@@ -335,7 +338,7 @@ impl App {
         let direct_gain_scale = address.is_out_gain() && project.driver(address).is_some();
 
         if !direct_gain_scale {
-            if self.session.perf.live_value(address).is_some() {
+            if self.session.performance().live_value(address).is_some() {
                 return project.resolve_param_at(address, Some(step), live_values);
             }
             if let Some(value) = project.modulation_at(address, query_time, live_values) {
@@ -438,7 +441,7 @@ impl App {
         };
         let bpm = self.project().tempo_at(
             query_time.max(0.0).floor() as u64,
-            self.session.perf.live_values(),
+            self.session.performance().live_values(),
         );
         Some(lfo.eval_at_steps(query_time, bpm) as f32)
     }
@@ -608,7 +611,7 @@ impl App {
         let mut pills = Vec::new();
 
         // A live value is what is heard, so it is named first.
-        if self.session.perf.live_value(address).is_some() {
+        if self.session.performance().live_value(address).is_some() {
             pills.push("LIVE".into());
         }
 

@@ -506,14 +506,17 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     .unwrap();
     assert!((app.project().macro_control(1).unwrap().value - 0.10).abs() < 1e-4);
     app.toggle_midi_learn();
-    assert_eq!(app.midi().learn, Some(MidiTarget::ProjectMacro { slot: 1 }));
+    assert_eq!(
+        app.midi().learn_target(),
+        Some(MidiTarget::ProjectMacro { slot: 1 })
+    );
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 75,
         value: 64,
     })
     .unwrap();
-    assert!(app.midi().learn.is_none());
+    assert!(app.midi().learn_target().is_none());
     assert!(app
         .config()
         .midi_mappings
@@ -531,7 +534,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     // 4. Arm MIDI Record during playback and twist MiniLab 3 CC 86 (M1) across steps 0, 4, 8!
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
-    assert!(app.midi().record);
+    assert!(app.midi().recording());
 
     app.handle_midi(MidiMessage::Control {
         channel: 0,

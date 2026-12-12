@@ -138,14 +138,14 @@ impl GuiOutcomeHooks {
                     "Devices rescanned · Audio: {} out, {} in · MIDI: {} in, {} out",
                     app.devices().inventory.outputs.len(),
                     app.devices().inventory.inputs.len(),
-                    app.midi().in_ports.len(),
-                    app.midi().out_ports.len()
+                    app.midi().input_ports().len(),
+                    app.midi().output_ports().len()
                 ));
             } else {
                 app.set_status(format!(
                     "MIDI ports: {} in · {} out",
-                    app.midi().in_ports.len(),
-                    app.midi().out_ports.len()
+                    app.midi().input_ports().len(),
+                    app.midi().output_ports().len()
                 ));
             }
         }
@@ -625,7 +625,7 @@ pub fn run_gui(
                     None
                 }
             }
-        } else if let Some(filter) = midi_in.or(app.midi().port.as_deref()) {
+        } else if let Some(filter) = midi_in.or(app.midi().input_port()) {
             // Opportunistically pair matching output port for bi-directional LED/OLED feedback.
             match cadence_engine::midi::connect_output(filter) {
                 Ok(mut output) => {

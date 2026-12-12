@@ -682,7 +682,7 @@ impl App {
                         let lane = project.lane(id);
                         let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
                         let muted = self.flags().lane_muted(id);
-                        let active = self.session.perf.lane_state(id).is_some();
+                        let active = self.session.performance().lane_state(id).is_some();
                         let badge = if muted {
                             "MUTED"
                         } else if active {

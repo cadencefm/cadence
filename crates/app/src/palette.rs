@@ -423,17 +423,17 @@ impl App {
 
     fn focused_live_value_target(&self) -> Option<ParamRef> {
         if let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) {
-            if self.session.perf.live_value(addr).is_some() {
+            if self.session.performance().live_value(addr).is_some() {
                 return Some(addr);
             }
         }
         if let Some(addr) = self.focused_param_address() {
-            if self.session.perf.live_value(addr).is_some() {
+            if self.session.performance().live_value(addr).is_some() {
                 return Some(addr);
             }
         }
         self.session
-            .perf
+            .performance()
             .live_values()
             .last()
             .map(|(addr, _)| *addr)
@@ -598,7 +598,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.session.perf.playing {
+            if self.session.performance().playing {
                 "Pause Playback"
             } else {
                 "Play Song"
@@ -610,7 +610,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.session.takes.armed {
+            if self.session.takes().armed {
                 "Disarm Take Recording"
             } else {
                 "Arm Take Recording"
@@ -864,7 +864,7 @@ impl App {
             "stage staging fire synchronized live launch",
             PaletteAction::ToggleStage,
         );
-        let live_val_count = self.session.perf.live_values().len();
+        let live_val_count = self.session.performance().live_values().len();
         let focused_live_desc = self.focused_live_value_target().map_or_else(
             || "Commit active live value as a curve breakpoint (or constant if undriven)".into(),
             |addr| {
@@ -1697,7 +1697,7 @@ impl App {
             }
             PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
             PaletteAction::ReleaseLiveValues => self.release_live_values(),
-            PaletteAction::PlayPause => self.apply_play(!self.session.perf.playing),
+            PaletteAction::PlayPause => self.apply_play(!self.session.performance().playing),
             PaletteAction::SetSectionConductor(section, slot) => match section {
                 Some(section) => {
                     self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())

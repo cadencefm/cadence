@@ -651,13 +651,13 @@ impl App {
         });
         let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
             self.session
-                .follow
+                .follow()
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
         // Only active Follow may move an unfocused, unpinned tile. Keep its
         // independent scroll origin intact when pinning or suspending Follow.
-        let follow_active = self.session.follow.active();
+        let follow_active = self.session.follow().active();
         let local_viewport = if focused {
             !follow_active
                 && free_pan
@@ -1345,7 +1345,7 @@ impl App {
             context_mode: ContextMode::Follow,
             sheet_owner: None,
             override_scope,
-            live_values: self.session.perf.live_values(),
+            live_values: self.session.performance().live_values(),
         };
 
         // Follow every stage allowed by the material graph depth bound.
@@ -1618,7 +1618,7 @@ impl App {
                             played.instance,
                             played.from,
                             step,
-                            self.session.perf.live_values(),
+                            self.session.performance().live_values(),
                             &mut notes,
                         )
                         .ok()?;
@@ -1787,9 +1787,11 @@ impl App {
         let prefers_flats = key_prefers_flats(key_root, key_scale);
 
         let (summary, stages) = if let Some(at) = material.occurrence {
-            let Ok(trace) =
-                project.trace_step(at.lane, at.song_step, self.session.perf.live_values())
-            else {
+            let Ok(trace) = project.trace_step(
+                at.lane,
+                at.song_step,
+                self.session.performance().live_values(),
+            ) else {
                 return (Some("Placement unavailable".into()), Vec::new());
             };
             let resolution = match trace.resolution {
@@ -2172,7 +2174,7 @@ impl App {
                         if !self.flags().lane_enabled(lane.id) {
                             return "Lane muted".into();
                         }
-                        if self.session.perf.lane_state(lane.id).is_some() {
+                        if self.session.performance().lane_state(lane.id).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -2267,10 +2269,9 @@ impl App {
                         {
                             return "Lane muted".into();
                         }
-                        if covering
-                            .iter()
-                            .any(|&lane_id| self.session.perf.lane_state(lane_id).is_some())
-                        {
+                        if covering.iter().any(|&lane_id| {
+                            self.session.performance().lane_state(lane_id).is_some()
+                        }) {
                             return "Lane overridden".into();
                         }
                         if covering
@@ -2281,7 +2282,7 @@ impl App {
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.session.perf.active().iter().any(|ov| {
+                    if self.session.performance().active().iter().any(|ov| {
                         roots.contains(&ov.entry.node) && !self.flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();

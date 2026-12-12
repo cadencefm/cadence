@@ -3,7 +3,7 @@ use crate::*;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn trim_name(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
@@ -18,48 +18,25 @@ fn unique_label<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> Stri
     crate::unique_name(base, existing, None)
 }
 
-impl super::MidiCcRecState {
-    fn should_coalesce(&self, now: Instant) -> bool {
-        const GESTURE_WINDOW: Duration = Duration::from_millis(1500);
-        self.last_gesture_tick
-            .is_some_and(|prev| now.duration_since(prev) <= GESTURE_WINDOW)
-    }
-}
-
 impl App {
     /// Break the active MIDI CC recording undo-coalescing gesture (called on key press or record toggle).
     pub(crate) fn clear_midi_cc_rec_gesture(&mut self) {
-        self.capture.midi.feedback_cache.cc_rec.last_gesture_tick = None;
+        self.capture.end_midi_gesture();
         self.doc.break_coalesce();
     }
 
     /// Most recently recorded live MIDI CC automation target label (while recording is armed).
     pub fn midi_cc_last_recorded(&self) -> Option<&str> {
-        self.capture
-            .midi
-            .record
-            .then_some(
-                self.capture
-                    .midi
-                    .feedback_cache
-                    .cc_rec
-                    .last_target_label
-                    .as_deref(),
-            )
-            .flatten()
+        self.midi().last_recorded_target()
     }
 
     /// Toggle live MIDI note + CC automation recording: step-entry when stopped,
     /// quantized note overdub & CC automation recording when playing.
     pub fn toggle_midi_record(&mut self) -> Outcome {
-        self.capture.midi.record = !self.capture.midi.record;
-        self.capture.midi.last_rec_step = None;
-        self.clear_midi_cc_rec_gesture();
-        if !self.capture.midi.record {
-            self.capture.midi.feedback_cache.cc_rec.last_target_label = None;
-        }
-        self.status = if self.capture.midi.record {
-            if self.session.perf.playing {
+        let recording = self.capture.toggle_midi_record();
+        self.doc.break_coalesce();
+        self.status = if recording {
+            if self.session.performance().playing {
                 "● REC · NOTE+CC ON · play notes or move MIDI CCs to record automation".into()
             } else {
                 "● MIDI STEP REC ON · play notes to enter · press Space to record CCs live".into()
@@ -69,13 +46,13 @@ impl App {
         };
         let mut out = Outcome::default();
         out.midi_feedback.push(MidiFeedback::Display {
-            line1: if self.capture.midi.record {
+            line1: if recording {
                 "REC NOTE+CC ON"
             } else {
                 "MIDI REC OFF"
             }
             .into(),
-            line2: if self.session.perf.playing {
+            line2: if self.session.performance().playing {
                 "Live Notes + CC"
             } else {
                 "Step Entry"
@@ -195,7 +172,7 @@ impl App {
             step + 1
         );
         let now = Instant::now();
-        let coalesce = self.capture.midi.feedback_cache.cc_rec.should_coalesce(now);
+        let coalesce = self.midi().should_coalesce(now);
         let mut out = self.commit_coalesced_immediate(
             edits,
             label.clone(),
@@ -204,12 +181,10 @@ impl App {
         )?;
 
         // Even an unchanged point must take over from a live ride at this step.
-        if self.session.perf.live_value(target).is_some() {
+        if self.session.performance().live_value(target).is_some() {
             out.merge(self.set_live_value(target, None, label)?);
         }
-        let recording = &mut self.capture.midi.feedback_cache.cc_rec;
-        recording.last_target_label = Some(target_label);
-        recording.last_gesture_tick = Some(now);
+        self.capture.accept_midi_gesture(now, Some(target_label));
         Ok(out)
     }
 
@@ -258,9 +233,9 @@ impl App {
         );
         let val_str = format!("{:.0}%", value * 100.0);
         let now = Instant::now();
-        let coalesce = self.capture.midi.feedback_cache.cc_rec.should_coalesce(now);
+        let coalesce = self.midi().should_coalesce(now);
         let out = self.set_macro_by_hand(index, value, coalesce)?;
-        self.capture.midi.feedback_cache.cc_rec.last_gesture_tick = Some(now);
+        self.capture.accept_midi_gesture(now, None);
         Ok((out, name, val_str))
     }
 
@@ -343,7 +318,7 @@ impl App {
 
         let vel = Velocity::new(Velocity::from_midi_u7(velocity).as_f32().max(0.05))?;
 
-        let (step_idx, step_events, label) = if !self.session.perf.playing {
+        let (step_idx, step_events, label, recorded_step) = if !self.session.performance().playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
             let idx = self.workspace.pattern_state().cursor % node_len;
@@ -353,6 +328,7 @@ impl App {
                 idx as u32,
                 vec![event],
                 format!("Step {}/{node_len} ← {}", idx + 1, note_name(midi)),
+                None,
             )
         } else {
             let song_step = self.song_step_heard();
@@ -362,7 +338,7 @@ impl App {
             let idx = ((song_step as usize) % node_len) as u32;
             let mut step_events = self.authored_notes_at(node_id, idx)?;
             let same_live_step =
-                self.capture.midi.last_rec_step == Some(song_step) && !step_events.is_empty();
+                self.midi().recorded_step() == Some(song_step) && !step_events.is_empty();
             if same_live_step
                 && step_events[0].pitch != pitch
                 && !step_events[0].chord.iter().any(|c| c.pitch == pitch)
@@ -376,11 +352,11 @@ impl App {
             } else {
                 step_events = vec![NoteEvent::note(idx, pitch).with_velocity(vel)];
             }
-            self.capture.midi.last_rec_step = Some(song_step);
             (
                 idx,
                 step_events,
                 format!("Rec step {} ← {}", idx + 1, note_name(midi)),
+                Some(song_step),
             )
         };
 
@@ -398,6 +374,7 @@ impl App {
             }
         };
         let mut out = self.commit_edit(edit)?;
+        self.capture.record_midi_step(recorded_step);
         self.status = label.clone();
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),

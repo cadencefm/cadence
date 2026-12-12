@@ -133,19 +133,19 @@ impl App {
     }
 
     pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
-        self.session.follow.set_enabled(enabled);
+        self.session.enable_follow(enabled);
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_follow(&mut self) -> Outcome {
-        self.session.follow.toggle();
+        self.session.toggle_follow();
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_take_armed(&mut self) -> Result<Outcome> {
-        self.set_take_armed(!self.session.takes.armed)
+        self.set_take_armed(!self.session.takes().armed)
     }
 
     pub(crate) fn undo(&mut self) -> Result<Outcome> {

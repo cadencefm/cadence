@@ -11,15 +11,11 @@ mod tests;
 
 use crate::*;
 use cadence_core::midi_map::{
-    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile, MidiSource,
+    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
 };
 use cadence_core::music::note_name;
 use cadence_core::runtime::MidiMessage;
-use std::collections::VecDeque;
-use std::time::Instant;
 
-pub(super) const MIDI_LOG_CAPACITY: usize = 12;
-pub(super) const PICKUP_TOLERANCE: f32 = 0.04;
 pub(super) const RELATIVE_STEP: f32 = 0.015;
 
 /// Typed rows of the `DEVICE & PROFILE` section on the MIDI Devices tab,
@@ -36,6 +32,10 @@ pub enum MidiDeckRow {
 
 impl MidiDeckRow {
     pub const COUNT: usize = 5;
+
+    pub const fn last_index(mappings: usize) -> usize {
+        Self::COUNT - 1 + mappings
+    }
 
     pub const fn index(self) -> usize {
         self as usize
@@ -70,31 +70,6 @@ pub struct MidiConnectRequest {
     pub output: Option<Option<String>>,
 }
 
-/// Transient state for live MIDI CC automation recording and gesture window tracking.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct MidiCcRecState {
-    /// Most recently recorded CC automation target label (shown in Chrome & MIDI Deck).
-    pub last_target_label: Option<String>,
-    /// Timestamp of the last coalesced MIDI CC / Macro gesture tick (1.5s window).
-    pub last_gesture_tick: Option<Instant>,
-}
-
-/// Diff cache preventing redundant SysEx / LED packets on unchanged frames,
-/// plus transient live MIDI CC recording state (keeps `App` layout stable).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct MidiFeedbackCache {
-    pub(super) pads: [Option<(u8, u8, u8)>; 8],
-    pub(super) transport: [Option<bool>; 5],
-    pub(crate) cc_rec: MidiCcRecState,
-}
-
-impl MidiFeedbackCache {
-    pub fn reset(&mut self) {
-        self.pads = [None; 8];
-        self.transport = [None; 5];
-    }
-}
-
 impl App {
     /// Whether the Devices lens currently has focus.
     pub fn devices_focused(&self) -> bool {
@@ -105,7 +80,7 @@ impl App {
 
     /// Active device profile (custom loaded JSON overrides built-in ID).
     pub fn active_midi_profile(&self) -> MidiProfile {
-        if let Some(custom) = &self.capture.midi.custom_profile {
+        if let Some(custom) = self.midi().custom_profile() {
             return custom.clone();
         }
         MidiProfile::by_id(&self.config.midi_profile)
@@ -142,24 +117,24 @@ impl App {
 
     /// Update the discovered OS MIDI input/output port lists from the host bridge.
     pub fn set_midi_available_ports(&mut self, inputs: Vec<String>, outputs: Vec<String>) {
-        self.capture.midi.in_ports = inputs;
-        self.capture.midi.out_ports = outputs;
+        self.capture.discover_midi_ports(inputs, outputs);
     }
 
-    /// Clear soft-pickup latch states (e.g., when switching focused instrument/tab or project).
     pub fn reset_midi_pickup(&mut self) {
-        self.capture.midi.pickup_latched.clear();
+        self.capture.reset_midi_pickup();
     }
 
-    pub(super) fn push_midi_log(&mut self, source: String, value: String, action: String) {
-        self.capture.midi.log.push_front(MidiLogEntry {
-            source,
-            value,
-            action,
-        });
-        while self.capture.midi.log.len() > MIDI_LOG_CAPACITY {
-            self.capture.midi.log.pop_back();
-        }
+    pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
+        self.capture.activate_midi_profile(profile);
+        self.capture
+            .constrain_midi_rows(self.effective_midi_mappings().len());
+    }
+
+    fn midi_bindings_changed(&mut self) {
+        self.capture.reset_midi_pickup();
+        self.capture
+            .constrain_midi_rows(self.effective_midi_mappings().len());
+        self.maybe_persist_config();
     }
 
     /// Dispatch an incoming MIDI message through Learn, live recording, profile bindings, or note playback.
@@ -191,15 +166,10 @@ impl App {
                 channel,
                 controller,
                 value,
-            } => {
-                if usize::from(controller) < self.capture.midi.cc_live.len() {
-                    self.capture.midi.cc_live[usize::from(controller)] = Some(value);
-                }
-                (
-                    format!("CC {controller:3} ch{}", channel + 1),
-                    format!("{value:3}"),
-                )
-            }
+            } => (
+                format!("CC {controller:3} ch{}", channel + 1),
+                format!("{value:3}"),
+            ),
             MidiMessage::PitchBend { channel, value } => {
                 (format!("Bend ch{}", channel + 1), format!("{value:+5}"))
             }
@@ -214,32 +184,11 @@ impl App {
                 },
             ),
         };
-        self.capture.midi.last = Some(format!("{src_text} = {val_text}"));
-
-        // 2. If MIDI Learn is armed, capture the next CC / NoteOn / PitchBend immediately!
-        if let Some(target) = self.capture.midi.learn {
-            let captured = match message {
-                MidiMessage::Control {
-                    channel,
-                    controller,
-                    ..
-                } => Some(MidiSource::Cc {
-                    channel: Some(channel),
-                    cc: controller,
-                }),
-                MidiMessage::NoteOn { channel, note, .. } => Some(MidiSource::Note {
-                    channel: Some(channel),
-                    note,
-                }),
-                MidiMessage::PitchBend { channel, .. } => Some(MidiSource::PitchBend {
-                    channel: Some(channel),
-                }),
-                _ => None,
-            };
-            if let Some(source) = captured {
-                self.capture.midi.learn = None;
-                return Ok(self.complete_midi_learn(target, source));
-            }
+        if let Some((target, source)) = self
+            .capture
+            .observe_midi_message(message, &src_text, &val_text)
+        {
+            return Ok(self.complete_midi_learn(target, source));
         }
 
         // 3. Universal MMC transport SysEx (works with every hardware controller out of the box!).
@@ -248,10 +197,11 @@ impl App {
                 0x01 => self.apply_stop()?,
                 0x02 | 0x03 => self.apply_play(true)?,
                 0x06 => self.toggle_midi_record(),
-                0x09 => self.apply_play(!self.session.perf.playing)?,
+                0x09 => self.apply_play(!self.session.performance().playing)?,
                 _ => Outcome::default(),
             };
-            self.push_midi_log(src_text, val_text, self.status.clone());
+            self.capture
+                .push_midi_log(src_text, val_text, self.status.clone());
             self.sync_midi_feedback(&mut out);
             return Ok(out);
         }
@@ -288,7 +238,7 @@ impl App {
                 }
                 merge_outcomes(&mut total_out, res.0);
             }
-            self.push_midi_log(src_text, val_text, action_desc);
+            self.capture.push_midi_log(src_text, val_text, action_desc);
             self.sync_midi_feedback(&mut total_out);
             return Ok(total_out);
         }
@@ -309,7 +259,7 @@ impl App {
                                 .get(pad_idx)
                                 .map_or("Section", |s| s.name.as_str())
                                 .to_string();
-                            self.push_midi_log(
+                            self.capture.push_midi_log(
                                 src_text,
                                 val_text,
                                 format!("Pad {} → {sec_name}", pad_idx + 1),
@@ -329,7 +279,7 @@ impl App {
                                 let muted = !self.effective_lane_muted(lane_id);
                                 let mut out = self.set_lane_muted(lane_id, muted)?;
                                 let state = if muted { "MUTED" } else { "ACTIVE" };
-                                self.push_midi_log(
+                                self.capture.push_midi_log(
                                     src_text,
                                     val_text,
                                     format!("{lane_name} {state}"),
@@ -374,7 +324,7 @@ impl App {
                         .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
                 });
                 let mut action = format!("Play {}", note_name(note));
-                if self.capture.midi.record {
+                if self.midi().recording() {
                     match self.record_midi_note(note, velocity) {
                         Ok((rec_out, rec_label)) => {
                             merge_outcomes(&mut out, rec_out);
@@ -387,7 +337,7 @@ impl App {
                         }
                     }
                 }
-                self.push_midi_log(src_text, val_text, action);
+                self.capture.push_midi_log(src_text, val_text, action);
                 out
             }
             MidiMessage::NoteOff { note, .. } => {
@@ -405,11 +355,13 @@ impl App {
             }
             MidiMessage::ProgramChange { program, .. } => {
                 let out = self.trigger_section_jump(usize::from(program))?;
-                self.push_midi_log(src_text, val_text, format!("Section {}", program + 1));
+                self.capture
+                    .push_midi_log(src_text, val_text, format!("Section {}", program + 1));
                 out
             }
             MidiMessage::Control { .. } | MidiMessage::PitchBend { .. } => {
-                self.push_midi_log(src_text, val_text, "unmapped".into());
+                self.capture
+                    .push_midi_log(src_text, val_text, "unmapped".into());
                 Outcome::default()
             }
             MidiMessage::Mmc { .. } => Outcome::default(),
@@ -421,9 +373,4 @@ impl App {
 
 fn merge_outcomes(dst: &mut Outcome, src: Outcome) {
     dst.merge(src);
-}
-
-/// Helper to create an empty `VecDeque` cleanly.
-pub(crate) fn new_midi_log() -> VecDeque<MidiLogEntry> {
-    VecDeque::with_capacity(MIDI_LOG_CAPACITY)
 }

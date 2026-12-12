@@ -125,7 +125,7 @@ impl App {
             .map(|(m, _)| m)
             .collect();
         self.io.save_midi_profile(path, &prof)?;
-        self.capture.midi.custom_profile = Some(prof);
+        self.activate_midi_profile(Some(prof));
         self.config.midi_profile_path = Some(path.to_path_buf());
         self.maybe_persist_config();
         self.status = format!("Saved MIDI profile → {}", path.display());
@@ -141,10 +141,9 @@ impl App {
             prof.name,
             prof.mappings.len()
         );
-        self.capture.midi.custom_profile = Some(prof);
+        self.activate_midi_profile(Some(prof));
         self.config.midi_profile_path = Some(path.to_path_buf());
         self.maybe_persist_config();
-        self.reset_midi_pickup();
         Ok(Outcome {
             midi_feedback: self.force_midi_feedback_sync(),
             ..Outcome::default()

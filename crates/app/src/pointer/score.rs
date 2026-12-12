@@ -116,7 +116,7 @@ impl ScoreOp {
                 let clamped = step.min(max_step);
                 app.set_arrange_click_target(None, clamped);
                 app.set_arrange_cursor(None, clamped);
-                app.cue_song(clamped as usize, app.session.perf.playing)
+                app.cue_song(clamped as usize, app.session.performance().playing)
             }
             Self::SelectArrangeSection { instance_id } => {
                 if let Some((start_step, name)) = app

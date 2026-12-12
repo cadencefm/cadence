@@ -367,7 +367,7 @@ impl App {
     }
 
     pub(super) fn build_midi_view(&self, snapshot: &AudioSnapshot) -> MidiDeckView {
-        let active_tab = self.capture.devices.tab;
+        let active_tab = self.capture.devices().tab;
         let tabs = [
             (
                 DevicesTab::Audio,
@@ -389,14 +389,14 @@ impl App {
                 midi_out_error: None,
                 in_port: None,
                 out_port: None,
-                in_count: self.capture.midi.in_ports.len(),
-                out_count: self.capture.midi.out_ports.len(),
+                in_count: self.midi().input_ports().len(),
+                out_count: self.midi().output_ports().len(),
                 profile_name: String::new(),
                 custom_profile_path: None,
                 feedback_label: "",
                 pad_mode_label: self.config.midi_pad_mode.label(),
                 pickup: self.config.midi_pickup,
-                recording: self.capture.midi.record,
+                recording: self.midi().recording(),
                 cc_last_recorded: None,
                 learn_target: None,
                 user_mapping_count: self.config.midi_mappings.len(),
@@ -487,25 +487,25 @@ impl App {
             })
             .collect();
 
-        let total_rows = MidiDeckRow::COUNT + effective.len();
-        let cursor = self.capture.midi.cursor.min(total_rows.saturating_sub(1));
+        let cursor = self
+            .midi()
+            .cursor()
+            .min(MidiDeckRow::last_index(effective.len()));
         let custom_profile_path = self
-            .capture
-            .midi
-            .custom_profile
-            .as_ref()
+            .midi()
+            .custom_profile()
             .and(self.config.midi_profile_path.as_ref())
             .map(|p| p.display().to_string());
 
-        let in_value = match &self.capture.midi.port {
-            Some(p) => p.clone(),
-            None => format!("Off ({} available)", self.capture.midi.in_ports.len()),
+        let in_value = match self.midi().input_port() {
+            Some(p) => p.to_owned(),
+            None => format!("Off ({} available)", self.midi().input_ports().len()),
         };
-        let out_value = match &self.capture.midi.out_port {
-            Some(p) => p.clone(),
-            None => format!("Off ({} available)", self.capture.midi.out_ports.len()),
+        let out_value = match self.midi().output_port() {
+            Some(p) => p.to_owned(),
+            None => format!("Off ({} available)", self.midi().output_ports().len()),
         };
-        let profile_value = if self.capture.midi.custom_profile.is_some() {
+        let profile_value = if self.midi().custom_profile().is_some() {
             format!("{} [CUSTOM]", profile.name)
         } else {
             profile.name.clone()
@@ -518,7 +518,7 @@ impl App {
                 profile.feedback.label()
             ),
         };
-        let out_detail = match &self.capture.devices.midi_out_error {
+        let out_detail = match &self.capture.devices().midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
             None => "LED/OLED feedback".into(),
         };
@@ -528,7 +528,7 @@ impl App {
                 label: "IN",
                 value: in_value,
                 detail: "Choose the MIDI port".into(),
-                active: self.capture.midi.port.is_some(),
+                active: self.midi().input_port().is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
                 alert: false,
             },
@@ -537,9 +537,9 @@ impl App {
                 label: "OUT",
                 value: out_value,
                 detail: out_detail,
-                active: self.capture.midi.out_port.is_some(),
+                active: self.midi().output_port().is_some(),
                 selected: cursor == MidiDeckRow::Out.index(),
-                alert: self.capture.devices.midi_out_error.is_some(),
+                alert: self.capture.devices().midi_out_error.is_some(),
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Profile,
@@ -595,11 +595,8 @@ impl App {
                 };
                 let live_norm = match m.source {
                     MidiSource::Cc { cc, .. } => self
-                        .capture
-                        .midi
-                        .cc_live
-                        .get(usize::from(cc))
-                        .and_then(|v| *v)
+                        .midi()
+                        .cc_value(cc)
                         .map(|v| f32::from(v) / 127.0)
                         .or_else(|| target_live_norm(&mut live_cache)),
                     _ => target_live_norm(&mut live_cache),
@@ -636,7 +633,7 @@ impl App {
                     live_norm,
                     is_user: *is_user,
                     selected: cursor == MidiDeckRow::COUNT + i,
-                    learning: self.capture.midi.learn == Some(m.target),
+                    learning: self.midi().learn_target() == Some(m.target),
                 }
             })
             .collect();
@@ -645,40 +642,40 @@ impl App {
             active_tab,
             tabs,
             audio: Box::new(AudioDeckView::empty()),
-            midi_out_error: self.capture.devices.midi_out_error.clone(),
-            in_port: self.capture.midi.port.clone(),
-            out_port: self.capture.midi.out_port.clone(),
-            in_count: self.capture.midi.in_ports.len(),
-            out_count: self.capture.midi.out_ports.len(),
+            midi_out_error: self.capture.devices().midi_out_error.clone(),
+            in_port: self.midi().input_port().map(str::to_owned),
+            out_port: self.midi().output_port().map(str::to_owned),
+            in_count: self.midi().input_ports().len(),
+            out_count: self.midi().output_ports().len(),
             profile_name: profile.name,
             custom_profile_path,
             feedback_label: profile.feedback.label(),
             pad_mode_label: self.config.midi_pad_mode.label(),
             pickup: self.config.midi_pickup,
-            recording: self.capture.midi.record,
+            recording: self.midi().recording(),
             cc_last_recorded: self.midi_cc_last_recorded().map(str::to_owned),
-            learn_target: self.capture.midi.learn.map(|t| t.default_label()),
+            learn_target: self.midi().learn_target().map(|t| t.default_label()),
             user_mapping_count: self.config.midi_mappings.len(),
             device_rows,
             pads,
             macros,
             project_macro_count,
-            log: self.capture.midi.log.iter().cloned().collect(),
+            log: self.midi().log().cloned().collect(),
             mappings,
             cursor,
         }
     }
 
     pub(super) fn audio_device_summary(&self, snapshot: &AudioSnapshot) -> AudioDeviceSummary {
-        ActiveOutput::observed(&self.capture.devices.inventory, snapshot).summary()
+        ActiveOutput::observed(&self.capture.devices().inventory, snapshot).summary()
     }
 
     fn build_audio_deck_view(&self, snapshot: &AudioSnapshot) -> AudioDeckView {
-        let inv = &self.capture.devices.inventory;
+        let inv = &self.capture.devices().inventory;
         let health = snapshot.health;
         let cursor = self
             .capture
-            .devices
+            .devices()
             .cursor
             .min(AudioDeckRow::ALL.len().saturating_sub(1));
 
@@ -907,7 +904,7 @@ impl App {
                             "Re-enumerate hot-plugged devices ({} out · {} in · {} MIDI)",
                             inv.outputs.len(),
                             inv.inputs.len(),
-                            self.capture.midi.in_ports.len() + self.capture.midi.out_ports.len()
+                            self.midi().input_ports().len() + self.midi().output_ports().len()
                         ),
                         false,
                     ),
@@ -944,14 +941,14 @@ impl App {
             })
             .collect();
 
-        let cap_phase = if self.capture.recording.phase != CapturePhase::Idle {
-            self.capture.recording.phase
+        let cap_phase = if self.capture.recording().phase != CapturePhase::Idle {
+            self.capture.recording().phase
         } else {
             inp.capture_phase
         };
         let captured_frames = self
             .capture
-            .recording
+            .recording()
             .captured_frames
             .max(inp.captured_frames);
         let captured_sec = if in_sr > 0 {
@@ -984,7 +981,7 @@ impl App {
             captured_sec,
             dropped_frames: self
                 .capture
-                .recording
+                .recording()
                 .dropped_frames
                 .max(inp.dropped_frames),
             round_trip_latency_ms: rt_latency_ms,

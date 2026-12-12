@@ -1,0 +1,182 @@
+//! Device focus, edge-triggered health alerts and hardware recording transitions.
+use super::CaptureSession;
+use crate::{
+    AudioDeckRow, AudioDevicesState, DevicesTab, RecordingHostCommand, RecordingMode,
+    RecordingRequest, RecordingState,
+};
+use cadence_core::runtime::{
+    AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory, CapturePhase,
+};
+
+impl CaptureSession {
+    pub(crate) fn devices(&self) -> &AudioDevicesState {
+        &self.devices
+    }
+    pub(crate) fn recording(&self) -> &RecordingState {
+        &self.recording
+    }
+
+    pub(crate) fn update_inventory(&mut self, inventory: AudioInventory) {
+        self.devices.inventory = inventory;
+    }
+
+    pub(crate) fn report_midi_out_error(&mut self, error: Option<String>) {
+        self.devices.midi_out_error = error;
+    }
+
+    pub(crate) fn select_devices_tab(&mut self, tab: DevicesTab) {
+        self.devices.tab = tab;
+    }
+
+    pub(crate) fn select_audio_row(&mut self, row: usize) {
+        self.devices.cursor = row.min(AudioDeckRow::ALL.len() - 1);
+    }
+
+    pub(crate) fn step_audio_row(&mut self, down: bool, steps: usize) -> AudioDeckRow {
+        let current = self.devices.cursor;
+        self.select_audio_row(if down {
+            current.saturating_add(steps)
+        } else {
+            current.saturating_sub(steps)
+        });
+        self.selected_audio_row()
+    }
+
+    pub(crate) fn selected_audio_row(&self) -> AudioDeckRow {
+        AudioDeckRow::ALL[self.devices.cursor]
+    }
+
+    pub(crate) fn scroll_audio_rows(&mut self, delta: isize) {
+        let current = self.devices.scroll_offset.unwrap_or(self.devices.cursor);
+        self.devices.scroll_offset = Some(
+            current
+                .saturating_add_signed(delta)
+                .min(AudioDeckRow::ALL.len() - 1),
+        );
+    }
+
+    pub(crate) fn follow_audio_row(&mut self, previous: usize) {
+        if self.devices.cursor != previous {
+            self.devices.scroll_offset = None;
+        }
+    }
+
+    pub(crate) fn output_changed(&mut self) {
+        self.devices.last_failed = false;
+    }
+    pub(crate) fn input_changed(&mut self) {
+        self.recording.last_input_failed = false;
+    }
+    pub(crate) fn restart_audio(&mut self) {
+        self.output_changed();
+        self.devices.last_overloaded = false;
+    }
+
+    pub(crate) fn health_changed(&self, health: &AudioHealth) -> bool {
+        health.overloaded != self.devices.last_overloaded
+            || health.failed != self.devices.last_failed
+    }
+
+    pub(crate) fn observe_health(&mut self, health: &AudioHealth) -> Option<&'static str> {
+        let alert = if health.failed && !self.devices.last_failed {
+            Some("Audio stream error — open Devices · Audio to restart or switch output")
+        } else if health.overloaded && !self.devices.last_overloaded {
+            Some(if cfg!(debug_assertions) {
+                "Audio overload — paused safely · raise Buffer Size in Devices · Audio or run --release"
+            } else {
+                "Audio overload — paused safely · raise Buffer Size in Devices · Audio"
+            })
+        } else {
+            None
+        };
+        self.devices.last_overloaded = health.overloaded;
+        self.devices.last_failed = health.failed;
+        alert
+    }
+
+    pub(crate) fn audio_panic(&mut self) -> Option<RecordingHostCommand> {
+        self.devices.last_overloaded = false;
+        self.recording.is_active().then(|| {
+            self.recording.reset();
+            RecordingHostCommand::Cancel
+        })
+    }
+
+    pub(crate) fn update_recording_peaks(&mut self, peaks: Vec<(f32, f32)>) {
+        self.recording.live_peaks = peaks;
+    }
+
+    pub(crate) fn begin_recording(&mut self, request: RecordingRequest) -> RecordingHostCommand {
+        self.recording.reset();
+        self.recording.phase = if request.arm_spec.quantized {
+            CapturePhase::Armed
+        } else {
+            CapturePhase::Recording
+        };
+        self.recording.active_request = Some(request.clone());
+        RecordingHostCommand::Arm {
+            request: Box::new(request),
+        }
+    }
+
+    pub(crate) fn finish_recording(&mut self) -> RecordingHostCommand {
+        self.recording.phase = CapturePhase::Finishing;
+        RecordingHostCommand::Stop
+    }
+
+    pub(crate) fn reset_recording(&mut self) {
+        self.recording.reset();
+    }
+
+    pub(crate) fn stop_synced_recording(&mut self) -> Option<RecordingHostCommand> {
+        if self.recording.active_request.as_ref()?.mode == RecordingMode::Free {
+            return None;
+        }
+        match self.recording.phase {
+            CapturePhase::Armed => {
+                self.recording.reset();
+                Some(RecordingHostCommand::Cancel)
+            }
+            CapturePhase::Recording => Some(self.finish_recording()),
+            CapturePhase::Idle | CapturePhase::Finishing => None,
+        }
+    }
+
+    pub(crate) fn observe_input(&mut self, input: AudioInputTelemetry) -> Option<String> {
+        let rec = &mut self.recording;
+        if input.sample_rate > 0 {
+            rec.input_sample_rate = input.sample_rate;
+        }
+        let failed = input.status == AudioInputStatus::Failed;
+        let alert = (failed && !rec.last_input_failed).then(|| {
+            let err = self
+                .devices
+                .inventory
+                .input_last_error
+                .as_deref()
+                .unwrap_or("check microphone permissions or reconnect device");
+            format!("Audio input error: {err} · Ctrl+d (Audio) to reconfigure")
+        });
+        rec.last_input_failed = failed;
+        let Some(request) = &rec.active_request else {
+            rec.phase = CapturePhase::Idle;
+            return alert;
+        };
+        rec.captured_frames = input.captured_frames;
+        rec.dropped_frames = input.dropped_frames;
+        match (rec.phase, input.capture_phase) {
+            (CapturePhase::Armed, CapturePhase::Recording) => {
+                rec.phase = CapturePhase::Recording;
+                Some(format!(
+                    "● Recording {}… · T → R → R or Space stops",
+                    request.rack_name
+                ))
+            }
+            (CapturePhase::Recording, CapturePhase::Finishing) => {
+                rec.phase = CapturePhase::Finishing;
+                Some("Finalizing audio recording…".into())
+            }
+            _ => alert,
+        }
+    }
+}
