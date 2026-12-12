@@ -12,6 +12,8 @@ Click the active audio device in the upper header row to open **Devices → Audi
 2. Start with the device’s preferred **Sample Rate**. Choose a **Buffer Size** the interface supports. A smaller buffer reduces delay. If playback crackles or the overload indicator appears, increase it and play the same passage again.
 3. The device list refreshes in the background. Choose **Rescan Devices** to check immediately, or **Restart Audio** if the stream has stopped. **Audio Panic** clears sounding voices and effect tails.
 
+**Active Stream** describes the audio stream Cadence supplies to the system. On macOS you may see 32-bit float here while Audio MIDI Setup shows a 32-bit integer device. Both can be correct. Check the rate and channel count on both sides. In release builds, Auto targets 512 frames at 48 kHz and 1,024 at 96 kHz when supported. Both work out to about 10.7 ms per callback. The displayed buffer time covers one buffer only.
+
 For playback troubleshooting, watch the DSP load and audio alerts in the upper row while the loudest section plays. Check the xrun count in Devices if audio breaks up. If the Master meter moves but nothing reaches your headphones, check the output device. If a particular part is missing, check its lane, rack and sample readiness.
 
 ## Record audio

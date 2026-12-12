@@ -18,20 +18,18 @@
 //!   `Master Limiter` at `-0.8 dBFS` ceiling), plus dedicated `FX Sweep` riser/downlifter lane
 //!   and 5 lane-triggered sidechain `Duck` envelopes off the sculpted F1 Analog Kick.
 //!
-//! Run from the repository root:
-//! ```bash
-//! cargo run --release --example build-demo -- --analyze
-//! ```
+//! Run `cargo run --release --locked --no-default-features --example build-demo -- --check`
+//! to verify the project. Use `--analyze` for an in-memory render, `--analyze --wav <new.wav>`
+//! to keep it, `--output <new.json>` to stage the project or `--write` to regenerate it.
 
 use anyhow::{ensure, Result};
-use cadence_core::assets::load_project_samples;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::dsp::lin_to_db_f64;
+use cadence_core::dsp::octaves_to_ratio_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, Launchable, LiveFlags, LiveTiming,
-    Modulation, Node, NodeBody, PhaseMode, Placement, Project, Section, SectionInstance,
-    TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
+    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, Launchable, LiveTiming, Modulation, Node,
+    NodeBody, PhaseMode, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint,
+    ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
@@ -47,10 +45,6 @@ use cadence_core::rack::{
     SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
     ZoneParam,
 };
-use cadence_core::sampler::SampleLibrary;
-use cadence_engine::audio::render_schedule_pcm;
-use cadence_formats::project::write_document_json;
-use std::path::PathBuf;
 
 const ROOT_MIDI: u8 = 53; // F3 (F natural minor)
 const F_MINOR: [i8; 7] = [0, 2, 3, 5, 7, 8, 10];
@@ -937,6 +931,8 @@ fn supersaw_rack() -> RackPatch {
 
 // Octave-stacked 5-voice Anthem Lead with crisp breath-transient noise chiff.
 fn lead_rack() -> RackPatch {
+    let cutoff_hz = 4200.0;
+    let sweep_octaves = 1.85;
     let zone = RackZone {
         id: 1,
         name: "Anthem Lead".into(),
@@ -989,7 +985,7 @@ fn lead_rack() -> RackPatch {
                 "Filter",
                 ModuleKind::Filter(FilterModule {
                     mode: FilterMode::LowPass,
-                    cutoff_hz: 4200.0,
+                    cutoff_hz,
                     resonance: 0.15,
                     drive: 0.12,
                     key_tracking: 0.45,
@@ -1028,7 +1024,7 @@ fn lead_rack() -> RackPatch {
                 ModuleKind::Noise(NoiseModule {
                     color: NoiseColor::White,
                     highpass_hz: 5500.0,
-                    lowpass_hz: (4200.0 * 2.0_f32.powf(1.85)).clamp(20.0, 20_000.0),
+                    lowpass_hz: cutoff_hz * octaves_to_ratio_f64(f64::from(sweep_octaves)) as f32,
                     level: 0.055,
                 }),
             ),
@@ -1071,7 +1067,7 @@ fn lead_rack() -> RackPatch {
             PatchCable::new(3, LEAD_FILTER_MOD, 4, InPort::In, 1.0),
             PatchCable::new(4, 4, 11, InPort::In, 1.0),
             PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
-            PatchCable::new(6, 6, LEAD_FILTER_MOD, InPort::Cv, 1.85),
+            PatchCable::new(6, 6, LEAD_FILTER_MOD, InPort::Cv, sweep_octaves),
             PatchCable::new(7, 7, 8, InPort::In, 1.0),
             PatchCable::new(8, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(9, 8, 11, InPort::In, 1.0),
@@ -1093,6 +1089,8 @@ fn lead_rack() -> RackPatch {
 }
 
 fn arp_rack() -> RackPatch {
+    let cutoff_hz = 1900.0;
+    let sweep_octaves = 2.4;
     let zone = RackZone {
         id: 1,
         name: "Glass Arp".into(),
@@ -1133,7 +1131,7 @@ fn arp_rack() -> RackPatch {
                 "Filter",
                 ModuleKind::Filter(FilterModule {
                     mode: FilterMode::LowPass,
-                    cutoff_hz: 1900.0,
+                    cutoff_hz,
                     resonance: 0.24,
                     drive: 0.05,
                     ..FilterModule::default()
@@ -1170,7 +1168,7 @@ fn arp_rack() -> RackPatch {
                 ModuleKind::Noise(NoiseModule {
                     color: NoiseColor::White,
                     highpass_hz: 5800.0,
-                    lowpass_hz: (1900.0 * 2.0_f32.powf(2.4)).clamp(20.0, 20_000.0),
+                    lowpass_hz: cutoff_hz * octaves_to_ratio_f64(f64::from(sweep_octaves)) as f32,
                     level: 0.04,
                 }),
             ),
@@ -1205,7 +1203,7 @@ fn arp_rack() -> RackPatch {
             PatchCable::new(4, ARP_FILTER_MOD, 4, InPort::In, 1.0),
             PatchCable::new(5, 4, 10, InPort::In, 1.0),
             PatchCable::new(6, 5, 4, InPort::Cv, 1.0),
-            PatchCable::new(7, 6, ARP_FILTER_MOD, InPort::Cv, 2.4),
+            PatchCable::new(7, 6, ARP_FILTER_MOD, InPort::Cv, sweep_octaves),
             PatchCable::new(8, 7, 8, InPort::In, 1.0),
             PatchCable::new(9, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(10, 8, 10, InPort::In, 1.0),
@@ -1225,6 +1223,8 @@ fn arp_rack() -> RackPatch {
 }
 
 fn bell_rack() -> RackPatch {
+    let cutoff_hz = 5600.0;
+    let sweep_octaves = 1.4;
     let zone = RackZone {
         id: 1,
         name: "Shimmer Bell".into(),
@@ -1265,7 +1265,7 @@ fn bell_rack() -> RackPatch {
                 "Filter",
                 ModuleKind::Filter(FilterModule {
                     mode: FilterMode::LowPass,
-                    cutoff_hz: 5600.0,
+                    cutoff_hz,
                     resonance: 0.12,
                     drive: 0.05,
                     ..FilterModule::default()
@@ -1302,7 +1302,7 @@ fn bell_rack() -> RackPatch {
                 ModuleKind::Noise(NoiseModule {
                     color: NoiseColor::White,
                     highpass_hz: 6800.0,
-                    lowpass_hz: (5600.0 * 2.0_f32.powf(1.4)).clamp(20.0, 20_000.0),
+                    lowpass_hz: cutoff_hz * octaves_to_ratio_f64(f64::from(sweep_octaves)) as f32,
                     level: 0.03,
                 }),
             ),
@@ -1336,7 +1336,7 @@ fn bell_rack() -> RackPatch {
             PatchCable::new(3, 3, 4, InPort::In, 1.0),
             PatchCable::new(4, 4, 10, InPort::In, 1.0),
             PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
-            PatchCable::new(6, 6, 3, InPort::Cv, 1.4),
+            PatchCable::new(6, 6, 3, InPort::Cv, sweep_octaves),
             PatchCable::new(BELL_FM_CABLE, 2, 1, InPort::FmIn, 0.26),
             PatchCable::new(8, 7, 8, InPort::In, 1.0),
             PatchCable::new(9, 9, 8, InPort::Cv, 1.0),
@@ -1471,7 +1471,7 @@ fn fx_sweep_rack() -> RackPatch {
     )
 }
 
-fn build_afterglow() -> Result<Project> {
+pub fn build() -> Result<Project> {
     let ids = IdGen::new();
 
     // Pre-allocate rhythmic filter gate pattern ID so `Music Filter` binds directly to it.
@@ -3926,126 +3926,11 @@ fn build_afterglow() -> Result<Project> {
     Ok(project)
 }
 
-fn main() -> Result<()> {
-    let project = build_afterglow()?;
-    let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/demo/project.json");
-    let mut json = Vec::new();
-    write_document_json(&mut json, &project, &LiveFlags::default())?;
-    std::fs::write(&out_path, &json)?;
-    let fx_count: usize =
-        project.master.chain.len() + project.racks.iter().map(|r| r.chain.len()).sum::<usize>();
-    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
-    println!(
-        "Wrote {} ({} bytes · {} nodes ({} named) · {} racks ({} voice) · {} lanes · {} sections ({} instances) · {} macros · {} FX)",
-        out_path.display(),
-        json.len(),
-        project.nodes.len(),
-        named_nodes,
-        project.racks.len(),
-        project.voice_rack_count(),
-        project.lanes.len(),
-        project.sections.len(),
-        project.instances.len(),
-        project.macros.len(),
-        fx_count,
-    );
+#[cfg(not(test))]
+#[path = "../support/showcase.rs"]
+mod showcase;
 
-    if std::env::args().any(|a| a == "--analyze") {
-        let grooves =
-            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[PathBuf::from(
-                env!("CARGO_MANIFEST_DIR"),
-            )
-            .join("presets")])
-            .compiled_bank();
-        let score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
-        let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
-        let loaded = load_project_samples(&score, &mut library);
-        loaded.ensure_ready()?;
-        let sr = 48_000u32;
-        let (report, pcm) = render_schedule_pcm(&[(0, &score)], 0, 1024, loaded.bank, sr)?;
-        let frames = pcm.len();
-        let mut peak = 0.0_f64;
-        let mut clipped = 0usize;
-        let mut mid_sq = 0.0_f64;
-        let mut side_sq = 0.0_f64;
-        for &[li, ri] in &pcm {
-            let l = f64::from(li) / 32768.0;
-            let r = f64::from(ri) / 32768.0;
-            peak = peak.max(l.abs()).max(r.abs());
-            if li.abs() >= 32766 || ri.abs() >= 32766 {
-                clipped += 1;
-            }
-            let m = 0.5 * (l + r);
-            let s = 0.5 * (l - r);
-            mid_sq += m * m;
-            side_sq += s * s;
-        }
-        let rms = ((mid_sq + side_sq) / frames.max(1) as f64).sqrt();
-        let width = (side_sq / mid_sq.max(1e-12)).sqrt();
-        let tail_peak = report.tail.peak[0].max(report.tail.peak[1]);
-        println!(
-            "\nAudio analysis (48 kHz, {:.1}s): peak={:.2} dBFS  RMS={:.2} dBFS  tail={:.2} dBFS  width={:.2}  clipped={}  dc={:.6}",
-            frames as f64 / f64::from(sr),
-            lin_to_db_f64(peak),
-            lin_to_db_f64(rms),
-            lin_to_db_f64(tail_peak),
-            width,
-            clipped,
-            report.output.dc[0].abs().max(report.output.dc[1].abs()),
-        );
-        let form = project.form();
-        let total_steps = (project.bars.get() * 16).max(1);
-        for (i, (inst, sec)) in form.iter().enumerate() {
-            let start = (inst.start_step as usize * frames) / total_steps;
-            let end = (((inst.start_step + sec.length_steps) as usize * frames) / total_steps)
-                .min(frames);
-            let mut s_peak = 0.0_f64;
-            let mut s_sq = 0.0_f64;
-            for &[li, ri] in &pcm[start..end] {
-                let l = f64::from(li) / 32768.0;
-                let r = f64::from(ri) / 32768.0;
-                s_peak = s_peak.max(l.abs()).max(r.abs());
-                s_sq += 0.5 * (l * l + r * r);
-            }
-            let s_rms = (s_sq / (end - start).max(1) as f64).sqrt();
-            println!(
-                "  S{} {:<12}  peak={:+6.2} dBFS   RMS={:+6.2} dBFS",
-                i + 1,
-                sec.name,
-                lin_to_db_f64(s_peak),
-                lin_to_db_f64(s_rms)
-            );
-        }
-        println!("\nRack peaks (pre → post):");
-        for r in &report.racks {
-            let pre = f64::from(r.input_peak_hold[0].max(r.input_peak_hold[1]));
-            let post = f64::from(r.output_peak_hold[0].max(r.output_peak_hold[1]));
-            println!(
-                "  {:<12}  pre={:+6.2} dBFS ({:.2})  post={:+6.2} dBFS ({:.2}){}{}",
-                r.name,
-                lin_to_db_f64(pre),
-                pre,
-                lin_to_db_f64(post),
-                post,
-                if r.hot { "  HOT" } else { "" },
-                if r.clipped { "  !CLIP" } else { "" },
-            );
-        }
-        if let Some(wav_arg) = std::env::args().skip_while(|a| a != "--wav").nth(1) {
-            let spec = hound::WavSpec {
-                channels: 2,
-                sample_rate: sr,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut writer = hound::WavWriter::create(&wav_arg, spec)?;
-            for &[l, r] in &pcm {
-                writer.write_sample(l)?;
-                writer.write_sample(r)?;
-            }
-            writer.finalize()?;
-            println!("Rendered WAV -> {wav_arg}");
-        }
-    }
-    Ok(())
+#[cfg(not(test))]
+fn main() -> Result<()> {
+    showcase::run("demo", build)
 }

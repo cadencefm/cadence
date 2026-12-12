@@ -13,9 +13,14 @@ cargo run --release -- --project examples/glass-cathedral/project.json
 # Render full 48 kHz stereo WAV
 cargo run --release -- --project examples/glass-cathedral/project.json --render glass-cathedral.wav
 
-# Rebuild project.json from the reproducible Rust score & inspect 48 kHz section dynamics
-cargo run --release --example build-glass-cathedral -- --analyze
+# Verify the decoded project and inspect the recipe's section dynamics without writing
+cargo run --release --locked --no-default-features --example build-glass-cathedral -- --check --analyze
+
+# Stage a new JSON for comparison, preserving relative sample paths
+cargo run --release --locked --no-default-features --example build-glass-cathedral -- --output /tmp/glass-cathedral.json
 ```
+
+The builder defaults to `--check`. Use `--analyze --wav /tmp/glass-cathedral.wav` to keep the render. Both output paths must be new. Only `--write` replaces the checked-in `project.json`.
 
 In Studio, try the following.
 

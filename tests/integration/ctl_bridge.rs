@@ -17,6 +17,7 @@ use cadence_app::{
     MidiPort, Outcome,
 };
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::dsp::StereoSignalMeter;
 use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackRef, RackRole};
@@ -40,6 +41,7 @@ fn cadence_bin(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
     cmd.current_dir(dir)
         .env("HOME", dir)
+        .env("CADENCE_CONFIG_PATH", dir.join("config.toml"))
         .env("XDG_CONFIG_HOME", dir.join(".config"))
         .env_remove("CADENCE_CTL_SOCK")
         .stdin(Stdio::null());
@@ -637,6 +639,314 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
     }
 }
 
+/// Two disjoint phrases feed one deliberately loud, synthetic Voice Rack.
+fn shared_voice_project(master_gain: f32) -> Project {
+    let mut project = Project::empty();
+    project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+    project.master.out.gain = master_gain;
+    let mut synth = RackPatch::default_synth();
+    synth.gain_db = 12.0;
+    synth.zones[0].gain_db = 6.0;
+    project.racks.push(Rack::voice(1, "Keys", synth));
+    for (id, name, note, start) in [(1, "Keys", 48, 0), (2, "Answer", 76, 16)] {
+        project.nodes.push(Node::named(
+            id,
+            name,
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::midi(0, note).with_velocity(Velocity::MAX)],
+            },
+        ));
+        let mut lane = Lane::new(id, name, 1);
+        lane.placements.push(Placement::new(id, id, start, 16));
+        project.lanes.push(lane);
+    }
+    project
+}
+
+fn verify_listen_wav(path: &Path, listen: &Value) {
+    let mut reader = hound::WavReader::open(path).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    assert_eq!(
+        reader.spec().sample_rate,
+        listen["sample_rate"].as_u64().unwrap() as u32
+    );
+    let mut samples = reader.samples::<i16>();
+    let mut file = StereoSignalMeter::default();
+    while let Some(left) = samples.next() {
+        file.observe_pcm16([left.unwrap(), samples.next().unwrap().unwrap()]);
+    }
+    let wav = &listen["wav"];
+    assert_eq!(wav["frames"], file.frames());
+    assert_eq!(listen["frames"], file.frames());
+    assert_eq!(wav["full_scale_samples"], file.full_scale_samples());
+    assert_eq!(listen["full_scale_samples"], file.full_scale_samples());
+    for (field, expected) in [
+        ("peak", file.peak()),
+        ("rms", file.rms()),
+        ("dc", file.dc()),
+    ] {
+        for (channel, value) in expected.iter().enumerate() {
+            assert!((wav[field][channel].as_f64().unwrap() - value).abs() < 1e-12);
+        }
+    }
+    assert!((wav["peak_db"].as_f64().unwrap() - file.peak_db()).abs() < 1e-12);
+    assert!((wav["rms_db"].as_f64().unwrap() - file.rms_db()).abs() < 1e-12);
+}
+
+#[test]
+fn listen_selects_the_requested_namespace_without_editing_the_session() {
+    use cadence::host::protocol::state_json::full_state_response_json;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("ear.wav");
+    let mut app =
+        App::new_in_memory(shared_voice_project(1.0), dir.path().join("song.json")).unwrap();
+    let original_bpm = app.project().bpm;
+    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    app.apply(Action::SetLaneSolo {
+        lane: 2,
+        solo: true,
+    })
+    .unwrap();
+    app.apply(Action::SetRackSolo {
+        rack: RackRef::Rack(1),
+        solo: true,
+    })
+    .unwrap();
+    let before = full_state_response_json(&app, None, None);
+    let transport = (app.playing(), app.transport_step());
+    let render = |app: &mut App, solo: &[&str]| {
+        let mut ctx = HostRequestContext {
+            audio: None,
+            default_ear_path: path.clone(),
+            default_eye_path: dir.path().join("eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let bytes = serde_json::to_vec(&json!({"listen":{
+            "mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,"solo":solo
+        }}))
+        .unwrap();
+        let HostRequestOutcome::Immediate {
+            response, mutated, ..
+        } = execute_host_request_bytes(app, &bytes, &mut ctx, &mut HeadlessOutcomeHooks)
+        else {
+            panic!("Offline audition must finish synchronously")
+        };
+        assert!(!mutated);
+        response
+    };
+
+    for (token, selected, audible) in [
+        ("rack:1", "rack:1", [true, true]),
+        ("lane:1", "lane:1", [true, false]),
+        ("lane:2", "lane:2", [false, true]),
+        ("aNsWeR", "lane:2", [false, true]),
+        ("2", "lane:2", [false, true]),
+    ] {
+        let response = render(&mut app, &[token]);
+        assert_eq!(response["ok"], true, "{response}");
+        let listen = &response["listen"];
+        assert_eq!(listen["resolved_solo"], json!([selected]));
+        for (bar, sounds) in audible.into_iter().enumerate() {
+            assert_eq!(
+                listen["bars"][bar]["peak_db"].as_f64().unwrap() > -60.0,
+                sounds,
+                "{token} bar {bar}: {listen}"
+            );
+        }
+        assert_eq!(listen["clipped"], true, "{listen}");
+        assert_eq!(listen["non_finite"], false);
+        assert!(listen["peak_db"].as_f64().unwrap() > 0.0);
+        assert_eq!(listen["wav"]["peak_db"], 0.0);
+        assert!(listen["full_scale_samples"].as_u64().unwrap() > 0);
+        verify_listen_wav(&path, listen);
+    }
+    let saved = fs::read(&path).unwrap();
+    for (tokens, reason) in [
+        (&["KEYS"][..], "Ambiguous"),
+        (&["1"], "Ambiguous"),
+        (&["rack:2"], "Unknown"),
+        (&["lane:9"], "Unknown"),
+        (&["lane:1", "rack:2"], "Unknown"),
+    ] {
+        let response = render(&mut app, tokens);
+        assert_eq!(response["ok"], false, "{response}");
+        let message = response["error"].as_str().unwrap();
+        for part in [reason, "rack:1", "lane:1"] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    assert_eq!(full_state_response_json(&app, None, None), before);
+    assert_eq!((app.playing(), app.transport_step()), transport);
+    app.apply(Action::SetLaneMuted {
+        lane: 1,
+        muted: true,
+    })
+    .unwrap();
+    let muted = app.flags().clone();
+    let mixed = render(&mut app, &["rack:1", "lane:1"]);
+    assert_eq!(
+        mixed["listen"]["resolved_solo"],
+        json!(["rack:1", "lane:1"])
+    );
+    assert!(mixed["listen"]["bars"][0]["peak_db"].as_f64().unwrap() > 0.0);
+    assert_eq!(mixed["listen"]["bars"][1]["peak"], json!([0.0, 0.0]));
+    assert_eq!(app.flags(), &muted);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project().bpm, original_bpm);
+
+    let mut trimmed =
+        App::new_in_memory(shared_voice_project(0.02), dir.path().join("trimmed.json")).unwrap();
+    let response = render(&mut trimmed, &["rack:1"]);
+    let listen = &response["listen"];
+    assert_eq!(listen["clipped"], false, "{response}");
+    assert_eq!(listen["non_finite"], false);
+    assert_eq!(listen["full_scale_samples"], 0);
+    assert!(listen["peak_db"].as_f64().unwrap() < 0.0);
+    assert!(listen["racks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| { r["name"] == "Keys" && r["hot"] == true && r["clipped"] == false }));
+    verify_listen_wav(&path, listen);
+}
+
+#[cfg(unix)]
+#[test]
+fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join("shared.json");
+    let wav = root.join("phrase.wav");
+    let script = root.join("listen.jsonl");
+    let sock = root.join("ctl.sock");
+    let library = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project));
+    let mut app =
+        crate::common::app_with_os_io(shared_voice_project(1.0), project.clone(), library);
+    app.save_project(&project).unwrap();
+    let mut args = json!({"mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,
+        "solo":["lane:2"],"out_path":wav});
+    fs::write(&script, format!("{}\n", json!({"listen":args}))).unwrap();
+    let output = cadence_bin(root)
+        .arg("--project")
+        .arg(&project)
+        .arg("--sample-roots-only")
+        .arg("--script")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = &response["listen"];
+    assert_eq!(expected["resolved_solo"], json!(["lane:2"]));
+    assert_eq!(expected["bars"][0]["peak"], json!([0.0, 0.0]));
+    assert!(expected["bars"][1]["peak_db"].as_f64().unwrap() > 0.0);
+    verify_listen_wav(&wav, expected);
+    let reference = fs::read(&wav).unwrap();
+
+    let server = CtlServer::bind(sock.clone(), root.join("ear.wav"), root.join("eye.png")).unwrap();
+    let mut audio =
+        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+            .unwrap();
+    std::thread::scope(|scope| {
+        let clients = scope.spawn(|| {
+            let ctl = |solo: &str| {
+                cadence_bin(root)
+                    .args(["ctl", "--sock"])
+                    .arg(&sock)
+                    .args([
+                        "listen", "--bars", "1..3", "--sr", "8000", "--solo", solo, "--out",
+                    ])
+                    .arg(&wav)
+                    .output()
+                    .unwrap()
+            };
+            let output = ctl("lane:2");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(&reply["listen"], expected);
+            assert_eq!(fs::read(&wav).unwrap(), reference);
+            let failure = ctl("lane:1,rack:2");
+            assert!(!failure.status.success());
+            assert!(String::from_utf8_lossy(&failure.stdout).contains("Unknown solo target"));
+            assert_eq!(fs::read(&wav).unwrap(), reference);
+
+            let mut mcp = cadence_bin(root)
+                .args(["mcp", "--sock"])
+                .arg(&sock)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = mcp.stdin.take().unwrap();
+            for (id, inline) in [(1, true), (2, false), (3, true)] {
+                args["include_audio"] = json!(inline);
+                if id == 3 {
+                    args["solo"] = json!(["Keys"]);
+                }
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"id":id,"jsonrpc":"2.0","method":"tools/call",
+                    "params":{"name":"cadence_listen","arguments":args}})
+                )
+                .unwrap();
+            }
+            drop(input);
+            let output = mcp.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output.stdout)
+                .into_iter()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(replies.len(), 3);
+            for (reply, count) in replies.iter().zip([2, 1]) {
+                let content = reply["result"]["content"].as_array().unwrap();
+                assert_eq!(reply["result"]["isError"], false, "{reply}");
+                assert_eq!(content.len(), count);
+                let payload: Value =
+                    serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(&payload["listen"], expected);
+                if count == 2 {
+                    assert_eq!(content[1]["mimeType"], "audio/wav");
+                    let data = content[1]["data"].as_str().unwrap();
+                    assert!(data.starts_with("UklGR"));
+                    assert_eq!(data.len(), reference.len().div_ceil(3) * 4);
+                }
+            }
+            let failed = &replies[2]["result"];
+            assert_eq!(failed["isError"], true);
+            assert!(failed["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Ambiguous solo target"));
+            assert_eq!(fs::read(&wav).unwrap(), reference);
+        });
+        while !clients.is_finished() {
+            server.poll_and_dispatch(&mut app, &mut audio, &mut HeadlessOutcomeHooks, None);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        clients.join().unwrap();
+    });
+    audio.shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_listen() {
@@ -814,13 +1124,13 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(undone["revision"], 2);
     assert_eq!(undone["bpm"], 128.0);
 
-    // 6. `listen --bars 1..3 --solo Bass --sr 12000` renders WAV + per-bar telemetry without mutating flags!
+    // 6. Render WAV + per-bar telemetry without mutating flags.
     let bars_wav = dir.path().join("bars_solo.wav");
     let bars_resp = send_direct(HostRequest {
         listen: Some(ListenRequest::Bars {
             start_bar: 1,
             end_bar: 3,
-            solo: vec!["Bass".into()],
+            solo: vec!["rack:1".into()],
             sample_rate: 12_000,
             out_path: Some(bars_wav.clone()),
         }),
@@ -865,7 +1175,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert!(ok_inc, "listen --bars 1..=2 failed: {inc_resp}");
     assert_eq!(inc_resp["listen"]["bars"].as_array().unwrap().len(), 2);
 
-    // Verify temporary `--solo Bass` did NOT mutate live GUI flags!
+    // The temporary solo must leave live flags untouched.
     let full_state = send_direct(HostRequest {
         action: Some(Action::GetState),
         ..HostRequest::default()
@@ -978,6 +1288,11 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(live["mode"], "live");
     assert_eq!(live["sample_rate"], 24_000);
     assert_eq!(live["source_sample_rate"], 48_000);
+    assert_eq!(live["source"]["frames"], 12_000);
+    assert_eq!(live["frames"], 6_000);
+    assert_eq!(live["source"]["measurement"], "pre_conversion");
+    assert_eq!(live["measurement"], "pre_conversion");
+    verify_listen_wav(&ear_path, live);
     assert_eq!(live["dropped_frames"], 0);
     assert_eq!(live["path"].as_str().unwrap(), ear_path.to_str().unwrap());
     assert!(live["frames"].as_u64().unwrap() >= 3_500);

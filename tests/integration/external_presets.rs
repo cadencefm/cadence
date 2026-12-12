@@ -566,8 +566,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         }
     }
 
-    // 5. 24 kHz audition sanity check: render baked + live synth TR-808, TR-909, and EDM Kit beats
-    //    in parallel, verifying hat choke, zero clips, sample integrity, and stereo zone panning!
+    // Measure the instrument at unity. The layered score in audio_invariants
+    // exercises the default Master gain with the other instruments playing.
     let mut lib = common::factory_sample_library(None, false);
     let kit_ids = [
         "tr-808",
@@ -595,6 +595,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         let mut p = Project::empty();
         p.bpm = cadence_core::domain::Bpm::new(126.0).unwrap();
         p.bars = cadence_core::domain::BarCount::new(1).unwrap();
+        p.master.out.gain = 1.0;
         p.root_midi = drum_midi::BD; // 36
         p.scale = (0..12).collect(); // chromatic degrees -> direct pad mapping
         p.racks.push(Rack::voice(1, kit_id, rack));
@@ -744,8 +745,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         }
     });
 
-    // Live synth kits must match their baked sample kits 1:1 across 44.1 kHz and 48 kHz,
-    // and noise/resonator synth grooves must remain sample-rate invariant up to 96 kHz.
+    // A print repeats one capture. Live noise and overlapping tails can vary
+    // between strikes. Compare the groove's peak and energy at each rate.
     let parity_pairs: &[(&str, &str)] = if cfg!(debug_assertions) {
         &[("tr-808", "tr-808-synth")]
     } else {

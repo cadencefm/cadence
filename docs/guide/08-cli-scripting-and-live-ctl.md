@@ -11,7 +11,7 @@ cadence --version
 cadence --help
 ```
 
-Cadence 0.3.0 reads native project schema 3. The same identifier applies to a bundle’s `project.json`, a recovery snapshot and projects embedded in a take. The take envelope has its own version, 1. If a file reports an unsupported version, keep the original and open it with the matching build. Editing the version number alone cannot change the document’s structure.
+Cadence 0.3.1 reads native project schema 3. The same identifier applies to a bundle’s `project.json`, a recovery snapshot and projects embedded in a take. The take envelope has its own version, 1. If a file reports an unsupported version, keep the original and open it with the matching build. Editing the version number alone cannot change the document’s structure.
 
 ## Check a project
 
@@ -59,7 +59,7 @@ cadence --sample-roots-only --import classic-acid.rbs --output classic-acid.cade
 
 Check the imported song, especially instrument choices, pattern switches and levels, before continuing. Use `--project` to reopen the saved JSON.
 
-For a synthesized drum source project, the kit builder exports samples and a matching kit preset. The optional synth preset keeps the synthesis patches playable. The individual presets can also be loaded one voice at a time.
+Follow [Make your own 909 kit](03-instruments-and-assets.md#make-your-own-909-kit) to use the factory recipe, including its final kit trim. To choose your own output names and hear the source levels directly, use `--render-kit`. The optional synth preset keeps the synthesis patches playable. The individual presets can also be loaded one voice at a time.
 
 ```sh
 mkdir -p built-kit
@@ -67,6 +67,8 @@ cadence --sample-roots-only --render-kit factory-sources/tr-808/project.json \
   --out-samples built-kit/audio --out-preset built-kit/kit.json \
   --out-synth-preset built-kit/synth.json --out-voices-dir built-kit/voices
 ```
+
+Give each drum a single dry voice and one trigger. Keep the sound design inside the zone. A separate channel insert or shared return cannot follow the patch into a synth pad. The sampled and synthesized kits share a note map. Keep the WAVs with the sampler preset when moving your files.
 
 ## Script a headless session
 
@@ -171,7 +173,13 @@ cadence ctl --session-dir "$session" listen --live 4 --sr 48000 --out "$session/
 cadence ctl --session-dir "$session" action '{"op":"stop"}' --compact
 ```
 
-The first command renders bars 17 through 20 from the current project without moving the playhead. Use `17..=21` to include bar 21. Add `--solo` with lane or rack names to isolate a part without changing the editor’s solo state. The live example captures four seconds of actual output from the current transport position. Listen writes a 16-bit stereo WAV at 24 kHz unless you set `--sr`.
+The first command renders bars 17 through 20 from the current project without moving the playhead. Use `17..=21` to include bar 21. The live example captures four seconds of actual output from the current transport position. Listen writes a 16-bit stereo WAV at 24 kHz unless you set `--sr`.
+
+To hear one part on a shared drum kit, add `--solo lane:2` to the bar render. For the whole kit, use its rack ID, for example `--solo rack:3`. Find your IDs in `project.lanes` and `project.racks` from `ctl state`. Bare IDs and case-insensitive names work when they identify exactly one lane or rack. An ambiguous selection lists specific choices and leaves the previous WAV intact. Check `listen.resolved_solo` to confirm what played.
+
+Repeat `--solo` to hear several lanes together. If you combine lane and rack solos, both filters apply. The render temporarily unmutes selected targets and preserves other mutes. The editor’s flags stay unchanged. Live capture always follows the actual speaker mix.
+
+Read `listen.peak_db` and `listen.rms_db` for the float signal before conversion. In a bar render, check `listen.bars` for the loudest passage. A peak of +2.9 dBFS with `listen.wav.peak_db` at 0 dBFS means the signal exceeded the file’s range. A `hot` internal rack can still reach Master at a safe level. Check `clipped` and `non_finite` for faults, then `listen.wav.full_scale_samples` for how often the file reached full scale. For live capture, `listen.source` measures the original tap before resampling.
 
 For the first bar of Afterglow’s Drop, the editor’s cue prompt takes `25`. The wire action uses `{"op":"cue_bar","bar":24}`. Listen uses `--bars 25..26`. A Bounce range includes both ends, so set both bar fields to 25.
 

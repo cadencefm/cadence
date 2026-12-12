@@ -14,6 +14,7 @@ pub(crate) mod filter;
 pub(crate) mod gain;
 pub(crate) mod lofi;
 pub(crate) mod math;
+mod meter;
 pub(crate) mod noise;
 pub(crate) mod osc;
 pub(crate) mod resample;
@@ -78,6 +79,7 @@ pub use math::{
     METER_SCALE_MARKS, METER_ZERO_DB_NORM, MIN_TEMPO_BPM, NYQUIST_SAFE_RATIO, PCM_24_MAX,
     SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
+pub use meter::{stereo_peak_db, stereo_rms_db, StereoSignalMeter};
 pub use noise::{
     mix_seed, pink_tilt_db, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
     NOISE_LPF_BYPASS_HZ, NOISE_REF_SAMPLE_RATE, PINK_TILT_DB_PER_OCTAVE, PINK_TILT_REF_HZ,

@@ -6,13 +6,15 @@ Cadence keeps the connections between notes, rhythms, automation and instruments
 
 **[Play Meridian in the interactive score](spec/arrangement-space-figure.html)**. Hear one chord feed two instruments, a melody arrive early and a live launch take over for three bars. Pause to trace any part back to its sources.
 
+**[Make your own 909 kit](guide/03-instruments-and-assets.md#make-your-own-909-kit)**. Change the kick's decay in the factory source. Hear your edit through a live synth and a sampler playing the same groove.
+
 ![Afterglow in Score, Material Rack and Output](screenshots/01-arrange.png)
 
 ---
 
 ## Quick Start
 
-> **Before upgrading**, check [project compatibility](guide/01-quick-tour.md#project-compatibility). The v0.3.0 development build uses project format 3.
+> **Before upgrading**, check [project compatibility](guide/01-quick-tour.md#project-compatibility). The v0.3.1 development build uses project format 3.
 
 Install stable Rust, Git and [Git LFS](https://git-lfs.com/) for the factory audio. On Linux, install Vulkan support and the ALSA development tools (`libasound2-dev` and `pkg-config` on Debian or Ubuntu).
 

@@ -110,6 +110,21 @@ Expose [musical controls](docs/spec/arrangement-space.md#musical-controls-on-an-
 
 Recorded audio follows the same distinction between reusable source and timed use. The document owns references and edits. The host owns files and decoding. The engine renders prepared media through the same routing and timing as the rest of the Score. See [recorded audio](docs/spec/dsp-and-audio-engine.md#6-recorded-audio-in-the-score).
 
+#### Factory sounds and musical examples
+
+The factory library uses the same instruments, projects and renderer as a musician. Each sound has one editable source. A generated kit can be the starting point for a user's own patch. Editing the source project is how a contributor changes the library.
+
+| Owner | Musical decision |
+| --- | --- |
+| Sound Rack | The authored patch defines the voice, its response to pitch and velocity, and its internal dynamics. A drum voice lives in its source project. A standalone synth can be authored directly as a preset. |
+| Project | The Score and Material supply the triggering performance. The project supplies the conductor, mixer settings and routing. A showcase can customize the instruments it embeds. |
+| Kit renderer | The host prepares samples and playable zones from the same source voices. It uses the ordinary score compiler, mixer, DSP and file codecs. Each path accounts for each gain once. |
+| Factory recipe | A recipe identifies a source, rate, owned outputs and a starting trim for the assembled pair. Check and rebuild use the same recipe. The factory tool stages, checks and publishes generated files. CI runs the tool. |
+
+An audition plays the same Material through each candidate Sound Rack. Review isolated notes and chords in the intended register, then listen with other parts playing. A sound can keep its expressive transients, velocity response and relative place in the mix. The library has no common normalization target.
+
+Reproducibility is scoped to a specified build and its inputs. Fix the assets, patches, initial state, random seeds, clock, ordered actions, rendering options and execution environment. Repeating the performance must reproduce the authored state, musical decisions and output. When DSP or sound design changes, regenerate dependent content and review the result by ear. See the [generation contract](docs/spec/protocols.md#factory-kit-generation) and [verification procedure](docs/verification.md#factory-content-and-repeatability).
+
 ### 2.2 Edge Quarantine of `serde` & Pure Rust Internal Operations
 - **`serde` lives strictly in System 6 (`cadence-formats` for disk files; `src/host/protocol` for wire RPC/CTL/MCP).**
 - Internal domain structs (`cadence-core`), audio runtime telemetry (`cadence-engine`), controller commands/pointer operations (`cadence-app`), and scene views (`cadence-gui`) are **pure Rust types**.

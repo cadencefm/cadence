@@ -90,6 +90,14 @@ The audio router executes all active Racks inside fixed, bounded tables:
 - **Post-mute Cue / Preview bus:** Sample, preset, and voice audition audio sums onto a dedicated post-mute Cue bus so auditioning a muted or un-soloed Voice Rack always remains audible while still feeding its dry pre-strip scope and telemetry.
 - **In-context comparison.** A [musical trial](lenses-and-interaction.md#trying-a-change-in-the-mix) reaches the existing mix through the affected event stream. Preserve other lanes on the same voice rack, routing, compensation, sidechains and effect tails. Publish the prepared change at a musical boundary. Keep transport and unaffected voices running through each switch.
 
+#### Auditioning a factory instrument
+
+Use the production graph at the declared rate and clock. Measure the floating-point signal before file conversion, including the Master after its fader. Keep encoded PCM measurements separate. A full-scale integer sample and a floating-point overload are distinct observations. Peak is the larger channel magnitude. Stereo RMS uses the energy of both channels over the complete frame count, including silence. Combine unequal passages by frame count and energy.
+
+An isolated instrument audition at unity exposes the patch output. An ensemble audition uses the normal mixer defaults. Keep simultaneous attacks in the score so their sum reaches the mixer. Compare articulation, register, transient shape, energy, DC and tail behavior in context. An instrument-specific trim should leave room to layer sounds while preserving their characteristic dynamics. The render path applies no automatic normalization.
+
+For the [factory kit](protocols.md#factory-kit-generation), a WAV captures one strike. Live synthesis can produce different noise and overlapping tails on subsequent triggers. Compare matched patterns for balance and dynamics, including velocity accents and hat choke behavior. Check repeatability separately within each rendering path.
+
 ### 4.2 Dual Pan Laws & `+6 dB` Console Fader Taper
 1. **Mono constant-power pan (`pan_mono_equal_power`):** $[\cos\theta, \sin\theta]$ with $\theta = (p + 1)\pi/4$ (`-3.01 dB` center, `L² + R² = 1`). Used for mono voice sources and unison copies.
 2. **Unity-normalized equal-power stereo balance (`pan_stereo_balance`):** `[1.0, 1.0]` at center, bounded in `[0.0, 1.0]` (never boosts a full-scale stereo bus) with identical L/R ratio to constant-power pan. Used for stereo Rack `Out` strips and buses.

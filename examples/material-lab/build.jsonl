@@ -32,8 +32,8 @@
 {"id": "music-bus", "action": {"op": "create_rack", "name": "Music", "role": "bus"}}
 {"id": "route-lead", "action": {"op": "set_rack_output", "rack": 4, "output": {"kind": "rack", "id": 21}}}
 {"id": "route-bass", "action": {"op": "set_rack_output", "rack": 10, "output": {"kind": "rack", "id": 21}}}
-{"id": "trim-lead", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 4}, "param": "gain"}, "value": 0.72}}
-{"id": "trim-bass", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 10}, "param": "gain"}, "value": 0.92}}
+{"id": "trim-lead", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 4}, "param": "gain"}, "value": 0.86}}
+{"id": "trim-bass", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 10}, "param": "gain"}, "value": 1.2}}
 {"id": "trim-pulse", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 15}, "param": "gain"}, "value": 1.0}}
 {"id": "trim-spark", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 19}, "param": "gain"}, "value": 0.52}}
 {"id": "trim-master", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "master"}, "param": "gain"}, "value": 0.88}}

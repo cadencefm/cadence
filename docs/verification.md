@@ -26,6 +26,40 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 
 Set `CADENCE_DUMP_GPU_DIR` to a fresh directory for visual verification. The GPU and Slug suites require an available adapter when captures are requested. Without a capture request they can skip rendering on a machine without an adapter. Check the exported images at each scale before reporting visual coverage.
 
+## Factory content and repeatability
+
+Start at the repository root with Git LFS media present. Keep generated checks separate from changes to authored input. Only the explicit rebuild writes to the factory library.
+
+```sh
+cargo run --locked --profile release-fast --no-default-features --example factory -- check
+cargo test --locked --profile release-fast --no-default-features --example factory
+cargo test --locked --profile release-fast --no-default-features --test integration \
+  external_presets::factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid
+```
+
+For a deliberate sound change, edit the [source](guide/03-instruments-and-assets.md#make-your-own-909-kit) and run `cargo run --release --example factory -- rebuild`. Use `--kit tr-909` to limit either operation to one kit. Review every changed file. Include dependent examples, take journals and recordings with their inputs.
+
+| Comparison | What must hold |
+| --- | --- |
+| Two fresh builds of one recipe | Identical bytes on the same build and host. A changed input must affect the intended outputs. |
+| Checked-in kit against the current recipe | Verify ownership, names, presets, pad mapping, metadata and samples. A cross-host comparison permits at most one PCM16 code of rounding per sample with the same RIFF layout and metadata. |
+| One performance repeated | Start from the same project, flags, assets, seeds and clock. Replay the same actions at the same boundaries. Compare authored state, active launches, timed changes, audio frames and reports. Ignore incidental paths and runtime load. |
+| A synthesized kit and its sampled counterpart | Play the same notes. Inspect dynamics and tails by ear. The reference groove checks peak and RMS differences at 44.1 and 48 kHz and synth energy through 96 kHz. A sampled strike repeats the same captured waveform. |
+| Different code or sound design | Explain the changed sound and regenerate the dependent outputs. Preserve timing, musical intent and signal integrity. Previous releases are listening references. |
+
+### Listening review
+
+```sh
+review=$(mktemp -d)
+cargo run --release --example audition -- --output "$review/sounds"
+```
+
+Open `review.md` in the output directory. Each passage has a portable project, a WAV and a signal report. Add `--compare /path/to/other/checkout` for paired renders of both libraries through this build of the engine. The Linux CI artifact **factory-auditions** includes the pull request base when available. For a DSP comparison, render each revision with its own binary and the same input.
+
+Listen to sparse strikes, the dense backbeat, bass articulations, single notes and sustained voicings. Compare tone at matched playback level, then return to the authored levels to judge balance. For the specific 909, Acid 303 and Glass Pluck ensemble, check both kit variants with triads and sevenths across 44.1, 48 and 96 kHz. Keep the attacks together. The reference mix must leave at least 2 dB of peak headroom with the default Master and no limiter. Other instruments and arrangements have their own musical requirements.
+
+The Rust builders for Afterglow, Glass Cathedral and Iron Circuit check their projects by default. Use `--analyze` to inspect the renderer's measurements, `--analyze --wav <new-path>` to keep the audio, `--output <new-path>` to stage a project or `--write` for a deliberate update of the canonical project. The example checks also replay JSONL builders and timed take scripts. Independently authored projects are validated and rendered directly.
+
 ## 3. DSP & Audio Engine Contract Pyramid
 
 Core audio verification is deliberately decoupled from demo projects so new processors, operating modes, or routing topologies cannot slip past default patches:

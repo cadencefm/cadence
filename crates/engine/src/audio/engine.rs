@@ -250,7 +250,7 @@ impl Engine {
         let racks = self
             .mixer
             .render_rack_meters()
-            .map(|meter| {
+            .map(|(meter, non_finite)| {
                 let role = self
                     .project
                     .rack_ref(meter.rack)
@@ -268,6 +268,7 @@ impl Engine {
                     output_rms: meter.output_rms,
                     stereo_correlation: meter.stereo_correlation,
                     hot: meter.hot,
+                    non_finite,
                     clipped: meter.clipped,
                 }
             })

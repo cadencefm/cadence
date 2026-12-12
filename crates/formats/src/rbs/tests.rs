@@ -1267,7 +1267,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         comp_808.makeup_db
     );
 
-    // 2. Imported TR-909 kit applies RBS_DRUM_KIT_GAIN_DB, scales spliced decay by 2.6x, and keeps BD tune <= +3.0 st.
+    // 2. Imported TR-909 kit applies RBS_DRUM_MIX_TRIM_DB, scales spliced decay by 2.6x, and keeps BD tune <= +3.0 st.
     let rack303 = proj.racks.iter().find(|r| r.name == "TB-303 A").unwrap();
     assert_eq!(
         rack303.voice_patch().unwrap().gain_db,
@@ -1275,7 +1275,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     );
     let rack808 = proj.racks.iter().find(|r| r.name == "TR-808").unwrap();
     assert!(
-        (rack808.voice_patch().unwrap().gain_db - (-4.84 + calibration::RBS_DRUM_KIT_GAIN_DB))
+        (rack808.voice_patch().unwrap().gain_db - (-4.84 + calibration::RBS_DRUM_MIX_TRIM_DB))
             .abs()
             < 1e-4,
         "TR-808 headroom trim must preserve preset base gain_db, got {}",
@@ -1283,7 +1283,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     );
     let rack909 = proj.racks.iter().find(|r| r.name == "TR-909").unwrap();
     let k909 = rack909.voice_patch().unwrap();
-    assert_eq!(k909.gain_db, calibration::RBS_DRUM_KIT_GAIN_DB);
+    assert_eq!(k909.gain_db, calibration::RBS_DRUM_MIX_TRIM_DB);
     let bd = &k909.zones[0];
     let smp = bd
         .modules

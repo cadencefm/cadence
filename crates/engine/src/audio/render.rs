@@ -5,10 +5,10 @@ use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{
     apply_stereo_edge_fades, linear_fade_out_gain, quantize_pcm_i16, quantize_pcm_i24,
-    sanitize_sample, AUDIO_SUB_BLOCK_FRAMES, PCM_24_MAX,
+    sanitize_sample, StereoSignalMeter, AUDIO_SUB_BLOCK_FRAMES, PCM_24_MAX,
 };
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
-use cadence_core::material::Project;
+use cadence_core::material::{BarMap, Project};
 use cadence_core::mixer::{EffectKind, LiveFlags, RackRef, RackRole, MAX_RACKS};
 use cadence_core::runtime::{
     sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
@@ -43,6 +43,7 @@ pub struct RenderRackReport {
     pub output_rms: [f32; 2],
     pub stereo_correlation: f32,
     pub hot: bool,
+    pub non_finite: bool,
     pub clipped: bool,
 }
 
@@ -82,35 +83,14 @@ pub struct RenderReport {
     pub tail_end_frame: u64,
 }
 
-#[derive(Default)]
-struct RenderSignalAccumulator {
-    frames: u64,
-    peak: [f64; 2],
-    sum: [f64; 2],
-    squares: [f64; 2],
-    full_scale_samples: u64,
-}
-
-impl RenderSignalAccumulator {
-    fn observe(&mut self, pcm: [i16; 2]) {
-        self.frames += 1;
-        for (channel, sample) in pcm.into_iter().enumerate() {
-            let value = f64::from(sample) / f64::from(i16::MAX);
-            self.peak[channel] = self.peak[channel].max(value.abs());
-            self.sum[channel] += value;
-            self.squares[channel] += value * value;
-            self.full_scale_samples += u64::from(sample.unsigned_abs() >= i16::MAX as u16);
-        }
-    }
-
-    fn finish(self) -> RenderSignalReport {
-        let denominator = self.frames.max(1) as f64;
-        RenderSignalReport {
-            frames: self.frames,
-            peak: self.peak,
-            rms: self.squares.map(|energy| (energy / denominator).sqrt()),
-            dc: self.sum.map(|sum| sum / denominator),
-            full_scale_samples: self.full_scale_samples,
+impl RenderSignalReport {
+    fn from_pcm(meter: StereoSignalMeter) -> Self {
+        Self {
+            frames: meter.frames(),
+            peak: meter.peak(),
+            rms: meter.rms(),
+            dc: meter.dc(),
+            full_scale_samples: meter.full_scale_samples(),
         }
     }
 }
@@ -354,6 +334,55 @@ pub fn render_schedule_report(
         sample_rate,
     )?
     .write_wav(WavDestination::Export(path.as_ref()))
+}
+
+/// Render a half-open range of zero-based song bars, optionally to WAV. Measure each
+/// float interval before the export fade and quantization, in the same pass
+/// that measures the encoded PCM. Only the per-bar meters stay in memory.
+pub fn render_bar_range_report(
+    score: &ScoreWindow,
+    bar_map: &BarMap,
+    bars: std::ops::Range<usize>,
+    samples: SampleBank,
+    path: Option<&Path>,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<StereoSignalMeter>)> {
+    ensure!(!bars.is_empty(), "An audition needs at least one bar");
+    let start = bar_map.bar_start(bars.start);
+    let end = bar_map.bar_start(bars.end);
+    let plan = RenderPlan::prepare(
+        &[(0, score)],
+        start,
+        end.saturating_sub(start),
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?;
+    // Round cumulative times, so fractional frames carry across bar boundaries.
+    let mut elapsed = 0.0;
+    let mut boundaries = bars.clone().map(|bar| {
+        elapsed += step_range_seconds(score, bar_map.bar_start(bar), bar_map.bar_end(bar));
+        (elapsed * f64::from(sample_rate)).round() as u64
+    });
+    let mut next = boundaries.next().unwrap_or(plan.frames);
+    let mut meters = vec![StereoSignalMeter::default(); bars.len()];
+    let mut current = 0;
+    let mut frame = 0;
+    let mut observe = |stereo| {
+        if frame >= next && current + 1 < meters.len() {
+            current += 1;
+            next = boundaries.next().unwrap_or(u64::MAX);
+        }
+        meters[current].observe_frame(stereo);
+        frame += 1;
+    };
+    let report = match path {
+        Some(path) => plan.write_wav_observing(WavDestination::Export(path), observe)?,
+        None => plan.render(|stereo, _| {
+            observe(stereo);
+            Ok(())
+        })?,
+    };
+    Ok((report, meters))
 }
 
 fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> {
@@ -676,8 +705,17 @@ impl<'a> RenderPlan<'a> {
     }
 
     fn write_wav(self, destination: WavDestination<'_>) -> Result<RenderReport> {
+        self.write_wav_observing(destination, |_| {})
+    }
+
+    fn write_wav_observing(
+        self,
+        destination: WavDestination<'_>,
+        mut observe: impl FnMut([f32; 2]),
+    ) -> Result<RenderReport> {
         write_stereo_wav_atomic(destination, self.sample_rate, 16, self.frames, |writer| {
-            self.render(|_, pcm| {
+            self.render(|stereo, pcm| {
+                observe(stereo);
                 for sample in pcm {
                     writer.write_sample(sample)?;
                 }
@@ -703,8 +741,8 @@ impl<'a> RenderPlan<'a> {
         let fade_frames = end_fade_frames(sample_rate);
         let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
         let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
-        let mut output = RenderSignalAccumulator::default();
-        let mut tail = RenderSignalAccumulator::default();
+        let mut output = StereoSignalMeter::default();
+        let mut tail = StereoSignalMeter::default();
         let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
         let mut index = 0u64;
         while index < frames {
@@ -728,9 +766,9 @@ impl<'a> RenderPlan<'a> {
                 // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
                 let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
                 sink(stereo, pcm)?;
-                output.observe(pcm);
+                output.observe_pcm16(pcm);
                 if (tail_start_frame..tail_end_frame).contains(&index) {
-                    tail.observe(pcm);
+                    tail.observe_pcm16(pcm);
                 }
                 index += 1;
             }
@@ -747,8 +785,8 @@ impl<'a> RenderPlan<'a> {
             frames,
             racks,
             effects,
-            output: output.finish(),
-            tail: tail.finish(),
+            output: RenderSignalReport::from_pcm(output),
+            tail: RenderSignalReport::from_pcm(tail),
             tail_start_frame,
             tail_end_frame,
         })
@@ -1030,16 +1068,16 @@ pub fn write_stereo_wav_16bit(
         16,
         total,
         |writer| {
-            let mut stats = RenderSignalAccumulator::default();
+            let mut stats = StereoSignalMeter::default();
             for (idx, &stereo) in frames.iter().enumerate() {
                 let fade = end_fade_gain(idx as u64, total, fade_frames);
                 let pcm =
                     stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
                 writer.write_sample(pcm[0])?;
                 writer.write_sample(pcm[1])?;
-                stats.observe(pcm);
+                stats.observe_pcm16(pcm);
             }
-            Ok(stats.finish())
+            Ok(RenderSignalReport::from_pcm(stats))
         },
     )
 }

@@ -357,7 +357,8 @@ enum CtlCommand {
         /// Render 1-based half-open bar window `A..B` (or inclusive `A..=B`) from live in-memory state.
         #[arg(long, value_name = "A..B", conflicts_with = "live")]
         bars: Option<String>,
-        /// Temporary solo channels/lanes for `--bars` (comma-separated or repeatable; never mutates GUI flags).
+        /// Solo `rack:ID` or `lane:ID` for this bar render only. Bare IDs and names
+        /// must be unique across both. Repeat or separate targets with commas.
         #[arg(
             long,
             value_delimiter = ',',

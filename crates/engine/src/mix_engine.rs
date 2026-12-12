@@ -58,15 +58,19 @@ struct MeterState {
     output_max: [f32; 2],
     ballistics: StereoMeterBallistics,
     hot: bool,
-    clipped: bool,
+    non_finite: bool,
 }
 
 impl MeterState {
+    fn clipped(&self, rack: RackRef) -> bool {
+        self.non_finite
+            || (rack == RackRef::Master && self.output_max.iter().any(|&peak| peak > 1.0))
+    }
+
     fn observe(
         &mut self,
         input: [f32; 2],
         output: [f32; 2],
-        is_master: bool,
         decay: f32,
         hold_frames: u32,
         hold_decay: f32,
@@ -106,7 +110,7 @@ impl MeterState {
             self.input_max[channel] = self.input_max[channel].max(before);
             self.output_max[channel] = self.output_max[channel].max(after);
             self.hot |= before > 1.0 || after > 1.0;
-            self.clipped |= !finite || (is_master && after > 1.0);
+            self.non_finite |= !finite;
         }
         self.ballistics.observe(output, decay);
     }
@@ -1968,28 +1972,33 @@ impl MixerEngine {
                     output_rms: plan.meter.output_rms(),
                     stereo_correlation: plan.meter.stereo_correlation(),
                     hot: plan.meter.hot,
-                    clipped: plan.meter.clipped,
+                    clipped: plan.meter.clipped(rack),
                 })
             })
     }
 
     /// Session-wide exact maxima for offline `RenderReport` (never loses peaks to 1.5s hold decay).
-    pub(crate) fn render_rack_meters(&self) -> impl Iterator<Item = RackMeter> + '_ {
+    pub(crate) fn render_rack_meters(&self) -> impl Iterator<Item = (RackMeter, bool)> + '_ {
         self.racks
             .iter()
             .zip(self.rack_mods.iter())
             .filter_map(|(plan, bank)| {
-                plan.rack.map(|rack| RackMeter {
-                    rack,
-                    modulators: bank.outputs(),
-                    input_peak: plan.meter.input,
-                    input_peak_hold: plan.meter.input_max,
-                    output_peak: plan.meter.output,
-                    output_peak_hold: plan.meter.output_max,
-                    output_rms: plan.meter.render_output_rms(),
-                    stereo_correlation: plan.meter.render_stereo_correlation(),
-                    hot: plan.meter.hot,
-                    clipped: plan.meter.clipped,
+                plan.rack.map(|rack| {
+                    (
+                        RackMeter {
+                            rack,
+                            modulators: bank.outputs(),
+                            input_peak: plan.meter.input,
+                            input_peak_hold: plan.meter.input_max,
+                            output_peak: plan.meter.output,
+                            output_peak_hold: plan.meter.output_max,
+                            output_rms: plan.meter.render_output_rms(),
+                            stereo_correlation: plan.meter.render_stereo_correlation(),
+                            hot: plan.meter.hot,
+                            clipped: plan.meter.clipped(rack),
+                        },
+                        plan.meter.non_finite,
+                    )
                 })
             })
     }
@@ -2362,7 +2371,7 @@ impl MixerEngine {
             let meter = &mut self.racks[slot].meter;
             if has_input {
                 for &inp in &scratch.buses[slot][..frames] {
-                    meter.observe(inp, [0.0; 2], false, decay, hold_frames, hold_decay);
+                    meter.observe(inp, [0.0; 2], decay, hold_frames, hold_decay);
                 }
             } else {
                 meter.observe_silent_block(frames, decay, hold_frames, hold_decay);
@@ -2380,7 +2389,7 @@ impl MixerEngine {
                     hold_decay,
                     &mut scratch.gr_scratch,
                 ) {
-                    self.racks[slot].meter.clipped = true;
+                    self.racks[slot].meter.non_finite = true;
                 }
             }
             if !was_pdc_active {
@@ -2511,10 +2520,10 @@ impl MixerEngine {
                 scratch.post_scopes[slot][i] =
                     cadence_core::dsp::stereo_mid_f32(sanitize_frame(out));
             }
-            meter.observe(inp, out, false, decay, hold_frames, hold_decay);
+            meter.observe(inp, out, decay, hold_frames, hold_decay);
         }
         if chain_non_finite {
-            meter.clipped = true;
+            meter.non_finite = true;
         }
 
         if plan.role == RackSlotRole::Bus && post_has_audio {
@@ -2754,7 +2763,7 @@ impl MixerEngine {
                 *dst = safe;
             }
             if source_non_finite {
-                self.racks[slot].meter.clipped = true;
+                self.racks[slot].meter.non_finite = true;
             }
             bus_active[slot] = source_has_audio;
         }
@@ -2814,7 +2823,7 @@ impl MixerEngine {
                 let meter = &mut self.racks[slot].meter;
                 if has_input {
                     for &inp in &scratch.returns[slot][..frames] {
-                        meter.observe(inp, [0.0; 2], false, decay, hold_frames, hold_decay);
+                        meter.observe(inp, [0.0; 2], decay, hold_frames, hold_decay);
                     }
                 } else {
                     meter.observe_silent_block(frames, decay, hold_frames, hold_decay);
@@ -2832,7 +2841,7 @@ impl MixerEngine {
                         hold_decay,
                         &mut scratch.gr_scratch,
                     ) {
-                        self.racks[slot].meter.clipped = true;
+                        self.racks[slot].meter.non_finite = true;
                     }
                 }
                 if was_pdc_active {
@@ -2912,7 +2921,7 @@ impl MixerEngine {
                     )
                 };
                 let output = apply_pan_lr(apply_fader_gain(processed, g, sc, duck), pan_lr);
-                meter.observe(inp, output, false, decay, hold_frames, hold_decay);
+                meter.observe(inp, output, decay, hold_frames, hold_decay);
                 let safe = sanitize_frame(output);
                 if safe[0] != 0.0 || safe[1] != 0.0 {
                     post_has_audio = true;
@@ -2924,7 +2933,7 @@ impl MixerEngine {
                 scratch.scope_mask |= 1 << slot;
             }
             if chain_non_finite {
-                meter.clipped = true;
+                meter.non_finite = true;
             }
             if plan.pdc_delay > 0 {
                 if !post_has_audio && !was_pdc_active && sleep_enabled {
@@ -3000,7 +3009,7 @@ impl MixerEngine {
                     hold_decay,
                     &mut scratch.gr_scratch,
                 ) {
-                    self.racks[MASTER].meter.clipped = true;
+                    self.racks[MASTER].meter.non_finite = true;
                 }
             }
             let meter = &mut self.racks[MASTER].meter;
@@ -3029,11 +3038,11 @@ impl MixerEngine {
                     sanitize_sample(prev[0]) + sanitize_sample(mon[0]),
                     sanitize_sample(prev[1]) + sanitize_sample(mon[1]),
                 ];
-                meter.observe(inp, final_raw, true, decay, hold_frames, hold_decay);
+                meter.observe(inp, final_raw, decay, hold_frames, hold_decay);
                 *dst = sanitize_frame(final_raw);
             }
             if master_non_finite {
-                meter.clipped = true;
+                meter.non_finite = true;
             }
             return;
         }
@@ -3105,11 +3114,11 @@ impl MixerEngine {
             } else {
                 [0.0; 2]
             };
-            meter.observe(inp, final_raw, true, decay, hold_frames, hold_decay);
+            meter.observe(inp, final_raw, decay, hold_frames, hold_decay);
             *dst = sanitize_frame(final_raw);
         }
         if master_non_finite {
-            meter.clipped = true;
+            meter.non_finite = true;
         }
     }
 

@@ -76,7 +76,7 @@ All four external machine-control surfaces share one edge request envelope and d
     - **`keys`** — zero-delimiter `KeySequence` array (1-char literals, validated named keys / `+`-separated chords, literal `{"text": "..."}` runs, or explicit `press`/`repeat`/`release` events) dispatched live through the controller.
     - **`pointer`** — structured pointer gestures (`click`, `double_click`, `right_click`, `move`, `drag`, `wheel`, `pinch`) dispatched through the same `HitMap` → `PointerOp` pipeline as native window input.
     - **`meters`** — real-time Rack `Out` peak/hold/`hot`/`clipped` meters, dynamics GR meters, transport position, and audio health.
-    - **`listen`** — deterministic offline bar-range render (`mode: "bars"`, up to `256` bars with temporary `--solo` filtering) or live speaker capture (`mode: "live"`, `0.25..=30.0 s` from the lock-free audio tap ring), returning WAV path + loudness/peak/clip telemetry.
+    - **`listen`** — deterministic offline bar render (`mode: "bars"`) or live speaker capture (`mode: "live"`, `0.25..=30.0 s` from the lock-free audio tap ring). Both return a stereo 16-bit WAV path and measurements.
     - **`screenshot`** — offscreen GPU render of the live `FrameView` to PNG (independent of OS window occlusion or screen-capture permissions).
 - **Headless validation (`cadence --project FILE --check`):** Validates the project through the edge codec, checks sample readiness and `ControlWarning`s, and prints one structured JSON health summary to `stdout`. Each sample issue carries `rack_id`, `zone_id` and `module_id` so consumers can identify the exact sampler even when two modules in a zone refer to the same file.
 
@@ -88,8 +88,27 @@ All four external machine-control surfaces share one edge request envelope and d
 - **Stdio MCP Server (`cadence mcp`):** Zero-dependency JSON-RPC 2.0 MCP server resolving the active `--ctl` socket dynamically per tool call and exposing `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_pointer`, `cadence_screenshot`, `cadence_action`, and `cadence_listen` (with optional inline base64 PNG / WAV content blocks).
 - **Hybrid Key-Script Replay (`--key-script`):** Bounded NDJSON session runner executing mixed wire commands, `KeySequence` strokes, transport advances, and JSON-pointer state assertions directly against `HostSession`.
 
+### Listen requests and measurements
+
+JSONL, `ctl listen` and `cadence_listen` use the same host operation. For example, `{"listen":{"mode":"bars","start_bar":1,"end_bar":3,"solo":["lane:2"],"sample_rate":48000}}` renders bars 1 and 2. MCP takes the inner object, with optional `include_audio`. Setting it to `false` omits the inline content block and still writes the WAV.
+
+- **Bars** use one-based `[start_bar, end_bar)`, at most 256 bars. An omitted or empty `solo` preserves live flags. A nonempty list replaces both solo sets in the render only and unmutes the selected objects. Lane solos filter composition events. Rack solos filter the mixer. Both filters apply when combined, and other mutes remain active.
+- **Selectors** `rack:<id>` and `lane:<id>` match only the addressed kind. A bare token matches a decimal ID or an exact ASCII case-insensitive name across both kinds. Exactly one object must match. Unknown or ambiguous selectors reject the entire operation before writing a file and list qualified choices when available. The response echoes `solo` and gives canonical `resolved_solo` IDs in request order. Live capture does not accept `solo`.
+- **Float measurements** at `listen` and each `listen.bars[]` carry `measurement: "pre_conversion"`, `frames`, linear `peak` and `rms` pairs in left/right order, and aggregate `peak_db` and `rms_db` in dBFS. Peak takes the louder channel. RMS weights every sample equally, including silence and bars of different duration. Both precede export fading, clamping and quantization. The dB floor is −120.
+- **Overloads** above unity at Master or non-finite samples latch `clipped`. An internal Rack can be `hot` even when the output is clean. Bars measure the sanitized float output. The passage and `racks[]` also flag `non_finite` faults detected upstream by the mixer.
+- **Live capture** reports original tap measurements under `listen.source` at `source_sample_rate`, with `dropped_frames` reported separately. The top-level float measurements describe the output at the requested `sample_rate` after resampling.
+- **File measurements** under `listen.wav` describe the actual encoded PCM, normalized by 32767. The report includes `frames`, `peak`, `rms`, `peak_db`, `rms_db`, `dc` and `full_scale_samples`. The latter count is also at `listen.full_scale_samples` and counts individual channel samples reaching full scale. Exact unity or rounding can produce a full-scale sample without a float overload.
+
 ---
 
-## 5. Provenance Factory Kit Builder (`--render-kit`)
+## Factory kit generation
 
-`cadence --render-kit` renders each unmuted Voice Rack of a synthesized source project in 32-bit float with 1:1 loudness parity, trims leading/trailing silence (`-72 dBFS` + `2 ms` half-cosine fade), auto-detects mono channels, writes 16-bit PCM WAVs embedding canonical **RIFF `inst` and `smpl` metadata**, and emits validated portable multi-zone Kit and single-voice presets under `factory-samples/` and `presets/`.
+The [kit renderer](https://github.com/cadencefm/cadence/blob/main/src/host/kit_render.rs) implements `cadence --render-kit`. The [factory recipes](https://github.com/cadencefm/cadence/blob/main/tools/factory/recipes.rs) use this same operation to prepare the library. A recipe names a kit under `factory-sources/<kit>/project.json` and selects its sample rate and assembled kit trim.
+
+- **Inputs.** The paired factory export uses dry, single-zone synthesized voices routed directly to Master. Each has one trigger without chord tones or control locks. Keep processing that shapes the voice inside its zone. Reject sources whose routing or processing cannot be expressed by the generated synth pads.
+- **Shared mapping.** Resolve each voice's note and choke group once. Preserve the resulting order across samples, synth and sampler zones. Remap curated panel controls to the generated zones.
+- **Sample path.** Solo each source rack through the ordinary float renderer. Trim the onset and tail, including a −72 dBFS tail threshold and 2 ms end fade. Write mono where possible, or stereo where required, as 16-bit PCM with RIFF `inst` and `smpl` metadata. The WAV already contains the source hit, channel and Master levels. A sample pad plays it at its assigned root.
+- **Synth path.** Copy the voice graph. Fold the reference velocity into its Out gain within the supported range. Distribute remaining gain, including the original channel, Master and center-pan contribution, between patch and zone. The individual voice preset retains independent pitch access.
+- **Assembly.** Apply the recipe's trim once to each assembled kit. Leave the source, individual voices and WAVs at their authored levels. Emit the kit pair under `presets/kits`, individual presets under `presets/drums` and media under `factory-samples/<kit>`. Sample references must remain usable after relocation.
+
+Check and rebuild stage a complete set in isolation. Verify repeated generation, media, metadata, mappings and playback before replacing owned files. Report unexpected files for review. Preserve other presets. See [verification](../verification.md#factory-content-and-repeatability) and [the user workflow](../guide/03-instruments-and-assets.md#make-your-own-909-kit).

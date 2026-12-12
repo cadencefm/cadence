@@ -6,19 +6,17 @@
 //! 4 playable Project Macros (`M1..M4`), automated `Send` swells, and lush
 //! `Chorus` + `Delay` + `Reverb` + `Eq` + studio `Drive(Tape)` / `Compressor` / `Limiter` mastering.
 //!
-//! Run from the repository root:
-//! ```bash
-//! cargo run --example build-glass-cathedral --release
-//! ```
+//! Run `cargo run --release --locked --no-default-features --example build-glass-cathedral -- --check`
+//! to verify the project. Use `--analyze` for an in-memory render, `--analyze --wav <new.wav>`
+//! to keep it, `--output <new.json>` to stage the project or `--write` to regenerate it.
 
 use anyhow::Result;
-use cadence_core::assets::load_project_samples;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::dsp::lin_to_db_f64;
+use cadence_core::dsp::octaves_to_ratio_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    ArpMode, Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement,
-    Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
+    ArpMode, Id, Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project,
+    Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     channel_gain_to_norm, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch,
@@ -33,10 +31,6 @@ use cadence_core::rack::{
     RackModule, RackPatch, RackZone, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings,
     Waveform, ZoneParam,
 };
-use cadence_core::sampler::SampleLibrary;
-use cadence_engine::audio::render_schedule_pcm;
-use cadence_formats::project::write_document_json;
-use std::path::PathBuf;
 
 // Stable module IDs referenced by Project Macros.
 const PAD_FILTER_MOD: u16 = 4;
@@ -232,6 +226,8 @@ fn cathedral_pad_rack() -> RackPatch {
 }
 
 fn glass_marimba_rack() -> RackPatch {
+    let cutoff_hz = 2300.0;
+    let sweep_octaves = 1.60;
     let zone = RackZone {
         id: 1,
         name: "Glass Marimba".into(),
@@ -272,7 +268,7 @@ fn glass_marimba_rack() -> RackPatch {
                 "Filter",
                 ModuleKind::Filter(FilterModule {
                     mode: FilterMode::LowPass,
-                    cutoff_hz: 2300.0,
+                    cutoff_hz,
                     resonance: 0.17,
                     drive: 0.05,
                     ..FilterModule::default()
@@ -309,7 +305,7 @@ fn glass_marimba_rack() -> RackPatch {
                 ModuleKind::Noise(NoiseModule {
                     color: NoiseColor::White,
                     highpass_hz: 5600.0,
-                    lowpass_hz: (2300.0 * 2.0_f32.powf(1.60)).clamp(20.0, 20_000.0),
+                    lowpass_hz: cutoff_hz * octaves_to_ratio_f64(f64::from(sweep_octaves)) as f32,
                     level: 0.025,
                 }),
             ),
@@ -343,7 +339,7 @@ fn glass_marimba_rack() -> RackPatch {
             PatchCable::new(3, MARIMBA_FILTER_MOD, 4, InPort::In, 1.0),
             PatchCable::new(4, 4, 10, InPort::In, 1.0),
             PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
-            PatchCable::new(6, 6, MARIMBA_FILTER_MOD, InPort::Cv, 1.60),
+            PatchCable::new(6, 6, MARIMBA_FILTER_MOD, InPort::Cv, sweep_octaves),
             PatchCable::new(7, 7, 8, InPort::In, 1.0),
             PatchCable::new(8, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(9, 8, 10, InPort::In, 1.0),
@@ -364,6 +360,8 @@ fn glass_marimba_rack() -> RackPatch {
 }
 
 fn crystal_chime_rack() -> RackPatch {
+    let cutoff_hz = 2100.0;
+    let sweep_octaves = 1.40;
     let zone = RackZone {
         id: 1,
         name: "Crystal Chime".into(),
@@ -404,7 +402,7 @@ fn crystal_chime_rack() -> RackPatch {
                 "Filter",
                 ModuleKind::Filter(FilterModule {
                     mode: FilterMode::LowPass,
-                    cutoff_hz: 2100.0,
+                    cutoff_hz,
                     resonance: 0.14,
                     drive: 0.05,
                     ..FilterModule::default()
@@ -441,7 +439,7 @@ fn crystal_chime_rack() -> RackPatch {
                 ModuleKind::Noise(NoiseModule {
                     color: NoiseColor::White,
                     highpass_hz: 6400.0,
-                    lowpass_hz: (2100.0 * 2.0_f32.powf(1.40)).clamp(20.0, 20_000.0),
+                    lowpass_hz: cutoff_hz * octaves_to_ratio_f64(f64::from(sweep_octaves)) as f32,
                     level: 0.018,
                 }),
             ),
@@ -475,7 +473,7 @@ fn crystal_chime_rack() -> RackPatch {
             PatchCable::new(3, CHIME_FILTER_MOD, 4, InPort::In, 1.0),
             PatchCable::new(4, 4, 10, InPort::In, 1.0),
             PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
-            PatchCable::new(6, 6, CHIME_FILTER_MOD, InPort::Cv, 1.40),
+            PatchCable::new(6, 6, CHIME_FILTER_MOD, InPort::Cv, sweep_octaves),
             PatchCable::new(7, 7, 8, InPort::In, 1.0),
             PatchCable::new(8, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(9, 8, 10, InPort::In, 1.0),
@@ -804,7 +802,7 @@ fn micro_click_rack() -> RackPatch {
     )
 }
 
-fn build_glass_cathedral() -> Result<Project> {
+pub fn build() -> Result<Project> {
     let ids = IdGen::new();
 
     let rack_pad = ids.next();
@@ -1749,79 +1747,11 @@ fn build_glass_cathedral() -> Result<Project> {
     Ok(project)
 }
 
+#[cfg(not(test))]
+#[path = "../support/showcase.rs"]
+mod showcase;
+
+#[cfg(not(test))]
 fn main() -> Result<()> {
-    let project = build_glass_cathedral()?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/glass-cathedral");
-    std::fs::create_dir_all(&dir)?;
-    let out_path = dir.join("project.json");
-    let mut json = Vec::new();
-    write_document_json(&mut json, &project, &LiveFlags::default())?;
-    std::fs::write(&out_path, &json)?;
-    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
-    println!(
-        "Wrote {} ({} bytes · {} nodes ({} named) · {} racks ({} voice) · {} lanes · {} macros · {} modulations)",
-        out_path.display(),
-        json.len(),
-        project.nodes.len(),
-        named_nodes,
-        project.racks.len(),
-        project.voice_rack_count(),
-        project.lanes.len(),
-        project.macros.len(),
-        project.modulations.len()
-    );
-    if std::env::args().any(|a| a == "--analyze") {
-        let score = project.compile()?;
-        let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
-        let samples = load_project_samples(&score, &mut library);
-        samples.ensure_ready()?;
-        let (rep, pcm) = render_schedule_pcm(&[(0, &score)], 0, 512, samples.bank, 48_000)?;
-        let mut peak = 0.0_f64;
-        let mut sq = 0.0_f64;
-        for &[li, ri] in &pcm {
-            let l = f64::from(li) / 32768.0;
-            let r = f64::from(ri) / 32768.0;
-            peak = peak.max(l.abs()).max(r.abs());
-            sq += 0.5 * (l * l + r * r);
-        }
-        let rms = (sq / pcm.len().max(1) as f64).sqrt();
-        let tail_peak = rep.tail.peak[0].max(rep.tail.peak[1]);
-        println!(
-            "Glass Cathedral 48 kHz: peak={:+.2} dBFS  RMS={:+.2} dBFS  tail={:+.2} dBFS  clips={}",
-            lin_to_db_f64(peak),
-            lin_to_db_f64(rms),
-            lin_to_db_f64(tail_peak),
-            rep.output.full_scale_samples
-        );
-        let total_steps = (project.bars.get() * 16).max(1) as usize;
-        for (instance, sec) in project.form() {
-            let start = (instance.start_step as usize * pcm.len()) / total_steps;
-            let end = (((instance.start_step + sec.length_steps) as usize * pcm.len())
-                / total_steps)
-                .min(pcm.len());
-            let mut s_peak = 0.0_f64;
-            let mut s_sq = 0.0_f64;
-            let slice = &pcm[start..end];
-            for &[li, ri] in slice {
-                let l = f64::from(li) / 32768.0;
-                let r = f64::from(ri) / 32768.0;
-                s_peak = s_peak.max(l.abs()).max(r.abs());
-                s_sq += 0.5 * (l * l + r * r);
-            }
-            let s_rms = (s_sq / slice.len().max(1) as f64).sqrt();
-            println!(
-                "  Section {:<11} peak={:+.2} dBFS  RMS={:+.2} dBFS",
-                sec.name,
-                lin_to_db_f64(s_peak),
-                lin_to_db_f64(s_rms)
-            );
-        }
-        for fx_rep in &rep.effects {
-            println!(
-                "  FX {:?} (#{}) max_gr={:.2} dB  avg_gr={:.2} dB",
-                fx_rep.kind, fx_rep.device_id, fx_rep.max_gr_db, fx_rep.avg_gr_db
-            );
-        }
-    }
-    Ok(())
+    showcase::run("glass-cathedral", build)
 }

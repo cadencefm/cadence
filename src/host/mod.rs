@@ -1044,6 +1044,22 @@ mod tests {
         assert_eq!(response["listen"]["frames"], 40_000);
         let bars = response["listen"]["bars"].as_array().unwrap();
         assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0]["frames"], 16_000);
+        assert_eq!(bars[1]["frames"], 24_000);
+        let passage = &response["listen"];
+        assert_eq!(passage["measurement"], "pre_conversion");
+        assert_eq!(passage["peak"], bars[0]["peak"]);
+        assert_eq!(passage["peak_db"], bars[0]["peak_db"]);
+        for ch in 0..2 {
+            let energy: f64 = bars
+                .iter()
+                .map(|bar| {
+                    bar["rms"][ch].as_f64().unwrap().powi(2) * bar["frames"].as_f64().unwrap()
+                })
+                .sum();
+            let expected = (energy / 40_000.0).sqrt();
+            assert!((passage["rms"][ch].as_f64().unwrap() - expected).abs() < 1e-12);
+        }
         let bar1_peak_db = bars[0]["peak_db"].as_f64().unwrap();
         let bar2_peak_db = bars[1]["peak_db"].as_f64().unwrap();
         assert!(

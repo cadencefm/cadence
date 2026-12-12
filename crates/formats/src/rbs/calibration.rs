@@ -203,10 +203,9 @@ pub(super) const RBS_MASTER_GAIN_MAX: f32 = 0.96;
 /// Nominal source headroom (dB) on imported TB-303 Racks so dual-303 mixes with automated
 /// `0..1` channel faders balance cleanly without altering `AcidLowPass` internal drive.
 pub(super) const RBS_303_RACK_GAIN_DB: f32 = -6.0;
-/// Nominal source headroom (dB) on imported TR-808 / TR-909 drum Racks, compensating
-/// full-scale factory kits plus per-voice `trim_db` and `level_to_zone_db` boosts so all
-/// four ReBirth instruments balance evenly beneath automated channel and zone faders.
-pub(super) const RBS_DRUM_KIT_GAIN_DB: f32 = -8.0;
+/// Additional headroom for ReBirth's per-voice level boosts. The loaded kit
+/// already includes its own output trim. Keep the automated mixer at unity.
+pub(super) const RBS_DRUM_MIX_TRIM_DB: f32 = -2.0;
 
 pub(super) fn rbs_channel_gain_scale(dev_idx: usize) -> f32 {
     if dev_idx < 2 {
@@ -988,7 +987,7 @@ fn ensure_hat_choke_group(kit: &mut RackPatch) {
 
 fn calibrate_drum_kit_headroom(kit: &mut RackPatch) {
     let (lo, hi) = RackParam::Gain.range();
-    kit.gain_db = (kit.gain_db + RBS_DRUM_KIT_GAIN_DB).clamp(lo, hi);
+    kit.gain_db = (kit.gain_db + RBS_DRUM_MIX_TRIM_DB).clamp(lo, hi);
 }
 
 pub(super) fn tr808_kit_from_params(

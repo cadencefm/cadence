@@ -4,6 +4,7 @@
 //! incoming lines over a channel so the host ticks `observe_transport` every
 //! ~16 ms while idle, landing pending changes and extending the ring window
 //! automatically without waiting for another stdin line.
+mod listen;
 pub mod state_json;
 pub mod wire;
 
@@ -12,14 +13,12 @@ use super::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::{Action, App, InspectionReport, KeySequence, Outcome};
-use cadence_core::dsp::{lin_to_db_f64, resample_stereo};
-use cadence_core::mixer::{LiveFlags, RackRef};
+use cadence_core::dsp::{stereo_peak_db, stereo_rms_db};
+use cadence_core::mixer::RackRef;
 use cadence_core::runtime::{
     AudioErrorCode, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
 };
-use cadence_engine::audio::{
-    render_schedule_f32, write_stereo_wav_16bit, AudioRuntime, AudioTapHandle,
-};
+use cadence_engine::audio::{AudioRuntime, AudioTapHandle};
 use cadence_formats::dto::rack::EffectKindDto;
 use cadence_formats::dto::RackRefDto;
 use serde::{Deserialize, Serialize};
@@ -33,9 +32,8 @@ use std::time::{Duration, Instant};
 
 const IDLE_TICK: Duration = Duration::from_millis(16);
 pub const DEFAULT_LISTEN_SAMPLE_RATE: u32 = 24_000;
-const MIN_LIVE_LISTEN_SECS: f64 = 0.25;
-const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
-const MAX_LISTEN_BARS: u32 = 256;
+pub(super) const MIN_LIVE_LISTEN_SECS: f64 = 0.25;
+pub(super) const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
 pub const DEFAULT_SCREENSHOT_WIDTH: u32 = 1440;
 pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = 900;
 const MIN_SCREENSHOT_DIM: u32 = 64;
@@ -499,41 +497,18 @@ impl LiveListenJob {
                 !captured.is_empty(),
                 "Live audio tap captured zero frames (audio engine may be stopped or unavailable)"
             );
-            let mut raw_peak = 0.0_f64;
-            let mut raw_sq = 0.0_f64;
-            let mut raw_clipped = false;
-            for &[l, r] in &captured {
-                if !l.is_finite() || !r.is_finite() || l.abs() > 1.0 || r.abs() > 1.0 {
-                    raw_clipped = true;
-                }
-                let lf = f64::from(cadence_core::dsp::sanitize_sample(l));
-                let rf = f64::from(cadence_core::dsp::sanitize_sample(r));
-                raw_peak = raw_peak.max(lf.abs()).max(rf.abs());
-                raw_sq += 0.5 * (lf * lf + rf * rf);
-            }
-            let resampled = resample_stereo(&captured, src_sr, self.sample_rate);
-            let wav_report =
-                write_stereo_wav_16bit(&self.out_path, self.sample_rate, &resampled, true)?;
-            let rms = (raw_sq / captured.len().max(1) as f64).sqrt();
-            let duration_sec = wav_report.frames as f64 / f64::from(self.sample_rate);
-            let clipped = raw_clipped || wav_report.full_scale_samples > 0;
+            let report = listen::live(
+                &captured,
+                src_sr,
+                self.sample_rate,
+                &self.out_path,
+                dropped_frames,
+            )?;
             Ok(serde_json::json!({
                 "id": id,
                 "ok": true,
                 "revision": revision,
-                "listen": {
-                    "mode": "live",
-                    "path": self.out_path.display().to_string(),
-                    "sample_rate": self.sample_rate,
-                    "source_sample_rate": src_sr,
-                    "frames": wav_report.frames,
-                    "duration_sec": duration_sec,
-                    "peak_db": lin_to_db_f64(raw_peak),
-                    "rms_db": lin_to_db_f64(rms),
-                    "clipped": clipped,
-                    "full_scale_samples": wav_report.full_scale_samples,
-                    "dropped_frames": dropped_frames,
-                }
+                "listen": report,
             }))
         })();
         match result {
@@ -713,174 +688,6 @@ fn transport_json(
     })
 }
 
-fn apply_temporary_solo_flags(app: &App, solo: &[String]) -> Result<LiveFlags> {
-    let mut flags = app.flags().clone();
-    if solo.is_empty() {
-        return Ok(flags);
-    }
-    let project = app.project();
-    flags.solo_racks.clear();
-    flags.solo_lanes.clear();
-    for raw in solo {
-        let token = raw.trim();
-        ensure!(!token.is_empty(), "Empty --solo rack/lane specifier");
-        let stripped = token.strip_prefix("rack:").unwrap_or(token);
-        let parsed_id = stripped.parse::<u64>().ok();
-
-        // 1. Match Sound Rack (ID or case-insensitive name).
-        if let Some(rack) = project
-            .racks
-            .iter()
-            .find(|r| parsed_id == Some(r.id) || r.name.eq_ignore_ascii_case(token))
-        {
-            flags.solo_racks.insert(rack.id);
-            flags.muted_racks.remove(&rack.id);
-            continue;
-        }
-        // 2. Match Arrangement lane (ID or case-insensitive name).
-        if let Some(lane) = project
-            .lanes
-            .iter()
-            .find(|l| parsed_id == Some(l.id) || l.name.eq_ignore_ascii_case(token))
-        {
-            flags.solo_lanes.insert(lane.id);
-            flags.muted_lanes.remove(&lane.id);
-            continue;
-        }
-        let racks: Vec<&str> = project.racks.iter().map(|r| r.name.as_str()).collect();
-        let lanes: Vec<&str> = project.lanes.iter().map(|l| l.name.as_str()).collect();
-        bail!(
-            "Unknown solo target '{token}' (racks: [{}], lanes: [{}])",
-            racks.join(", "),
-            lanes.join(", ")
-        );
-    }
-    Ok(flags)
-}
-
-fn execute_listen_bars(
-    app: &App,
-    id: Option<serde_json::Value>,
-    start_bar: u32,
-    end_bar: u32,
-    solo: &[String],
-    sample_rate: u32,
-    out_path: PathBuf,
-) -> Result<serde_json::Value> {
-    ensure!(
-        start_bar >= 1 && end_bar > start_bar,
-        "Invalid bar range {start_bar}..{end_bar}: use 1-based half-open [start_bar..end_bar) (e.g. 1..5)"
-    );
-    let bar_count = end_bar - start_bar;
-    ensure!(
-        bar_count <= MAX_LISTEN_BARS,
-        "Listen range {start_bar}..{end_bar} exceeds maximum {MAX_LISTEN_BARS} bars"
-    );
-    ensure!(
-        (cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
-            ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
-            .contains(&sample_rate),
-        "Listen sample_rate must be between {} and {} Hz",
-        cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
-        cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
-    );
-
-    let flags = apply_temporary_solo_flags(app, solo)?;
-    let grooves = app.filter_grooves().compiled_bank();
-    let score = app.project().compile_with_grooves(&flags, &[], grooves)?;
-    let bar_map = app.project().bar_map();
-    let start_step = bar_map.bar_start((start_bar - 1) as usize);
-    let end_step = bar_map.bar_start((end_bar - 1) as usize);
-    let steps = end_step.saturating_sub(start_step).max(1);
-    let (report, f32_frames) = render_schedule_f32(
-        &[(0, &score)],
-        start_step,
-        steps,
-        app.sample_bank(),
-        sample_rate,
-    )?;
-    let wav_stats = write_stereo_wav_16bit(&out_path, sample_rate, &f32_frames, true)?;
-
-    let total_frames = f32_frames.len();
-    let score_len = score.step_ranges.len().max(1);
-    let mut per_bar = Vec::with_capacity(bar_count as usize);
-    let mut any_bar_clipped = false;
-    let mut elapsed_sec = 0.0_f64;
-    let mut from = 0usize;
-    for idx in 0..bar_count as usize {
-        let bar_start_step = bar_map.bar_start((start_bar - 1) as usize + idx);
-        let bar_end_step = bar_map.bar_start((start_bar - 1) as usize + idx + 1);
-        for s in bar_start_step..bar_end_step {
-            let slot = (s % score_len as u64) as usize;
-            elapsed_sec += cadence_core::dsp::step_seconds_at_bpm(score.bpm_at(slot));
-        }
-        let to = if idx + 1 == bar_count as usize {
-            total_frames
-        } else {
-            ((elapsed_sec * f64::from(sample_rate)).round() as usize).clamp(from, total_frames)
-        };
-        let slice = &f32_frames[from..to];
-        from = to;
-        let mut bar_peak = 0.0_f64;
-        let mut bar_sq = 0.0_f64;
-        let mut bar_clipped = false;
-        for &[l, r] in slice {
-            if !l.is_finite() || !r.is_finite() || l.abs() > 1.0 || r.abs() > 1.0 {
-                bar_clipped = true;
-            }
-            let lf = f64::from(cadence_core::dsp::sanitize_sample(l));
-            let rf = f64::from(cadence_core::dsp::sanitize_sample(r));
-            bar_peak = bar_peak.max(lf.abs()).max(rf.abs());
-            bar_sq += 0.5 * (lf * lf + rf * rf);
-        }
-        any_bar_clipped |= bar_clipped;
-        let bar_rms = (bar_sq / slice.len().max(1) as f64).sqrt();
-        per_bar.push(serde_json::json!({
-            "bar": start_bar + idx as u32,
-            "peak_db": lin_to_db_f64(bar_peak),
-            "rms_db": lin_to_db_f64(bar_rms),
-            "clipped": bar_clipped,
-        }));
-    }
-
-    let overall_peak = report.output.peak[0].max(report.output.peak[1]);
-    let overall_rms = ((report.output.rms[0].powi(2) + report.output.rms[1].powi(2)) * 0.5).sqrt();
-    let clipped = any_bar_clipped || report.racks.iter().any(|r| r.clipped);
-    let duration_sec = wav_stats.frames as f64 / f64::from(sample_rate);
-    let rack_dtos: Vec<RenderRackReportDto<'_>> =
-        report.racks.iter().map(RenderRackReportDto::from).collect();
-    let effect_dtos: Vec<RenderEffectReportDto> = report
-        .effects
-        .iter()
-        .map(RenderEffectReportDto::from)
-        .collect();
-
-    Ok(serde_json::json!({
-        "id": id,
-        "ok": true,
-        "revision": app.revision(),
-        "listen": {
-            "mode": "bars",
-            "path": out_path.display().to_string(),
-            "start_bar": start_bar,
-            "end_bar": end_bar,
-            "solo": solo,
-            "sample_rate": sample_rate,
-            "frames": wav_stats.frames,
-            "duration_sec": duration_sec,
-            "clipped": clipped,
-            "full_scale_samples": wav_stats.full_scale_samples,
-            "peak": report.output.peak,
-            "peak_db": lin_to_db_f64(overall_peak),
-            "rms": report.output.rms,
-            "rms_db": lin_to_db_f64(overall_rms),
-            "bars": per_bar,
-            "racks": rack_dtos,
-            "effects": effect_dtos,
-        }
-    }))
-}
-
 /// Wire/disk JSON serializer for [`cadence_engine::audio::RenderRackReport`].
 #[derive(Serialize)]
 pub struct RenderRackReportDto<'a> {
@@ -891,6 +698,7 @@ pub struct RenderRackReportDto<'a> {
     pub output_rms: [f32; 2],
     pub stereo_correlation: f32,
     pub hot: bool,
+    pub non_finite: bool,
     pub clipped: bool,
 }
 
@@ -904,6 +712,7 @@ impl<'a> From<&'a cadence_engine::audio::RenderRackReport> for RenderRackReportD
             output_rms: r.output_rms,
             stereo_correlation: r.stereo_correlation,
             hot: r.hot,
+            non_finite: r.non_finite,
             clipped: r.clipped,
         }
     }
@@ -936,7 +745,9 @@ impl From<&cadence_engine::audio::RenderEffectReport> for RenderEffectReportDto 
 pub struct RenderSignalReportDto {
     pub frames: u64,
     pub peak: [f64; 2],
+    pub peak_db: f64,
     pub rms: [f64; 2],
+    pub rms_db: f64,
     pub dc: [f64; 2],
     pub full_scale_samples: u64,
 }
@@ -946,7 +757,9 @@ impl From<&cadence_engine::audio::RenderSignalReport> for RenderSignalReportDto 
         Self {
             frames: sig.frames,
             peak: sig.peak,
+            peak_db: stereo_peak_db(sig.peak),
             rms: sig.rms,
+            rms_db: stereo_rms_db(sig.rms),
             dc: sig.dc,
             full_scale_samples: sig.full_scale_samples,
         }
@@ -1586,6 +1399,13 @@ pub fn execute_host_request(
     }
 
     if let Some(listen) = request.listen {
+        if let Err(err) = listen.validate_sample_rate() {
+            return HostRequestOutcome::immediate_error(error_response(
+                id,
+                app.revision(),
+                err.to_string(),
+            ));
+        }
         return match listen {
             ListenRequest::Bars {
                 start_bar,
@@ -1595,17 +1415,14 @@ pub fn execute_host_request(
                 out_path,
             } => {
                 let dest = out_path.unwrap_or_else(|| ctx.default_ear_path.clone());
-                match execute_listen_bars(
-                    app,
-                    id.clone(),
-                    start_bar,
-                    end_bar,
-                    &solo,
-                    sample_rate,
-                    dest,
-                ) {
-                    Ok(response) => HostRequestOutcome::Immediate {
-                        response,
+                match listen::bars(app, start_bar, end_bar, &solo, sample_rate, &dest) {
+                    Ok(report) => HostRequestOutcome::Immediate {
+                        response: serde_json::json!({
+                            "id": id,
+                            "ok": true,
+                            "revision": app.revision(),
+                            "listen": report,
+                        }),
                         mutated: false,
                         quit: false,
                         failed: false,
@@ -1637,20 +1454,6 @@ pub fn execute_host_request(
                         "listen --live seconds must be a positive finite number",
                     ));
                 };
-                if !(cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
-                    ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
-                    .contains(&sample_rate)
-                {
-                    return HostRequestOutcome::immediate_error(error_response(
-                        id,
-                        app.revision(),
-                        format!(
-                            "listen sample_rate must be between {} and {} Hz",
-                            cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
-                            cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
-                        ),
-                    ));
-                }
                 if let Some(busy) = ctx.live_tap_busy {
                     if busy
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

@@ -9,6 +9,7 @@ use super::ctl::{resolve_ctl_socket, send_ctl_request};
 use super::protocol::{
     read_bounded_line, wire, HostRequest, ListenRequest, PointerAction, PointerButton,
     PointerRequest, RequestLine, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
+    MAX_LIVE_LISTEN_SECS, MIN_LIVE_LISTEN_SECS,
 };
 use anyhow::{bail, Context, Result};
 use cadence_app::{Action, KeySequence};
@@ -410,7 +411,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cadence_listen",
-            "description": "Capture 16-bit stereo WAV audio (deterministic offline bar window or live speaker tap) with peak/RMS/clip telemetry.",
+            "description": "Capture 16-bit stereo WAV audio. Read pre-conversion peak/RMS and clipping, encoded levels in wav, and the original tap in source for live captures.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -432,20 +433,20 @@ fn tool_definitions() -> Value {
                     "solo": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional temporary solo racks/lanes for mode='bars' (never mutates GUI flags)."
+                        "description": "Offline bars only. Temporary rack:<id> or lane:<id> selections. Bare IDs and case-insensitive names must match exactly one rack or lane."
                     },
                     "seconds": {
                         "type": "number",
-                        "minimum": 0.25,
-                        "maximum": 30.0,
+                        "minimum": MIN_LIVE_LISTEN_SECS,
+                        "maximum": MAX_LIVE_LISTEN_SECS,
                         "description": "Capture duration in seconds (required for mode='live')."
                     },
                     "sample_rate": {
                         "type": "integer",
-                        "minimum": 8000,
-                        "maximum": 192000,
+                        "minimum": cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+                        "maximum": cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE,
                         "default": DEFAULT_LISTEN_SAMPLE_RATE,
-                        "description": "Output WAV sample rate in Hz (default 24000)."
+                        "description": "Output WAV sample rate in Hz."
                     },
                     "out_path": {
                         "type": "string",
@@ -481,10 +482,6 @@ fn tool_text_ok(payload: &Value) -> Value {
 
 const fn default_true() -> bool {
     true
-}
-
-const fn default_listen_sample_rate() -> u32 {
-    DEFAULT_LISTEN_SAMPLE_RATE
 }
 
 #[derive(Deserialize)]
@@ -572,21 +569,9 @@ struct McpActionArgs {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct McpListenArgs {
-    mode: String,
-    #[serde(default)]
-    start_bar: Option<u32>,
-    #[serde(default)]
-    end_bar: Option<u32>,
-    #[serde(default)]
-    solo: Vec<String>,
-    #[serde(default)]
-    seconds: Option<f64>,
-    #[serde(default = "default_listen_sample_rate")]
-    sample_rate: u32,
-    #[serde(default)]
-    out_path: Option<PathBuf>,
+    #[serde(flatten)]
+    listen: ListenRequest,
     #[serde(default = "default_true")]
     include_audio: bool,
 }
@@ -680,38 +665,8 @@ fn build_tool_host_request(name: &str, args: Value) -> Result<(HostRequest, bool
             let parsed: McpListenArgs =
                 serde_json::from_value(args).context("Decoding cadence_listen arguments")?;
             include_listen_audio = parsed.include_audio;
-            let listen = match parsed.mode.as_str() {
-                "bars" => {
-                    let start_bar = parsed
-                        .start_bar
-                        .context("cadence_listen mode='bars' requires 'start_bar'")?;
-                    let end_bar = parsed
-                        .end_bar
-                        .context("cadence_listen mode='bars' requires 'end_bar'")?;
-                    ListenRequest::Bars {
-                        start_bar,
-                        end_bar,
-                        solo: parsed.solo,
-                        sample_rate: parsed.sample_rate,
-                        out_path: parsed.out_path,
-                    }
-                }
-                "live" => {
-                    let seconds = parsed
-                        .seconds
-                        .context("cadence_listen mode='live' requires 'seconds'")?;
-                    ListenRequest::Live {
-                        seconds,
-                        sample_rate: parsed.sample_rate,
-                        out_path: parsed.out_path,
-                    }
-                }
-                other => {
-                    bail!("Unknown cadence_listen mode '{other}' (expected 'bars' or 'live')")
-                }
-            };
             HostRequest {
-                listen: Some(listen),
+                listen: Some(parsed.listen),
                 ..HostRequest::default()
             }
         }
@@ -1002,6 +957,10 @@ mod tests {
             (
                 "cadence_listen",
                 json!({"mode": "bars", "start_bar": 1, "end_bar": 3, "bogus": 1}),
+            ),
+            (
+                "cadence_listen",
+                json!({"mode": "live", "seconds": 1, "solo": ["rack:1"]}),
             ),
         ] {
             let err = build_tool_host_request(tool, bad_args).unwrap_err();

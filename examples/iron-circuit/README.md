@@ -16,9 +16,14 @@ cargo run --release -- --project examples/iron-circuit/project.json
 cargo run --release -- --project examples/iron-circuit/project.json \
   --render iron-circuit.wav --render-report iron-circuit.report.json
 
-# Rebuild project.json from the reproducible Rust score & inspect section loudness
-cargo run --release --example build-iron-circuit -- --analyze
+# Verify the decoded project and inspect the recipe's section dynamics without writing
+cargo run --release --locked --no-default-features --example build-iron-circuit -- --check --analyze
+
+# Stage a new JSON for comparison, preserving relative sample paths
+cargo run --release --locked --no-default-features --example build-iron-circuit -- --output /tmp/iron-circuit.json
 ```
+
+The builder defaults to `--check`. Use `--analyze --wav /tmp/iron-circuit.wav` to keep the render. Both output paths must be new. Only `--write` replaces the checked-in `project.json`.
 
 In Studio, try the following.
 

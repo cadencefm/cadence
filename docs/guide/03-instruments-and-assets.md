@@ -62,6 +62,48 @@ With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to r
 
 A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
 
+## Make your own 909 kit
+
+Try shortening a kick until there is space for the bass between beats. The factory source lets you shape a single instrument and hear it two ways. The synth kit runs your patch on every hit. The sampler kit plays a recording of the same patch.
+
+### Edit the kick
+
+Start in the repository root with the [build tools](../index.md#quick-start) installed. Use the same terminal for the steps below. This creates a private working copy of the source project.
+
+```sh
+kit=$(mktemp -d)
+mkdir -p "$kit/factory-sources/tr-909"
+cp factory-sources/tr-909/project.json "$kit/factory-sources/tr-909/"
+cargo run --release -- --sample-roots-only --project "$kit/factory-sources/tr-909/project.json"
+```
+
+1. Press `Space`. The source plays one drum at a time. Listen to the tail of the first kick. Press `Home`.
+2. Select **BD Hit** on the first lane and press `3`. In **Panel → Quick**, find **BD Decay**. This controls the **Body Env** module. The separate **Click Env** keeps the initial attack.
+3. Double-click **BD Decay**, type `145ms` and press `Enter`. The original value is 420 ms. Compare the two lengths using Undo and Redo. Leave the shorter one selected.
+4. Save with `Cmd/Ctrl+S` and quit. The copy in the temporary folder holds your edit.
+
+### Build and compare
+
+```sh
+cargo run --release --example factory -- rebuild --root "$kit" --kit tr-909
+cargo run --release --example factory -- check --root "$kit" --kit tr-909
+cargo run --release --example audition -- --root "$kit" --kit tr-909 \
+  --compare . --output "$kit/listen"
+```
+
+Open `$kit/listen/review.md` to compare the edited kit with the original. The first bar separates the hits. The second brings them together and cuts the open hat short with a closed hat. Compare the space after the first kick in both versions.
+
+Each clip comes with an editable project. Open the following two projects in turn and press `Space` in each.
+
+```sh
+cargo run --release -- --sample-roots-only --project "$kit/listen/current/tr-909-synth/project.json"
+cargo run --release -- --sample-roots-only --project "$kit/listen/current/tr-909/project.json"
+```
+
+In **Sound Rack → Zones**, select **BD** (MIDI 36). The synth has your envelope. The sampler has the shorter WAV. Both use the same groove, with closed hat on 42 and open hat on 46. Live noise can vary between strikes. Listen for the same attack and decay.
+
+Keep the folder if you want to build on the sound. Copy the source and the generated `presets` and `factory-samples` folders together to a permanent location. You can also move an individual listening project with its own sample folder. For other source projects see [the kit export options](08-cli-scripting-and-live-ctl.md#import-a-song-or-build-a-kit).
+
 ## Load and slice a sample
 
 Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. Check the destination in the browser. When a zone holds several samplers, select the module you want first. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.

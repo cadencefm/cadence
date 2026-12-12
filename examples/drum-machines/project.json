@@ -5390,7 +5390,7 @@
             ]
           }
         ],
-        "gain_db": -4.915061,
+        "gain_db": -10.915061,
         "pan": 0.0,
         "tune_semitones": 0.0,
         "cutoff_hz": 20000.0,
@@ -5543,7 +5543,7 @@
         ]
       },
       "out": {
-        "gain": 0.58,
+        "gain": 1.23,
         "pan": 0.0,
         "output": {
           "kind": "rack",
@@ -8852,7 +8852,7 @@
             ]
           }
         ],
-        "gain_db": -4.8405995,
+        "gain_db": -10.840599,
         "pan": 0.0,
         "tune_semitones": 0.0,
         "cutoff_hz": 20000.0,
@@ -9005,7 +9005,7 @@
         ]
       },
       "out": {
-        "gain": 0.52,
+        "gain": 0.95,
         "pan": 0.0,
         "output": {
           "kind": "rack",
@@ -11870,7 +11870,7 @@
             ]
           }
         ],
-        "gain_db": -4.8405995,
+        "gain_db": -11.340599,
         "pan": 0.0,
         "tune_semitones": 0.0,
         "cutoff_hz": 20000.0,
@@ -12023,7 +12023,7 @@
         ]
       },
       "out": {
-        "gain": 0.52,
+        "gain": 1.18,
         "pan": 0.0,
         "output": {
           "kind": "rack",

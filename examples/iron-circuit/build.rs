@@ -20,19 +20,16 @@
 //! - Retained node algebra: `Follow`, `Mask`, `Euclidean`, `Ratchet`, `Swing`, `Velocity`,
 //!   `Control`, `SeededValues`, `RangeFold`, `Every`, `Stack`, `Shape`, and `Ramp` modulation curves.
 //!
-//! Run from the repository root:
-//! ```bash
-//! cargo run --release --example build-iron-circuit
-//! ```
+//! Run `cargo run --release --locked --no-default-features --example build-iron-circuit -- --check`
+//! to verify the project. Use `--analyze` for an in-memory render, `--analyze --wav <new.wav>`
+//! to keep it, `--output <new.json>` to stage the project or `--write` to regenerate it.
 
 use anyhow::{ensure, Result};
-use cadence_core::assets::load_project_samples;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement, Project,
-    Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
+    Id, Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
+    SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
@@ -47,10 +44,6 @@ use cadence_core::rack::{
     PitchTracking, RackModule, RackParam, RackPatch, RackZone, SampleLoopMode, SamplerModule,
     TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform, ZoneParam,
 };
-use cadence_core::sampler::SampleLibrary;
-use cadence_engine::audio::render_schedule_pcm;
-use cadence_formats::project::write_document_json;
-use std::path::PathBuf;
 
 const ROOT_MIDI: u8 = 45; // A2 (110 Hz)
 const SCALE_A_MINOR: [i8; 7] = [0, 2, 3, 5, 7, 8, 10]; // A natural minor
@@ -1014,7 +1007,7 @@ fn gate_pad_rack() -> RackPatch {
     )
 }
 
-fn build_iron_circuit() -> Result<Project> {
+pub fn build() -> Result<Project> {
     let ids = IdGen::new();
 
     // ─── 1. Pattern IDs needed ahead of mixer (Filter env_node_id) ───
@@ -3188,85 +3181,11 @@ fn build_iron_circuit() -> Result<Project> {
     Ok(project)
 }
 
+#[cfg(not(test))]
+#[path = "../support/showcase.rs"]
+mod showcase;
+
+#[cfg(not(test))]
 fn main() -> Result<()> {
-    let project = build_iron_circuit()?;
-
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/iron-circuit");
-    std::fs::create_dir_all(&out_dir)?;
-    let out_path = out_dir.join("project.json");
-    let mut json = Vec::new();
-    write_document_json(&mut json, &project, &LiveFlags::default())?;
-    std::fs::write(&out_path, &json)?;
-
-    // Verify compilation and all 100% MIT repo-relative sample assets resolve cleanly.
-    let grooves =
-        cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[PathBuf::from(env!(
-            "CARGO_MANIFEST_DIR"
-        ))
-        .join("presets")])
-        .compiled_bank();
-    let compiled = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
-    let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
-    let samples = load_project_samples(&compiled, &mut library);
-    samples.ensure_ready()?;
-
-    let total_fx: usize =
-        project.master.chain.len() + project.racks.iter().map(|r| r.chain.len()).sum::<usize>();
-    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
-    println!(
-        "Built {} ({} bytes · {} bars @ {:.0} BPM · {} racks ({} voice) · {} FX · {} nodes ({} named) · {} lanes · {} macros · {} samples) -> {}",
-        project.title,
-        json.len(),
-        project.bars.get(),
-        project.bpm.as_f64(),
-        project.racks.len(),
-        project.voice_rack_count(),
-        total_fx,
-        project.nodes.len(),
-        named_nodes,
-        project.lanes.len(),
-        project.macros.len(),
-        samples.bank.len(),
-        out_path.display()
-    );
-
-    if std::env::args().any(|a| a == "--analyze") {
-        let sr = 48_000_u32;
-        let total_steps = project.bars.get() as u64 * 16;
-        let (rep, pcm) = render_schedule_pcm(&[(0, &compiled)], 0, total_steps, samples.bank, sr)?;
-        let peak_db = lin_to_db_f64(rep.output.peak[0].max(rep.output.peak[1]));
-        let rms_l = lin_to_db_f64(rep.output.rms[0]);
-        let rms_r = lin_to_db_f64(rep.output.rms[1]);
-        let tail_db = lin_to_db_f64(rep.tail.peak[0].max(rep.tail.peak[1]));
-        let dc_max = rep.output.dc[0].abs().max(rep.output.dc[1].abs());
-        println!(
-            "48 kHz Full Render: peak={peak_db:+.2} dBFS  RMS L/R={rms_l:+.2}/{rms_r:+.2} dBFS  clips={}  DC={dc_max:.6}  tail={tail_db:+.2} dBFS",
-            rep.output.full_scale_samples
-        );
-        let frames_per_step = f64::from(sr) * project.bpm.step_seconds();
-        for (instance, sec) in project.form() {
-            let f0 = ((instance.start_step as f64) * frames_per_step).round() as usize;
-            let f1 = (((instance.start_step + sec.length_steps) as f64) * frames_per_step).round()
-                as usize;
-            let slice = &pcm[f0.min(pcm.len())..f1.min(pcm.len())];
-            let mut pk = 0.0_f64;
-            let mut sq = 0.0_f64;
-            for &[li, ri] in slice {
-                let l = f64::from(li) / 32768.0;
-                let r = f64::from(ri) / 32768.0;
-                pk = pk.max(l.abs()).max(r.abs());
-                sq += 0.5 * (l * l + r * r);
-            }
-            let rms = (sq / slice.len().max(1) as f64).sqrt();
-            println!(
-                "  Section {:14} (bars {:2}..={:2}): peak={:+6.2} dBFS  RMS={:+6.2} dBFS",
-                sec.name,
-                instance.start_step / 16 + 1,
-                (instance.start_step + sec.length_steps) / 16,
-                lin_to_db_f64(pk),
-                lin_to_db_f64(rms),
-            );
-        }
-    }
-    Ok(())
+    showcase::run("iron-circuit", build)
 }
