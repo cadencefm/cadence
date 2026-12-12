@@ -138,14 +138,93 @@ pub(crate) fn clear_item_range(
     Ok(())
 }
 
-/// Move kept music (or kept silence on a muted/empty lane) that lies over a section's items
-/// up into the covering instance's overrides.
-///
-/// A keep writes what was heard onto the song's lane. Where a section, or one of its
-/// instances, already occupies that lane, the song is not heard there, so kept placements
-/// become that instance's own `Item::Play` overrides (taken off the song) and kept gaps
-/// over a section's `Item::Play` become `Item::Silence` overrides. Handles signed item
-/// starts (pickups and tails). Returns how many overrides were written.
+/// One contiguous stretch on which the same visit owns the lane. An existing
+/// override and its shared section item may form a single growing keep.
+struct VisitSpan {
+    owner: InstanceAt,
+    from: u32,
+    until: u32,
+    silent: bool,
+}
+
+impl VisitSpan {
+    fn covering(project: &Project, lane: Id, start: u32, end: u32) -> Vec<Self> {
+        let sheets = project.sheets();
+        let mut spans: Vec<Self> = Vec::new();
+        for played in sheets.lane(lane) {
+            let Some(owner) = played.instance else {
+                continue;
+            };
+            let from = start.max(played.from);
+            let until = end.min(played.until);
+            if from >= until {
+                continue;
+            }
+            if let Some(previous) = spans
+                .last_mut()
+                .filter(|span| span.owner == owner && span.until == from)
+            {
+                previous.until = until;
+                previous.silent &= played.is_silence();
+            } else {
+                spans.push(Self {
+                    owner,
+                    from,
+                    until,
+                    silent: played.is_silence(),
+                });
+            }
+        }
+        spans
+    }
+
+    fn relative(&self, step: u32) -> i32 {
+        step as i32 - self.owner.start_step as i32
+    }
+
+    /// Convert the heard intervals to the visit's signed clock. Keep silence
+    /// explicit wherever clearing an override could expose a lower sheet.
+    fn overrides(
+        &self,
+        lane: Id,
+        placements: &[Placement],
+        ids: &mut TransactionIds,
+    ) -> Result<Vec<Item>> {
+        let mut overrides = Vec::new();
+        let mut cursor = self.from;
+        let silence = |id, from, until| Item::Silence {
+            id,
+            lane,
+            start_step: self.relative(from),
+            length_steps: until - from,
+        };
+        for placement in placements {
+            let start = placement.start_step as u32;
+            if start >= self.until {
+                break;
+            }
+            let from = self.from.max(start);
+            let until = self.until.min(start + placement.length_steps);
+            if from >= until {
+                continue;
+            }
+            if cursor < from {
+                overrides.push(silence(ids.allocate()?, cursor, from));
+            }
+            let mut piece = placement.trimmed(from - start, until - from);
+            piece.id = ids.allocate()?;
+            overrides.push(Item::from_placed(lane, &piece, self.owner.start_step));
+            cursor = until;
+        }
+        if cursor < self.until && !(self.silent && overrides.is_empty()) {
+            overrides.push(silence(ids.allocate()?, cursor, self.until));
+        }
+        Ok(overrides)
+    }
+}
+
+/// Resolve every winning interval before cutting the kept material so a later
+/// pickup beats an earlier tail and uncovered gaps retain their lower sheet.
 pub(crate) fn lift_kept_under_sections(
     project: &Project,
     lane: Id,
@@ -154,129 +233,42 @@ pub(crate) fn lift_kept_under_sections(
     (start, end): (u32, u32),
     ids: &mut TransactionIds,
 ) -> Result<usize> {
+    if project.instances.is_empty() || start >= end {
+        return Ok(0);
+    }
+    // Keep may extend the song, revealing a tail clipped by the old end.
+    let spans = if end as usize > project.arrangement_steps() {
+        let mut candidate = project.clone();
+        let bars = project.bar_map().bars_covering(u64::from(end));
+        candidate.bars = cadence_core::domain::BarCount::new(bars)?;
+        VisitSpan::covering(&candidate, lane, start, end)
+    } else {
+        VisitSpan::covering(project, lane, start, end)
+    };
+    if spans.is_empty() {
+        return Ok(0);
+    }
     let mut lifted = 0;
-    let keep_start = i64::from(start);
-    let keep_end = i64::from(end);
-    for instance in instances.iter_mut() {
-        let Some(section) = project.section(instance.section) else {
-            continue;
-        };
-        let origin = i64::from(instance.start_step);
-        let item_overlap = |item: &Item| -> Option<(u32, u32)> {
-            if item.lane() != lane {
-                return None;
-            }
-            let a = (origin + i64::from(item.start_step())).max(keep_start);
-            let b = (origin + i64::from(item.start_step()) + i64::from(item.length_steps()))
-                .min(keep_end);
-            (a < b).then_some((a as u32, b as u32))
-        };
-        let mut span_from = u32::MAX;
-        let mut span_until = 0u32;
-        let mut section_play_spans: Vec<(u32, u32)> = Vec::new();
-        for item in &section.items {
-            if let Some((a, b)) = item_overlap(item) {
-                span_from = span_from.min(a);
-                span_until = span_until.max(b);
-                if item.as_play().is_some() {
-                    section_play_spans.push((a, b));
-                }
-            }
-        }
-        for item in &instance.overrides {
-            if let Some((a, b)) = item_overlap(item) {
-                span_from = span_from.min(a);
-                span_until = span_until.max(b);
-            }
-        }
-        if span_from >= span_until {
+    placements.sort_by_key(|p| p.start_step);
+    for span in spans {
+        let overrides = span.overrides(lane, placements, ids)?;
+        if overrides.is_empty() {
             continue;
         }
-        // Extend to the nominal section intersection whenever the instance already covers
-        // part of this kept stretch so partial replacements align cleanly to section bounds.
-        let nom_from = start.max(instance.start_step);
-        let nom_until = end.min(instance.start_step + section.length_steps);
-        let (from, until) = if nom_from < nom_until {
-            (span_from.min(nom_from), span_until.max(nom_until))
-        } else {
-            (span_from, span_until)
-        };
-
-        let mut kept: Vec<Placement> = placements
-            .iter()
-            .filter_map(|placement| {
-                let p_start = i64::from(placement.start_step);
-                let p_end = p_start + i64::from(placement.length_steps);
-                let a = p_start.max(i64::from(from));
-                let b = p_end.min(i64::from(until));
-                (a < b).then(|| placement.trimmed((a - p_start) as u32, (b - a) as u32))
-            })
-            .collect();
-        kept.sort_by_key(|p| p.start_step);
-
-        // Trim/split any existing overrides of this instance on `lane` in `[from, until)`.
-        let rel_from = (i64::from(from) - origin) as i32;
-        let rel_until = (i64::from(until) - origin) as i32;
-        let before_overrides = instance.overrides.clone();
-        clear_item_range(&mut instance.overrides, lane, rel_from, rel_until, ids)?;
-        let cleared_existing = instance.overrides != before_overrides;
-
-        // Compute uncovered gaps in `[from, until)` where the kept lane was silent/muted.
-        let mut gaps: Vec<(u32, u32)> = Vec::new();
-        let mut cursor = from;
-        for piece in &kept {
-            let p_start = piece.start_step as u32;
-            let p_end = p_start + piece.length_steps;
-            if p_start > cursor {
-                gaps.push((cursor, p_start));
-            }
-            cursor = cursor.max(p_end);
-        }
-        if cursor < until {
-            gaps.push((cursor, until));
-        }
-
-        // Write kept `Play` pieces as instance overrides.
-        for mut piece in kept {
-            piece.id = ids.allocate()?;
-            // Retain the heard conductor, including explicit anchors on unfolded loop passes.
-            instance
-                .overrides
-                .push(Item::from_placed(lane, &piece, instance.start_step));
-            lifted += 1;
-        }
-
-        // Where a kept gap lies over a section `Play` item on this lane, emit `Item::Silence`
-        // so the section's item does not leak through the muted/empty passage.
-        section_play_spans.sort_unstable();
-        let mut silence_spans: Vec<(u32, u32)> = Vec::new();
-        for (g0, g1) in gaps {
-            for &(s0, s1) in &section_play_spans {
-                let a = g0.max(s0);
-                let b = g1.min(s1);
-                if a < b {
-                    if let Some(last) = silence_spans.last_mut().filter(|last| a <= last.1) {
-                        last.1 = last.1.max(b);
-                    } else {
-                        silence_spans.push((a, b));
-                    }
-                }
-            }
-        }
-        for (a, b) in silence_spans {
-            instance.overrides.push(Item::Silence {
-                id: ids.allocate()?,
-                lane,
-                start_step: (i64::from(a) - origin) as i32,
-                length_steps: b - a,
-            });
-            lifted += 1;
-        }
-        if cleared_existing && lifted == 0 {
-            lifted += 1;
-        }
-
-        crate::overrides::clear_placement_range(placements, from, until, ids)?;
+        let instance = instances
+            .iter_mut()
+            .find(|instance| instance.id == span.owner.id)
+            .context("The kept section visit is missing")?;
+        clear_item_range(
+            &mut instance.overrides,
+            lane,
+            span.relative(span.from),
+            span.relative(span.until),
+            ids,
+        )?;
+        lifted += overrides.len();
+        instance.overrides.extend(overrides);
+        crate::overrides::clear_placement_range(placements, span.from, span.until, ids)?;
     }
     Ok(lifted)
 }

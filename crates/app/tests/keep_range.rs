@@ -551,3 +551,129 @@ fn a_live_only_take_replays_launches_and_rejects_ambiguous_score_writes() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].midi, 72);
 }
+
+fn adjacent_visits(later_first: bool, gap_in_chorus: bool) -> App {
+    let mut project = song([]);
+    project.timing.launch = Boundary::Now;
+    project.nodes.push(Node::named(
+        3,
+        "Held response",
+        NodeBody::Notes {
+            length_steps: 1,
+            events: vec![NoteEvent::midi(0, 80)],
+        },
+    ));
+    let mut verse = Section::new(30, "Verse", 16);
+    verse.items.push(Item::Play {
+        lane: LEAD,
+        placement: Placement::in_section(31, LOW, 0, if gap_in_chorus { 22 } else { 16 }),
+    });
+    let mut chorus = Section::new(40, "Chorus", 16);
+    chorus.items.push(Item::Play {
+        lane: LEAD,
+        placement: Placement::in_section(41, HIGH, -2, if gap_in_chorus { 4 } else { 18 }),
+    });
+    if gap_in_chorus {
+        chorus.items.push(Item::Play {
+            lane: LEAD,
+            placement: Placement::in_section(42, HIGH, 4, 12),
+        });
+    }
+    project.sections.extend([verse, chorus]);
+    project.instances.extend([
+        SectionInstance::new(32, 30, 0),
+        SectionInstance::new(43, 40, 16),
+    ]);
+    if later_first {
+        project.instances.reverse();
+    }
+    studio(project)
+}
+
+fn launch_response(app: &mut App) {
+    app.apply(Action::Launch {
+        lane: LEAD,
+        entry: Launchable::new(3),
+        at: Some(Boundary::Now),
+    })
+    .unwrap();
+}
+
+#[test]
+fn kept_launch_spans_the_incoming_pickup_in_either_storage_order() {
+    for later_first in [false, true] {
+        let mut app = adjacent_visits(later_first, false);
+        let before = app.project().clone();
+        begin(&mut app);
+        launch_response(&mut app);
+        finish(&mut app, 16);
+        keep(&mut app, 1, 1);
+        assert_replayed(&app, 0, 16, 0);
+        let first = &app.project().instance(32).unwrap().overrides;
+        let second = &app.project().instance(43).unwrap().overrides;
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].start_step(), first[0].length_steps()), (0, 14));
+        assert_eq!(second.len(), 1);
+        assert_eq!((second[0].start_step(), second[0].length_steps()), (-2, 2));
+        assert_eq!(second[0].as_play().unwrap().node, 3);
+        assert_eq!(
+            hits(&app.project().compile().unwrap(), 16),
+            hits(&before.compile().unwrap(), 16)
+        );
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &before);
+    }
+}
+
+#[test]
+fn a_later_gap_preserves_the_earlier_tail_while_a_pickup_overrides_it() {
+    for later_first in [false, true] {
+        let mut app = adjacent_visits(later_first, true);
+        begin(&mut app);
+        launch_response(&mut app);
+        finish(&mut app, 32);
+        keep(&mut app, 1, 2);
+        assert_replayed(&app, 0, 32, 0);
+        let sheets = app.project().sheets();
+        for (step, owner) in [(13, 32), (14, 43), (17, 43), (18, 32), (19, 32), (20, 43)] {
+            let played = sheets.at(LEAD, step).unwrap();
+            assert_eq!(played.instance.unwrap().id, owner, "step {step}");
+            assert_eq!(played.as_play().unwrap().node, 3);
+        }
+    }
+}
+
+#[test]
+fn a_kept_mute_covers_the_winning_pickup_without_silencing_the_hidden_tail() {
+    for later_first in [false, true] {
+        let mut app = adjacent_visits(later_first, false);
+        begin(&mut app);
+        launch_response(&mut app);
+        app.advance(14);
+        app.apply(Action::SetLaneMuted {
+            lane: LEAD,
+            muted: true,
+        })
+        .unwrap();
+        finish(&mut app, 2);
+        app.apply(Action::SetLaneMuted {
+            lane: LEAD,
+            muted: false,
+        })
+        .unwrap();
+        keep(&mut app, 1, 1);
+        assert_replayed(&app, 0, 16, 0);
+        let pickup = &app.project().instance(43).unwrap().overrides;
+        assert!(matches!(
+            pickup.as_slice(),
+            [Item::Silence {
+                start_step: -2,
+                length_steps: 2,
+                ..
+            }]
+        ));
+        let earlier = &app.project().instance(32).unwrap().overrides;
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(earlier[0].length_steps(), 14);
+    }
+}

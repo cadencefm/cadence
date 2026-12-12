@@ -6,12 +6,13 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::live::PerformanceState;
 use cadence_core::material::{
     ConductorAnchor, ContextMode, Edit, Id, Lane, Node, NodeOverrideScope, Override, PhaseMode,
-    Placement, Played, Project, SectionInstance, Sheets, MAX_BARS, MAX_NAME_LEN, MAX_NODES,
-    MAX_PLACEMENTS,
+    Placement, Played, Project, SectionInstance, Sheets, SoundingNote, MAX_BARS, MAX_NAME_LEN,
+    MAX_NODES, MAX_PLACEMENTS,
 };
 use cadence_core::music::EndRule;
 use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::take::TakeReview;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -164,6 +165,119 @@ impl Destination {
     }
 }
 
+/// An instance anchor selects a conductor, but a harmony curve still advances
+/// at the destination step. Check only moved or musically changed passages.
+/// A repeated write to a song position supersedes its earlier reading.
+#[derive(Default)]
+struct ConductorCheck {
+    // Indexed by destination step, bounded by the same song limit as Destination.
+    readings: Vec<Option<(u64, u32)>>,
+}
+
+impl ConductorCheck {
+    fn observe(&mut self, passage: Passage, material_changed: bool) {
+        let start = passage.dest as usize;
+        let end = start + passage.len as usize;
+        if !material_changed && passage.song == passage.dest {
+            if let Some(tail) = self.readings.get_mut(start..) {
+                tail.iter_mut()
+                    .take(passage.len as usize)
+                    .for_each(|r| *r = None);
+            }
+            return;
+        }
+        if end > self.readings.len() {
+            self.readings.resize(end, None);
+        }
+        for (i, reading) in self.readings[start..end].iter_mut().enumerate() {
+            *reading = Some((passage.transport + i as u64, passage.song + i as u32));
+        }
+    }
+
+    fn verify(self, project: &Project, edits: &[Edit], review: &TakeReview) -> Result<()> {
+        if self.readings.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let mut candidate = Cow::Borrowed(project);
+        if !edits.is_empty() {
+            candidate.to_mut().apply_transaction_validated(edits)?;
+        }
+        let destination = candidate.sheets();
+        let mut source: Option<(&Project, Sheets<'_>)> = None;
+        let mut heard = Vec::new();
+        let mut kept = Vec::new();
+        for (dest, reading) in self.readings.into_iter().enumerate() {
+            let Some((transport, song)) = reading else {
+                continue;
+            };
+            let state = review.state_at(transport);
+            let recorded = state.project.as_ref();
+            if source
+                .as_ref()
+                .is_some_and(|(owner, _)| !std::ptr::eq(*owner, recorded))
+            {
+                source = None;
+            }
+            let (_, sheets) = source.get_or_insert_with(|| (recorded, recorded.sheets()));
+            for lane in &recorded.lanes {
+                if !state.flags.lane_enabled(lane.id) {
+                    continue;
+                }
+                // Live rides stay in the take. Compare the placement content
+                // that Keep can actually author, using the compiler's note queries.
+                if let Some(active) = state.active.iter().find(|o| o.lane == lane.id) {
+                    let clock = |at| active.pattern_time_in(recorded, at, state.timeline);
+                    heard = recorded.node_notes_at(
+                        lane,
+                        active.entry.node,
+                        &Default::default(),
+                        ContextMode::Follow,
+                        None,
+                        u64::from(song),
+                        clock(transport).context("Missing take launch clock")?,
+                        transport.checked_sub(1).and_then(clock),
+                        &[],
+                    )?;
+                } else {
+                    placement_notes(recorded, sheets, lane, song, &mut heard)?;
+                }
+                let Some(target) = candidate.lane(lane.id) else {
+                    continue;
+                };
+                placement_notes(&candidate, &destination, target, dest as u32, &mut kept)?;
+                ensure!(heard == kept,
+                    "Cannot keep '{}' at step {} with the destination conductor. Choose a matching passage or render the take as audio.",
+                    lane.name, dest + 1);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn placement_notes(
+    project: &Project,
+    sheets: &Sheets<'_>,
+    lane: &Lane,
+    step: u32,
+    out: &mut Vec<SoundingNote>,
+) -> Result<()> {
+    out.clear();
+    if let Some(piece) = sheets.at(lane.id, u64::from(step)) {
+        if let Some(placement) = piece.as_play() {
+            project.placement_notes_at(
+                lane,
+                placement,
+                piece.instance,
+                piece.from,
+                step,
+                &[],
+                out,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn plan(
     doc: &Document,
     cursor: u32,
@@ -184,12 +298,15 @@ pub(super) fn plan(
         .map(|lane| KeptLane::new(lane, &original))
         .collect();
     let mut max_end = meter.bar_start(project.bars.get());
+    let mut conductor = ConductorCheck::default();
     let states = review.states();
     let mut at = range.start;
     let mut state_index = states
         .partition_point(|(step, _)| *step <= at)
         .saturating_sub(1);
     let mut score = HeardScore::new(&states[state_index].1.project);
+    let mut material_changed =
+        crate::follow::material_changed(&states[state_index].1.project, project);
     while at < range.end {
         let state = &states[state_index].1;
         // Live rides are journal data. A ride point alone does not split
@@ -213,6 +330,7 @@ pub(super) fn plan(
                 break;
             };
             score.record(state, passage, &mut lanes, &mut resolver)?;
+            conductor.observe(passage, material_changed);
             max_end = max_end.max(u64::from(passage.dest + passage.len));
             at += u64::from(passage.len);
         }
@@ -222,6 +340,7 @@ pub(super) fn plan(
             let next = &states[state_index].1;
             if !std::sync::Arc::ptr_eq(&state.project, &next.project) {
                 score = HeardScore::new(&next.project);
+                material_changed = crate::follow::material_changed(&next.project, project);
                 resolver.resolved.clear();
             }
         }
@@ -246,6 +365,7 @@ pub(super) fn plan(
         }
     }
     edits.extend(crate::sections::changed_instances(project, instances));
+    conductor.verify(project, &edits, review)?;
     Ok(edits)
 }
 
