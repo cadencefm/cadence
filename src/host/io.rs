@@ -56,6 +56,15 @@ impl FormatsHostIo {
 }
 
 impl HostIo for FormatsHostIo {
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        match &self.backend {
+            StorageBackend::Os => {
+                cadence_formats::resources::bundled_root().map(|root| root.join("examples"))
+            }
+            StorageBackend::Virtual(inner) => inner.bundled_examples_dir(),
+        }
+    }
+
     fn current_dir(&self) -> Result<PathBuf> {
         match &self.backend {
             StorageBackend::Os => store::current_dir(),

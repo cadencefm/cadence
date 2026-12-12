@@ -83,6 +83,10 @@ impl cadence_core::sampler::SampleFolders for SampleFolders<'_> {
 /// Narrow host I/O trait injected into [`crate::App`].
 pub trait HostIo: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
+    /// Installed example directory, independent of the open document and launch directory.
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        None
+    }
     fn home_dir(&self) -> Option<PathBuf>;
     fn exists(&self, path: &Path) -> bool;
     fn is_dir(&self, path: &Path) -> bool;
@@ -189,6 +193,9 @@ pub trait HostIo: Send + Sync {
 impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn current_dir(&self) -> Result<PathBuf> {
         (**self).current_dir()
+    }
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        (**self).bundled_examples_dir()
     }
     fn home_dir(&self) -> Option<PathBuf> {
         (**self).home_dir()
@@ -336,6 +343,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
 #[derive(Default)]
 struct MemoryFs {
     cwd: PathBuf,
+    bundled_examples: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
@@ -414,6 +422,11 @@ impl MemoryHostIo {
                 ..MemoryFs::default()
             })),
         }
+    }
+
+    pub fn set_bundled_examples_dir(&self, path: impl AsRef<Path>) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        fs.bundled_examples = Some(normalize_path(&fs.cwd, path.as_ref()));
     }
 
     pub fn insert_file(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
@@ -542,6 +555,14 @@ impl HostIo for MemoryHostIo {
     fn current_dir(&self) -> Result<PathBuf> {
         let fs = self.state.read().expect("MemoryHostIo lock");
         Ok(fs.cwd.clone())
+    }
+
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        self.state
+            .read()
+            .expect("MemoryHostIo lock")
+            .bundled_examples
+            .clone()
     }
 
     fn home_dir(&self) -> Option<PathBuf> {

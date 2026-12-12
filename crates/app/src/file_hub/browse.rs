@@ -272,11 +272,26 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
     }
 }
 
-fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubEntry> {
+fn discover_bundled_examples(io: &dyn HostIo, project_dir: &Path) -> Vec<FileHubEntry> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for root in roots {
-        let ex_dir = root.join("examples");
+    let mut roots = Vec::new();
+    if let Some(installed) = io.bundled_examples_dir() {
+        roots.push(installed);
+    } else {
+        for base in [Some(project_dir), io.current_dir().ok().as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for ancestor in base.ancestors().take(4) {
+                let path = ancestor.join("examples");
+                if !roots.contains(&path) {
+                    roots.push(path);
+                }
+            }
+        }
+    }
+    for ex_dir in roots {
         let Ok(mut entries) = io.read_dir(&ex_dir) else {
             continue;
         };
@@ -319,7 +334,7 @@ fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubE
                 kind: FileEntryKind::Example,
                 label,
                 detail: candidate
-                    .strip_prefix(root)
+                    .strip_prefix(ex_dir.parent().unwrap_or(&ex_dir))
                     .unwrap_or(&candidate)
                     .display()
                     .to_string(),
@@ -409,19 +424,7 @@ impl App {
                 }
             }
 
-            let mut roots = Vec::new();
-            for base in [Some(self.doc.asset_base().clone()), io.current_dir().ok()]
-                .into_iter()
-                .flatten()
-            {
-                for anc in base.ancestors().take(4) {
-                    let p = anc.to_path_buf();
-                    if !roots.contains(&p) {
-                        roots.push(p);
-                    }
-                }
-            }
-            for ex in discover_bundled_examples(io, &roots) {
+            for ex in discover_bundled_examples(io, self.doc.asset_base()) {
                 if matches(&ex.label, &ex.detail) {
                     let canon = io
                         .canonicalize(&ex.path)
@@ -752,6 +755,29 @@ mod tests {
     use crate::host_io::MemoryHostIo;
     use cadence_core::material::Project;
     use std::sync::Arc;
+
+    #[test]
+    fn quick_open_uses_installed_examples_outside_the_working_directory() {
+        let io = Arc::new(MemoryHostIo::new("/scratch"));
+        let project = PathBuf::from("/install/share/cadence/examples/demo/project.json");
+        io.set_bundled_examples_dir("/install/share/cadence/examples");
+        io.insert_document(&project, Project::demo(), LiveFlags::default());
+        io.insert_file("/scratch/examples/other/project.json", b"{}");
+        let mut app =
+            App::new_with_host_io(Project::empty(), PathBuf::from("/music/session.json"), io)
+                .unwrap();
+        app.open_file_hub(FileHubTab::Quick);
+        let paths = app
+            .overlays
+            .file_hub()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == FileEntryKind::Example)
+            .map(|entry| &entry.path)
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [&project]);
+    }
 
     #[test]
     fn recent_project_json_labels_include_parent_directory() {

@@ -35,25 +35,21 @@ pub fn apply_window_icon(mut attrs: WindowAttributes) -> WindowAttributes {
 }
 
 /// Install the macOS Dock / Cmd-Tab application icon on the main thread.
-///
-/// No-op on non-macOS platforms (where [`apply_window_icon`] supplies the icon).
-pub fn install_app_icon() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::ClassType;
-        use objc2_app_kit::{NSApplication, NSImage};
-        use objc2_foundation::{MainThreadMarker, NSData};
+#[cfg(target_os = "macos")]
+pub(super) fn install_app_icon() {
+    use objc2::ClassType;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSData};
 
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let data = NSData::with_bytes(APP_ICON_PNG);
-        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-            let app = NSApplication::sharedApplication(mtm);
-            // SAFETY: Called on the main thread via `MainThreadMarker` with a valid retained `NSImage`.
-            unsafe {
-                app.setApplicationIconImage(Some(&image));
-            }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(APP_ICON_PNG);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: Called on the main thread via `MainThreadMarker` with a valid retained `NSImage`.
+        unsafe {
+            app.setApplicationIconImage(Some(&image));
         }
     }
 }

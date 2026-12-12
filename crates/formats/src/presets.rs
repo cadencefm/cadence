@@ -47,21 +47,15 @@ pub fn save_preset(path: &Path, preset: &RackPreset) -> Result<()> {
 
 fn push_builtin_preset_roots(push_unique: &mut impl FnMut(PathBuf)) {
     push_unique(PathBuf::from("presets"));
-    if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
-        push_unique(Path::new(ws).join("presets"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            push_unique(dir.join("presets"));
-        }
+    if let Some(root) = crate::resources::bundled_root() {
+        push_unique(root.join("presets"));
     }
 }
 
 /// Resolve local/bundled preset root directories without touching host user config (`$HOME`):
 /// 1. `<project_dir>/presets`
 /// 2. `./presets`
-/// 3. `<CADENCE_WORKSPACE_DIR>/presets` (workspace dev/test root)
-/// 4. `<exe_dir>/presets`
+/// 3. `presets` from the installed data tree or development workspace
 pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut push_unique = |candidate: PathBuf| {
@@ -85,8 +79,7 @@ pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
 /// 3. `UserConfig.preset_dirs`
 /// 4. `<user_config_dir>/presets`
 /// 5. `./presets`
-/// 6. `<CADENCE_WORKSPACE_DIR>/presets` (workspace dev/test root)
-/// 7. `<exe_dir>/presets`
+/// 6. `presets` from the installed data tree or development workspace
 pub fn default_preset_roots(
     extra_dirs: &[PathBuf],
     project_path: Option<&Path>,
