@@ -119,10 +119,12 @@ fn remap_pin_to_zone(pin: &PanelPin, zone_id: u16, voice_name: &str) -> Option<P
     };
     let voice_trimmed = voice_name.trim();
     let pin_label = pin.display_label().trim();
-    let already_prefixed = !voice_trimmed.is_empty()
-        && pin_label.len() > voice_trimmed.len()
-        && pin_label[..voice_trimmed.len()].eq_ignore_ascii_case(voice_trimmed)
-        && pin_label[voice_trimmed.len()..].starts_with([' ', '-', '·', ':']);
+    let already_prefixed =
+        pin_label
+            .split_at_checked(voice_trimmed.len())
+            .is_some_and(|(head, rest)| {
+                head.eq_ignore_ascii_case(voice_trimmed) && rest.starts_with([' ', '-', '·', ':'])
+            });
     let raw_label = if already_prefixed || voice_trimmed.is_empty() {
         pin_label.to_string()
     } else {
@@ -337,6 +339,22 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         mappings.push((midi, choke));
     }
 
+    // A combined export must reject an unsupported synth graph before writing
+    // the first WAV. Both paths also read the same groove bank snapshot.
+    let mut resolved_voices = Vec::new();
+    if opts.out_synth_preset.is_some() || opts.out_voices_dir.is_some() {
+        for (rack, &(midi, choke_group)) in voice_racks.iter().zip(&mappings) {
+            resolved_voices.push((rack, resolve_rack_voice(rack)?, midi, choke_group));
+        }
+    }
+    let groove_roots = opts
+        .source_project
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| vec![p.to_path_buf(), p.join("presets")])
+        .unwrap_or_default();
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
+        .compiled_bank();
     let mut voices = Vec::new();
     let mut total_bytes = 0u64;
     let mut preset_path = None;
@@ -375,15 +393,6 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 &cadence_formats::config::load_user_config_default(),
             )
         };
-        let groove_roots: Vec<PathBuf> = opts
-            .source_project
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| vec![p.to_path_buf(), p.join("presets")])
-            .unwrap_or_default();
-        let grooves =
-            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
-                .compiled_bank();
         let full_score = project.compile_with_grooves(&base_flags, &[], grooves.clone())?;
         let loaded_samples = load_project_samples(&full_score, &mut library);
         if !loaded_samples.issues.is_empty() {
@@ -498,22 +507,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     let mut synth_pin_count = 0usize;
     let mut voice_presets = Vec::new();
 
-    if opts.out_synth_preset.is_some() || opts.out_voices_dir.is_some() {
-        let groove_roots: Vec<PathBuf> = opts
-            .source_project
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| vec![p.to_path_buf(), p.join("presets")])
-            .unwrap_or_default();
-        let grooves =
-            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
-                .compiled_bank();
+    if !resolved_voices.is_empty() {
         let reference_score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
-        let mut resolved_voices = Vec::with_capacity(voice_racks.len());
-        for (rack, &(midi, choke_group)) in voice_racks.iter().zip(mappings.iter()) {
-            let patch = resolve_rack_voice(rack)?;
-            resolved_voices.push((rack, patch, midi, choke_group));
-        }
 
         if let Some(out_synth_preset) = opts.out_synth_preset {
             if let Some(parent) = out_synth_preset
@@ -720,6 +715,42 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_pin_labels_keep_complete_characters() {
+        let pin = PanelPin::cable(1, 1, "音色");
+        assert_eq!(remap_pin_to_zone(&pin, 2, "BD").unwrap().label, "BD 音色");
+        let pin = PanelPin::cable(1, 1, "BD · 音色");
+        assert_eq!(remap_pin_to_zone(&pin, 2, "bd").unwrap().label, "BD · 音色");
+    }
+
+    #[test]
+    fn combined_export_rejects_multi_zone_sources_before_writing_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("project.json");
+        let mut project = cadence_core::material::Project::empty();
+        project
+            .racks
+            .push(Rack::voice(1, "Drums", RackPatch::default_synth_kit()));
+        cadence_formats::project::save_document(&source, &project, &LiveFlags::default()).unwrap();
+        let media = dir.path().join("audio");
+        let result = render_kit(&KitRenderOptions {
+            source_project: &source,
+            out_samples: Some(&media),
+            out_preset: Some(&dir.path().join("sampler.json")),
+            out_synth_preset: Some(&dir.path().join("synth.json")),
+            out_voices_dir: None,
+            kit_name_override: None,
+            sample_rate: 48_000,
+            extra_sample_dirs: &[],
+            sample_roots_only: true,
+        });
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("1-zone Voice Rack"));
+        assert!(!media.exists());
+    }
 
     #[test]
     fn portable_kit_locator_anchors_factory_samples_relativizes_and_rejects_absolute_paths() {

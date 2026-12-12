@@ -70,9 +70,9 @@
 {"id": "step-70", "action": {"op": "set_rack_send", "rack": 12, "target": 54, "amount": 0.08}}
 {"id": "step-71", "action": {"op": "set_rack_send", "rack": 13, "target": 54, "amount": 0.1}}
 {"id": "step-72", "action": {"op": "set_rack_send", "rack": 14, "target": 54, "amount": 0.09}}
-{"id": "step-73", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 12}, "param": "gain"}, "value": 0.58}}
-{"id": "step-74", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 13}, "param": "gain"}, "value": 0.52}}
-{"id": "step-75", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 14}, "param": "gain"}, "value": 0.52}}
+{"id": "step-73", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 12}, "param": "gain"}, "value": 1.23}}
+{"id": "step-74", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 13}, "param": "gain"}, "value": 0.95}}
+{"id": "step-75", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 14}, "param": "gain"}, "value": 1.18}}
 {"id": "step-76", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 51}, "param": "gain"}, "value": 0.9}}
 {"id": "step-77", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 52}, "param": "gain"}, "value": 0.48}}
 {"id": "step-78", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 54}, "param": "gain"}, "value": 0.4}}

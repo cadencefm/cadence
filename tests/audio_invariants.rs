@@ -1,10 +1,16 @@
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
-    assets::load_project_samples, dsp::lin_to_db_f64, mixer::LiveFlags, sampler::SampleLibrary,
-    score::ScoreWindow,
+    assets::load_project_samples,
+    dsp::{lin_to_db_f64, stereo_peak_db, StereoSignalMeter},
+    mixer::LiveFlags,
+    sampler::SampleLibrary,
+    store::{read_bounded, MAX_PROJECT_BYTES},
+    take::MAX_TAKE_BYTES,
 };
-use cadence_engine::audio::{render_schedule_measure, render_schedule_pcm, RenderReport};
-use cadence_formats::project::load_project;
+use cadence_engine::audio::{
+    render_schedule_measure, render_schedule_pcm, render_schedule_segments_measure, RenderReport,
+};
+use cadence_formats::project::{load_document, load_project, save_document};
 use cadence_formats::take::load_take;
 use std::path::{Path, PathBuf};
 
@@ -22,8 +28,8 @@ enum TailExpectation {
     Silent,
 }
 
-struct HygieneExpectation {
-    name: &'static str,
+struct HygieneExpectation<'a> {
+    name: &'a str,
     tail: TailExpectation,
 }
 
@@ -34,15 +40,15 @@ fn measure_example_window(
     sample_rate: u32,
 ) -> RenderReport {
     let path = repo_root().join(rel);
-    let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
+    let (project, flags) = load_document(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
     let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
         repo_root().join("presets")
     ])
     .compiled_bank();
     let compiled = project
-        .compile_with_grooves(&cadence_core::material::LiveFlags::default(), &[], grooves)
+        .compile_with_grooves(&flags, &[], grooves)
         .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
-    let mut library = SampleLibrary::from_roots(&[], Some(&path));
+    let mut library = SampleLibrary::from_roots_only(&[], Some(&path));
     let samples = load_project_samples(&compiled, &mut library);
     samples
         .ensure_ready()
@@ -77,19 +83,17 @@ fn measure_take_window(
     let scores = take
         .compile_with_grooves(tail_bars, grooves)
         .expect("compile performance take");
-    let mut library = SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut bank = Vec::new();
-    for (_, compiled) in &scores {
-        let report = load_project_samples(compiled, &mut library);
-        report
-            .ensure_ready()
-            .expect("performance take samples ready");
-        for (id, sample) in report.bank {
-            if !bank.iter().any(|(existing, _)| *existing == id) {
-                bank.push((id, sample));
-            }
-        }
-    }
+    let mut library = SampleLibrary::from_roots_only(&[], Some(&project_path));
+    let (schedule, banks): (Vec<_>, Vec<_>) = scores
+        .iter()
+        .map(|(at, score)| {
+            let samples = load_project_samples(score, &mut library);
+            samples
+                .ensure_ready()
+                .expect("performance take samples ready");
+            ((*at, score), samples.bank)
+        })
+        .unzip();
 
     let (first_step, duration) = take.render_step_span(tail_bars).unwrap();
     let full_end = first_step + duration;
@@ -98,20 +102,7 @@ fn measure_take_window(
         .checked_sub(from)
         .expect("performance take window start must precede end");
 
-    // Slice schedule cleanly to the active score at `from` plus all later transitions.
-    let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
-    let initial = scores
-        .iter()
-        .rfind(|(at, _)| *at <= from)
-        .unwrap_or(&scores[0]);
-    schedule.push((from, &initial.1));
-    for (at, score) in &scores {
-        if *at > from && *at < full_end {
-            schedule.push((*at, score));
-        }
-    }
-
-    render_schedule_measure(&schedule, from, steps, bank, sample_rate)
+    render_schedule_segments_measure(&schedule, banks, from, steps, sample_rate)
         .expect("render performance take")
 }
 
@@ -154,97 +145,98 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
     );
     for rack in &rep.racks {
         assert!(
-            !rack.clipped,
+            !rack.clipped && !rack.non_finite,
             "{name}: rack {:?} clipped or emitted non-finite samples (hot={}, in={:?}, out={:?})",
-            rack.name, rack.hot, rack.input_peak_hold, rack.output_peak_hold
+            rack.name,
+            rack.hot,
+            rack.input_peak_hold,
+            rack.output_peak_hold
         );
     }
 
-    let main_peak_db = lin_to_db_f64(rep.output.peak[0].max(rep.output.peak[1]));
-    let tail_peak_db = lin_to_db_f64(rep.tail.peak[0].max(rep.tail.peak[1]));
-    match expect.tail {
-        TailExpectation::Looping => {}
-        TailExpectation::Decays => {
-            assert!(
-                tail_peak_db <= main_peak_db - 6.0,
-                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
-            );
-        }
-        TailExpectation::Silent => {
-            assert!(
-                tail_peak_db <= main_peak_db - 6.0,
-                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
-            );
-            assert!(
-                tail_peak_db < -30.0,
-                "{name}: explicit tail peak {tail_peak_db:.2} dBFS must decay below -30 dBFS"
-            );
-        }
+    let main_peak_db = stereo_peak_db(rep.output.peak);
+    let tail_peak_db = stereo_peak_db(rep.tail.peak);
+    if matches!(
+        expect.tail,
+        TailExpectation::Decays | TailExpectation::Silent
+    ) {
+        assert!(
+            tail_peak_db <= main_peak_db - 6.0,
+            "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
+        );
+    }
+    if matches!(expect.tail, TailExpectation::Silent) {
+        assert!(
+            tail_peak_db < -30.0,
+            "{name}: explicit tail peak {tail_peak_db:.2} dBFS must decay below -30 dBFS"
+        );
     }
 }
 
-const CANONICAL_EXAMPLES: &[&str] = &[
-    "demo",
-    "shared-ground",
-    "midnight-pulse",
-    "glass-cathedral",
-    "iron-circuit",
-    "fivefold-live",
-    "meridian",
-    "material-lab",
-    "drum-machines",
+// The release gate renders the entire score. Debug builds start long scores
+// closer to the climax to exercise the transition into their final bars.
+struct Showcase {
+    slug: &'static str,
+    tail: TailExpectation,
+    debug_start: u64,
+    performance: Option<(&'static str, u32)>,
+}
+
+impl Showcase {
+    const fn score(slug: &'static str, tail: TailExpectation, debug_start: u64) -> Self {
+        Self {
+            slug,
+            tail,
+            debug_start,
+            performance: None,
+        }
+    }
+
+    const fn with_take(mut self, journal: &'static str, tail_bars: u32) -> Self {
+        self.performance = Some((journal, tail_bars));
+        self
+    }
+}
+
+const SHOWCASES: &[Showcase] = &[
+    Showcase::score("demo", TailExpectation::Decays, 832),
+    Showcase::score("shared-ground", TailExpectation::Looping, 320),
+    Showcase::score("midnight-pulse", TailExpectation::Looping, 320),
+    Showcase::score("glass-cathedral", TailExpectation::Decays, 320),
+    Showcase::score("iron-circuit", TailExpectation::Silent, 576),
+    Showcase::score("fivefold-live", TailExpectation::Silent, 704).with_take("set.take.jsonl", 2),
+    Showcase::score("meridian", TailExpectation::Looping, 0).with_take("lead.take.jsonl", 0),
+    Showcase::score("material-lab", TailExpectation::Silent, 0),
+    Showcase::score("drum-machines", TailExpectation::Looping, 384),
 ];
 
 #[test]
 fn no_example_project_or_take_contains_absolute_sample_paths() {
-    let examples = repo_root().join("examples");
-    let mut checked = 0;
-    for name in CANONICAL_EXAMPLES {
-        let dir = examples.join(name);
-        assert!(
-            dir.is_dir(),
-            "canonical example directory {} missing",
-            dir.display()
-        );
-        let proj = dir.join("project.json");
-        assert!(
-            proj.is_file(),
-            "canonical example project {} missing",
-            proj.display()
-        );
-        let text = std::fs::read_to_string(&proj).unwrap();
+    fn check_paths(path: &Path, cap: u64) {
+        let text = String::from_utf8(read_bounded(path, cap).unwrap()).unwrap();
         assert!(
             !text.contains("/Users/") && !text.contains("/home/") && !text.contains("C:\\"),
             "{} contains an absolute path",
-            proj.display()
+            path.display()
         );
-        load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
-        checked += 1;
+    }
+
+    for example in SHOWCASES {
+        let dir = repo_root().join("examples").join(example.slug);
+        let project = dir.join("project.json");
+        check_paths(&project, MAX_PROJECT_BYTES);
+        load_project(&project).unwrap_or_else(|e| panic!("validate {}: {e:#}", project.display()));
         let takes = dir.join("takes");
         if takes.is_dir() {
-            for take_entry in std::fs::read_dir(takes).unwrap() {
-                let take_path = take_entry.unwrap().path();
-                if take_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    let text = std::fs::read_to_string(&take_path).unwrap();
-                    assert!(
-                        !text.contains("/Users/")
-                            && !text.contains("/home/")
-                            && !text.contains("C:\\"),
-                        "{} contains an absolute path",
-                        take_path.display()
-                    );
-                    load_take(&take_path)
-                        .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
-                    checked += 1;
+            for entry in std::fs::read_dir(takes).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                    check_paths(&path, MAX_TAKE_BYTES);
+                    load_take(&path).unwrap_or_else(|e| panic!("load {}: {e:#}", path.display()));
                 }
             }
         }
     }
-    assert!(
-        checked >= CANONICAL_EXAMPLES.len(),
-        "expected at least {} canonical example projects/takes",
-        CANONICAL_EXAMPLES.len()
-    );
 }
 
 fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f64) {
@@ -467,7 +459,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
 
     let p = synthetic_parity_project(Some("../kit/hit.wav"));
     let proj_path = proj_dir.join("project.json");
-    let lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    let lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
     let app = cadence_app::App::with_host_io(
         p,
         LiveFlags::default(),
@@ -477,36 +469,98 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     )
     .unwrap();
     app.save_project(&proj_path).unwrap();
-    let saved = std::fs::read_to_string(&proj_path).unwrap();
+    let saved = String::from_utf8(read_bounded(&proj_path, MAX_PROJECT_BYTES).unwrap()).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());
     let reloaded = load_project(&proj_path).unwrap();
     assert_eq!(reloaded.voice_patch(2), app.project().voice_patch(2));
 }
 
+fn seeded_parity_project(seed: u32) -> cadence_core::material::Project {
+    use cadence_core::material::{Node, NodeBody, TransformOp};
+
+    let mut project = synthetic_parity_project(Some("./hit.wav"));
+    let id = project.max_id() + 1;
+    let placement = &mut project.lanes[0].placements[0];
+    project.nodes.push(Node::named(
+        id,
+        "Lead variation",
+        NodeBody::Apply {
+            op: TransformOp::Chance {
+                probability: 0.5,
+                seed,
+            },
+            bypassed: false,
+            main: placement.node,
+            side: Vec::new(),
+        },
+    ));
+    placement.node = id;
+    project
+}
+
 #[test]
 fn same_host_render_is_sample_deterministic() {
-    let project = synthetic_parity_project(None);
-    let compiled = project.compile().unwrap();
-    let (rep1, pcm1) = render_schedule_pcm(&[(0, &compiled)], 0, 32, Vec::new(), 24_000).unwrap();
-    let (rep2, pcm2) = render_schedule_pcm(&[(0, &compiled)], 0, 32, Vec::new(), 24_000).unwrap();
-    assert_eq!(pcm1, pcm2, "repeated offline renders must be bit-identical");
-    assert_eq!(rep1, rep2, "repeated render reports must match identically");
-    assert!(rep1.output.peak[0] > 0.05 && rep1.output.peak[1] > 0.05);
+    // Exact PCM is a same-build contract. Each run decodes the project, compiles
+    // Chance, loads a fresh bank and starts a fresh engine at the same step.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.json");
+    const SAMPLE_RATE: u32 = 24_000;
+    write_synthetic_wav(&dir.path().join("hit.wav"), SAMPLE_RATE, 4_800, 330.0);
+    let render = || {
+        let (project, flags) = load_document(&path).unwrap();
+        let compiled = project.compile_with_flags(&flags).unwrap();
+        let mut library = SampleLibrary::from_roots_only(&[], Some(&path));
+        let samples = load_project_samples(&compiled, &mut library);
+        samples.ensure_ready().unwrap();
+        let steps = project.arrangement_steps() as u64;
+        let played: Vec<_> = (0..steps)
+            .filter(|step| {
+                compiled
+                    .step_events(*step)
+                    .iter()
+                    .any(|event| event.lane_id == Some(project.lanes[0].id))
+            })
+            .collect();
+        let (report, pcm) =
+            render_schedule_pcm(&[(0, &compiled)], 0, steps, samples.bank, SAMPLE_RATE).unwrap();
+        (played, report, pcm)
+    };
 
-    // Sensitivity check: a small velocity change produces distinct PCM.
-    let mut mutated = project.clone();
-    if let cadence_core::material::NodeBody::Notes { events, .. } = &mut mutated.nodes[0].body {
-        if let Some(ev) = events.first_mut() {
-            ev.velocity = Velocity::new((ev.velocity.as_f32() - 0.05).max(0.05)).unwrap();
-        }
+    let mut project = seeded_parity_project(17);
+    save_document(&path, &project, &LiveFlags::default()).unwrap();
+    let (played, report, pcm) = render();
+    assert!(
+        (1..8).contains(&played.len()),
+        "Chance must both pass and suppress notes: {played:?}"
+    );
+    let (again, repeated_report, repeated_pcm) = render();
+    assert_eq!(played, again);
+    assert!(pcm == repeated_pcm, "fresh renders must be bit-identical");
+    assert_eq!(report, repeated_report);
+    assert!(report.output.peak.iter().all(|peak| *peak > 0.05));
+
+    // Preserve the timing and seed while changing the sounding lead's dynamics.
+    let cadence_core::material::NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+        panic!("the lead must be a notes source");
+    };
+    for event in events {
+        event.velocity = Velocity::clamped(event.velocity.as_f32() * 0.5);
     }
-    let compiled_mut = mutated.compile().unwrap();
-    let (_, pcm_mut) =
-        render_schedule_pcm(&[(0, &compiled_mut)], 0, 32, Vec::new(), 24_000).unwrap();
+    save_document(&path, &project, &LiveFlags::default()).unwrap();
+    let (quieter, _, quieter_pcm) = render();
+    assert_eq!(played, quieter);
+    assert!(pcm != quieter_pcm, "the lead's velocity must affect PCM");
+
+    save_document(&path, &seeded_parity_project(42), &LiveFlags::default()).unwrap();
+    let (variation, _, variation_pcm) = render();
     assert_ne!(
-        pcm1, pcm_mut,
-        "mutating an active note velocity must change rendered PCM"
+        played, variation,
+        "the seed must affect the musical decisions"
+    );
+    assert!(
+        pcm != variation_pcm,
+        "the different decisions must be audible"
     );
 }
 
@@ -516,13 +570,13 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
     let wav_path = dir.path().join("hit.wav");
     write_synthetic_wav(&wav_path, 24_000, 4_800, 330.0);
     let proj_path = dir.path().join("project.json");
-    let project = synthetic_parity_project(Some("./hit.wav"));
+    let project = seeded_parity_project(17);
     let compiled = project.compile().unwrap();
-    let mut offline_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    let mut offline_lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
     let offline_samples = load_project_samples(&compiled, &mut offline_lib);
     offline_samples.ensure_ready().unwrap();
 
-    let live_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    let live_lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
     let app = cadence_app::App::with_host_io(
         project,
         LiveFlags::default(),
@@ -559,166 +613,39 @@ fn all_showcase_examples_and_takes_pass_signal_hygiene() {
     } else {
         48_000
     };
-    // In release mode, render every bar of every showcase song and take in parallel.
-    // In debug mode, render full `material-lab` plus representative climax+outro windows
-    // of the longer 32–64 bar showcases in parallel so `cargo test` stays brisk (<15s).
-    let (
-        demo_start,
-        shared_start,
-        midnight_start,
-        glass_start,
-        iron_start,
-        fivefold_start,
-        take_start,
-    ) = if cfg!(debug_assertions) {
-        (
-            832_u64,
-            320_u64,
-            320_u64,
-            320_u64,
-            576_u64,
-            704_u64,
-            Some(704_u64),
-        )
-    } else {
-        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, None)
-    };
-
-    let reports: Vec<(HygieneExpectation, RenderReport)> = std::thread::scope(|s| {
-        let h_demo = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "demo",
-                    tail: TailExpectation::Decays,
-                },
-                measure_example_window("examples/demo/project.json", demo_start, None, sr),
-            )
-        });
-        let h_shared = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "shared-ground",
-                    tail: TailExpectation::Looping,
-                },
-                measure_example_window(
-                    "examples/shared-ground/project.json",
-                    shared_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_midnight = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "midnight-pulse",
-                    tail: TailExpectation::Looping,
-                },
-                measure_example_window(
-                    "examples/midnight-pulse/project.json",
-                    midnight_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_glass = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "glass-cathedral",
-                    tail: TailExpectation::Decays,
-                },
-                measure_example_window(
-                    "examples/glass-cathedral/project.json",
-                    glass_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_iron = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "iron-circuit",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window("examples/iron-circuit/project.json", iron_start, None, sr),
-            )
-        });
-        let h_lab = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "material-lab",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window("examples/material-lab/project.json", 0, None, sr),
-            )
-        });
-        let h_fivefold = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "fivefold-live",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window(
-                    "examples/fivefold-live/project.json",
-                    fivefold_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_take = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "fivefold_take",
-                    tail: TailExpectation::Silent,
-                },
-                measure_take_window("fivefold-live", "set.take.jsonl", take_start, 2, sr),
-            )
-        });
-
-        let h_meridian = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "Meridian performance",
-                    tail: TailExpectation::Looping,
-                },
-                measure_take_window("meridian", "lead.take.jsonl", None, 0, sr),
-            )
-        });
-        let h_drums = s.spawn(|| {
-            let dm_start = if cfg!(debug_assertions) {
-                384_u64
+    std::thread::scope(|scope| {
+        for showcase in SHOWCASES {
+            let Showcase {
+                slug,
+                tail,
+                debug_start,
+                performance,
+            } = *showcase;
+            let start = if cfg!(debug_assertions) {
+                debug_start
             } else {
-                0_u64
+                0
             };
-            (
-                HygieneExpectation {
-                    name: "drum-machines",
-                    tail: TailExpectation::Looping,
-                },
-                measure_example_window("examples/drum-machines/project.json", dm_start, None, sr),
-            )
-        });
-
-        vec![
-            h_demo.join().unwrap(),
-            h_shared.join().unwrap(),
-            h_midnight.join().unwrap(),
-            h_glass.join().unwrap(),
-            h_iron.join().unwrap(),
-            h_lab.join().unwrap(),
-            h_fivefold.join().unwrap(),
-            h_take.join().unwrap(),
-            h_drums.join().unwrap(),
-            h_meridian.join().unwrap(),
-        ]
+            scope.spawn(move || {
+                let path = format!("examples/{slug}/project.json");
+                let report = measure_example_window(&path, start, None, sr);
+                assert_signal_hygiene(&HygieneExpectation { name: slug, tail }, &report);
+            });
+            if let Some((journal, tail_bars)) = performance {
+                scope.spawn(move || {
+                    let report = measure_take_window(
+                        slug,
+                        journal,
+                        (start > 0).then_some(start),
+                        tail_bars,
+                        sr,
+                    );
+                    let name = format!("{slug}/{journal}");
+                    assert_signal_hygiene(&HygieneExpectation { name: &name, tail }, &report);
+                });
+            }
+        }
     });
-
-    for (expect, rep) in &reports {
-        assert_signal_hygiene(expect, rep);
-    }
 }
 
 #[test]
@@ -1461,7 +1388,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
     let root = repo_root();
     let catalog = cadence_formats::presets::discover_from_roots(&[root.join("presets")]);
 
-    // 1. Verify lean module budgets, zone counts, and 16 panel pins across all 3 overhauled synth kits.
+    // 1. Verify lean module budgets, zone counts, and 16 panel pins across all three synth kits.
     let mut kits = Vec::new();
     for (slug, expected_zones, max_modules) in [
         ("tr-909-synth", 11usize, 120usize),
@@ -1543,7 +1470,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
                              events: Vec<NoteEvent>,
                              steps: u32,
                              sr: u32|
-     -> (RenderReport, Vec<f64>) {
+     -> (RenderReport, Vec<[i16; 2]>) {
         let mut proj = Project::empty();
         proj.bpm = cadence_core::domain::Bpm::DEFAULT;
         proj.bars = cadence_core::domain::BarCount::new(4).unwrap();
@@ -1563,14 +1490,17 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         lane.placements.push(Placement::new(5, 3, 0, steps));
         proj.lanes.push(lane);
         let score = proj.compile().expect("compile kit test project");
-        let (rep, pcm) = render_schedule_pcm(&[(0, &score)], 0, u64::from(steps), Vec::new(), sr)
-            .expect("render kit pcm");
-        let mono: Vec<f64> = pcm
-            .iter()
-            .map(|f| f[0] as f64 / (i16::MAX as f64))
-            .collect();
-        (rep, mono)
+        render_schedule_pcm(&[(0, &score)], 0, u64::from(steps), Vec::new(), sr)
+            .expect("render kit pcm")
     };
+
+    fn level_db(frames: &[[i16; 2]]) -> f64 {
+        let mut meter = StereoSignalMeter::default();
+        for frame in frames {
+            meter.observe_pcm16(*frame);
+        }
+        meter.rms_db()
+    }
 
     // 2. TR-909 Synth CR Crash (MIDI 44) acoustic & spectral quality:
     //    - Monotonic multi-window RMS decay without a 495ms hold plateau
@@ -1578,7 +1508,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
     //    - Spectral centroid >= 8.0 kHz
     let sr_crash = 48_000u32;
     let rack_909 = kits[0].1.clone();
-    let (rep_cr, mono_cr) = render_kit_events(
+    let (rep_cr, crash) = render_kit_events(
         rack_909,
         vec![NoteEvent::midi(0, drum_midi::CB_OR_CR)
             .with_velocity(Velocity::new(0.92).unwrap())
@@ -1587,18 +1517,17 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         sr_crash,
     );
     assert_eq!(rep_cr.output.full_scale_samples, 0);
-    let window_rms = |t0_ms: usize, t1_ms: usize| -> f64 {
+    let window_db = |t0_ms: usize, t1_ms: usize| -> f64 {
         let i0 = t0_ms * (sr_crash as usize) / 1000;
-        let i1 = (t1_ms * (sr_crash as usize) / 1000).min(mono_cr.len());
-        let slice = &mono_cr[i0..i1];
-        (slice.iter().map(|x| x * x).sum::<f64>() / (slice.len() as f64)).sqrt()
+        let i1 = t1_ms * (sr_crash as usize) / 1000;
+        level_db(&crash[i0..i1])
     };
-    let rms_0_120 = window_rms(0, 120);
-    let rms_200_320 = window_rms(200, 320);
-    let rms_450_570 = window_rms(450, 570);
+    let rms_0_120 = window_db(0, 120);
+    let rms_200_320 = window_db(200, 320);
+    let rms_450_570 = window_db(450, 570);
     assert!(
-        rms_0_120 > rms_200_320 * 1.5 && rms_200_320 > rms_450_570 * 1.8,
-        "909 CR must decay monotonically without a hold plateau: rms(0..120ms)={rms_0_120:.4}, rms(200..320ms)={rms_200_320:.4}, rms(450..570ms)={rms_450_570:.4}"
+        rms_0_120 - rms_200_320 > lin_to_db_f64(1.5) && rms_200_320 - rms_450_570 > lin_to_db_f64(1.8),
+        "909 CR must decay monotonically without a hold plateau: RMS (0..120ms)={rms_0_120:.2}, (200..320ms)={rms_200_320:.2}, (450..570ms)={rms_450_570:.2} dBFS"
     );
 
     let n_fft = 4096usize;
@@ -1606,7 +1535,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         let i0 = start_ms * (sr_crash as usize) / 1000;
         let windowed: Vec<f64> = (0..n_fft)
             .map(|i| {
-                let s = mono_cr.get(i0 + i).copied().unwrap_or(0.0);
+                let s = f64::from(crash[i0 + i][0]) / f64::from(i16::MAX);
                 let w = 0.5
                     * (1.0
                         - (2.0 * std::f64::consts::PI * (i as f64) / ((n_fft - 1) as f64)).cos());
@@ -1641,9 +1570,10 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
 
     // 3. Clean CH (MIDI 42) -> OH (MIDI 46) choke group 1 attenuation across all 3 synth kits.
     let sr_choke = 24_000u32;
-    let step_frames = 3_000usize; // 120 BPM -> 0.125s per 16th step = 3000 frames @ 24 kHz
+    let step_frames =
+        (cadence_core::domain::Bpm::DEFAULT.step_seconds() * f64::from(sr_choke)).round() as usize;
     for (slug, patch) in &kits {
-        let (_, open_mono) = render_kit_events(
+        let (_, open) = render_kit_events(
             patch.clone(),
             vec![NoteEvent::midi(0, drum_midi::OH)
                 .with_velocity(Velocity::new(0.90).unwrap())
@@ -1651,7 +1581,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             8,
             sr_choke,
         );
-        let (_, choked_mono) = render_kit_events(
+        let (_, choked) = render_kit_events(
             patch.clone(),
             vec![
                 NoteEvent::midi(0, drum_midi::OH)
@@ -1664,24 +1594,21 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             8,
             sr_choke,
         );
-        // Compare post-CH-decay tail energy across 195ms..338ms (~1.55..2.7 steps):
-        let tail_start = (step_frames * 31) / 20;
-        let tail_end = (step_frames * 27) / 10;
-        let rms_open = (open_mono[tail_start..tail_end]
-            .iter()
-            .map(|x| x * x)
-            .sum::<f64>()
-            / ((tail_end - tail_start) as f64))
-            .sqrt();
-        let rms_choked = (choked_mono[tail_start..tail_end]
-            .iter()
-            .map(|x| x * x)
-            .sum::<f64>()
-            / ((tail_end - tail_start) as f64))
-            .sqrt();
+        // Compare the same window after the closed hat decays, with and
+        // without the choke. The open control needs at least 1% of attack
+        // RMS and more than four PCM counts to distinguish it from silence.
+        let tail = (step_frames * 31) / 20..(step_frames * 27) / 10;
+        let attack_db = level_db(&open[..step_frames]);
+        let open_db = level_db(&open[tail.clone()]);
+        let choked_db = level_db(&choked[tail]);
         assert!(
-            rms_open > 0.0004 && rms_choked < rms_open * 0.08,
-            "{slug}: CH must choke OH tail cleanly (rms_open={rms_open:.5}, rms_choked={rms_choked:.5})"
+            open_db > lin_to_db_f64(4.0 / f64::from(i16::MAX))
+                && open_db >= attack_db + lin_to_db_f64(0.01),
+            "{slug}: OH needs a measurable tail (attack {attack_db:.2}, tail {open_db:.2} dBFS)"
+        );
+        assert!(
+            choked_db < open_db + lin_to_db_f64(0.08),
+            "{slug}: CH must choke OH tail cleanly (open {open_db:.2}, choked {choked_db:.2} dBFS)"
         );
     }
 
@@ -1719,4 +1646,57 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             );
         }
     }
+}
+
+#[path = "../tools/audition/score.rs"]
+mod audition_score;
+
+#[test]
+fn stock_chords_leave_headroom_on_the_downbeat() -> anyhow::Result<()> {
+    use audition_score::{Library, Voicing};
+
+    // This is a listening target for the two-bar ensemble, not a ceiling on float buses.
+    const MIX_PEAK_DBFS: f64 = -2.0;
+    let mut library = Library::open(&repo_root())?;
+    for kit in ["tr-909", "tr-909-synth"] {
+        for voicing in Voicing::ALL {
+            let name = format!("{kit}-{}", voicing.name());
+            let project = library.project(&name, &voicing.parts(kit))?;
+            let (score, bank) = library.prepare(&project, None)?;
+            for rate in [44_100, 48_000, 96_000] {
+                let case = format!("{name} at {rate} Hz");
+                let report = render_schedule_measure(
+                    &[(0, &score)],
+                    0,
+                    project.arrangement_steps() as u64,
+                    bank.clone(),
+                    rate,
+                )?;
+                assert_signal_hygiene(
+                    &HygieneExpectation {
+                        name: &case,
+                        tail: TailExpectation::Looping,
+                    },
+                    &report,
+                );
+                assert_eq!(report.racks.len(), project.racks.len() + 1, "{case}");
+                for rack in &report.racks {
+                    let peak =
+                        cadence_core::dsp::stereo_peak_db(rack.output_peak_hold.map(f64::from));
+                    assert!(
+                        peak.is_finite() && peak > -48.0,
+                        "{case}: missing {} at {peak:.2} dBFS",
+                        rack.name
+                    );
+                    if rack.rack.is_master() {
+                        assert!(
+                            peak <= MIX_PEAK_DBFS,
+                            "{case}: Master reached {peak:.2} dBFS"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

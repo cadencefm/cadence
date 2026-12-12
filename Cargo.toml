@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "MIT"
 
@@ -70,6 +70,14 @@ path = "examples/glass-cathedral/build.rs"
 [[example]]
 name = "build-iron-circuit"
 path = "examples/iron-circuit/build.rs"
+
+[[example]]
+name = "audition"
+path = "tools/audition.rs"
+
+[[example]]
+name = "factory"
+path = "tools/factory.rs"
 
 [[example]]
 name = "render-docs-screenshots"

@@ -80,11 +80,11 @@
 {"id": "step-80", "action": {"op": "set_rack_send", "rack": 24, "target": 61, "amount": 0.22}}
 {"id": "step-81", "action": {"op": "set_rack_send", "rack": 51, "target": 61, "amount": 0.24}}
 {"id": "step-82", "action": {"op": "add_duck", "name": "Kick Pump", "source_lane": 10, "target": {"kind": "rack", "id": 58}, "depth": 0.5, "recovery_ms": 150.0}}
-{"id": "step-83", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 11}, "param": "gain"}, "value": 0.85}}
-{"id": "step-84", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 22}, "param": "gain"}, "value": 0.82}}
-{"id": "step-85", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 24}, "param": "gain"}, "value": 0.9}}
-{"id": "step-86", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 47}, "param": "gain"}, "value": 0.64}}
-{"id": "step-87", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 51}, "param": "gain"}, "value": 0.54}}
+{"id": "step-83", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 11}, "param": "gain"}, "value": 1.6}}
+{"id": "step-84", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 22}, "param": "gain"}, "value": 1.06}}
+{"id": "step-85", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 24}, "param": "gain"}, "value": 1.08}}
+{"id": "step-86", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 47}, "param": "gain"}, "value": 0.92}}
+{"id": "step-87", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 51}, "param": "gain"}, "value": 1.18}}
 {"id": "step-88", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 58}, "param": "gain"}, "value": 0.84}}
 {"id": "step-89", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 59}, "param": "gain"}, "value": 0.54}}
 {"id": "step-90", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 61}, "param": "gain"}, "value": 0.6}}

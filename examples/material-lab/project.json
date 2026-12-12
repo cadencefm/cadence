@@ -696,7 +696,7 @@
             ]
           }
         ],
-        "gain_db": 0.0,
+        "gain_db": -3.0,
         "pan": 0.0,
         "tune_semitones": 0.0,
         "cutoff_hz": 20000.0,
@@ -803,7 +803,7 @@
         ]
       },
       "out": {
-        "gain": 0.72,
+        "gain": 0.86,
         "pan": 0.0,
         "output": {
           "kind": "rack",
@@ -976,7 +976,7 @@
             ]
           }
         ],
-        "gain_db": 0.0,
+        "gain_db": -4.0,
         "pan": 0.0,
         "tune_semitones": 0.0,
         "cutoff_hz": 20000.0,
@@ -1075,7 +1075,7 @@
         ]
       },
       "out": {
-        "gain": 0.92,
+        "gain": 1.2,
         "pan": 0.0,
         "output": {
           "kind": "rack",
