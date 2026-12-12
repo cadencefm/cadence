@@ -92,6 +92,8 @@ The Score lane and placement bars and the Material Rack of a placed phrase offer
 
 Opening Material Rack from a Score placement restores the clicked song step, visit and local phase even when the rack was closed. Following a contributing stage uses its own local clock at that step. When several contributions reach the same stage, prefer the earliest active reading. An explicit trace row selects its particular reading. A pinned Material Rack retains its lane and visit while Score moves. If a pad and an arp share a chord source, opening Sound Rack or Mixer from the arp’s upstream chord editor reveals the arp instrument. The pad remains selected in its own Score tile.
 
+In the Notes editor, sibling ghosts use the playback clocks of the inspected placement and visit. Each active path through a merge contributes its current source pass. Coincident readings draw once. Preserve fractional onsets, scale gate lengths and end each ghost at a clock jump or pass boundary. A simultaneous placement reading the same source cannot change these coordinates. A live Shift ride moves the source clock and its ghosts together.
+
 A patch cable can connect only inside the originating voice and tile. Draw magnetic feedback against the same compatible visible ports used for release. A resize uses current geometry. A replacement patch or closed source cancels the gesture. The Material and Sound Patchbays and the Map retain independent pan and zoom per tile. A musical activity indicator distinguishes a sampled rest from an unobserved branch.
 
 #### Binding and release

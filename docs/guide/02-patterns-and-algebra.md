@@ -46,6 +46,8 @@ For circular patterns try **Open Orbit** in the Action Palette. Read the rings c
 
 Try this in Afterglow. Select **Arp Shimmer**, open **Chord Cell** in its Material Rack and pin the tile. Select **Lush Pad** on the Score. Both parts use the same source. The Score’s Sound Rack link takes you to **Supersaw**, while the pinned tile still takes you to **Glass Arp**. Selecting an upstream stage follows the clock of the inspected occurrence, so a fourteen-step source can open at step nine when its output is on step 37.
 
+Turn on **Ghosts** in the Notes editor to see what other pitched lanes play alongside the phrase. The faint notes follow the time of the stage you are editing. In a reversed phrase they run backwards. If two branches use the phrase at different offsets, you can see the same accompaniment in two places. Pin the tile to keep that comparison while moving through the Score.
+
 To hear another pass after the current form, open **Orbit**, press `Q` on the section and choose **Append Pass**. This adds a shared visit at the end, leaving the next section in place.
 
 ## Choose the scope before editing

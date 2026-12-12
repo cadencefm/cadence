@@ -3,9 +3,10 @@ use crate::layout::MaterialOccurrence;
 use crate::view::GhostNoteView;
 use crate::{App, EditScope, Id, LiveFlags, Project};
 use cadence_core::live::Performance;
-use cadence_core::material::Sheets;
+use cadence_core::material::{Played, Sheets};
 use cadence_core::music::MAX_GATE_STEPS;
 use cadence_core::params::{AddressClass, ParamRef};
+use cadence_core::playback::SourcePass;
 use cadence_core::score::{ScoreEvent, ScoreWindow};
 use cadence_core::timeline::Segment;
 
@@ -76,94 +77,119 @@ impl<'a> LiveReading<'a> {
     }
 }
 
+/// A local page can begin before the song. Upstream of a transform,
+/// multiple independent clocks can cross that page in a single placement.
+enum GhostClock {
+    Linear(i64),
+    Source(SourcePass),
+}
+
+impl GhostClock {
+    fn steps(&self, page: std::ops::Range<usize>, length: u64) -> Vec<std::ops::Range<u64>> {
+        match self {
+            Self::Linear(origin) => {
+                let song = |at| {
+                    origin
+                        .saturating_add(i64::try_from(at).unwrap_or(i64::MAX))
+                        .clamp(0, length as i64) as u64
+                };
+                std::iter::once(song(page.start)..song(page.end)).collect()
+            }
+            Self::Source(pass) => pass.song_steps(page),
+        }
+    }
+
+    fn project(&self, step: u64, offset: f32, gate: f32, mut emit: impl FnMut(f64, f32)) {
+        match self {
+            Self::Linear(origin) => emit((step as i64 - origin) as f64 + f64::from(offset), gate),
+            Self::Source(pass) => pass.project(step, offset, gate, emit),
+        }
+    }
+}
+
 impl App {
-    /// The first song step corresponding to the source editor's step zero.
-    /// Keep a signed origin so pickups clipped at song start leave empty cells.
     fn ghost_anchor(
         &self,
         node_id: Id,
         scope: EditScope,
         occurrence: Option<MaterialOccurrence>,
         sheets: &Sheets<'_>,
-    ) -> Option<(Option<Id>, i64)> {
+    ) -> Option<(Option<Id>, GhostClock)> {
         let project = self.project();
-        if let Some(at) = occurrence {
-            let block = project.block(at.placement, at.visit)?;
-            let placement = block.as_play()?;
-            let song_step = i64::from(at.song_step);
-            let visit = block.home.instance().map(|owner| owner.id).or_else(|| {
-                project
-                    .instance_at(u64::from(at.song_step))
-                    .map(|(visit, _)| visit.id)
-            });
-            if block.lane != at.lane
-                || at.visit != visit
-                || !(i64::from(placement.start_step)..i64::from(placement.end_step()?))
-                    .contains(&song_step)
-            {
-                return None;
-            }
-            let origin = match scope {
+        let reading = |lane, played: &Played<'_>, anchor: u32| {
+            let placement = played.as_play()?;
+            let clock = match scope {
                 EditScope::Placement(id) => {
                     if id != placement.id {
                         return None;
                     }
-                    i64::from(placement.start_step)
+                    GhostClock::Linear(i64::from(placement.start_step))
                 }
                 EditScope::Definition if placement.node == node_id => {
                     let period = i64::try_from(project.editor_period(node_id).ok()?).ok()?;
-                    song_step - placement.pattern_time(song_step).rem_euclid(period)
+                    let step = i64::from(anchor);
+                    GhostClock::Linear(step - placement.pattern_time(step).rem_euclid(period))
                 }
-                EditScope::Definition => {
-                    // A focused upstream stage may read a different step after
-                    // a Shift, Reverse, Concat or other time transform.
-                    use cadence_core::playback::{
-                        pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope,
-                    };
-                    let clocks = pattern_playback(
+                EditScope::Definition => GhostClock::Source(
+                    SourcePass::at(
                         project,
-                        &crate::LiveFlags::default(),
-                        PlaybackRequest {
-                            node: node_id,
-                            scope: PlaybackScope::Definition,
-                            preferred_placement: Some(at.placement),
-                            clock: PlaybackClock::Song {
-                                step: f64::from(at.song_step),
-                            },
-                        },
+                        played,
+                        node_id,
+                        anchor,
+                        self.session.performance().live_values(),
                     )
-                    .ok()?;
-                    let marker = clocks.markers.iter().find(|marker| {
-                        marker.placement == Some(at.placement) && marker.lane == Some(at.lane)
-                    })?;
-                    song_step - i64::try_from(marker.step).ok()?
-                }
+                    .ok()?,
+                ),
             };
-            return Some((Some(at.lane), origin));
+            Some((Some(lane), clock))
+        };
+        if let Some(at) = occurrence {
+            let step = u64::from(at.song_step);
+            let played = sheets.at(at.lane, step)?;
+            let visit = played
+                .instance
+                .map(|owner| owner.id)
+                .or_else(|| project.instance_at(step).map(|(visit, _)| visit.id));
+            if played.id() != at.placement || visit != at.visit {
+                return None;
+            }
+            return reading(at.lane, played, at.song_step);
         }
         if let EditScope::Placement(id) = scope {
             let block = self.block(id)?;
-            return Some((Some(block.lane), i64::from(block.as_play()?.start_step)));
+            return Some((
+                Some(block.lane),
+                GhostClock::Linear(i64::from(block.as_play()?.start_step)),
+            ));
         }
-        if let Some(block) = self.selected_placement().and_then(|id| self.block(id)) {
-            if let Some(pl) = block
-                .as_play()
-                .filter(|p| project.contains_material(p.node, node_id, None))
-            {
-                return Some((Some(block.lane), i64::from(pl.start_step)));
-            }
-        }
-        let first_reading = |lane| {
-            sheets.lane(lane).iter().find_map(|b| {
-                b.as_play()
-                    .filter(|pl| project.contains_material(pl.node, node_id, None))
-                    .map(|_| (Some(lane), i64::from(b.from)))
+        let first_reading = |lane, selected: Option<Id>| {
+            sheets.lane(lane).iter().find_map(|played| {
+                let placement = played.as_play()?;
+                if selected.is_some_and(|id| id != placement.id)
+                    || !project.contains_material(
+                        placement.node,
+                        node_id,
+                        project.override_scope_at(u64::from(played.from)),
+                    )
+                {
+                    return None;
+                }
+                reading(lane, played, played.from)
             })
         };
         self.selected_lane()
-            .and_then(first_reading)
-            .or_else(|| project.lanes.iter().find_map(|lane| first_reading(lane.id)))
-            .or_else(|| Some((self.selected_lane(), 0)))
+            .and_then(|lane| {
+                self.selected_placement()
+                    .and_then(|id| first_reading(lane, Some(id)))
+                    .or_else(|| first_reading(lane, None))
+            })
+            .or_else(|| {
+                project
+                    .lanes
+                    .iter()
+                    .find_map(|lane| first_reading(lane.id, None))
+            })
+            .or_else(|| Some((self.selected_lane(), GhostClock::Linear(0))))
     }
 
     /// Project concurrent pitched ghost notes from unmuted non-kit sibling lanes
@@ -182,19 +208,14 @@ impl App {
             return Vec::new();
         }
         let sheets = project.sheets();
-        let Some((active_lane_id, origin)) = self.ghost_anchor(node_id, scope, occurrence, &sheets)
+        let Some((active_lane_id, clock)) = self.ghost_anchor(node_id, scope, occurrence, &sheets)
         else {
             return Vec::new();
         };
-        let page = origin.saturating_add(i64::try_from(page_start).unwrap_or(i64::MAX));
-        let lead = page.min(0).unsigned_abs() as usize;
-        let start = page.max(0) as u64;
         let score = self.doc.compiled();
-        let length = score.arrangement_steps() as u64;
-        let end = start
-            .saturating_add(page_steps.saturating_sub(lead) as u64)
-            .min(length);
-        if start >= end {
+        let page = page_start..page_start.saturating_add(page_steps);
+        let steps = clock.steps(page.clone(), score.arrangement_steps() as u64);
+        if steps.is_empty() {
             return Vec::new();
         }
 
@@ -222,8 +243,7 @@ impl App {
         };
         let mut ghosts = Vec::new();
         let mut sounding = Vec::new();
-        for (index, song_step) in (start..end).enumerate() {
-            let rel = lead + index;
+        for song_step in steps.into_iter().flatten() {
             let events = score.step_events(song_step);
             let live_events = audio.as_ref().and_then(|reading| reading.events(song_step));
             for &(lane, source) in &siblings {
@@ -237,14 +257,20 @@ impl App {
                     continue;
                 }
                 let mut push = |offset: f32, midi: u8, gate: f32| {
-                    *min_midi = (*min_midi).min(midi);
-                    *max_midi = (*max_midi).max(midi);
-                    ghosts.push(GhostNoteView {
-                        step_rel: rel,
-                        offset: offset.clamp(0.0, 0.9999),
-                        midi,
-                        gate: gate.clamp(0.15, MAX_GATE_STEPS),
-                        lane_id: lane.id,
+                    clock.project(song_step, offset, gate, |position, duration| {
+                        let step = position.floor() as usize;
+                        if !page.contains(&step) {
+                            return;
+                        }
+                        *min_midi = (*min_midi).min(midi);
+                        *max_midi = (*max_midi).max(midi);
+                        ghosts.push(GhostNoteView {
+                            step_rel: step - page.start,
+                            offset: position.fract() as f32,
+                            midi,
+                            gate: duration.min(MAX_GATE_STEPS),
+                            lane_id: lane.id,
+                        });
                     });
                 };
                 let scheduled = match source {
@@ -534,10 +560,21 @@ mod tests {
             song_step: 16,
         };
         // Placement phase is +1, then Shift reads three steps earlier.
+        let (lane, clock) = app
+            .ghost_anchor(3, EditScope::Definition, Some(at), &app.project().sheets())
+            .unwrap();
+        assert_eq!(lane, Some(11));
         assert_eq!(
-            app.ghost_anchor(3, EditScope::Definition, Some(at), &app.project().sheets()),
-            Some((Some(11), 2))
+            clock
+                .steps(0..128, 1280)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            (2..130).collect::<Vec<_>>()
         );
+        let mut positions = Vec::new();
+        clock.project(16, 0.25, 0.5, |at, gate| positions.push((at, gate)));
+        assert_eq!(positions, [(14.25, 0.5)]);
     }
 
     #[test]

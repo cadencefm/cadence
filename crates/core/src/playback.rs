@@ -4,13 +4,16 @@
 //! from note-on events. The UI supplies the engine's observed position; this module
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
 use crate::material::{
-    Audition, Id, NodeBody, Override, PhaseMode, Project, TransformOp, MAX_DEPTH,
-    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
+    Audition, Id, Override, Project, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
 };
 use crate::mixer::{EffectKind, LiveFlags};
 use crate::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
+
+mod clocks;
+use clocks::ClockMap;
+pub use clocks::SourcePass;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlaybackClock {
@@ -34,7 +37,21 @@ pub struct LiveProjection<'a> {
     pub transport_step: u64,
     pub segment: Option<Segment>,
     pub active: &'a [Override],
+    pub live_values: &'a [(crate::params::ParamRef, f32)],
     pub audition: Option<Audition>,
+}
+
+impl<'a> LiveProjection<'a> {
+    /// Capture overrides and parameter rides from the same performance and transport step.
+    pub fn at(performance: &'a crate::live::Performance, transport_step: u64) -> Self {
+        Self {
+            transport_step,
+            segment: Some(performance.timeline().segment_at(transport_step)),
+            active: performance.active(),
+            live_values: performance.live_values(),
+            audition: performance.audition,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +161,7 @@ pub fn pattern_playback_live(
         period,
         markers: Vec::new(),
     };
-    let roots = consuming_nodes(project, request.node);
+    let clocks = ClockMap::new(project, request.node, live.live_values);
     let mut projected = Vec::with_capacity(4);
     match request.clock {
         PlaybackClock::Audition { node, step, length } => {
@@ -157,19 +174,9 @@ pub fn pattern_playback_live(
                 "Invalid audition length"
             );
             project.node(node).context("Audition node missing")?;
-            if request.scope == PlaybackScope::Definition && roots.contains(&node) {
+            if request.scope == PlaybackScope::Definition && clocks.reads(node) {
                 let time = step.rem_euclid(length as f64);
-                projected.clear();
-                project_clock_to_target(
-                    project,
-                    node,
-                    request.node,
-                    time,
-                    None,
-                    0,
-                    &roots,
-                    &mut projected,
-                )?;
+                clocks.positions(node, time, None, &mut projected)?;
                 for &pt in &projected {
                     result
                         .markers
@@ -206,16 +213,11 @@ pub fn pattern_playback_live(
                             ov.pattern_time_in(project, live.transport_step, live.segment)
                         {
                             let pt = pattern_time as f64 + sub_frac;
-                            if roots.contains(&ov.entry.node) {
-                                projected.clear();
-                                project_clock_to_target(
-                                    project,
+                            if clocks.reads(ov.entry.node) {
+                                clocks.positions(
                                     ov.entry.node,
-                                    request.node,
                                     pt,
                                     song_time.map(|st| st.floor() as u64),
-                                    0,
-                                    &roots,
                                     &mut projected,
                                 )?;
                                 for &clock in &projected {
@@ -243,10 +245,7 @@ pub fn pattern_playback_live(
                     }
                     project.node(place.node).context("Placement node missing")?;
                     let local_time = time - f64::from(place.start_step);
-                    let pattern_time = match place.phase {
-                        PhaseMode::Song | PhaseMode::Section => time,
-                        PhaseMode::Restart => local_time,
-                    } + f64::from(place.offset_steps);
+                    let pattern_time = place.pattern_time(time.floor() as i64) as f64 + sub_frac;
                     let local_exception = place
                         .exceptions
                         .iter()
@@ -262,16 +261,11 @@ pub fn pattern_playback_live(
                     };
                     if matches!(request.scope, PlaybackScope::Placement(_)) {
                         add_use(PlaybackUse::Placement, local_time);
-                    } else if roots.contains(&place.node) {
-                        projected.clear();
-                        project_clock_to_target(
-                            project,
+                    } else if clocks.reads(place.node) {
+                        clocks.positions(
                             place.node,
-                            request.node,
                             pattern_time,
                             Some(time.floor() as u64),
-                            0,
-                            &roots,
                             &mut projected,
                         )?;
                         for &clock in &projected {
@@ -285,21 +279,11 @@ pub fn pattern_playback_live(
                     .audition
                     .filter(|a| !a.solo && live.transport_step >= a.anchor)
                 {
-                    if roots.contains(&aud.node) {
+                    if clocks.reads(aud.node) {
                         let aud_time =
                             ((live.transport_step - aud.anchor) % aud.length.max(1) as u64) as f64
                                 + sub_frac;
-                        projected.clear();
-                        project_clock_to_target(
-                            project,
-                            aud.node,
-                            request.node,
-                            aud_time,
-                            None,
-                            0,
-                            &roots,
-                            &mut projected,
-                        )?;
+                        clocks.positions(aud.node, aud_time, None, &mut projected)?;
                         for &clock in &projected {
                             result
                                 .markers
@@ -310,19 +294,9 @@ pub fn pattern_playback_live(
                 if let Some(time) = song_time {
                     let at_step = Some(time.floor() as u64);
                     if let Some((harmony_node, h_step)) = project.harmony_at(time.floor() as u64) {
-                        if roots.contains(&harmony_node) {
+                        if clocks.reads(harmony_node) {
                             let h_time = h_step as f64 + (time - time.floor());
-                            projected.clear();
-                            project_clock_to_target(
-                                project,
-                                harmony_node,
-                                request.node,
-                                h_time,
-                                at_step,
-                                0,
-                                &roots,
-                                &mut projected,
-                            )?;
+                            clocks.positions(harmony_node, h_time, at_step, &mut projected)?;
                             for &clock in &projected {
                                 result
                                     .markers
@@ -331,18 +305,8 @@ pub fn pattern_playback_live(
                         }
                     }
                     for modulation in &project.modulations {
-                        if roots.contains(&modulation.node) {
-                            projected.clear();
-                            project_clock_to_target(
-                                project,
-                                modulation.node,
-                                request.node,
-                                time,
-                                at_step,
-                                0,
-                                &roots,
-                                &mut projected,
-                            )?;
+                        if clocks.reads(modulation.node) {
+                            clocks.positions(modulation.node, time, at_step, &mut projected)?;
                             for &clock in &projected {
                                 let mut point = marker(clock, period, PlaybackUse::Modulation);
                                 point.modulation = Some(modulation.id);
@@ -353,18 +317,8 @@ pub fn pattern_playback_live(
                     for dev in project.all_effects() {
                         if let EffectKind::Filter(patch) = dev.kind {
                             if let Some(env_pat) = patch.env_node_id {
-                                if roots.contains(&env_pat) {
-                                    projected.clear();
-                                    project_clock_to_target(
-                                        project,
-                                        env_pat,
-                                        request.node,
-                                        time,
-                                        at_step,
-                                        0,
-                                        &roots,
-                                        &mut projected,
-                                    )?;
+                                if clocks.reads(env_pat) {
+                                    clocks.positions(env_pat, time, at_step, &mut projected)?;
                                     for &clock in &projected {
                                         let mut point =
                                             marker(clock, period, PlaybackUse::Modulation);
@@ -384,188 +338,12 @@ pub fn pattern_playback_live(
     Ok(result)
 }
 
-/// Propagate an incoming fractional clock `time` from root node `from` down to
-/// `target`, transforming through temporal operators (`Shift`, `Reverse`, `TimeScale`,
-/// `Concat`, `Every`) and deduplicating identical projected clocks across diamond DAGs.
-#[allow(clippy::too_many_arguments)]
-fn project_clock_to_target(
-    project: &Project,
-    from: Id,
-    target: Id,
-    time: f64,
-    song_step: Option<u64>,
-    depth: usize,
-    ancestors: &HashSet<Id>,
-    out: &mut Vec<f64>,
-) -> Result<()> {
-    ensure!(depth < MAX_DEPTH, "Playback projection exceeds node depth");
-    let scope = song_step.and_then(|s| project.override_scope_at(s));
-    let (from, _) = project.resolve_node_override(scope, from);
-    if from == target {
-        if !out.iter().any(|&existing| (existing - time).abs() < 1e-9) {
-            out.push(time);
-        }
-        return Ok(());
-    }
-    if !ancestors.contains(&from) {
-        return Ok(());
-    }
-    let node = project.node(from).context("Node missing")?;
-    match &node.body {
-        NodeBody::Apply {
-            op,
-            bypassed: true,
-            main,
-            ..
-        } if op.can_bypass() => {
-            project_clock_to_target(
-                project,
-                *main,
-                target,
-                time,
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        NodeBody::Apply {
-            op: TransformOp::Shift { steps },
-            main,
-            ..
-        } => {
-            let effective_steps = project
-                .effective_node_param_at(
-                    song_step,
-                    &[],
-                    from,
-                    crate::params::NodeParam::ShiftSteps,
-                    *steps as f32,
-                    0,
-                )
-                .round();
-            project_clock_to_target(
-                project,
-                *main,
-                target,
-                time - f64::from(effective_steps),
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        NodeBody::Apply {
-            op: TransformOp::Reverse,
-            main,
-            ..
-        } => {
-            let p = project.node_period_in(*main, scope)?;
-            let is_ramp = matches!(
-                project.node_type_in(*main, scope)?,
-                crate::material::NodeType::Values(_)
-            ) && project.value_mode_in(*main, scope)?
-                == crate::params::ValueMode::Ramp;
-            let rev_time = crate::material::eval::reverse_time_f64(time, p, is_ramp);
-            project_clock_to_target(
-                project,
-                *main,
-                target,
-                rev_time,
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        NodeBody::Apply {
-            op: TransformOp::TimeScale { num, den },
-            main,
-            ..
-        } => {
-            let scaled = crate::material::eval::timescale_time_f64(time, *num, *den);
-            project_clock_to_target(
-                project,
-                *main,
-                target,
-                scaled,
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        NodeBody::Apply {
-            op: TransformOp::Every { interval },
-            main,
-            side,
-            ..
-        } => {
-            let chosen = match side.first().copied() {
-                Some(alt) => project.resolve_every_target_in(
-                    scope,
-                    *interval,
-                    *main,
-                    alt,
-                    time.floor() as i64,
-                )?,
-                None => *main,
-            };
-            project_clock_to_target(
-                project,
-                chosen,
-                target,
-                time,
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        NodeBody::Apply {
-            op: TransformOp::Concat,
-            main,
-            side,
-            ..
-        } => {
-            let (chosen, rem) = project.resolve_concat_time_in(scope, *main, side, time)?;
-            project_clock_to_target(
-                project,
-                chosen,
-                target,
-                rem,
-                song_step,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
-        }
-        other => {
-            for source in other.sources() {
-                if ancestors.contains(&source) {
-                    project_clock_to_target(
-                        project,
-                        source,
-                        target,
-                        time,
-                        song_step,
-                        depth + 1,
-                        ancestors,
-                        out,
-                    )?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Reverse dependency traversal visits each node once, including shared DAG branches.
 /// Returns `selected` plus every derived node that transitively consumes it.
 pub fn consuming_nodes(project: &Project, selected: Id) -> HashSet<Id> {
     let mut consumers: HashMap<Id, Vec<Id>> = HashMap::new();
     for node in &project.nodes {
-        for source in node.body.sources() {
+        for source in node.body.source_ids() {
             consumers.entry(source).or_default().push(node.id);
         }
     }
@@ -820,6 +598,7 @@ mod tests {
                 transport_step: 6,
                 segment: None,
                 active: &active,
+                live_values: &[],
                 audition: None,
             },
             PlaybackRequest {

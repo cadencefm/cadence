@@ -30,20 +30,11 @@ impl LiveSession {
     }
 
     pub(crate) fn projection(&self, step: u64) -> LiveProjection<'_> {
-        Self::project_live(&self.perf, step)
-    }
-
-    fn project_live(perf: &Performance, step: u64) -> LiveProjection<'_> {
-        LiveProjection {
-            transport_step: step,
-            segment: Some(perf.timeline().segment_at(step)),
-            active: perf.active(),
-            audition: perf.audition,
-        }
+        LiveProjection::at(&self.perf, step)
     }
 
     pub(crate) fn observe_follow(&mut self, doc: &Document, step: u64, request: PlaybackRequest) {
-        let live = Self::project_live(&self.perf, step);
+        let live = LiveProjection::at(&self.perf, step);
         let _ = self
             .follow
             .observe_live(doc.project(), doc.flags(), live, request);

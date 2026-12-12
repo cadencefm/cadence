@@ -11,10 +11,6 @@ The [architecture](ARCHITECTURE.md), [interaction contract](docs/spec/lenses-and
 - [ ] **MIDI.** Physical MiniLab note and CC recording, pickup, feedback and startup reconnect were exercised. The [virtual controller](src/bin/cadence-midi.rs) exercised Learn, saved mapping reload and loss of both ports while a note was held, followed by automatic reconnection over CoreMIDI. Repeat the unplug and reconnect on hardware. Check the original racks for hanging notes, verify LED and display recovery, and test renamed or duplicate ports against the [device guide](docs/guide/06-devices-audio-and-midi.md).
 - [ ] **Physical MIDI loss and rapid reconnect.** Stress a hardware burst during recording. Check that the [ordered gap report](crates/engine/src/midi.rs#L171) releases held notes without dropping a subsequent attack and that the warning remains readable. Exercise disconnect and reconnect within a single scan. [Endpoint identity](crates/engine/src/midi.rs#L361) cannot establish that a device disappeared if its backend reused the same handle before the next poll.
 
-## P2 · Verify editing in complex scores
-
-- [ ] **Ghost alignment with multiple clocks.** [Sibling notes](crates/app/src/phrase_bloom/ghosts.rs#L82) currently use one reading to anchor a linear page. Compare Reverse, TimeScale and two simultaneous readers at different offsets. Decide how to display multiple valid source times without implying that the same linear page applies to each reader.
-
 ## P3 · Design experiments after cleanup
 
 These are questions to answer with working examples before changing the contracts.
@@ -38,3 +34,4 @@ These are questions to answer with working examples before changing the contract
 - [ ] **File Hub navigation.** Check the [non-list tab navigation](crates/app/src/file_hub/mod.rs#L621) against the shared filter browser, including first and last row, page movement and switching between list and export tabs. Keep draft text intact while removing any duplicate cursor and preview decisions.
 - [ ] **Template and preset name collisions.** The [preset resolver](crates/app/src/apply/rack.rs#L172) checks template names before catalog IDs. Test a preset with the same ID as a template. Selecting a specific preset must load precisely the sound that was previewed.
 - [ ] **Very short Macro tiles.** When the tile is shorter than the minimum strip plus one binding row, verify the route to binding details through [the Macros controls](crates/gui/src/decks/macros.rs#L65) and maximize. Check both pinned and following tiles at 150%.
+- [ ] **Identify simultaneous readers.** Compare the [sibling ghosts](crates/app/src/phrase_bloom/ghosts.rs#L195) on a Stack with a shifted copy against Trace and Patchbay. Try revealing which path supplied each faint note on hover or keyboard focus. Verify the result at a merge where the same sibling note appears twice and on a pinned second visit.
