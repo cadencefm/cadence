@@ -1504,10 +1504,11 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
     close(out_preview[0], 1.2);
     close(out_preview[1], 0.5);
     let m_prev = meter(&mix, RackRef::Master);
-    let r_prev = mix
+    let (r_prev, non_finite) = mix
         .render_rack_meters()
-        .find(|m| m.rack == RackRef::Master)
+        .find(|(m, _)| m.rack == RackRef::Master)
         .expect("master render meter");
+    assert!(!non_finite);
     close(m_prev.input_peak[0], 0.7);
     close(m_prev.output_peak[0], 1.2);
     close(m_prev.output_peak[1], 0.5);
@@ -1525,9 +1526,9 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
     close(out_mon[0], 1.25);
     close(out_mon[1], 0.5);
     let m_mon = meter(&mix, RackRef::Master);
-    let r_mon = mix
+    let (r_mon, _) = mix
         .render_rack_meters()
-        .find(|m| m.rack == RackRef::Master)
+        .find(|(m, _)| m.rack == RackRef::Master)
         .expect("master render meter");
     close(m_mon.input_peak[0], 0.65);
     close(m_mon.output_peak[0], 1.25);
@@ -1555,6 +1556,9 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
         close(y[0], expected[0]);
         close(y[1], expected[1]);
         let m = meter(&mix, RackRef::Master);
+        assert!(mix
+            .render_rack_meters()
+            .any(|(meter, non_finite)| meter.rack == RackRef::Master && non_finite));
         assert!(
             m.clipped,
             "non-finite preview={preview:?} monitor={monitor:?} must latch Master clipped: {m:?}"
@@ -2108,9 +2112,9 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
         }
         mix_render.process_block(&blk, 1, &[], &[], &mut out);
     }
-    let rm = mix_render
+    let (rm, _) = mix_render
         .render_rack_meters()
-        .find(|m| m.rack == RackRef::Rack(1))
+        .find(|(m, _)| m.rack == RackRef::Rack(1))
         .expect("rack 1 render meter");
     assert!(
         rm.stereo_correlation < -0.99,
@@ -2142,7 +2146,10 @@ fn extreme_finite_samples_never_latch_rms_or_stereo_correlation_to_inf_or_nan() 
     blk[0].fill([1.0e25_f32, -1.0e25_f32]);
     mix.process_block(&blk, 1, &[], &[], &mut out);
 
-    for m in mix.meters().chain(mix.render_rack_meters()) {
+    for m in mix
+        .meters()
+        .chain(mix.render_rack_meters().map(|(meter, _)| meter))
+    {
         assert!(
             m.output_rms[0].is_finite() && m.output_rms[1].is_finite(),
             "output_rms must remain finite after extreme finite burst: {:?}",
