@@ -248,9 +248,7 @@ impl App {
         zone: u16,
         module: u16,
     ) -> Option<Arc<SampleData>> {
-        self.assets
-            .samples()
-            .get(&module_sample_key(rack, zone, module))
+        self.rack_sample(module_sample_key(rack, zone, module))
             .cloned()
     }
 

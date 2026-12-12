@@ -1,9 +1,6 @@
-//! Authoritative `COMMANDS` & `HELP_ENTRIES` catalog shared across the Action Palette (`` ` `` / `:`),
-//! `?` Help cheatsheet, and automated binding-drift verification.
-
+//! Static Action Palette commands and their operations.
 use crate::drafts::WorkflowKind;
 use crate::layout::DeckKind;
-use crate::view::{HelpEntry, HelpTab};
 use crate::TransportCommand;
 use crate::{DevicesTab, FileHubTab, SampleEditOp};
 use cadence_core::config::ThemeId;
@@ -882,270 +879,18 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     ),
 ];
 
-/// Authoritative `?` Help catalog covering modeless Bimanual Left-Hand + Mouse ergonomics,
-/// Key-Hold + Mouse-Flick Cursor Pies, 270° Rotary Arc Knobs, `Phrase Bloom`, `Conductor Orbit`,
-/// and Full CUA shortcuts.
-pub const HELP_ENTRIES: &[HelpEntry] = &[
-    // Navigate & Workspace
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "DECKS",
-        keys: "1 Score · 2 Material Rack · 3 Sound Rack · 4 Mixer · 5 Sample · Tab/Shift+Tab · G pie",
-        summary: "Direct left-hand number row jumps to core decks · Tab cycles tiles · G blooms the Go Pie for Bank, Macros, Take, Graph, Devices & Output",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "PALETTE",
-        keys: "` · Cmd/Ctrl+K · ↑/↓ · Tab · Enter · Esc",
-        summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, node, lane, channel, macro or modulation",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "CURSOR PIES",
-        keys: "Q target/bind · G go · T transport · Z layout/zoom · V lens · Right-Hold · ← Center/R-Click back · Esc",
-        summary: "Hold Q/G/T/Z/V or Right-Button, aim ≥18px toward a sector, and release to fire or enter ▸ sub-ring (or return <18px to cancel) · Sculpt sliders park open for Left-Drag",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "MOUSE & GESTURES",
-        keys: "Left-Click/Drag/Double-Click · Shift+Drag 10× fine · Alt+Click reset · Alt+Drag dup · Middle-Drag pan · Middle-Click · Right-Hold ray · Wheel · Shift+Wheel · Cmd/Ctrl+Wheel · Alt+Wheel · Pinch",
-        summary: "Left-Click selects without jumping values (or re-anchors open radial to uncovered sibling) · (dx - dy) Left-Drag turns knobs/faders/handles · Middle-Click toggles Phrase Bloom / Target Pie · Middle-Drag pans · Shift+Wheel 1D horizontal scroll · Cmd/Ctrl+Wheel & Pinch H-zoom · Alt+Wheel & Alt+Pinch V-zoom",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "LEFT-HAND CLUSTER",
-        keys: "W mute/byp · S solo · E/= exact · 0 reset · R rename/props · A audition · D dup/fork · F fit · X del · Shift+X del container · C compose/add · Space · Shift+Space",
-        summary: "Stationary WASD-zone verbs act hover-first on whatever entity or knob sits under the cursor (falling back to the active deck's selection)",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "CUA SHORTCUTS",
-        keys: "Ctrl+z · Ctrl+Shift+z · Ctrl+y · Ctrl+x/c/v/a · Ctrl+s · Ctrl+Shift+s · Ctrl+f · Ctrl+o · Ctrl+Shift+e · Ctrl+n · Ctrl+Shift+n · Ctrl+i · Ctrl+, · Ctrl+j · Ctrl+q",
-        summary: "Full standard Cmd (macOS) & Ctrl shortcuts: Undo · Redo · Cut/Copy/Paste/Select All · Save/Save As · File Hub (Cmd/Ctrl+F & O) · Export · Create/New Project · Song Props · Settings · Jam · Quit",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "LAYOUT & ZOOM",
-        keys: "Z pie (Z max · W pin · E next · X close · S only · D → 1–4 presets) · F fit · Ctrl+=/−/0",
-        summary: "Workspace presets (Compose / Sound Design / Mix / Song Map) · maximize/pin/close/only tiles via Z Cursor Pie · F frames full song/wave/pattern",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "SEARCH",
-        keys: "/ · Enter · Esc · Ctrl+u",
-        summary: "Universal filter in Bank, Sample/Preset/Groove Browsers, File Hub, Picker & Help · Enter applies · Esc clears then closes",
-    },
-    HelpEntry {
-        tab: HelpTab::Navigate,
-        category: "GRAPH",
-        keys: "G → E → 2 · Click/Enter open · C add link · E edit · R route · X/Shift+X unlink · V Signal ↔ Composition · F fit",
-        summary: "Interactive Signal & Composition Graphs: open deck · route bus · add/unlink Send, Mod & Duck cables · V toggles Composition chain graph",
-    },
-    // Compose & Edit
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "ARRANGE",
-        keys: "1 · Drag move/trim · Alt+Drag dup · Click ~Section → Section Orbit · D dup · W/S mute/solo · R edit · X/Shift+X del · V lens · F fit",
-        summary: "Always-live timeline clips and section headers · drag clips across bars/lanes · click any ~Section band to inspect its polyrhythmic Conductor Orbit",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "PHRASE BLOOM",
-        keys: "2 · C or Middle-Click · W/E/R/T ↑ · S/D/F/G ↓ · A repeat · X rest · 1–4/. dur · /2–5 tuplet · Z P/L/R chord/triad · Esc",
-        summary: "Stationary left-hand melodic & harmonic continuation halo anchored at the active note: step/skip/5th/octave up & down, repeat, rest, duration, tuplets & Neo-Riemannian triads",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "PIANO ROLL",
-        keys: "2 · Click toggle/select · Drag move/trim · Alt+Drag dup · Double-Click/X del · Q/Right-Click Note Sculpt (Vel/Gate/Prob) · A audition",
-        summary: "Direct modeless piano roll with top-ring Velocity, Gate & Probability radial sculpt sliders and key-aware flat/sharp chord rulers",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "STEP INSERT",
-        keys: "i · 1–8 · zsxdcvgbhnjm, · Shift · </> oct · . rest · Esc",
-        summary: "Piano-keyboard step entry (preserves chord stack when editing a chord voice) · Shift accents · . rest · Esc returns to Studio",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "CONDUCTOR ORBIT",
-        keys: "Placement/Section deck · V [Orbit|Roll] · Drag phase handle · Click ring/callout · C [+ Wrap] · W bypass · X unwrap",
-        summary: "Polyrhythmic concentric phase-ring visualizer showing hero & sibling loops (1b/2b/4b), live playhead phase ray, evaluated note constellations, and draggable offset_steps phase handle",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "DERIVED & FREEZE",
-        keys: "Click source pill · D fork · Shift+D derive · Q → Freeze/Vary/Inspect",
-        summary: "Follow upstream source pills directly · fork independent copies · wrap derived transforms · freeze procedural/derived material into editable steps",
-    },
-    HelpEntry {
-        tab: HelpTab::Compose,
-        category: "VALUES",
-        keys: "2 · Drag breakpoint · E/Double-Click exact · 0/X del point · Q → Hold/Ramp",
-        summary: "Direct 2D breakpoint curve editing with Hold/Ramp interpolation and live Macro/Modulation consumer links",
-    },
-    // Node Algebra, Context & Variations
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "VARIATION",
-        keys: "Q → Vary · Detach Node (Palette) · Exception Bar click (Roll)",
-        summary: "A Variation follows its base node and stores only changed/rested steps; Placement exceptions apply to one occurrence; Detach materializes a full copy",
-    },
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "CONTEXT",
-        keys: "Conductor (Song → Section → Instance) · Voice knobs (Lane → Placement) · Follow/Own/Instance",
-        summary: "Key, harmony, tempo and feel inherit from the conductor by time; transpose, dynamics and local feel come from the lane and placement",
-    },
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "EUCLIDEAN",
-        keys: "C → e (New Euclidean) · R edit · Q → Freeze",
-        summary: "Generate Bjorklund Euclidean rhythm (pulses, steps, rotation) via Create workflow · R edits parameters · Freeze bakes to literal",
-    },
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "HARMONY",
-        keys: "C [+ Wrap] · follow · mask · transpose · velocity · control · from · fold",
-        summary: "Follow degree curve · mask by rhythm · transpose · scale velocity · attach per-note Control curve · notes from values · octave range-fold",
-    },
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "TIME & GROOVE",
-        keys: "C [+ Wrap] · arp · swing · ratchet · time scale · shift · reverse",
-        summary: "Arpeggiate held chords (up/down/up-down/random) · micro-swing · sub-step ratchets · rational time scale · rotate · mirror",
-    },
-    HelpEntry {
-        tab: HelpTab::Algebra,
-        category: "STRUCTURE",
-        keys: "C [+ Wrap] · every · concat · stack · shape · chance · W bypass",
-        summary: "Cycle alternation · sequence nodes · poly-stack · velocity/gate envelope · seeded chance · W bypasses any type/period-preserving transform",
-    },
-    // Sound & Studio FX
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "ROTARY KNOB GRID",
-        keys: "(dx - dy) Left-Drag · Shift+Drag 10× fine · Alt+Click/0 reset · Double-Click/E exact · Right-Click/Q Bind Pie",
-        summary: "Shared multi-column wrapping 270° rotary arc knobs (unipolar 7→5 o'clock & bipolar 12 o'clock detent + live glowing mod ring) and stepped selector switches",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "RACK PANEL",
-        keys: "3 · Module pills · Rotary knob grid · 2D plot + corner DRY SCOPE · C/X add/del mod · V tab · Q Bind Pie · A audition",
-        summary: "Eurorack Panel with simultaneous wrapping rotary knobs (incl. outgoing cable attenuverters), full-width 2D waveform/Bode/ADSR plot, and quiet corner DRY SCOPE inset",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "PATCHBAY & ZONES",
-        keys: "3 → V (Patchbay/Zones) · Drag port to patch · D patch · Drag cable knob · Drag 2D Key×Vel zone box · C/D/X zone · Ctrl+b sample",
-        summary: "4-column Eurorack patchbay with z-1 feedback cables + 2D Key×Velocity multi-zone mapper with top rotary knob grid & corner DRY SCOPE",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "PRESETS",
-        keys: "Q → Presets · ←/→ category · ↑/↓ preview · / filter · A audition · s save · R reload · Enter load · Esc restore",
-        summary: "Unified Rack Preset Browser (All/Synth/Sampler/Drums/Kit/Modular + bare templates) with live non-destructive preview",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "MIXER & FX",
-        keys: "4 · Drag fader/pan/send · W/S mute/solo · C add FX/send/duck · 0 unity · E exact · Right-Click/Q Bind Pie",
-        summary: "Full-height console strips + 8 zero-alloc studio FX (EQ, Filter, Comp, Limiter, Drive, Delay, Chorus, Reverb) with wrapping rotary knobs & 2D handle stages",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "SAMPLE / SLICE",
-        keys: "5 · Ctrl+b browse · Drag crop/loop/slice flags & top knobs · C slice · X/Shift+X del/clear · R rename · A audition · F fit · Q Sample Pie",
-        summary: "Zoomable Waveform, Slicer & Live Input Recording Monitor: zero-crossing crop/loop, transient/grid slicing, offline WAV Trim/Normalize/Reverse/Fade, Slice→Rack Kit & RIFF write",
-    },
-    HelpEntry {
-        tab: HelpTab::SoundFx,
-        category: "BOUNCE & RECORD",
-        keys: "T → R → D Bounce · T → R → R/E/W Record Audio (Arm/Dialog/Monitor)",
-        summary: "Resample selection into a Sampler Rack or arm quantized 24-bit WAV audio input recording via the Transport Cursor Pie (T)",
-    },
-    // Live Performance, Launchpad & Jam
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "TRANSPORT PIE",
-        keys: "Space · Shift+Space play from target · \\ loop · T pie (Stop · Loop · Follow · Bounce · Clear Clips · Take · Audio Rec · Timing)",
-        summary: "Instant playback control plus 0-click Transport Cursor Pie (T) for loop bounds, take arming, quantized audio capture, bounce, and LiveTiming",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "STAGING",
-        keys: "Alt+Enter · Enter/f fire · x discard · Ctrl+z pop · Esc",
-        summary: "Stage synchronized multi-lane launches, mutes, solos, and section jumps cleanly on the next musical boundary",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "MACROS",
-        keys: "G → E → 1 · Drag 270° hero dials & binding range bars · C bind · E exact · 0 reset · R rename · Q/Right-Click Bind Pie",
-        summary: "8 project Macro controls (M1–M8) with glowing live modulation arcs, multi-parameter range bindings, and instant MIDI Learn",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "DEVICES",
-        keys: "G → E → 4 · V Audio ↔ MIDI · M learn · C add map · W invert · X/Shift+X del/clear · R rescan",
-        summary: "Choose ports in DEVICE & PROFILE. For NOTE+CC REC, search the palette for Toggle MIDI Note + CC Recording.",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "LAUNCHPAD",
-        keys: "G → W (Bank) · V Launch ↔ Material · Click/Enter launch (Shift+Enter now) · C add · W/S mute/solo · X release · A audition",
-        summary: "Row-oriented Launchpad (lanes=rows, launchable nodes=cards, top SECTIONS pills open Section Orbit or trigger section jumps)",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "JAM & ALT LAYER",
-        keys: "Ctrl+j · G → E → W · 1–0 sections · q–p lanes · z–, piano · </> oct · Alt+1–0 · Alt+q–p · Alt+m/s/x/c · Alt+Enter",
-        summary: "Dedicated live keyboard HUD (Cmd/Ctrl+J) and global Alt performance layer for section jumps, lane overrides, and atomic Keep Override",
-    },
-    HelpEntry {
-        tab: HelpTab::LiveJam,
-        category: "TAKE DECK",
-        keys: "G → E → 3 · T → R → T arm take · Click bar · Enter/Alt+c keep range · Ctrl+s/Ctrl+Shift+s save · X/Shift+X clear/discard",
-        summary: "Non-destructive performance journal capturing live launches, mutes, section jumps, and edits bar-by-bar for selective Keep into Score",
-    },
-    // Files, Settings & CLI
-    HelpEntry {
-        tab: HelpTab::FilesCli,
-        category: "FILE HUB",
-        keys: "Ctrl+f · Ctrl+o · Ctrl+Shift+s · Ctrl+Shift+e · Ctrl+s save · ←/→ Tab 1–5 · / filter · F Finder",
-        summary: "5-tab Hub (Cmd/Ctrl+F or Cmd/Ctrl+O): Quick Open · Browse · Save (+ Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems",
-    },
-    HelpEntry {
-        tab: HelpTab::FilesCli,
-        category: "SONG PROPS",
-        keys: "Cmd/Ctrl+I · G → F → R · Click cycle/edit · ←/→ adjust · Alt-Click/0 reset · Cmd/Ctrl+Z undo",
-        summary: "Edit song Title, Tempo, Time Signature, Key Root, Scale (13 scales), Harmony, Feel, Length (Bars), End Rule & Live Timing on the undo stack",
-    },
-    HelpEntry {
-        tab: HelpTab::FilesCli,
-        category: "SETTINGS",
-        keys: "Cmd/Ctrl+, · G → F → C · Click cycle/edit · ←/→ adjust · Alt-Click/0 reset · a/x dir · F Finder · Cmd/Ctrl+S save",
-        summary: "Theme (Cadence Dark / Midnight Neon / Studio Light) · UI Scale (85%–150%) · layout · hints · follow · sample_dirs/preset_dirs",
-    },
-    HelpEntry {
-        tab: HelpTab::FilesCli,
-        category: "CLI & IO",
-        keys: "--project · --import · --render · --take · --stdio",
-        summary: "Launch/import song · offline 16-bit WAV/stem render · replay live take · crash recovery · JSONL / MCP control API",
-    },
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::{
-        resolve_chord_binding, resolve_normal_binding, BindingScope, ChordContext, NormalScope,
-        NormalVerb, OverlaySubMode, CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS,
+        resolve_normal_binding, BindingScope, ChordContext, NormalScope, NormalVerb,
+        OverlaySubMode, CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS,
         FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS,
         PROPERTY_BINDINGS, SETTINGS_BINDINGS,
     };
     use crate::input::parse_key_stroke;
     use crate::radial::RadialLeader;
-    use crate::{App, KeyCode};
+    use crate::{App, KeyCode, KeyEvent, KeyModifiers};
     use cadence_core::material::Project;
     use std::collections::HashSet;
 
@@ -1154,7 +899,7 @@ mod tests {
         for &scope in NormalScope::ALL {
             let mut seen_normal: Vec<(KeyCode, u8, NormalVerb)> = Vec::new();
             for b in NORMAL_BINDINGS {
-                if !b.scope.matches(scope) {
+                if !b.scope.scope.matches(scope) {
                     continue;
                 }
                 let spec = b.scope.specificity();
@@ -1184,7 +929,8 @@ mod tests {
                 KeyCode::Down,
             ] {
                 assert!(
-                    resolve_normal_binding(scope, unbound).is_none(),
+                    resolve_normal_binding(scope, KeyEvent::new(unbound, KeyModifiers::NONE))
+                        .is_none(),
                     "Cursor-motion key {unbound:?} must stay unbound in workspace scope {scope:?}"
                 );
             }
@@ -1314,85 +1060,31 @@ mod tests {
     }
 
     #[test]
-    fn help_entries_left_hand_cluster_and_cua_chords_reject_keymap_drift() {
+    fn studio_actions_resolve_across_lenses() {
         for &scope in NormalScope::ALL {
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('`')).map(|b| b.verb),
-                Some(NormalVerb::OpenPalette)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('q')).map(|b| b.verb),
-                Some(NormalVerb::OpenTargetPie)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('g')).map(|b| b.verb),
-                Some(NormalVerb::OpenGoPie)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('t')).map(|b| b.verb),
-                Some(NormalVerb::OpenTransportPie)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('z')).map(|b| b.verb),
-                Some(NormalVerb::OpenLayoutPie)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('v')).map(|b| b.verb),
-                Some(NormalVerb::OpenLensPie)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('e')).map(|b| b.verb),
-                Some(NormalVerb::ExactValueEntry)
-            );
-            assert_eq!(
-                resolve_normal_binding(scope, KeyCode::Char('0')).map(|b| b.verb),
-                Some(NormalVerb::ResetDefault)
-            );
-        }
-
-        for entry in HELP_ENTRIES {
-            assert!(
-                !entry.keys.contains("hjkl") && !entry.keys.contains("e EDIT"),
-                "HELP_ENTRIES[{}] must advertise only active Studio shortcuts: {}",
-                entry.category,
-                entry.keys
-            );
-            for raw_chunk in entry.keys.split(|c: char| c.is_whitespace() || c == '·') {
-                let chunk = raw_chunk.trim_matches(|c| matches!(c, '(' | ')' | ','));
-                for tok in chunk.split('/') {
-                    let tok = tok.trim();
-                    if tok.starts_with("Ctrl+")
-                        && tok != "Ctrl+u"
-                        && !tok.contains('−')
-                        && !tok.ends_with('+')
-                        && tok.chars().filter(|&c| c == '+').count() <= 2
-                    {
-                        if let Ok(ev) = parse_key_stroke(tok) {
-                            let resolved = ChordContext::ALL
-                                .iter()
-                                .any(|&ctx| resolve_chord_binding(ctx, ev).is_some());
-                            assert!(
-                                resolved,
-                                "HELP_ENTRIES[{}] advertises unbound chord {tok:?}",
-                                entry.category
-                            );
-                        }
-                    }
-                }
+            for (stroke, expected) in [
+                ("`", NormalVerb::OpenPalette),
+                ("q", NormalVerb::OpenTargetPie),
+                ("g", NormalVerb::OpenGoPie),
+                ("t", NormalVerb::OpenTransportPie),
+                ("z", NormalVerb::OpenLayoutPie),
+                ("v", NormalVerb::OpenLensPie),
+                ("e", NormalVerb::ExactValueEntry),
+                ("0", NormalVerb::ResetDefault),
+                ("d", NormalVerb::DuplicateOrDerive),
+                ("Shift+d", NormalVerb::DeriveTransform),
+                ("x", NormalVerb::DeleteOrClear),
+                ("X", NormalVerb::DeleteContainer),
+                ("Space", NormalVerb::TogglePlay),
+                ("Shift+Space", NormalVerb::PlayFromTarget),
+            ] {
+                let key = parse_key_stroke(stroke).unwrap();
+                assert_eq!(
+                    resolve_normal_binding(scope, key).map(|b| b.verb),
+                    Some(expected)
+                );
             }
         }
-
-        assert!(HELP_ENTRIES.iter().any(|e| e.category == "CURSOR PIES"));
-        assert!(HELP_ENTRIES
-            .iter()
-            .any(|e| e.category == "ROTARY KNOB GRID"));
-        assert!(HELP_ENTRIES.iter().any(|e| e.category == "CONDUCTOR ORBIT"));
-        let gestures = HELP_ENTRIES
-            .iter()
-            .find(|e| e.category == "MOUSE & GESTURES")
-            .expect("MOUSE & GESTURES HelpEntry");
-        assert!(gestures.keys.contains("Shift+Wheel") && gestures.keys.contains("Pinch"));
-        assert!(gestures.summary.contains("(dx - dy)") && gestures.summary.contains("re-anchors"));
     }
 
     #[test]
@@ -1631,7 +1323,7 @@ mod tests {
 
         let app =
             App::new_in_memory(Project::demo(), PathBuf::from("catalog_pie_paths.json")).unwrap();
-        let shortcuts = crate::palette::ShortcutIndex::new(&app);
+        let shortcuts = app.palette_shortcuts();
         for spec in COMMANDS {
             let shortcut = shortcuts.label(spec.op);
             for clause in shortcut.split(" · ") {

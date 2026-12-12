@@ -1724,9 +1724,8 @@ mod tests {
         assert_eq!(s.loop_start, 100);
         assert_eq!(s.loop_end, 400);
         assert!(app
-            .assets
-            .samples()
-            .contains_key(&module_sample_key(rack_id, zone.id, smp_mod.id)));
+            .rack_sample(module_sample_key(rack_id, zone.id, smp_mod.id))
+            .is_some());
         // Auto-wired Sampler -> Out.In
         let out_id = zone.out_module().unwrap().id;
         assert!(zone.cables.iter().any(|c| c.from_module == smp_mod.id
@@ -1863,7 +1862,9 @@ mod tests {
         .unwrap();
         let rack_id = app.project().voice_racks().next().unwrap().id;
 
-        // 1. Bounce into existing Rack zone (auto-adds Sampler module!)
+        let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
+
+        // A replacement follows the zone selected before rendering began.
         let out = app
             .apply(Action::Bounce {
                 scope: Some(BounceScope::Range {
@@ -1872,10 +1873,9 @@ mod tests {
                 }),
                 name: Some("Lead Resample".into()),
                 create_lane: false,
-                target: Some(BounceTarget::RackZone {
+                target: Some(BounceTarget::ReplaceZone {
                     rack: rack_id,
-                    zone_index: Some(0),
-                    midi: None,
+                    zone_id,
                     zone_name: None,
                 }),
             })
@@ -1884,19 +1884,53 @@ mod tests {
         std::fs::create_dir_all(req.output_path.parent().unwrap()).unwrap();
         write_synthetic_wav_with_riff_meta(&req.output_path, 512, 60, 0, 127, 0, 0);
         io.insert_file(&req.output_path, std::fs::read(&req.output_path).unwrap());
+        let mut patch = app.voice_patch(rack_id).unwrap().clone();
+        let mut other = patch.zones[0].clone();
+        other.id = patch.next_zone_id();
+        other.name = "Other".into();
+        patch.zones.insert(0, other.clone());
+        app.commit(
+            vec![Edit::UpdateRackVoice {
+                id: rack_id,
+                voice: patch,
+            }],
+            "Insert zone".into(),
+        )
+        .unwrap();
         app.complete_bounce(&req, 0.25).unwrap();
-        let z0 = &app.voice_patch(rack_id).unwrap().zones[0];
+        let patch = app.voice_patch(rack_id).unwrap();
+        assert_eq!(patch.zones[0], other);
+        let z0 = &patch.zones[1];
+        assert_eq!(z0.id, zone_id);
         let smp_mod = z0
             .modules
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .expect("Sampler added to target Rack zone");
         assert!(app
-            .assets
-            .samples()
-            .contains_key(&module_sample_key(rack_id, z0.id, smp_mod.id)));
+            .rack_sample(module_sample_key(rack_id, z0.id, smp_mod.id))
+            .is_some());
 
-        // 2. Bounce into brand-new Sampler Rack (`BounceTarget::NewSampler`).
+        // A missing zone cannot consume a completed bounce, even if another zone remains.
+        let mut patch = app.voice_patch(rack_id).unwrap().clone();
+        patch.zones.retain(|zone| zone.id != zone_id);
+        app.commit(
+            vec![Edit::UpdateRackVoice {
+                id: rack_id,
+                voice: patch,
+            }],
+            "Remove destination".into(),
+        )
+        .unwrap();
+        let before = app.project().clone();
+        assert!(app
+            .complete_bounce(&req, 0.25)
+            .unwrap_err()
+            .to_string()
+            .contains("Target zone"));
+        assert_eq!(app.project(), &before);
+
+        // Bounce into a new sampler rack.
         let before_count = app.project().voice_racks().count();
         let out2 = app
             .apply(Action::Bounce {
@@ -1921,11 +1955,9 @@ mod tests {
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .unwrap();
-        assert!(app.assets.samples().contains_key(&module_sample_key(
-            new_rack.id,
-            new_z.id,
-            new_smp.id
-        )));
+        assert!(app
+            .rack_sample(module_sample_key(new_rack.id, new_z.id, new_smp.id))
+            .is_some());
     }
 
     #[test]

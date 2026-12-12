@@ -2,11 +2,12 @@
 use super::OverlayStack;
 use crate::commands::{resolve_help_binding, HelpVerb};
 use crate::preview_browser::{FilterCommand, FilterInput};
-use crate::view::{HelpEntry, HelpTab, HelpView, HELP_ENTRIES};
+use crate::view::{HelpEntry, HelpTab, HelpView};
 use crate::{KeyEvent, KeyEventKind};
 
 #[derive(Clone, Debug, Default)]
 pub struct HelpUiState {
+    entries: Vec<HelpEntry>,
     tab: usize,
     query: String,
     filter: FilterInput,
@@ -33,7 +34,13 @@ impl HelpUiState {
         active
     }
 
-    pub(crate) fn prepare(&mut self, tab: Option<HelpTab>, scroll: usize) -> usize {
+    pub(crate) fn prepare(
+        &mut self,
+        entries: Vec<HelpEntry>,
+        tab: Option<HelpTab>,
+        scroll: usize,
+    ) -> usize {
+        self.entries = entries;
         self.clear_search();
         if let Some(index) = tab.and_then(|t| HelpTab::ALL.iter().position(|choice| *choice == t)) {
             self.tab = index;
@@ -42,15 +49,15 @@ impl HelpUiState {
     }
 
     /// An active query searches across all tabs, including their names.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = HelpEntry> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &HelpEntry> {
         let active = HelpTab::ALL[self.tab];
         let query = self.query.trim().to_ascii_lowercase();
-        HELP_ENTRIES.iter().copied().filter(move |e| {
+        self.entries.iter().filter(move |e| {
             if query.is_empty() {
                 return active == HelpTab::All || e.tab == active;
             }
             query.split_whitespace().all(|token| {
-                [e.category, e.keys, e.summary, e.tab.label()]
+                [e.category, &e.keys, e.summary, e.tab.label()]
                     .into_iter()
                     .any(|field| field.to_ascii_lowercase().contains(token))
             })
@@ -58,7 +65,7 @@ impl HelpUiState {
     }
 
     pub(crate) fn view(&self, scroll: usize) -> HelpView {
-        let entries: Vec<_> = self.entries().collect();
+        let entries: Vec<_> = self.entries().cloned().collect();
         HelpView {
             tabs: HelpTab::ALL
                 .iter()
@@ -69,7 +76,7 @@ impl HelpUiState {
             query: self.query.clone(),
             searching: self.searching(),
             scroll: scroll.min(entries.len().saturating_sub(1)),
-            total_entries: HELP_ENTRIES.len(),
+            total_entries: self.entries.len(),
             entries,
         }
     }

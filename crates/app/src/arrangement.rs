@@ -709,7 +709,7 @@ impl App {
         self.workspace.select_node(Some(source.node));
         self.show_workspace(Workspace::Pattern);
         self.workspace.set_pattern_scope(EditScope::Definition);
-        self.workspace.pattern_state_mut().cursor = source.step;
+        self.set_cursor(source.step);
         self.input.clear_material_query();
         self.status = format!(
             "{} · source offset {} / step {} · Esc returns to event",
@@ -728,7 +728,7 @@ impl App {
         self.show_workspace(Workspace::Pattern);
         self.workspace
             .set_pattern_scope(EditScope::Placement(note.key.placement));
-        self.workspace.pattern_state_mut().cursor = note.local_step as usize;
+        self.set_cursor(note.local_step as usize);
         self.status =
             "Placement-local occurrence · underlying node stays unchanged · Esc returns to event"
                 .into();
@@ -820,8 +820,7 @@ impl App {
             .focus_block(lane_id, placement_id, Some(node_id));
         self.workspace.sync_unpinned_focused_pattern_target(node_id);
         self.workspace.arrange_mut().step = start_step;
-        self.workspace.set_pattern_scope(EditScope::Definition);
-        self.workspace.pattern_state_mut().cursor = 0;
+        self.workspace.begin_material(EditScope::Definition);
         // Align the transport playhead to the snapped start of the newly created clip
         // instead of leaving it stranded at the first click's sub-bar step.
         if let Ok(cue_out) = self.cue_song(start_step as usize, self.session.performance().playing)

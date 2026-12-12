@@ -214,7 +214,7 @@ impl App {
             },
         );
 
-        let all_entries: Vec<FilterEnvPreset> = self.assets.filter_grooves.grooves().to_vec();
+        let all_entries: Vec<FilterEnvPreset> = self.filter_grooves().grooves().to_vec();
         let initial_cursor = all_entries
             .iter()
             .position(|g| g.id == original_env_pattern)
@@ -440,13 +440,12 @@ impl App {
         });
 
         let bank_source = self
-            .assets
-            .filter_grooves
+            .filter_grooves()
             .source_path()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
             .map(str::to_string)
             .unwrap_or_else(|| {
-                if self.assets.filter_grooves.is_empty() {
+                if self.filter_grooves().is_empty() {
                     "No bank loaded".into()
                 } else {
                     "Loaded bank".into()
@@ -492,7 +491,7 @@ impl App {
             bail!("{} is not a Filter effect", dev.name);
         };
         let preset = match fp.env_node_id {
-            None => self.assets.filter_grooves.preset(fp.env_pattern),
+            None => self.filter_grooves().preset(fp.env_pattern),
             Some(nid) => {
                 let compiled = self
                     .doc
@@ -616,7 +615,7 @@ impl App {
                 )
             }
             None => {
-                let preset = self.assets.filter_grooves.preset(fp.env_pattern);
+                let preset = self.filter_grooves().preset(fp.env_pattern);
                 let compiled = preset.compile();
                 let stem = strip_groove_id_prefix(&preset.name);
                 let suggested = format!("{stem} Custom");
@@ -664,7 +663,7 @@ impl App {
             let cat = self.io.load_filter_grooves_file(&bank_path)?;
             Ok(cat.grooves().to_vec())
         } else {
-            Ok(self.assets.filter_grooves.grooves().to_vec())
+            Ok(self.filter_grooves().grooves().to_vec())
         }
     }
 
@@ -714,11 +713,8 @@ impl App {
         let bank_path = self.filter_groove_bank_save_path();
         self.io.save_filter_grooves_file(&bank_path, &grooves)?;
 
-        // Reload active catalog via HostIo (prioritizing `<asset_base>/presets`) and refresh RT bank!
-        let roots = self.filter_groove_search_roots();
-        let reloaded = self.io.load_filter_grooves(&roots);
-        let bank_count = reloaded.len();
-        self.set_filter_grooves(reloaded);
+        self.refresh_catalogs(state::CatalogRefresh::Grooves);
+        let bank_count = self.filter_grooves().len();
 
         let needs_project_edit = self.effect(device_id).is_some_and(|(_, d)| match d.kind {
             EffectKind::Filter(fp) => fp.env_pattern != target_id || fp.env_node_id.is_some(),
@@ -757,29 +753,12 @@ impl App {
 
     // ─── Load / Reload External Filter Groove Bank ──────────────────────────
 
-    fn resolve_groove_bank_path(&self, raw: &Path) -> PathBuf {
-        if self.io.is_file(raw) {
-            return raw.to_path_buf();
-        }
-        if raw.is_relative() {
-            let rel_project = self.doc.asset_base().join(raw);
-            if self.io.is_file(&rel_project) {
-                return rel_project;
-            }
-            for root in self.filter_groove_search_roots() {
-                let candidate = root.join(raw);
-                if self.io.is_file(&candidate) {
-                    return candidate;
-                }
-            }
-        }
-        raw.to_path_buf()
-    }
-
     /// Load an arbitrary Filter Groove Bank JSON file via `self.io` (shared by File Hub,
     /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let resolved = self.resolve_groove_bank_path(path);
+        let resolved =
+            self.assets
+                .resolve_groove_bank_path(self.io.as_ref(), self.doc.asset_base(), path);
         let catalog = self.io.load_filter_grooves_file(&resolved)?;
         let count = catalog.len();
         let label = resolved
@@ -801,15 +780,14 @@ impl App {
 
     /// Reload the active Filter Groove Bank from standard preset search roots (`Action::ReloadGrooveBank`).
     pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
-        let roots = self.filter_groove_search_roots();
-        let reloaded = self.io.load_filter_grooves(&roots);
-        let count = reloaded.len();
-        let label = reloaded
+        self.refresh_catalogs(state::CatalogRefresh::Grooves);
+        let count = self.filter_grooves().len();
+        let label = self
+            .filter_grooves()
             .source_path()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
             .unwrap_or("presets/filter_grooves.json")
             .to_string();
-        self.set_filter_grooves(reloaded);
         self.refresh_audio()?;
         self.status = if count == 0 {
             "Reloaded Filter Groove Bank (no bank found in preset roots)".into()

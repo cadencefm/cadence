@@ -3,7 +3,6 @@
 use crate::drafts::{Draft, DraftOutcome, DraftView, PropertySheet, WorkflowDraft, WorkflowKind};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::SampleIssue;
-use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RACK_ID};
 use cadence_core::mixer::{
     Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
@@ -118,7 +117,7 @@ pub use layout::{
     DeckKind, MaterialEditScope, MaterialRackState, MaterialRackTab, ScoreInlineFocus,
     ScoreLensState,
 };
-pub use midi::{MidiConnectRequest, MidiLogEntry};
+pub use midi::{MidiConnectRequest, MidiLogEntry, MidiPort};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
 pub use param_ops::{PinScope, ScoreControl, ScorePin};
 pub use perform::{
@@ -312,8 +311,8 @@ pub struct Outcome {
     pub discard_recovery: bool,
     /// Outgoing semantic MIDI feedback packets (OLED display, RGB pad/transport LEDs, CC echo).
     pub midi_feedback: Vec<cadence_core::midi_map::MidiFeedback>,
-    /// Optional request for the host to connect/disconnect MIDI input/output ports.
-    pub midi_connect: Option<MidiConnectRequest>,
+    /// Independent changes to the MIDI input and feedback destination.
+    pub midi_connect: MidiConnectRequest,
     /// Request for the host to rescan hot-plugged OS MIDI ports.
     pub midi_rescan: bool,
     /// Request for the host to reconfigure the live hardware audio stream (output, rate, buffer).
@@ -385,19 +384,7 @@ impl Outcome {
         self.quit |= quit;
         self.discard_recovery |= discard_recovery;
         self.midi_feedback.extend(midi_feedback);
-        if let Some(next_conn) = midi_connect {
-            match &mut self.midi_connect {
-                Some(existing) => {
-                    if next_conn.input.is_some() {
-                        existing.input = next_conn.input;
-                    }
-                    if next_conn.output.is_some() {
-                        existing.output = next_conn.output;
-                    }
-                }
-                None => self.midi_connect = Some(next_conn),
-            }
-        }
+        self.midi_connect.merge(midi_connect);
         self.midi_rescan |= midi_rescan;
         if audio_reconfigure.is_some() {
             self.audio_reconfigure = audio_reconfigure;
@@ -488,10 +475,14 @@ impl App {
             None => io.current_dir()?,
         };
         let default_config = cadence_core::config::UserConfig::default();
-        let presets = io.discover_presets(&[], Some(&save_path), &default_config);
-        let groove_roots = filter_groove_roots_for(&asset_base, presets.roots());
-        let filter_grooves = io.load_filter_grooves(&groove_roots);
-        let groove_bank = filter_grooves.compiled_bank();
+        let assets = AssetCatalogs::discover(
+            library,
+            io.as_ref(),
+            &save_path,
+            &asset_base,
+            &default_config,
+        );
+        let groove_bank = assets.filter_grooves().compiled_bank();
         let doc = Document::new(
             project,
             flags,
@@ -502,7 +493,7 @@ impl App {
         let mut live =
             cadence_core::live::Performance::new_with_flags(&project_for_live, flags_for_live);
         let audio_score =
-            live.compile_with_grooves(doc.project(), doc.flags(), None, Arc::clone(&groove_bank))?;
+            live.compile_with_grooves(doc.project(), doc.flags(), None, groove_bank)?;
         let workspace = WorkspaceController::new(doc.project());
         let mut app = Self {
             doc,
@@ -510,11 +501,11 @@ impl App {
             input: Input::default(),
             workspace,
             overlays: OverlayStack::default(),
-            config: cadence_core::config::UserConfig::default(),
             session: LiveSession::new(live, audio_score, default_config.auto_record_takes),
+            config: default_config,
             capture: CaptureSession::default(),
             status: String::new(),
-            assets: AssetCatalogs::new(library, presets, filter_grooves),
+            assets,
         };
         app.sync_loaded_samples();
         app.normalize_focus();
@@ -604,11 +595,13 @@ impl App {
         self.capture.midi()
     }
 
-    pub fn set_midi_in_port(&mut self, port: Option<String>) {
-        self.capture.connect_midi_input(port);
+    /// Publish the actual connection, including a failed or closed input.
+    #[must_use = "release the previous input's sounding notes on the audio engine"]
+    pub fn replace_midi_input(&mut self, port: MidiPort) -> Vec<RackNoteOff> {
+        self.capture.replace_midi_input(port)
     }
 
-    pub fn set_midi_out_port(&mut self, port: Option<String>) {
+    pub fn set_midi_out_port(&mut self, port: MidiPort) {
         self.capture.connect_midi_output(port);
     }
 
@@ -700,19 +693,24 @@ impl App {
     }
 
     pub fn cursor(&self) -> usize {
-        self.workspace.pattern_state().cursor
+        self.workspace.pattern_state().position.step()
     }
 
-    pub fn set_cursor(&mut self, cursor: usize) {
-        self.workspace.pattern_state_mut().cursor = cursor;
+    pub fn set_cursor(&mut self, step: usize) {
+        self.focus_material_voice(step, self.note_voice());
+    }
+
+    pub(crate) fn focus_material_voice(&mut self, step: usize, voice: usize) {
+        self.workspace
+            .move_material_cursor(self.doc.project(), step, voice);
     }
 
     pub fn note_voice(&self) -> usize {
-        self.workspace.pattern_state().note_voice
+        self.workspace.pattern_state().position.voice()
     }
 
-    pub fn set_note_voice(&mut self, note_voice: usize) {
-        self.workspace.select_voice(note_voice);
+    pub fn set_note_voice(&mut self, voice: usize) {
+        self.focus_material_voice(self.cursor(), voice);
     }
 
     pub fn control_cursor(&self) -> usize {
@@ -724,11 +722,12 @@ impl App {
     }
 
     pub fn source_cursor(&self) -> usize {
-        self.workspace.pattern_state().source_cursor
+        self.workspace.pattern_state().position.source()
     }
 
     pub fn set_source_cursor(&mut self, source_cursor: usize) {
-        self.workspace.pattern_state_mut().source_cursor = source_cursor;
+        self.workspace
+            .select_source(self.doc.project(), source_cursor);
     }
 
     pub fn query(&self) -> &str {
@@ -935,7 +934,7 @@ impl App {
         &self,
         sample_key: cadence_core::rack::ModuleSampleKey,
     ) -> Option<&Arc<SampleData>> {
-        self.assets.samples().get(&sample_key)
+        self.assets.sample(sample_key)
     }
     pub fn dirty(&self) -> bool {
         match self.overlays.preview_document(&self.doc) {
@@ -1239,34 +1238,31 @@ impl App {
     }
     /// Whether the Take deck currently has focus.
     pub fn take_focused(&self) -> bool {
-        self.layout()
-            .focused()
-            .is_some_and(|d| d.kind == layout::DeckKind::Take)
+        self.focused_deck_kind() == Some(DeckKind::Take)
     }
     /// Whether the Relationship / Patchbay Graph deck currently has focus.
     pub fn graph_focused(&self) -> bool {
-        self.layout()
-            .focused()
-            .is_some_and(|d| d.kind == layout::DeckKind::Graph)
+        self.focused_deck_kind() == Some(DeckKind::Graph)
     }
     /// Whether the Assignable Project Macros deck currently has focus.
     pub fn macros_focused(&self) -> bool {
-        self.layout()
-            .focused()
-            .is_some_and(|d| d.kind == layout::DeckKind::Macros)
+        self.focused_deck_kind() == Some(DeckKind::Macros)
     }
     /// Currently held MIDI notes across keyboard Jam + hardware MIDI (for Jam keyboard HUD).
     pub fn held_midi_notes(&self) -> Vec<u8> {
-        let mut notes: Vec<u8> = self
+        let mut notes: Vec<_> = self
             .input
-            .held
-            .iter()
-            .map(|&(_, _, midi)| midi)
-            .chain(self.input.midi_held.iter().map(|&(m, _)| m))
+            .held_pitches()
+            .chain(self.midi().held_pitches())
             .collect();
         notes.sort_unstable();
         notes.dedup();
         notes
+    }
+    fn release_all_notes(&mut self) -> Outcome {
+        let mut out = self.release_held();
+        out.live_notes_off.extend(self.capture.release_midi_notes());
+        out
     }
     pub fn deck_focused(&self) -> bool {
         self.layout().focused().is_some_and(|d| d.kind.is_object())
@@ -1300,7 +1296,7 @@ impl App {
             .visible_nodes(self.doc.project())
     }
     pub fn node(&self, id: Id) -> Option<&Node> {
-        self.doc.project().nodes.iter().find(|n| n.id == id)
+        self.doc.project().node(id)
     }
     pub fn rack(&self, id: Id) -> Option<&Rack> {
         self.doc.project().rack(id)
@@ -1315,7 +1311,7 @@ impl App {
         self.rack(id).and_then(|r| r.voice_patch())
     }
     pub fn lane(&self, id: Id) -> Option<&Lane> {
-        self.doc.project().lanes.iter().find(|p| p.id == id)
+        self.doc.project().lane(id)
     }
     /// The placement with `id` on any sheet, as it lies on the song, with its lane.
     /// Returns `None` for missing IDs or explicit silence blocks.
@@ -1328,23 +1324,7 @@ impl App {
     /// A section's block lies in every instance of its section: it is given in the one
     /// under the Arrange cursor, otherwise in the section's first.
     pub fn block(&self, id: Id) -> Option<Block> {
-        let project = self.doc.project();
-        let step = self.workspace.arrange().step;
-        let view = self
-            .selected_lane()
-            .and_then(|lane| {
-                project
-                    .sheets()
-                    .at(lane, u64::from(step))
-                    .filter(|played| played.id() == id)
-                    .and_then(|played| played.instance.map(|inst| inst.id))
-            })
-            .or_else(|| {
-                project
-                    .instance_at(u64::from(step))
-                    .map(|(instance, _)| instance.id)
-            });
-        project.block(id, view)
+        self.material_context().block(id)
     }
     /// The edit that writes `placement`, given as it lies on the song, back where the
     /// placement with its ID is written. A new placement goes on the song.
@@ -1398,98 +1378,25 @@ impl App {
     pub fn consumers(&self, id: Id) -> Vec<Consumer> {
         self.doc.project().consumers(id)
     }
-    pub fn current_length(&self) -> usize {
-        self.length_of(self.selected_node(), self.workspace.pattern_scope())
+    pub(crate) fn material_context(&self) -> workspace::MaterialContext<'_> {
+        self.workspace.material_context(self.doc.project())
     }
-    /// The number of steps a Pattern deck shows for a node and scope.
+    pub fn current_length(&self) -> usize {
+        self.material_context().length()
+    }
     pub fn length_of(&self, node: Option<Id>, scope: EditScope) -> usize {
-        match scope {
-            EditScope::Placement(id) => self
-                .placement(id)
-                .map_or(1, |(_, p)| p.length_steps as usize),
-            EditScope::Definition => node
-                .and_then(|id| self.project().editor_period(id).ok())
-                .unwrap_or(1),
-        }
+        self.material_context().length_of(node, scope)
     }
     pub fn current_value(&self, step: usize) -> Result<NodeValue> {
-        self.value_of(self.selected_node(), self.workspace.pattern_scope(), step)
+        self.value_of(self.selected_node(), self.scope(), step)
     }
-    /// A step's value as a Pattern deck shows it for a node and scope.
     pub fn value_of(&self, node: Option<Id>, scope: EditScope, step: usize) -> Result<NodeValue> {
-        match scope {
-            EditScope::Definition => {
-                let id = node.context("Select a node")?;
-                if matches!(
-                    self.node(id).map(|n| &n.body),
-                    Some(NodeBody::Notes { .. } | NodeBody::Variation { .. })
-                ) {
-                    let step_u32 = u32::try_from(step).context("Step is out of range")?;
-                    return Ok(NodeValue::Notes(self.authored_notes_at(id, step_u32)?));
-                }
-                self.resolve_node(id, step as i64)
-            }
-            EditScope::Placement(id) => {
-                let (_, place) = self.placement(id).context("Placement missing")?;
-                ensure!(
-                    step < place.length_steps as usize,
-                    "Step is outside this placement"
-                );
-                if let Some(local) = place.exceptions.iter().find(|o| o.step as usize == step) {
-                    Ok(NodeValue::Notes(local.events.clone()))
-                } else {
-                    self.resolve_node(
-                        place.node,
-                        place.pattern_time(i64::from(place.start_step) + step as i64),
-                    )
-                }
-            }
-        }
+        self.material_context().value_of(node, scope, step)
     }
-    /// Read-only access to the active external instrument preset catalog.
-    pub fn presets(&self) -> &PresetCatalog {
-        &self.assets.presets
-    }
-    /// Read-only access to the active external rhythmic filter groove catalog.
-    pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
-        &self.assets.filter_grooves
-    }
-    /// Replace the active external preset catalog (e.g., from CLI `--preset-dir` or tests).
-    pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
-        self.assets.presets = presets;
-        self.assets.custom_presets = true;
-    }
-    /// Replace the active external filter groove catalog and immediately refresh the compiled
-    /// lock-free `Mixer::filter_grooves` snapshot for the audio engine.
-    pub fn set_filter_grooves(&mut self, catalog: FilterGrooveCatalog) {
-        let bank = catalog.compiled_bank();
-        self.assets.filter_grooves = catalog;
-        self.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.session.set_filter_grooves(bank);
-    }
-    pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
-        filter_groove_roots_for(self.doc.asset_base(), self.assets.presets.roots())
-    }
-    /// Reload `filter_grooves.json` around the current project and preset roots without
-    /// altering an explicitly installed custom `PresetCatalog`.
-    pub(crate) fn reload_filter_grooves(&mut self) {
-        let groove_roots = self.filter_groove_search_roots();
-        let grooves = self.io.load_filter_grooves(&groove_roots);
-        self.set_filter_grooves(grooves);
-    }
-    /// Rescan configured `preset_dirs` and `filter_grooves.json` around the current project directory.
-    pub fn reload_presets(&mut self) {
-        self.assets.presets =
-            self.io
-                .discover_presets(&[], Some(self.doc.save_path()), &self.config);
-        self.reload_filter_grooves();
-        self.assets.custom_presets = false;
-    }
-
     pub(crate) fn reload_presets_with_status(&mut self) -> usize {
         self.reload_presets();
-        let total = self.assets.presets.entries().len();
-        let grooves = self.assets.filter_grooves.len();
+        let total = self.presets().entries().len();
+        let grooves = self.filter_grooves().len();
         self.status = format!(
             "Reloaded {total} Rack preset{} · {grooves} filter groove{}",
             if total == 1 { "" } else { "s" },
@@ -1583,9 +1490,7 @@ impl App {
             .as_deref()
             .and_then(|path| self.io.load_midi_profile(path).ok());
         self.activate_midi_profile(profile);
-        if !self.assets.custom_presets {
-            self.reload_presets();
-        }
+        self.refresh_catalogs(state::CatalogRefresh::Settings);
         self.session
             .enable_follow(self.config.default_follow == FollowMode::Active);
         let _ = self.set_take_armed(self.config.auto_record_takes);
@@ -2135,16 +2040,4 @@ pub(crate) fn jump_group_index(groups: &[&str], current: usize, forward: bool) -
                 .unwrap_or(0),
         )
     }
-}
-
-pub(crate) fn filter_groove_roots_for(asset_base: &Path, preset_roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut roots = Vec::with_capacity(preset_roots.len() + 1);
-    let project_presets = asset_base.join("presets");
-    roots.push(project_presets);
-    for r in preset_roots {
-        if !roots.iter().any(|existing| existing == r) {
-            roots.push(r.clone());
-        }
-    }
-    roots
 }

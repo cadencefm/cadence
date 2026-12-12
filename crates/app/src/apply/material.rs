@@ -158,18 +158,11 @@ impl App {
     /// detaches inspection from the previous placement, including in a pin.
     fn focus_new_material(&mut self, id: Id, tile: Option<crate::layout::TileId>) -> Result<()> {
         if let Some(tile) = tile {
-            let mat = self
-                .workspace
-                .material_state_for_tile_mut(tile)
-                .context("Material Rack closed")?;
-            mat.reset_for_retarget();
+            self.workspace.detach_material(Some(tile), id)?;
             self.select_material_stage_in_tile(tile, id, None, true)
         } else {
             self.select_node(id)?;
-            let mat = self.workspace.material_state_mut();
-            mat.reset_for_retarget();
-            mat.output_node = Some(id);
-            Ok(())
+            self.workspace.detach_material(None, id)
         }
     }
 
@@ -1590,9 +1583,7 @@ impl App {
         self.push_back();
         self.set_placement_context(id)?;
         self.show_workspace(Workspace::Pattern);
-        self.workspace.set_pattern_scope(EditScope::Placement(id));
-        self.workspace.pattern_state_mut().cursor = 0;
-        self.clamp_note_voice();
+        self.workspace.begin_material(EditScope::Placement(id));
         self.status = "Placement-relative exceptions · shared sources remain linked".into();
         Ok(Outcome::default())
     }

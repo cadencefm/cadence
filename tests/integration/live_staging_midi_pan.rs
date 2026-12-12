@@ -981,7 +981,7 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
     overdub_app.set_config_persist_on_change(false);
     overdub_app.apply(Action::Play { playing: true }).unwrap();
     overdub_app.toggle_midi_record();
-    let _ = overdub_app.handle_midi_event(MidiMessage::Control {
+    let _ = overdub_app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 96,
@@ -1066,10 +1066,12 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         ..cadence_core::config::UserConfig::default()
     })
     .unwrap();
-    app.set_midi_available_ports(
-        vec!["MiniLab 3 MIDI".into(), "Launchpad X".into()],
-        vec!["MiniLab 3 MIDI".into()],
-    );
+    assert!(app
+        .observe_midi_ports(
+            vec!["MiniLab 3 MIDI".into(), "Launchpad X".into()],
+            vec!["MiniLab 3 MIDI".into()],
+        )
+        .is_empty());
 
     // Push Arrange onto trail then open Devices · MIDI Deck (`g e 4` -> `v e`).
     keys(&mut app, ["1", "g", "e", "4", "v", "e"]);

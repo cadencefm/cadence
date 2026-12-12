@@ -194,15 +194,14 @@ impl LiveSession {
         &self.audio_score
     }
 
-    pub(crate) fn refresh_audio(
-        &mut self,
-        doc: &crate::Document,
-        grooves: Arc<[CompiledFilterPattern]>,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn refresh_audio(&mut self, doc: &crate::Document) -> anyhow::Result<()> {
         let patch = self.preview_patch();
-        self.audio_score =
-            self.perf
-                .compile_with_grooves(doc.project(), doc.flags(), Some(patch), grooves)?;
+        self.audio_score = self.perf.compile_with_grooves(
+            doc.project(),
+            doc.flags(),
+            Some(patch),
+            doc.filter_grooves_bank(),
+        )?;
         Ok(())
     }
 

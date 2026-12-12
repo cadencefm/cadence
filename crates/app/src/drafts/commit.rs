@@ -11,6 +11,7 @@ use super::plan::{
 };
 use super::workflow::WorkflowDraft;
 use crate::*;
+use cadence_core::material::MAX_NAME_LEN;
 
 pub(crate) const CREATE_CHOICES: &[(char, &str, &str)] = &[
     ('p', "Placed lane", "Notes + Sound Rack + lane + placement"),
@@ -190,7 +191,7 @@ impl App {
             let validated_name =
                 match submission.name {
                     Some(raw) if !raw.trim().is_empty() => {
-                        let clean = validate_printable_name("Node", &raw, 120)?;
+                        let clean = validate_printable_name("Node", &raw, MAX_NAME_LEN)?;
                         ensure!(
                             !self.doc.project().nodes.iter().any(|n| n
                                 .name_str()
@@ -289,7 +290,7 @@ impl App {
         let project = self.doc.project();
         let resolved_name = match submission.name {
             Some(raw) if !raw.trim().is_empty() => {
-                let clean = validate_printable_name("Node", &raw, 120)?;
+                let clean = validate_printable_name("Node", &raw, MAX_NAME_LEN)?;
                 ensure!(
                     !project
                         .nodes
@@ -307,7 +308,7 @@ impl App {
                 crate::unique_name(
                     &default_base,
                     project.nodes.iter().filter_map(|n| n.name_str()),
-                    Some(120),
+                    Some(MAX_NAME_LEN),
                 )
             }
         };
@@ -548,7 +549,7 @@ impl App {
                 kind,
                 self.doc.project(),
                 self.workflow_context(),
-                &self.assets.presets,
+                self.presets(),
             );
             self.open_workflow_draft(draft, origin);
         }
@@ -574,7 +575,7 @@ impl App {
     ) -> Result<Outcome> {
         self.clear_entry_state();
         let origin = Some(self.navigation());
-        let draft = WorkflowDraft::new(kind, self.doc.project(), ctx, &self.assets.presets);
+        let draft = WorkflowDraft::new(kind, self.doc.project(), ctx, self.presets());
         self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
@@ -609,7 +610,7 @@ impl App {
             WorkflowOutcome::AuditionPreset(preset_id) => {
                 let (name, rack) = preset_id
                     .as_deref()
-                    .and_then(|id| self.assets.presets.find(id))
+                    .and_then(|id| self.presets().find(id))
                     .map(|e| (e.name.clone(), e.patch.clone()))
                     .unwrap_or_else(|| ("Init Synth".into(), RackPatch::default_synth()));
                 let midi = self.doc.project().root_midi;
@@ -945,15 +946,7 @@ impl App {
                             node: Node {
                                 id: nid,
                                 name: node_name.clone(),
-                                body: NodeBody::Values {
-                                    unit: ValueUnit::Normalized,
-                                    period: 16,
-                                    mode: ValueMode::Ramp,
-                                    points: vec![ValuePoint {
-                                        step: 0,
-                                        value: 0.5,
-                                    }],
-                                },
+                                body: super::pattern::InlineCurve::Control.body(),
                             },
                         });
                         nid

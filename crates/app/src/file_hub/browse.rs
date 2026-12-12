@@ -498,7 +498,7 @@ impl App {
                 let detail = if active {
                     format!(
                         "Active bank ({} grooves) · {parent}",
-                        self.assets.filter_grooves.len()
+                        self.filter_grooves().len()
                     )
                 } else {
                     parent
@@ -514,7 +514,7 @@ impl App {
                     });
                 }
             };
-            if let Some(active_src) = self.assets.filter_grooves.source_path() {
+            if let Some(active_src) = self.filter_grooves().source_path() {
                 push_bank(active_src.to_path_buf(), true);
             }
             for root in self.filter_groove_search_roots() {
@@ -532,7 +532,7 @@ impl App {
                 }
             }
 
-            for preset in self.assets.presets.entries() {
+            for preset in self.presets().entries() {
                 let cat = preset.category.as_deref().unwrap_or(&preset.id);
                 let detail = format!("Rack ({}z) · {cat}", preset.patch.zones.len());
                 if matches(&preset.name, &detail) || matches(&preset.id, &detail) {
@@ -630,7 +630,7 @@ impl App {
 
     fn preview_file_hub_entry(&self, entry: &FileHubEntry) -> String {
         if let Some(id) = entry.preset_id.as_deref() {
-            if let Some(p) = self.assets.presets.find(id) {
+            if let Some(p) = self.presets().find(id) {
                 let cat = p.category.as_deref().unwrap_or(&p.id);
                 return format!(
                     "Rack Preset ({}z) · \"{}\" [{}] · {}",
@@ -710,7 +710,7 @@ impl App {
                         }
                         FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
-                                if let Some(catalog_entry) = self.assets.presets.find(preset_id) {
+                                if let Some(catalog_entry) = self.presets().find(preset_id) {
                                     let preset = catalog_entry.to_preset();
                                     return self.load_file_hub_preset(preset);
                                 }

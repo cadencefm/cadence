@@ -60,7 +60,7 @@ impl App {
         self.pattern_page_of(
             self.selected_node(),
             self.workspace.pattern_scope(),
-            self.workspace.pattern_state().cursor,
+            self.cursor(),
             observed_step,
         )
     }
@@ -211,8 +211,7 @@ impl App {
                     .pattern_view_page(self.session.transport().step)
                     .and_then(|page| page.anchor)
                 {
-                    let max_step = self.current_length().saturating_sub(1);
-                    self.workspace.pattern_state_mut().cursor = step.min(max_step);
+                    self.set_cursor(step);
                 }
             }
             _ => {}

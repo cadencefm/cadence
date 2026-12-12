@@ -169,7 +169,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .unwrap()
         .id;
     app.select_node(note_node_id).unwrap();
-    app.workspace.pattern_state_mut().cursor = 0;
+    app.set_cursor(0);
 
     // Enable MIDI record.
     app.toggle_midi_record();
@@ -184,7 +184,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         })
         .unwrap();
     assert!(out1.changed);
-    assert_eq!(app.workspace.pattern_state().cursor, 1);
+    assert_eq!(app.cursor(), 1);
 
     // Playing: two simultaneous notes on the same heard step stack into a real chord!
     app.apply(Action::Play { playing: true }).unwrap();
@@ -535,7 +535,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
     })
     .unwrap();
     app.select_node(var_id).unwrap();
-    app.workspace.pattern_state_mut().cursor = 2;
+    app.set_cursor(2);
     app.toggle_midi_record();
 
     // Recording a MIDI note into a Variation writes Edit::SetVariationStep onto step 2.
@@ -833,4 +833,53 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
             }),
         "Mixer focus must include rack send targets: {mix_targets:?}"
     );
+}
+
+#[test]
+fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
+    let mut app = App::new_in_memory(Project::demo(), "ports.json".into()).unwrap();
+    let port = MidiPort::Connected("Keys".into());
+    assert!(app.replace_midi_input(port.clone()).is_empty());
+    app.set_midi_out_port(port.clone());
+    let keys = vec![String::from("Keys")];
+    assert!(app
+        .observe_midi_ports(keys.clone(), keys.clone())
+        .is_empty());
+    let played = app
+        .handle_midi(MidiMessage::NoteOn {
+            channel: 0,
+            note: 61,
+            velocity: 94,
+        })
+        .unwrap();
+    let rack = played.live_notes_on[0].rack_id;
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 74,
+        value: 45,
+    })
+    .unwrap();
+    assert_eq!(app.midi().cc_value(74), Some(45));
+    let missing = app.observe_midi_ports(vec![], keys.clone());
+    assert_eq!(missing.output, None);
+    let lost = missing.input.unwrap();
+    assert_eq!(lost, MidiPort::Missing("Keys".into()));
+    let released = app.replace_midi_input(lost);
+    assert_eq!(released.len(), 1);
+    assert_eq!((released[0].rack_id, released[0].midi), (rack, 61));
+    assert!(app.held_midi_notes().is_empty());
+    assert_eq!(app.midi().input_port(), None);
+    assert_eq!(app.midi().cc_value(74), None);
+    assert!(app
+        .observe_midi_ports(vec!["Keys DAW".into()], keys.clone())
+        .is_empty());
+    assert!(app
+        .observe_midi_ports(vec!["Keys".into(), "Keys".into()], keys.clone())
+        .is_empty());
+    assert_eq!(
+        app.observe_midi_ports(keys.clone(), keys.clone()).input,
+        Some(port)
+    );
+    assert!(app.replace_midi_input(MidiPort::Off).is_empty());
+    assert!(app.observe_midi_ports(keys.clone(), keys).is_empty());
 }

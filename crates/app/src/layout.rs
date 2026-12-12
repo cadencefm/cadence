@@ -4,13 +4,11 @@
 //! operations (`split`, `close`, `resize`, `dock`/`swap`, `pin`/`follow`, `presets`,
 //! and spatial directional focus) are verified independently of rendering.
 mod graph;
-use crate::selection::PatternSelection;
 use crate::state::RackUiState;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
 pub use graph::GraphViewport;
 pub(crate) use graph::{GraphLensState, GraphPage};
-use std::sync::Arc;
 
 /// Minimum allowed fraction for either child of a split node.
 pub const MIN_SPLIT_RATIO: f32 = 0.08;
@@ -546,17 +544,10 @@ impl ScoreLensState {
 /// Focusing another tile changes only `Layout::focus` — zero stashing or loading into global fields.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeckState {
-    pub cursor: usize,
-    /// Pitch-sorted note voice at the Material Rack cursor.
-    pub note_voice: usize,
-    /// The marquee travels with its lens. Layout snapshots share the set until an edit.
-    pattern_selection: Arc<PatternSelection>,
-    pub source_cursor: usize,
+    pub(crate) position: crate::workspace::MaterialPosition,
     pub control_cursor: usize,
-    /// Material Rack tiles: per-tile horizontal zoom (`f32::to_bits`, `0` = `1.0`).
-    pub pattern_zoom_bits: u32,
-    /// Material Rack tiles: per-tile vertical pitch-lane zoom (`f32::to_bits`, `0` = `1.0`).
-    pub pattern_v_zoom_bits: u32,
+    horizontal: ZoomScale,
+    vertical: ZoomScale,
     /// Material Rack tiles: per-tile vertical pitch scroll offset.
     pub pattern_pitch_scroll: isize,
     /// Material Rack tiles: per-tile horizontal step scroll offset.
@@ -573,27 +564,10 @@ pub struct DeckState {
 }
 
 impl DeckState {
-    pub(crate) fn pattern_selection(&self) -> &PatternSelection {
-        &self.pattern_selection
-    }
-
-    pub(crate) fn pattern_selection_mut(&mut self) -> &mut PatternSelection {
-        Arc::make_mut(&mut self.pattern_selection)
-    }
-
-    pub(crate) fn set_material_scope(&mut self, scope: MaterialEditScope) {
-        if self.material.edit_scope != scope {
-            self.material.edit_scope = scope;
-            self.pattern_selection = Arc::default();
-        }
-    }
     /// Reset target-bound cursors on Follow retarget while keeping user tab/monitor preferences.
     pub fn reset_for_retarget(&mut self) {
-        self.cursor = 0;
-        self.sample = crate::state::SampleDeckUiState::default();
-        self.pattern_selection = Arc::default();
-        self.note_voice = 0;
-        self.source_cursor = 0;
+        self.position = Default::default();
+        self.sample = Default::default();
         self.control_cursor = 0;
         self.pattern_pitch_scroll = 0;
         self.pattern_step_scroll = 0;
@@ -601,50 +575,38 @@ impl DeckState {
         self.material.reset_for_retarget();
         self.rack.reset_for_retarget();
     }
-    #[inline]
     pub fn pattern_zoom(&self) -> f32 {
-        if self.pattern_zoom_bits == 0 {
-            1.0
-        } else {
-            let z = f32::from_bits(self.pattern_zoom_bits);
-            if z.is_finite() && z > 0.0 {
-                z
-            } else {
-                1.0
-            }
-        }
+        self.horizontal.0
     }
-
-    #[inline]
     pub fn pattern_v_zoom(&self) -> f32 {
-        if self.pattern_v_zoom_bits == 0 {
-            1.0
+        self.vertical.0
+    }
+
+    pub(crate) fn set_pattern_zoom(&mut self, zoom: f32) {
+        self.horizontal = ZoomScale::new(zoom);
+    }
+
+    pub(crate) fn set_pattern_v_zoom(&mut self, zoom: f32) {
+        self.vertical = ZoomScale::new(zoom);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoomScale(f32);
+
+impl Default for ZoomScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+impl ZoomScale {
+    fn new(scale: f32) -> Self {
+        if scale.is_finite() && scale > 0.0 {
+            Self(scale)
         } else {
-            let z = f32::from_bits(self.pattern_v_zoom_bits);
-            if z.is_finite() && z > 0.0 {
-                z
-            } else {
-                1.0
-            }
+            Self::default()
         }
-    }
-
-    #[inline]
-    pub fn set_pattern_zoom(&mut self, zoom: f32) {
-        self.pattern_zoom_bits = if zoom.is_finite() && zoom > 0.0 {
-            zoom.to_bits()
-        } else {
-            0
-        };
-    }
-
-    #[inline]
-    pub fn set_pattern_v_zoom(&mut self, zoom: f32) {
-        self.pattern_v_zoom_bits = if zoom.is_finite() && zoom > 0.0 {
-            zoom.to_bits()
-        } else {
-            0
-        };
     }
 }
 
@@ -657,27 +619,6 @@ pub struct Deck {
 }
 
 impl Deck {
-    pub(crate) fn bind_placement(&mut self, at: MaterialOccurrence, output: Id, cursor: usize) {
-        let target = Target::Node(output);
-        if self.target != target {
-            self.target = target;
-            self.state.reset_for_retarget();
-        }
-        if self
-            .state
-            .material
-            .occurrence
-            .is_some_and(|old| (old.visit, old.placement) != (at.visit, at.placement))
-        {
-            self.state
-                .set_material_scope(MaterialEditScope::SharedSource);
-        }
-        let material = &mut self.state.material;
-        material.occurrence = Some(at);
-        material.output_node = Some(output);
-        self.state.cursor = cursor;
-    }
-
     pub fn new(kind: DeckKind, target: Target) -> Self {
         Self {
             kind,

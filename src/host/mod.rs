@@ -266,7 +266,9 @@ pub fn execute_bounce_request(
 /// Headless hosts (`--script`, `--stdio`) use [`HeadlessOutcomeHooks`]; GUI supplies MIDI,
 /// native file dialog, and crash-recovery sync hooks.
 pub trait OutcomeHooks {
-    fn handle_midi(&mut self, _app: &mut App, _outcome: &Outcome) {}
+    fn handle_midi(&mut self, _app: &mut App, _outcome: &Outcome) -> Vec<cadence_app::RackNoteOff> {
+        Vec::new()
+    }
     fn handle_recording(
         &mut self,
         audio: &mut AudioRuntime,
@@ -305,6 +307,19 @@ pub struct HeadlessOutcomeHooks;
 impl OutcomeHooks for HeadlessOutcomeHooks {}
 
 const MAX_OUTCOME_RECURSION: usize = 4;
+
+fn release_notes(engine: &mut AudioRuntime, notes: &[cadence_app::RackNoteOff]) -> Result<()> {
+    let mut failure = None;
+    for note in notes {
+        if !engine.live_note_off_rack(note.rack_id, note.midi) && failure.is_none() {
+            failure = Some(anyhow!(
+                "Live note-off queue is full or rack #{} is unavailable",
+                note.rack_id
+            ));
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
 
 fn sync_audio_runtime(
     app: &mut App,
@@ -474,16 +489,8 @@ fn sync_audio_runtime(
             );
         }
     }
-    for note in &out.live_notes_off {
-        if !engine.live_note_off_rack(note.rack_id, note.midi) {
-            record_err(
-                &mut first_error,
-                anyhow!(
-                    "Live note-off queue is full or rack #{} is unavailable",
-                    note.rack_id
-                ),
-            );
-        }
+    if let Err(err) = release_notes(engine, &out.live_notes_off) {
+        record_err(&mut first_error, err);
     }
     if let Some(cmd) = &out.recording_command {
         if !matches!(cmd, RecordingHostCommand::Arm { .. }) {
@@ -523,7 +530,12 @@ fn apply_outcome_inner(
         }
     }
 
-    hooks.handle_midi(app, out);
+    let released = hooks.handle_midi(app, out);
+    if let Some(engine) = audio.as_deref_mut() {
+        if let Err(err) = release_notes(engine, &released) {
+            record_err(err);
+        }
+    }
 
     if let Some(export) = &out.export {
         match execute_export_request(app, export) {

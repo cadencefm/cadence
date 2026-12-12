@@ -37,6 +37,8 @@ Check the target before starting, particularly when an existing sampler is focus
 
 Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Select an output if the controller accepts feedback. Try a profile before creating individual mappings.
 
+The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately.
+
 - **Generic MIDI** gives you a starting point for your own bindings.
 - **Standard CC** maps a common set of knobs, faders and transport controls.
 - **MiniLab 3 DAW** provides focused encoders, faders and transport controls, with display and pad feedback through the DAW ports. On macOS, choose **Minilab3 MIDI** for both IN and OUT and use the **Arturia MiniLab 3 (DAW)** profile. In DAW mode, turn the knob below the screen to navigate rows. The display should follow the selection. In Afterglow, the first of the eight small knobs controls **Filter Lift**. With Pickup enabled, move the knob toward the displayed value to take control.
@@ -61,6 +63,23 @@ Select an editable Notes stage and choose **Toggle MIDI Note + CC Recording** in
 - Run **Toggle MIDI Note + CC Recording** again when finished. Verify that playing the controller no longer writes notes.
 
 This switch is independent of **Record Audio**, which writes a WAV, and **Arm Take**, which captures a performance over the song.
+
+### Play through virtual MIDI ports
+
+On macOS or Linux, run `cadence-midi --name CadenceTest` in a terminal. From the repository, use `cargo run --bin cadence-midi -- --name CadenceTest`. Leave the terminal open. When it prints `READY CadenceTest`, open **Devices → MIDI** and choose **CadenceTest** for both input and output. You can also start the editor with `cadence --midi-in CadenceTest --midi-out CadenceTest`.
+
+Select an instrument lane and choose **Standard CC**. Paste these commands into the controller terminal to play middle C for half a second and move the first macro control.
+
+```text
+on 1 60 96
+wait 500
+off 1 60
+cc 1 74 64
+```
+
+Channels run from 1 to 16. Notes, controllers and program numbers run from 0 to 127. Use a velocity of 1 to 127 for `on`. With Pickup active, send values near the current macro position first. Run `cadence-midi --help` for pitch bend, program change and transport commands.
+
+For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
 
 ## Set studio defaults
 

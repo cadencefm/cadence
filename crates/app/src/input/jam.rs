@@ -209,7 +209,7 @@ impl App {
             return Ok(None);
         };
         let held = c.to_ascii_lowercase();
-        if self.input.held.iter().any(|&(k, _, _)| k == held) {
+        if self.input.held.contains_key(&held) {
             return Ok(Some(Outcome::default()));
         }
         let midi = midi_note(self.input.octave, semitone);
@@ -221,7 +221,13 @@ impl App {
         };
         self.rack_samples_ready(rack)?;
         if sustain_notes {
-            self.input.held.push((held, rack, midi));
+            self.input.held.insert(
+                held,
+                RackNoteOff {
+                    rack_id: rack,
+                    midi,
+                },
+            );
         }
         Ok(Some(Outcome {
             live_notes_on: vec![RackNoteOn {

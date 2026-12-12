@@ -1,8 +1,11 @@
 //! Hardware observations and lifecycle transitions for the MIDI controller.
 use super::CaptureSession;
 use crate::midi::{MidiDeckRow, MidiLogEntry};
+use crate::{Id, RackNoteOff};
+use crate::{MidiConnectRequest, MidiPort};
 use cadence_core::midi_map::{MidiProfile, MidiSource, MidiTarget};
 use cadence_core::runtime::MidiMessage;
+use std::collections::BTreeMap;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -16,8 +19,9 @@ struct Feedback {
 
 /// Read-only snapshot of connected MIDI devices, controller activity and recording arms.
 pub struct MidiState {
-    port: Option<String>,
-    out_port: Option<String>,
+    held: BTreeMap<u8, RackNoteOff>,
+    port: MidiPort,
+    out_port: MidiPort,
     in_ports: Vec<String>,
     out_ports: Vec<String>,
     custom_profile: Option<MidiProfile>,
@@ -39,8 +43,9 @@ pub struct MidiState {
 impl Default for MidiState {
     fn default() -> Self {
         Self {
-            port: None,
-            out_port: None,
+            held: BTreeMap::new(),
+            port: MidiPort::Off,
+            out_port: MidiPort::Off,
             in_ports: Vec::new(),
             out_ports: Vec::new(),
             custom_profile: None,
@@ -62,11 +67,19 @@ impl Default for MidiState {
 }
 
 impl MidiState {
+    pub(crate) fn held_pitches(&self) -> impl Iterator<Item = u8> + '_ {
+        self.held.keys().copied()
+    }
+
+    pub(crate) fn holds(&self, midi: u8) -> bool {
+        self.held.contains_key(&midi)
+    }
+
     pub fn input_port(&self) -> Option<&str> {
-        self.port.as_deref()
+        self.port.active()
     }
     pub fn output_port(&self) -> Option<&str> {
-        self.out_port.as_deref()
+        self.out_port.active()
     }
     pub fn input_ports(&self) -> &[String] {
         &self.in_ports
@@ -122,22 +135,45 @@ impl CaptureSession {
         &self.midi
     }
 
-    pub(crate) fn connect_midi_input(&mut self, port: Option<String>) {
-        if self.midi.port != port {
-            self.midi.port = port;
-            self.midi.pickup_latched.clear();
-            self.midi.cc_live.fill(None);
-        }
+    /// Each connection starts a new gesture, even on reopening the same port.
+    pub(crate) fn replace_midi_input(&mut self, port: MidiPort) -> Vec<RackNoteOff> {
+        self.midi.port = port;
+        self.reset_midi_pickup();
+        self.midi.cc_live.fill(None);
+        self.midi.last = None;
+        self.midi.tap_instants.clear();
+        self.end_midi_gesture();
+        self.release_midi_notes()
     }
 
-    pub(crate) fn connect_midi_output(&mut self, port: Option<String>) {
+    pub(crate) fn press_midi_note(&mut self, midi: u8, rack_id: Id) -> Option<RackNoteOff> {
+        self.midi.held.insert(midi, RackNoteOff { rack_id, midi })
+    }
+
+    pub(crate) fn release_midi_note(&mut self, midi: u8) -> Option<RackNoteOff> {
+        self.midi.held.remove(&midi)
+    }
+
+    pub(crate) fn release_midi_notes(&mut self) -> Vec<RackNoteOff> {
+        std::mem::take(&mut self.midi.held).into_values().collect()
+    }
+
+    pub(crate) fn connect_midi_output(&mut self, port: MidiPort) {
         self.midi.out_port = port;
         self.reset_midi_feedback();
     }
 
-    pub(crate) fn discover_midi_ports(&mut self, inputs: Vec<String>, outputs: Vec<String>) {
+    pub(crate) fn discover_midi_ports(
+        &mut self,
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    ) -> MidiConnectRequest {
         self.midi.in_ports = inputs;
         self.midi.out_ports = outputs;
+        MidiConnectRequest {
+            input: self.midi.port.reconcile(&self.midi.in_ports),
+            output: self.midi.out_port.reconcile(&self.midi.out_ports),
+        }
     }
 
     pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {

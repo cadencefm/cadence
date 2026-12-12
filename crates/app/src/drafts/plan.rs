@@ -10,17 +10,17 @@ use super::workflow::{
 };
 use crate::bounce::{parse_bar_range, parse_zone_midi_token, BounceScope, BounceTarget};
 use crate::param_ops::parse_percent;
-use crate::recording::RecordingMode;
+use crate::recording::{validate_recording_length, RecordingMode, MAX_RECORDING_BARS};
 use anyhow::{ensure, Context, Result};
 use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
     ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
-    VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS,
-    MAX_SECTIONS,
+    VoiceSlots, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS,
+    MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS,
 };
 use cadence_core::mixer::{
     RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
-    MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
+    MAX_MIXER_NAME_LEN, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
 use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::rack::RackTemplate;
@@ -285,6 +285,14 @@ fn total_effect_count(project: &Project) -> usize {
     project.all_effects().count()
 }
 
+fn validate_offset(offset: i32) -> Result<()> {
+    ensure!(
+        offset.unsigned_abs() <= MAX_DERIVED_OFFSET,
+        "Offset must be within ±{MAX_DERIVED_OFFSET} steps"
+    );
+    Ok(())
+}
+
 impl PlacementForm {
     fn note_steps(&self) -> Result<usize> {
         let length = self
@@ -305,10 +313,7 @@ impl PlacementForm {
             .trim()
             .parse()
             .context("Enter a signed step offset")?;
-        ensure!(
-            offset.unsigned_abs() <= 1_048_576,
-            "Offset must be within ±1048576 steps"
-        );
+        validate_offset(offset)?;
         Ok(offset)
     }
 }
@@ -342,14 +347,6 @@ fn validate_capture_range(project: &Project, start_bar: usize, end_bar: usize) -
     Ok(())
 }
 
-fn validate_recording_length(bars: usize) -> Result<()> {
-    ensure!(
-        (1..=64).contains(&bars),
-        "Recording length must be 1..=64 bars"
-    );
-    Ok(())
-}
-
 impl BounceRecordForm {
     fn range_scope(&self, project: &Project) -> Result<BounceScope> {
         let (start_bar, end_bar, _) = parse_bar_range(&[self.range.trim().to_owned()])?;
@@ -377,13 +374,34 @@ impl BounceRecordForm {
             .unwrap_or(raw)
             .trim()
             .parse()
-            .context("Enter 1..=64 bars or leave blank for open/loop")?;
+            .with_context(|| {
+                format!("Enter 1..={MAX_RECORDING_BARS} bars or leave blank for open/loop")
+            })?;
         validate_recording_length(count)?;
         Ok(Some(count))
     }
 }
 
+const MAX_CAPTURE_NAME_LEN: usize = 80;
+const MAX_PRESET_NAME_LEN: usize = 80;
+
 impl WorkflowDraft {
+    pub(super) fn name_limit(&self, field: DraftField) -> usize {
+        match (self.kind, field) {
+            (WorkflowKind::Bounce | WorkflowKind::Record, DraftField::Name) => MAX_CAPTURE_NAME_LEN,
+            (WorkflowKind::SavePreset(_), DraftField::Name) => MAX_PRESET_NAME_LEN,
+            (_, DraftField::RackName | DraftField::ReturnName)
+            | (
+                WorkflowKind::Rack
+                | WorkflowKind::BusRack
+                | WorkflowKind::Duck
+                | WorkflowKind::EditDuck(_),
+                DraftField::Name,
+            ) => MAX_MIXER_NAME_LEN,
+            _ => MAX_NAME_LEN,
+        }
+    }
+
     pub(super) fn validate_field(&self, project: &Project, field: DraftField) -> Result<()> {
         if field == DraftField::Name
             && matches!(self.kind, WorkflowKind::Bounce | WorkflowKind::Record)
@@ -395,12 +413,12 @@ impl WorkflowDraft {
                 } else {
                     "Bounce"
                 };
-                validate_printable_name(label, trimmed, 80)?;
+                validate_printable_name(label, trimmed, self.name_limit(field))?;
             }
             return Ok(());
         }
         if field == DraftField::Name && matches!(self.kind, WorkflowKind::SavePreset(_)) {
-            validate_printable_name("Preset", &self.name, 80)?;
+            validate_printable_name("Preset", &self.name, self.name_limit(field))?;
             return Ok(());
         }
         if is_name(field) {
@@ -451,16 +469,7 @@ impl WorkflowDraft {
                 DraftField::LaneName => project.lanes.iter().map(|l| l.name.as_str()).collect(),
                 _ => Vec::new(),
             };
-            let limit = if field == DraftField::ReturnName
-                || matches!(
-                    self.kind,
-                    WorkflowKind::BusRack | WorkflowKind::Duck | WorkflowKind::EditDuck(_)
-                ) {
-                80
-            } else {
-                120
-            };
-            validate_new_name(&name, names.into_iter(), limit)?;
+            validate_new_name(&name, names.into_iter(), self.name_limit(field))?;
         } else {
             match field {
                 DraftField::NodeLength => {
@@ -480,7 +489,10 @@ impl WorkflowDraft {
                     let raw_start = self.start_text().context("Missing start field")?;
                     if matches!(self.kind, WorkflowKind::FreezeNode(_)) {
                         let pos = parse_position_in(raw_start, &bar_map)?;
-                        ensure!(pos <= 1_048_576, "Freeze start step is out of range");
+                        ensure!(
+                            pos <= MAX_DERIVED_OFFSET,
+                            "Freeze start step is out of range"
+                        );
                     } else {
                         ensure!(
                             parse_position_in(raw_start, &bar_map)?
@@ -777,7 +789,7 @@ impl WorkflowDraft {
                     let trimmed = self.name.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
-                let target = self.bounce_target_spec(project, name.clone())?;
+                let target = self.bounce_target_spec(name.clone())?;
                 WorkflowPlan::Bounce {
                     scope,
                     name,
@@ -792,7 +804,7 @@ impl WorkflowDraft {
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
                 let bars = capture.recording_length()?;
-                let target = self.bounce_target_spec(project, name.clone())?;
+                let target = self.bounce_target_spec(name.clone())?;
                 WorkflowPlan::Record {
                     mode: capture.record_mode,
                     bars,
@@ -806,38 +818,20 @@ impl WorkflowDraft {
         Ok(plan)
     }
 
-    fn bounce_target_spec(
-        &self,
-        project: &Project,
-        zone_name: Option<String>,
-    ) -> Result<BounceTarget> {
+    fn bounce_target_spec(&self, zone_name: Option<String>) -> Result<BounceTarget> {
         let capture = self.capture().context("Missing capture form")?;
         Ok(match capture.target_kind {
             BounceTargetKind::NewSampler => BounceTarget::NewSampler,
-            BounceTargetKind::ReplaceZone => {
-                let rack_id = capture.zone_rack.context("Choose a target Sound Rack")?;
-                let patch = project
-                    .voice_rack(rack_id)
-                    .and_then(|r| r.voice_patch())
-                    .context("Target Sound Rack missing")?;
-                let z_idx = patch.clamp_zone_index(capture.zone_index);
-                BounceTarget::RackZone {
-                    rack: rack_id,
-                    zone_index: Some(z_idx),
-                    midi: None,
-                    zone_name,
-                }
-            }
-            BounceTargetKind::NewZoneMidi => {
-                let rack_id = capture.zone_rack.context("Choose a target Sound Rack")?;
-                let midi = capture.target_midi()?;
-                BounceTarget::RackZone {
-                    rack: rack_id,
-                    zone_index: None,
-                    midi: Some(midi),
-                    zone_name,
-                }
-            }
+            BounceTargetKind::ReplaceZone => BounceTarget::ReplaceZone {
+                rack: capture.zone_rack.context("Choose a target Sound Rack")?,
+                zone_id: capture.zone_id.context("Choose a target zone")?,
+                zone_name,
+            },
+            BounceTargetKind::NewZoneMidi => BounceTarget::NewZone {
+                rack: capture.zone_rack.context("Choose a target Sound Rack")?,
+                midi: capture.target_midi()?,
+                zone_name,
+            },
         })
     }
 
@@ -972,16 +966,17 @@ impl WorkflowPlan {
                     project.node_type(entry.node).ok() == Some(NodeType::Notes),
                     "Launch slot node no longer exists"
                 );
-                ensure!(
-                    entry.offset_steps.unsigned_abs() <= 1_048_576,
-                    "Offset must be within ±1048576 steps"
-                );
+                validate_offset(entry.offset_steps)?;
             }
             Self::FreezeNode {
                 node, name, length, ..
             } => {
                 ensure!(project.node(*node).is_some(), "Node no longer exists");
-                validate_new_name(name, project.nodes.iter().filter_map(|n| n.name_str()), 120)?;
+                validate_new_name(
+                    name,
+                    project.nodes.iter().filter_map(|n| n.name_str()),
+                    MAX_NAME_LEN,
+                )?;
                 ensure!(
                     (1..=MAX_LITERAL_STEPS).contains(length),
                     "Freeze length must be 1..{MAX_LITERAL_STEPS} steps"
@@ -1008,10 +1003,7 @@ impl WorkflowPlan {
                     p.length_steps > 0 && end <= project.arrangement_steps() as u32,
                     "Placement must fit the arrangement"
                 );
-                ensure!(
-                    p.offset_steps.unsigned_abs() <= 1_048_576,
-                    "Offset must be within ±1048576 steps"
-                );
+                validate_offset(p.offset_steps)?;
                 let overlaps = |start: i32, length: u32| {
                     let s = i64::from(start);
                     s < i64::from(end) && i64::from(p.start_step) < s + i64::from(length)
@@ -1059,7 +1051,7 @@ impl WorkflowPlan {
                         .iter()
                         .filter(|s| Some(s.id) != *id)
                         .map(|s| s.name.as_str()),
-                    120,
+                    MAX_NAME_LEN,
                 )?;
                 let end = start_step
                     .checked_add(*length_steps)
@@ -1096,7 +1088,11 @@ impl WorkflowPlan {
                 }
             }
             Self::BusRack { name, role, output } => {
-                validate_new_name(name, project.racks.iter().map(|r| r.name.as_str()), 80)?;
+                validate_new_name(
+                    name,
+                    project.racks.iter().map(|r| r.name.as_str()),
+                    MAX_MIXER_NAME_LEN,
+                )?;
                 let (existing, limit, label) = match role {
                     RackRole::Bus => (
                         project
@@ -1183,7 +1179,11 @@ impl WorkflowPlan {
                         );
                     }
                     ReturnChoice::New { name } => {
-                        validate_new_name(name, project.racks.iter().map(|r| r.name.as_str()), 80)?;
+                        validate_new_name(
+                            name,
+                            project.racks.iter().map(|r| r.name.as_str()),
+                            MAX_MIXER_NAME_LEN,
+                        )?;
                         let returns = project
                             .racks
                             .iter()
@@ -1226,7 +1226,7 @@ impl WorkflowPlan {
                         .iter()
                         .filter(|d| Some(d.id) != *id)
                         .map(|d| d.name.as_str()),
-                    80,
+                    MAX_MIXER_NAME_LEN,
                 )?;
                 ensure!(
                     project.lane(*source_lane).is_some(),
@@ -1274,7 +1274,7 @@ impl WorkflowPlan {
                         .iter()
                         .filter(|m| Some(m.id) != *id)
                         .map(|m| m.name.as_str()),
-                    120,
+                    MAX_NAME_LEN,
                 )?;
                 match node {
                     ModNodeChoice::Existing(node_id) => ensure!(
@@ -1287,7 +1287,7 @@ impl WorkflowPlan {
                             validate_new_name(
                                 n,
                                 project.nodes.iter().filter_map(|x| x.name_str()),
-                                120,
+                                MAX_NAME_LEN,
                             )?;
                         }
                         counts[0] += 1;
@@ -1317,7 +1317,7 @@ impl WorkflowPlan {
                     project.voice_rack(*rack).is_some(),
                     "Sound Rack no longer exists"
                 );
-                validate_printable_name("Preset", name, 80)?;
+                validate_printable_name("Preset", name, MAX_PRESET_NAME_LEN)?;
             }
             Self::Bounce {
                 scope,
@@ -1326,7 +1326,7 @@ impl WorkflowPlan {
                 ..
             } => {
                 if let Some(n) = name {
-                    validate_printable_name("Bounce", n, 80)?;
+                    validate_printable_name("Bounce", n, MAX_CAPTURE_NAME_LEN)?;
                 }
                 match *scope {
                     BounceScope::Lane(id) => {
@@ -1342,28 +1342,18 @@ impl WorkflowPlan {
                         validate_capture_range(project, start_bar, end_bar)?;
                     }
                 }
-                if let BounceTarget::RackZone { rack, .. } = target {
-                    ensure!(
-                        project.voice_rack(*rack).is_some(),
-                        "Bounce target Sound Rack missing"
-                    );
-                }
+                target.validate(project)?;
             }
             Self::Record {
                 bars, name, target, ..
             } => {
                 if let Some(n) = name {
-                    validate_printable_name("Recording", n, 80)?;
+                    validate_printable_name("Recording", n, MAX_CAPTURE_NAME_LEN)?;
                 }
                 if let Some(b) = *bars {
                     validate_recording_length(b)?;
                 }
-                if let BounceTarget::RackZone { rack, .. } = target {
-                    ensure!(
-                        project.voice_rack(*rack).is_some(),
-                        "Recording target Sound Rack missing"
-                    );
-                }
+                target.validate(project)?;
             }
         }
         ensure!(
@@ -1419,7 +1409,7 @@ fn validate_rack(project: &Project, rack: &RackSpec, counts: &mut [usize; 3]) ->
     validate_new_name(
         &rack.name,
         project.racks.iter().map(|r| r.name.as_str()),
-        120,
+        MAX_MIXER_NAME_LEN,
     )?;
     counts[1] += 1;
     match &rack.sound {
@@ -1449,7 +1439,7 @@ fn validate_lane(project: &Project, lane: &LaneSpec, counts: &mut [usize; 3]) ->
     validate_new_name(
         &lane.name,
         project.lanes.iter().map(|l| l.name.as_str()),
-        120,
+        MAX_NAME_LEN,
     )?;
     counts[2] += 1;
     match &lane.rack {
@@ -1480,7 +1470,11 @@ fn validate_node_choice(
         ),
         NodeChoice::NewNotes { name, length } => {
             if let Some(n) = name {
-                validate_new_name(n, project.nodes.iter().filter_map(|x| x.name_str()), 120)?;
+                validate_new_name(
+                    n,
+                    project.nodes.iter().filter_map(|x| x.name_str()),
+                    MAX_NAME_LEN,
+                )?;
             }
             ensure!(
                 (1..=MAX_LITERAL_STEPS).contains(length),

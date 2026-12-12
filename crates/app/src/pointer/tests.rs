@@ -400,7 +400,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     // Select step, add two chord voices, focus existing voice without removing it
     app.apply_pointer_op(MaterialOp::SelectPatternStep { step: 2 })
         .unwrap();
-    assert_eq!(app.workspace.pattern_state().cursor, 2);
+    assert_eq!(app.cursor(), 2);
     app.apply_pointer_op(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
         .unwrap();
     app.apply_pointer_op(MaterialOp::TogglePatternNote { step: 2, midi: 67 })
@@ -1132,10 +1132,8 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
     app.workspace.score_state_mut().v_zoom = f32::NAN;
-    app.workspace
-        .pattern_state_mut()
-        .set_pattern_v_zoom(f32::INFINITY);
-    app.workspace.pattern_state_mut().pattern_pitch_scroll = 5;
+    app.zoom_deck_vertical(DeckKind::Pattern, f32::INFINITY);
+    app.workspace.pan_material(None, 0, 16, 0, 0, 5);
     app.workspace.rack_ui_mut().patchbay_zoom = 1.6;
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     assert!(score_view(&fv).vertical_zoom.is_finite());

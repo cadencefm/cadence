@@ -93,7 +93,7 @@ pub use orbit::{ConductorOrbitRing, ConductorOrbitView, OrbitNoteDot};
 pub use overlays::{
     FileHubBadgeTone, FileHubRowView, FileHubView, FocusedEntityAnchor, HelpEntry, HelpTab,
     HelpView, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
-    SettingsRowView, SettingsView, HELP_ENTRIES,
+    SettingsRowView, SettingsView,
 };
 pub use pattern::{
     ComposeContinuationView, ComposePetalView, GhostNoteView, MaterialMonitorStripView,
@@ -1009,18 +1009,11 @@ impl App {
                     .map_or(EditScope::Definition, EditScope::Placement);
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
-                        selection: deck.state.pattern_selection(),
+                        state: &deck.state,
                         node_id,
                         scope,
-                        cursor: deck.state.cursor,
-                        note_voice: deck.state.note_voice,
-                        source_cursor: deck.state.source_cursor,
                         focused,
                         pinned,
-                        zoom: deck.state.pattern_zoom(),
-                        step_scroll: deck.state.pattern_step_scroll,
-                        free_pan: deck.state.pattern_free_pan,
-                        material: deck.state.material,
                     },
                     snapshot,
                 ))

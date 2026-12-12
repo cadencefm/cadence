@@ -606,12 +606,20 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("devices_gpu.json")).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.set_midi_available_ports(
-            vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
-            vec!["Arturia MiniLab 3 DAW".into()],
-        );
-        app.set_midi_in_port(Some("Arturia MiniLab 3 MIDI".into()));
-        app.set_midi_out_port(Some("Arturia MiniLab 3 DAW".into()));
+        assert!(app
+            .observe_midi_ports(
+                vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
+                vec!["Arturia MiniLab 3 DAW".into()],
+            )
+            .is_empty());
+        assert!(app
+            .replace_midi_input(cadence_app::MidiPort::Connected(
+                "Arturia MiniLab 3 MIDI".into()
+            ))
+            .is_empty());
+        app.set_midi_out_port(cadence_app::MidiPort::Connected(
+            "Arturia MiniLab 3 DAW".into(),
+        ));
         let mut fixture = app.config().clone();
         fixture.show_output_monitor = app.monitor_visible();
         fixture.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());

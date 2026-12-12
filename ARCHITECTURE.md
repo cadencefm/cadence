@@ -125,7 +125,7 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | :--- | :--- |
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
 | **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
-| **`CaptureSession`** | Hardware MIDI port/profile state, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
+| **`CaptureSession`** | MIDI connection state per direction, held hardware notes and their original destinations, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
 | **`AssetCatalogs`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
@@ -153,6 +153,8 @@ Each operation has one decision point. The input layer identifies the gesture an
 - Name a single operation for each musical action. A pointer gesture, radial command, MIDI binding, palette entry and host action that promise the same result converge before validation, identity allocation and history. Distinct intentions such as a globally addressed host edit and a visit-local editor gesture carry explicit scope.
 - The document checks references and resolves inherited edits. The live session prepares its matching playback window before publication. History advances only after both preparations succeed. The take records accepted changes at their audible boundary. One accepted gesture produces one history entry, including generated identities, rewiring and linked controls. Rejection leaves the original graph and history intact. Derived projections and controller selection never become a second persistence model.
 
+The host enumerates hardware away from the GUI and audio callback. Capture owns the distinction between an intentionally disabled MIDI port, a connected port and a missing port that may return. A lost input releases its held notes against their original racks. Feedback reflects the active output connection. The standalone `cadence-midi` controller exercises this contract through the operating system with the same messages a physical controller can send.
+
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
 - The workspace centers on **five primary Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) plus focused utility Lenses (`Sample`, `Macros`, `Launchpad`, `Take`, `Devices`, `Output`).
 - Each open tiled **Lens** **owns its own typed viewport, scroll, zoom, tab, edit scope, and selection state**. Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
@@ -161,6 +163,8 @@ Each operation has one decision point. The input layer identifies the gesture an
 #### Occurrence, selection and hardware context
 
 A placement retains its identity across the audible segments created by Silence, pickup overlaps and conductor changes. A lens binds to an occurrence and a clock as well as a node. Graph navigation preserves this context. A pin freezes the inspection target. Edit scope determines the recipients. A gesture addresses the initiating tile and precise voice, including repeated pitches at different offsets. Group changes use one bounded delta across the selected voices and commit together.
+
+A step query borrows the song and the musical context of the addressed Lens. Copying, transposing or moving a phrase resolves source and destination pitches at their respective steps, including across a conductor change. Reading an arbitrary step never moves the editing cursor. The Lens owns the bounded cursor, voice, source, marquee and pitch range locked for an edit. A change of subject or edit scope invalidates incompatible selection state.
 
 The header has two stable rows. Navigation history occupies a fixed region of the footer. Direct lens keys keep their meaning independently of the workspace presets. The detailed interaction rules live in [Lenses and interaction](docs/spec/lenses-and-interaction.md) and [Design system](docs/spec/design-system.md). Active audio metadata comes from the running device and snapshot. Only the engine reports stateful modulator signals, callback load and overruns. A stopped score preview can predict a deterministic curve without claiming a measured value.
 

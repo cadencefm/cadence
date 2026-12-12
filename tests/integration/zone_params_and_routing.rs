@@ -721,7 +721,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // Arm MIDI Learn on BD Cutoff, send CC 74, verify mapping + live CC dispatch + Live CC Recording!
     app.toggle_midi_learn();
-    app.handle_midi_event(MidiMessage::Control {
+    app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 100,
@@ -736,13 +736,13 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     app.toggle_midi_record();
     app.apply(Action::Play { playing: true }).unwrap();
     let cur_cc = (app.read_param_normalized(bd_cutoff_addr).unwrap() * 127.0).round() as u8;
-    app.handle_midi_event(MidiMessage::Control {
+    app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: cur_cc,
     })
     .unwrap();
-    app.handle_midi_event(MidiMessage::Control {
+    app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 40,
@@ -1336,7 +1336,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     app.set_config_persist_on_change(false);
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
-    let _ = app.handle_midi_event(MidiMessage::Control {
+    let _ = app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 91,
         value: 100,

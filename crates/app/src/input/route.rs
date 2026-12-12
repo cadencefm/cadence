@@ -17,12 +17,7 @@ impl App {
 
     pub fn release_held(&mut self) -> Outcome {
         Outcome {
-            live_notes_off: self
-                .input
-                .held
-                .drain(..)
-                .map(|(_, rack_id, midi)| RackNoteOff { rack_id, midi })
-                .collect(),
+            live_notes_off: self.input.release_notes(),
             ..Outcome::default()
         }
     }
@@ -51,17 +46,8 @@ impl App {
         }
         if key.kind == KeyEventKind::Release {
             if let KeyCode::Char(c) = key.code {
-                let mut off = Vec::new();
-                self.input.held.retain(|&(held_key, id, midi)| {
-                    if held_key == c.to_ascii_lowercase() {
-                        off.push(RackNoteOff { rack_id: id, midi });
-                        false
-                    } else {
-                        true
-                    }
-                });
                 return Ok(Outcome {
-                    live_notes_off: off,
+                    live_notes_off: self.input.release_key(c).into_iter().collect(),
                     ..Outcome::default()
                 });
             }

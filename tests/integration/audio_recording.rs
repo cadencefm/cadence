@@ -434,10 +434,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let zone_out = app
         .apply(Action::StartAudioRecord {
             mode: None,
-            target: Some(BounceTarget::RackZone {
+            target: Some(BounceTarget::ReplaceZone {
                 rack: free_rack_id,
-                zone_index: Some(0),
-                midi: None,
+                zone_id: app.voice_patch(free_rack_id).unwrap().zones[0].id,
                 zone_name: None,
             }),
             place_in_arrange: Some(false),

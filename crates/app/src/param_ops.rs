@@ -152,7 +152,7 @@ impl App {
 
     /// Format an effect parameter's native value using this session's loaded `FilterGrooveCatalog`.
     pub(crate) fn format_effect_param_native(&self, param: EffectParam, value: f32) -> String {
-        param.format_native_with(value, &self.assets.filter_grooves)
+        param.format_native_with(value, self.filter_grooves())
     }
 
     /// Format a native-unit value for any [`ParamRef`].
@@ -173,7 +173,7 @@ impl App {
         self.doc.project().param_spec_or_fallback(address).format(
             native,
             frames,
-            &self.assets.filter_grooves,
+            self.filter_grooves(),
         )
     }
 
@@ -183,7 +183,7 @@ impl App {
         self.doc
             .project()
             .param_spec_or_fallback(address)
-            .format_normalized(norm, frames, &self.assets.filter_grooves)
+            .format_normalized(norm, frames, self.filter_grooves())
     }
 
     /// Format a compact centered dial readout directly from native units for any [`ParamRef`].
@@ -192,7 +192,7 @@ impl App {
         self.doc
             .project()
             .param_spec_or_fallback(address)
-            .format_compact_dial(native, frames, &self.assets.filter_grooves)
+            .format_compact_dial(native, frames, self.filter_grooves())
     }
 
     /// Convert a normalized `0.0..=1.0` value into `(native_value, short_name, formatted_value)`
@@ -229,7 +229,7 @@ impl App {
         let native = spec
             .denormalize(norm, frames)
             .context("Parameter requires loaded sample frames")?;
-        let val_str = spec.format(native, frames, &self.assets.filter_grooves);
+        let val_str = spec.format(native, frames, self.filter_grooves());
         Ok((native, self.param_label(address), val_str))
     }
 
@@ -284,7 +284,7 @@ impl App {
         self.doc
             .project()
             .param_spec_or_fallback(address)
-            .parse(raw, &self.assets.filter_grooves)
+            .parse(raw, self.filter_grooves())
     }
 
     /// Human-readable accepted units hint for unified `ValueInput` exact entry.
@@ -343,13 +343,7 @@ impl App {
         self.doc
             .project()
             .param_spec_or_fallback(address)
-            .nudge_normalized(
-                current_norm,
-                dir,
-                coarse,
-                frames,
-                &self.assets.filter_grooves,
-            )
+            .nudge_normalized(current_norm, dir, coarse, frames, self.filter_grooves())
     }
 
     /// Title, subtitle badge, and current display readout for unified `ValueInput` on `address`.
@@ -604,7 +598,7 @@ impl App {
         let cur = pinned
             .or_else(|| self.effective_base_native(address))
             .unwrap_or(spec.default_native);
-        Ok(spec.nudge_native(cur, direction, coarse, &self.assets.filter_grooves))
+        Ok(spec.nudge_native(cur, direction, coarse, self.filter_grooves()))
     }
 
     /// Authoritative default native value for any [`ParamRef`], derived from [`ParamSpec`].

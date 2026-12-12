@@ -635,8 +635,7 @@ impl App {
                 .nodes
                 .iter()
                 .find(|n| {
-                    n.id != anchor_node
-                        && !self.node_depends_on(n.id, anchor_node)
+                    !project.contains_material(n.id, anchor_node, None)
                         && project.node_type(n.id).ok() == Some(want)
                 })
                 .map(|n| n.id)
@@ -1016,8 +1015,7 @@ impl App {
             .nodes
             .iter()
             .filter(|n| {
-                n.id != target_node
-                    && !self.node_depends_on(n.id, target_node)
+                !project.contains_material(n.id, target_node, None)
                     && project.node_type(n.id).ok() == Some(want_type)
             })
             .map(|n| {
@@ -1126,7 +1124,7 @@ impl App {
             _ => bail!("Only Filter effects support a rhythmic envelope source"),
         };
         let dev_name = dev.name.clone();
-        let bank_count = self.assets.filter_grooves.len();
+        let bank_count = self.filter_grooves().len();
         let bank_desc = if bank_count == 0 {
             "Built-in bank (empty · neutral pulse)".into()
         } else {
@@ -1362,8 +1360,7 @@ impl App {
             format!("ADD ZONE FROM PRESET · {}", r.name)
         };
         let mut entries: Vec<(String, String, String)> = self
-            .assets
-            .presets
+            .presets()
             .entries()
             .iter()
             .filter(|e| e.patch.zones.len() == 1)

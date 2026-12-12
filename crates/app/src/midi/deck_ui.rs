@@ -19,10 +19,10 @@ impl App {
             None => "Disconnecting MIDI input".into(),
         };
         Outcome {
-            midi_connect: Some(MidiConnectRequest {
-                input: Some(next),
+            midi_connect: MidiConnectRequest {
+                input: Some(next.into()),
                 output: None,
-            }),
+            },
             ..Outcome::default()
         }
     }
@@ -35,10 +35,10 @@ impl App {
             None => "Disconnecting MIDI output".into(),
         };
         Outcome {
-            midi_connect: Some(MidiConnectRequest {
+            midi_connect: MidiConnectRequest {
                 input: None,
-                output: Some(next),
-            }),
+                output: Some(next.into()),
+            },
             ..Outcome::default()
         }
     }

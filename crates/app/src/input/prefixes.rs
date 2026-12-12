@@ -111,11 +111,7 @@ impl App {
                 if sources.is_empty() {
                     None
                 } else {
-                    let idx = self
-                        .workspace
-                        .pattern_state()
-                        .source_cursor
-                        .min(sources.len() - 1);
+                    let idx = self.source_cursor().min(sources.len() - 1);
                     sources.get(idx).copied()
                 }
             });

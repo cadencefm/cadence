@@ -550,7 +550,7 @@ impl App {
         let preview = id.map(|id| {
             self.doc
                 .project()
-                .preview_node(id, self.workspace.pattern_state().cursor as i64, 16)
+                .preview_node(id, self.cursor() as i64, 16)
                 .map_err(|e| e.to_string())
         });
         NodeInspection {
@@ -637,7 +637,7 @@ impl App {
             }
             let key = module_sample_key(rack_id, zone_id, mod_id);
             ensure!(
-                self.assets.samples().contains_key(&key),
+                self.rack_sample(key).is_some(),
                 "Rack '{}' zone '{}' sample is unavailable",
                 rack.name,
                 zone.name

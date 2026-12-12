@@ -10,7 +10,41 @@ use crate::*;
 /// Maximum number of breadcrumb entries projected into the UI trail bar.
 const MAX_TRAIL_CRUMBS: usize = 6;
 
+impl DeckKind {
+    fn canvas(self) -> Option<Workspace> {
+        match self {
+            Self::Arrange => Some(Workspace::Arrange),
+            Self::Pattern => Some(Workspace::Pattern),
+            Self::Mixer => Some(Workspace::Mixer),
+            Self::Bank
+            | Self::Orbit
+            | Self::Sample
+            | Self::Output
+            | Self::Take
+            | Self::Graph
+            | Self::Midi
+            | Self::Macros
+            | Self::Rack
+            | Self::Effect => None,
+        }
+    }
+}
+
 impl TileWorkspace {
+    /// Report the focused canvas first, then prefer a following canvas over a pin.
+    fn active_canvas(&self) -> Workspace {
+        if let Some(canvas) = self.layout.focused().and_then(|deck| deck.kind.canvas()) {
+            return canvas;
+        }
+        let tiles = self.layout.tiles();
+        tiles
+            .iter()
+            .filter(|tile| !tile.pinned)
+            .chain(tiles.iter().filter(|tile| tile.pinned))
+            .find_map(|tile| tile.deck.kind.canvas())
+            .unwrap_or(Workspace::Arrange)
+    }
+
     pub(crate) fn split_deck(
         &mut self,
         tile: TileId,
@@ -146,45 +180,8 @@ impl App {
         tile: layout::TileId,
         scope: MaterialEditScope,
     ) -> Result<()> {
-        let project = self.doc.project();
-        let deck = self
-            .workspace
-            .layout
-            .deck(tile)
-            .context("Material Rack closed")?;
-        ensure!(deck.kind == DeckKind::Pattern, "Select a Material Rack");
-        let current = deck.state.material;
-        match scope {
-            MaterialEditScope::ThisVisit(id) => {
-                ensure!(project.instance(id).is_some(), "Missing section visit")
-            }
-            MaterialEditScope::SharedSection(id) => {
-                ensure!(project.section(id).is_some(), "Missing section")
-            }
-            MaterialEditScope::PlacementLocal(id) => {
-                ensure!(self.placement(id).is_some(), "Missing placement")
-            }
-            MaterialEditScope::SharedSource => {}
-        }
-        let target = if let layout::Target::Node(id) = deck.target {
-            let authored = current.edit_scope.authored_stage_id(project, id);
-            Some(
-                project
-                    .resolve_node_override(scope.override_scope(), authored)
-                    .0,
-            )
-        } else {
-            None
-        };
-        let state = self
-            .workspace
-            .layout
-            .deck_mut(tile)
-            .context("Material Rack closed")?;
-        state.state.set_material_scope(scope);
-        if let Some(id) = target {
-            state.target = layout::Target::Node(id);
-        }
+        self.workspace
+            .change_material_scope(self.doc.project(), tile, scope)?;
         self.focus_tile(tile);
         self.doc.break_coalesce();
         Ok(())
@@ -199,46 +196,12 @@ impl App {
         self.workspace.layout.focused().map(|d| d.kind)
     }
 
-    /// The focused main workspace ONLY when Arrange, Pattern canvas, or Mixer is focused.
-    /// Returns `None` for Take, Graph, Midi, Macros, Bank, Output, or object decks.
     pub fn focused_canvas(&self) -> Option<Workspace> {
-        match self.focused_deck_kind() {
-            Some(DeckKind::Arrange) => Some(Workspace::Arrange),
-            Some(DeckKind::Pattern) => Some(Workspace::Pattern),
-            Some(DeckKind::Mixer) => Some(Workspace::Mixer),
-            _ => None,
-        }
+        self.focused_deck_kind().and_then(DeckKind::canvas)
     }
 
-    /// Active main workspace derived purely from the layout (focused -> any unpinned -> any tile -> Arrange).
-    /// Used for status/serialization/context queries; NEVER for gating canvas key dispatch.
     pub fn workspace(&self) -> Workspace {
-        let main = |deck: &Deck| match deck.kind {
-            DeckKind::Arrange => Some(Workspace::Arrange),
-            DeckKind::Pattern => Some(Workspace::Pattern),
-            DeckKind::Mixer => Some(Workspace::Mixer),
-            _ => None,
-        };
-        self.workspace
-            .layout
-            .focused()
-            .and_then(main)
-            .or_else(|| {
-                self.workspace
-                    .layout
-                    .tiles()
-                    .into_iter()
-                    .filter(|t| !t.pinned)
-                    .find_map(|t| main(&t.deck))
-            })
-            .or_else(|| {
-                self.workspace
-                    .layout
-                    .tiles()
-                    .into_iter()
-                    .find_map(|t| main(&t.deck))
-            })
-            .unwrap_or(Workspace::Arrange)
+        self.workspace.active_canvas()
     }
 
     /// Coarse focus region derived purely from the focused deck.
@@ -510,74 +473,13 @@ impl App {
         step: Option<usize>,
         promote_output: bool,
     ) -> Result<()> {
-        ensure!(self.node(node_id).is_some(), "Node missing");
-        ensure!(
-            self.layout()
-                .deck(tile_id)
-                .is_some_and(|d| d.kind == DeckKind::Pattern),
-            "Material Rack closed"
-        );
         let prev_node = self.selected_node();
+        self.workspace
+            .inspect_stage(self.doc.project(), tile_id, node_id, step, promote_output)?;
         self.suspend_follow();
-        let is_pinned = self.workspace.layout.is_pinned(tile_id);
-
-        // Determine the anchored output node before mutating the tile.
-        let prev_info = self.workspace.layout.deck(tile_id).map(|d| {
-            (
-                match d.target {
-                    Target::Node(id) => Some(id),
-                    _ => None,
-                },
-                d.state.material.output_node,
-                d.state.material.edit_scope,
-            )
-        });
-        let next_output = if promote_output {
-            Some(node_id)
-        } else if let Some((prev_target, prev_out, edit_scope)) = prev_info {
-            let ov = edit_scope.override_scope();
-            let anchor = prev_out.or(prev_target);
-            match anchor {
-                Some(out_id)
-                    if self.node(out_id).is_some()
-                        && self.node_depends_on_in_scope(out_id, node_id, ov) =>
-                {
-                    Some(out_id)
-                }
-                _ => Some(node_id),
-            }
-        } else {
-            Some(node_id)
-        };
-
-        let clamped_step = step.map(|s| {
-            let len = self.length_of(Some(node_id), EditScope::Definition).max(1);
-            s % len
-        });
-        if let Some(tile) = self.workspace.layout.tile_mut(tile_id) {
-            tile.deck.target = Target::Node(node_id);
-
-            if matches!(
-                tile.deck.state.material.edit_scope,
-                crate::layout::MaterialEditScope::PlacementLocal(_)
-            ) {
-                tile.deck
-                    .state
-                    .set_material_scope(crate::layout::MaterialEditScope::SharedSource);
-            }
-            tile.deck.state.material.output_node = next_output;
-            tile.deck.state.cursor = clamped_step.unwrap_or(0);
-            tile.deck.state.source_cursor = 0;
-        }
-        self.workspace.layout.set_focus(tile_id);
-        self.workspace.select_node(Some(node_id));
         self.input.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
-        if !is_pinned {
-            self.follow_deck();
-        } else {
-            self.sync_view();
-        }
+        self.sync_view();
         let name = self
             .node(node_id)
             .map_or_else(|| "Material".into(), Node::display_name);

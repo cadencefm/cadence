@@ -382,7 +382,9 @@ impl App {
             EditScope::Definition => {
                 for s in 0..period {
                     let step_u32 = s as u32;
-                    let mut evs = self.authored_notes_at(node_id, step_u32)?;
+                    let mut evs = self
+                        .material_context()
+                        .authored_notes_at(node_id, step_u32)?;
                     for ev in &mut evs {
                         ev.step = step_u32;
                     }
@@ -473,12 +475,12 @@ impl App {
 
     #[inline]
     pub(crate) fn current_compose_cursor_tick(&self, period: usize) -> u32 {
-        let step = (self.workspace.pattern_state().cursor % period.max(1)) as u32;
+        let step = (self.cursor() % period.max(1)) as u32;
         let sub = self
             .workspace
             .view()
             .pattern_compose
-            .sub_ticks_for(self.selected_node(), self.workspace.pattern_state().cursor);
+            .sub_ticks_for(self.selected_node(), self.cursor());
         step.saturating_mul(TICKS_PER_STEP).saturating_add(sub)
     }
 
@@ -742,8 +744,7 @@ impl App {
             updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
             let next_tick = rest_end % total_ticks;
             let (next_step, _) = tick_to_step_offset(next_tick, period);
-            self.workspace.pattern_state_mut().cursor = next_step as usize;
-            self.workspace.select_voice(0);
+            self.focus_material_voice(next_step as usize, 0);
             self.workspace.set_sub_ticks(next_tick % TICKS_PER_STEP);
             return self.commit_editable_phrase_events(
                 period,
@@ -777,8 +778,7 @@ impl App {
         updated.push(new_ev);
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
 
-        self.workspace.pattern_state_mut().cursor = write_step as usize;
-        self.workspace.select_voice(0);
+        self.focus_material_voice(write_step as usize, 0);
         self.workspace.view_mut().pattern_compose.cursor_midi = primary_midi;
         self.workspace.set_sub_ticks(write_start % TICKS_PER_STEP);
 
@@ -893,8 +893,7 @@ impl App {
 
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
         let (focus_step, _) = tick_to_step_offset(target_start, period);
-        self.workspace.pattern_state_mut().cursor = focus_step as usize;
-        self.workspace.select_voice(0);
+        self.focus_material_voice(focus_step as usize, 0);
         self.workspace.set_sub_ticks(target_start % TICKS_PER_STEP);
 
         let mut out = self.commit_editable_phrase_events(
@@ -939,8 +938,7 @@ impl App {
         }
         let cur_step = cur.step as usize;
 
-        self.workspace.pattern_state_mut().cursor = cur_step;
-        self.workspace.select_voice(0);
+        self.focus_material_voice(cur_step, 0);
         self.workspace.set_sub_ticks(cur_start % TICKS_PER_STEP);
         self.commit_editable_phrase_events(
             period,
@@ -1142,7 +1140,10 @@ impl App {
         let kit_keys = self.active_kit_zone_keys();
 
         let step_events = match scope {
-            EditScope::Definition => self.authored_notes_at(node_id, cursor as u32).ok(),
+            EditScope::Definition => self
+                .material_context()
+                .authored_notes_at(node_id, cursor as u32)
+                .ok(),
             EditScope::Placement(pid) => self
                 .value_of(Some(node_id), EditScope::Placement(pid), cursor)
                 .ok()
@@ -1270,9 +1271,8 @@ impl App {
                         .lane(l.id)
                         .iter()
                         .any(|b| {
-                            b.as_play().is_some_and(|pl| {
-                                pl.node == node_id || project.derives_from(pl.node, node_id)
-                            })
+                            b.as_play()
+                                .is_some_and(|pl| project.contains_material(pl.node, node_id, None))
                         })
                         .then_some(l.id)
                 })
@@ -1289,16 +1289,14 @@ impl App {
                 .and_then(|pid| self.block(pid))
                 .and_then(|b| {
                     b.as_play()
-                        .filter(|pl| pl.node == node_id || project.derives_from(pl.node, node_id))
+                        .filter(|pl| project.contains_material(pl.node, node_id, None))
                         .map(|pl| pl.start_step.max(0) as u64)
                 })
                 .or_else(|| {
                     active_lane_id.and_then(|lid| {
                         sheets.lane(lid).iter().find_map(|b| {
                             b.as_play()
-                                .filter(|pl| {
-                                    pl.node == node_id || project.derives_from(pl.node, node_id)
-                                })
+                                .filter(|pl| project.contains_material(pl.node, node_id, None))
                                 .map(|_| u64::from(b.from))
                         })
                     })

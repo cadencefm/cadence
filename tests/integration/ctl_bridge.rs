@@ -13,7 +13,7 @@ use cadence::host::protocol::{
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
     load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
-    FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, Outcome,
+    FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, MidiPort, Outcome,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
@@ -387,10 +387,10 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
             midi: 60,
             velocity: 0.85,
         }),
-        midi_connect: Some(MidiConnectRequest {
-            input: Some(Some("MiniLab".into())),
+        midi_connect: MidiConnectRequest {
+            input: Some(MidiPort::Connected("MiniLab".into())),
             output: None,
-        }),
+        },
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
@@ -411,10 +411,10 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         }),
         file_dialog: Some(FileDialogRequest::OpenProject),
         midi_feedback: vec![MidiFeedback::InitDawMode(true)],
-        midi_connect: Some(MidiConnectRequest {
+        midi_connect: MidiConnectRequest {
             input: None,
-            output: Some(Some("MiniLab Out".into())),
-        }),
+            output: Some(MidiPort::Connected("MiniLab Out".into())),
+        },
         midi_rescan: true,
         clear_mixer_meters: Some(Some(RackRef::Master)),
         quit: true,
@@ -438,9 +438,9 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         Some(None),
         "Clear-all meters must not be narrowed to single channel"
     );
-    let conn = dst.midi_connect.expect("merged midi_connect");
-    assert_eq!(conn.input, Some(Some("MiniLab".into())));
-    assert_eq!(conn.output, Some(Some("MiniLab Out".into())));
+    let conn = dst.midi_connect;
+    assert_eq!(conn.input, Some(MidiPort::Connected("MiniLab".into())));
+    assert_eq!(conn.output, Some(MidiPort::Connected("MiniLab Out".into())));
 }
 
 #[test]

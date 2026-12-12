@@ -6,7 +6,7 @@ use crate::preview_browser::{FilterListKeyOutcome, FilterPicker, ProjectPreview}
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
 use cadence_core::presets::RackPreset;
-use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackTemplate};
+use cadence_core::rack::{ModuleKind, RackPatch, RackTemplate};
 
 pub const PRESET_CATEGORIES: &[&str] = &["All", "Synth", "Sampler", "Drums", "Kit", "Modular"];
 
@@ -363,7 +363,7 @@ impl App {
             },
         );
 
-        let all_entries = build_preset_browser_entries(&self.assets.presets);
+        let all_entries = build_preset_browser_entries(self.presets());
 
         let initial_cursor = all_entries
             .iter()
@@ -394,54 +394,38 @@ impl App {
     /// Audition a musical note or focused zone on `rack_id`.
     /// Shared SPOT used by Sound Rack deck (`A` / Edit `A`) and Preset Browser (`A`).
     pub(crate) fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
-        let Some((rack_name, zone_count, zone_info)) = self.rack(rack_id).and_then(|rack| {
-            let voice = rack.voice_patch()?;
-            let info = voice.zones.first().map(|zone| {
-                let has_synth_src = zone
-                    .modules
-                    .iter()
-                    .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)));
-                let samplers: Vec<u16> = zone
-                    .modules
-                    .iter()
-                    .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
-                    .collect();
-                (zone.id, zone.root_midi, has_synth_src, samplers)
-            });
-            Some((rack.name.clone(), voice.zones.len(), info))
-        }) else {
+        let Some((rack, voice)) = self
+            .rack(rack_id)
+            .and_then(|rack| Some((rack, rack.voice_patch()?)))
+        else {
             return Ok(Outcome::default());
         };
-        if zone_count > 1 {
-            return self.audition_focused_zone(rack_id);
-        }
-        let Some((zone_id, zone_root_midi, has_synth_src, samplers)) = zone_info else {
-            self.status = format!("{rack_name} has no zones to audition");
-            return Ok(Outcome::default());
-        };
-        if !samplers.is_empty() && !has_synth_src {
-            let any_loaded = samplers.iter().any(|&mid| {
-                self.assets
-                    .samples()
-                    .contains_key(&module_sample_key(rack_id, zone_id, mid))
-            });
-            if !any_loaded {
-                self.status =
-                    format!("{rack_name} has no loaded sample · Cmd/Ctrl+B opens Sample Browser");
+        let zone = match voice.zones.as_slice() {
+            [zone] => zone,
+            [] => {
+                self.status = format!("{} has no zones to audition", rack.name);
                 return Ok(Outcome::default());
             }
-        }
-        let midi = if !samplers.is_empty() && !has_synth_src {
-            zone_root_midi
-        } else {
-            self.doc.project().root_midi.clamp(36, 72)
+            [_, _, ..] => return self.audition_focused_zone(rack_id),
+        };
+        let zone_id = zone.id;
+        let midi = match self.assets.zone_samples(rack_id, zone) {
+            state::ZoneSamples::Optional => self.doc.project().root_midi.clamp(36, 72),
+            state::ZoneSamples::Ready => zone.root_midi,
+            state::ZoneSamples::Missing => {
+                self.status = format!(
+                    "{} has no loaded sample · Cmd/Ctrl+B opens Sample Browser",
+                    rack.name
+                );
+                return Ok(Outcome::default());
+            }
         };
         let preset_id = self
             .overlays
             .preset_browser()
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());
-        let label = format!("{rack_name} ({})", note_name(midi));
+        let label = format!("{} ({})", rack.name, note_name(midi));
         self.toggle_rack_voice_preview(rack_id, Some(zone_id), preset_id, midi, 0.88, label)
     }
 
@@ -633,7 +617,7 @@ impl App {
                     .preset_browser()
                     .and_then(|pb| pb.selected_item().map(|i| i.id.clone()));
                 let count = self.reload_presets_with_status();
-                let entries = build_preset_browser_entries(&self.assets.presets);
+                let entries = build_preset_browser_entries(self.presets());
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.list.entries = entries;
                     if let Some(prev_id) = prev_selected_id {

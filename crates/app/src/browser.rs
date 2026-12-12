@@ -849,7 +849,7 @@ impl App {
                 self.workflow_context(),
                 path,
                 entry.name,
-                &self.assets.presets,
+                self.presets(),
             );
             self.open_workflow_draft(draft, Some(taken.session.original));
             Outcome::default()

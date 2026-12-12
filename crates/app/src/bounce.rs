@@ -31,13 +31,84 @@ pub enum BounceTarget {
     /// Create a brand-new Sampler Sound Rack (plus optional trigger Lane).
     #[default]
     NewSampler,
-    /// Load the bounced WAV directly into an existing or newly created Rack zone's Sampler module.
-    RackZone {
+    /// The zone ID is local to this Sound Rack and survives changes in display order.
+    ReplaceZone {
         rack: Id,
-        zone_index: Option<usize>,
-        midi: Option<u8>,
+        zone_id: u16,
         zone_name: Option<String>,
     },
+    NewZone {
+        rack: Id,
+        midi: u8,
+        zone_name: Option<String>,
+    },
+}
+
+/// A zone index is valid only for the synchronous operation that resolved it.
+enum ZoneSlot {
+    Existing(usize),
+    Append(u8),
+}
+
+struct ZoneLanding<'a> {
+    rack: Id,
+    slot: ZoneSlot,
+    name: Option<&'a str>,
+}
+
+impl BounceTarget {
+    fn resolve(&self, project: &Project) -> Result<Option<ZoneLanding<'_>>> {
+        let patch = |rack| {
+            project
+                .voice_rack(rack)
+                .and_then(|r| r.voice_patch())
+                .context("Target Sound Rack missing")
+        };
+        Ok(match self {
+            Self::NewSampler => {
+                let limit = cadence_core::mixer::MAX_VOICE_RACKS;
+                ensure!(
+                    project.voice_racks().count() < limit,
+                    "Project already has the maximum {limit} Voice Racks"
+                );
+                None
+            }
+            Self::ReplaceZone {
+                rack,
+                zone_id,
+                zone_name,
+            } => {
+                let index = patch(*rack)?
+                    .zone_index(*zone_id)
+                    .with_context(|| format!("Target zone #{zone_id} missing on rack #{rack}"))?;
+                Some(ZoneLanding {
+                    rack: *rack,
+                    slot: ZoneSlot::Existing(index),
+                    name: zone_name.as_deref(),
+                })
+            }
+            Self::NewZone {
+                rack,
+                midi,
+                zone_name,
+            } => {
+                ensure!(*midi <= 127, "Zone note must be within 0..=127");
+                ensure!(
+                    patch(*rack)?.zones.len() < MAX_ZONES,
+                    "Rack #{rack} already has the maximum {MAX_ZONES} zones"
+                );
+                Some(ZoneLanding {
+                    rack: *rack,
+                    slot: ZoneSlot::Append(*midi),
+                    name: zone_name.as_deref(),
+                })
+            }
+        })
+    }
+
+    pub(crate) fn validate(&self, project: &Project) -> Result<()> {
+        self.resolve(project).map(drop)
+    }
 }
 
 /// Pure render request emitted on `Outcome::bounce` for the host to render off-crate.
@@ -119,23 +190,31 @@ pub(crate) fn parse_zone_midi_token(token: &str) -> Option<u8> {
     parse_midi_note(token).ok()
 }
 
+fn configure_recorded_zone(zone: &mut RackZone, module: u16) {
+    const ATTACK_MS: f32 = 0.5;
+    if let Some(ModuleKind::Sampler(sampler)) = zone.module_mut(module).map(|m| &mut m.kind) {
+        sampler.one_shot = true;
+    }
+    if let Some(env) = zone.modules.iter_mut().find_map(|m| match &mut m.kind {
+        ModuleKind::Env(env) => Some(env),
+        _ => None,
+    }) {
+        env.attack_ms = ATTACK_MS;
+    }
+}
+
 impl App {
     /// Default bounce/record destination for the current focus: active Sample deck zone when
     /// focused on `DeckKind::Sample`, active Rack zone when focused on a multi-zone Rack or
     /// the Rack `Zones` tab, otherwise a brand-new Sampler Rack.
     pub(crate) fn default_bounce_target(&self) -> Option<BounceTarget> {
         if self.sample_deck_focused() {
-            if let Some((rack_id, zone_id, _)) = self.focused_sample_target() {
-                if let Some(patch) = self.voice_patch(rack_id) {
-                    if let Some(z_idx) = patch.zones.iter().position(|z| z.id == zone_id) {
-                        return Some(BounceTarget::RackZone {
-                            rack: rack_id,
-                            zone_index: Some(z_idx),
-                            midi: None,
-                            zone_name: None,
-                        });
-                    }
-                }
+            if let Some((rack, zone_id, _)) = self.focused_sample_target() {
+                return Some(BounceTarget::ReplaceZone {
+                    rack,
+                    zone_id,
+                    zone_name: None,
+                });
             }
         }
         if !self.deck_focused() {
@@ -146,10 +225,9 @@ impl App {
         };
         let patch = self.voice_patch(rack_id)?;
         if patch.zones.len() > 1 || self.workspace.rack_ui().tab == RackTab::Zones {
-            Some(BounceTarget::RackZone {
+            Some(BounceTarget::ReplaceZone {
                 rack: rack_id,
-                zone_index: Some(patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor)),
-                midi: None,
+                zone_id: patch.zones.get(self.active_zone_index(patch))?.id,
                 zone_name: None,
             })
         } else {
@@ -165,13 +243,8 @@ impl App {
         self.clear_entry_state();
         let origin = Some(self.navigation());
         let ctx = self.workflow_context();
-        let draft = drafts::WorkflowDraft::bounce(
-            self.doc.project(),
-            ctx,
-            scope,
-            target,
-            &self.assets.presets,
-        );
+        let draft =
+            drafts::WorkflowDraft::bounce(self.doc.project(), ctx, scope, target, self.presets());
         self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
@@ -310,40 +383,31 @@ impl App {
         (rel, abs)
     }
 
-    pub(crate) fn validate_bounce_target(&self, target: &BounceTarget) -> Result<()> {
-        let project = self.doc.project();
-        match target {
-            BounceTarget::NewSampler => {
-                ensure!(
-                    project.voice_racks().count() < cadence_core::mixer::MAX_VOICE_RACKS,
-                    "Project already has the maximum {} Voice Racks",
-                    cadence_core::mixer::MAX_VOICE_RACKS
-                );
-            }
-            BounceTarget::RackZone {
-                rack, zone_index, ..
-            } => {
-                let r = project
-                    .voice_rack(*rack)
-                    .context("Target Sound Rack missing")?;
-                let patch = r.voice_patch().context("Target Sound Rack missing voice")?;
-                if let Some(idx) = *zone_index {
-                    ensure!(
-                        idx < patch.zones.len(),
-                        "Zone index z{} out of range on '{}'",
-                        idx + 1,
-                        r.name
-                    );
-                } else {
-                    ensure!(
-                        patch.zones.len() < MAX_ZONES,
-                        "Rack '{}' already has the maximum {MAX_ZONES} zones",
-                        r.name
-                    );
-                }
-            }
-        }
-        Ok(())
+    pub(crate) fn sample_destination_names(
+        &self,
+        target: &BounceTarget,
+        requested: &str,
+    ) -> Result<(String, String)> {
+        let Some(zone) = target.resolve(self.doc.project())? else {
+            let unique = crate::unique_name_in(requested, self.existing_entity_names());
+            return Ok((unique.clone(), unique));
+        };
+        let rack = self
+            .voice_rack(zone.rack)
+            .context("Target Sound Rack missing")?;
+        let label = match zone.slot {
+            ZoneSlot::Existing(index) => rack
+                .voice_patch()
+                .and_then(|p| p.zones.get(index))
+                .context("Target zone missing")?
+                .name
+                .clone(),
+            ZoneSlot::Append(midi) => zone.name.map_or_else(|| note_name(midi), str::to_owned),
+        };
+        Ok((
+            format!("{} [{label}]", rack.name),
+            format!("{}-{label}-{requested}", rack.name),
+        ))
     }
 
     /// Build a pure `BounceRequest` on `Outcome` without touching audio rendering crates.
@@ -356,7 +420,6 @@ impl App {
     ) -> Result<Outcome> {
         let project = self.doc.project();
         let target = target.unwrap_or_default();
-        self.validate_bounce_target(&target)?;
         let scope = match scope {
             Some(s) => s,
             None => self.default_bounce_scope()?,
@@ -401,7 +464,7 @@ impl App {
                     let score = isolated.compile_with_grooves(
                         &LiveFlags::default(),
                         &[],
-                        self.assets.filter_grooves.compiled_bank(),
+                        self.filter_grooves().compiled_bank(),
                     )?;
                     (
                         score,
@@ -444,7 +507,7 @@ impl App {
                     let score = isolated.compile_with_grooves(
                         &LiveFlags::default(),
                         &[],
-                        self.assets.filter_grooves.compiled_bank(),
+                        self.filter_grooves().compiled_bank(),
                     )?;
                     (
                         score,
@@ -529,7 +592,7 @@ impl App {
                 let score = isolated.compile_with_grooves(
                     &LiveFlags::default(),
                     &[],
-                    self.assets.filter_grooves.compiled_bank(),
+                    self.filter_grooves().compiled_bank(),
                 )?;
                 (
                     score,
@@ -566,39 +629,8 @@ impl App {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or(default_name);
-        let (rack_name, file_slug_base) = match &target {
-            BounceTarget::NewSampler => {
-                let base = if requested_name.trim().is_empty() {
-                    "Bounce"
-                } else {
-                    requested_name.as_str()
-                };
-                let unique = crate::unique_name_in(base, self.existing_entity_names());
-                (unique.clone(), unique)
-            }
-            BounceTarget::RackZone {
-                rack,
-                zone_index,
-                midi,
-                zone_name,
-            } => {
-                let r = self.voice_rack(*rack).context("Sound Rack missing")?;
-                let patch = r.voice_patch().context("Sound Rack missing voice")?;
-                let zlabel = match *zone_index {
-                    Some(idx) => patch
-                        .zones
-                        .get(idx)
-                        .map_or_else(|| format!("z{}", idx + 1), |z| z.name.clone()),
-                    None => zone_name
-                        .clone()
-                        .unwrap_or_else(|| note_name(midi.unwrap_or(60))),
-                };
-                (
-                    format!("{} [{}]", r.name, zlabel),
-                    format!("{}-{}-{}", r.name, zlabel, requested_name),
-                )
-            }
-        };
+        let (rack_name, file_slug_base) =
+            self.sample_destination_names(&target, &requested_name)?;
         let (relative_path, output_path) =
             self.unique_sample_paths("samples", &file_slug_base, "bounce");
 
@@ -630,7 +662,7 @@ impl App {
         duration_sec: f64,
     ) -> Result<Outcome> {
         let status_summary = match &request.target {
-            BounceTarget::RackZone { .. } => format!(
+            BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
                 "Bounced → {} ({}, {duration_sec:.2}s)",
                 request.rack_name, request.relative_path
             ),
@@ -655,6 +687,7 @@ impl App {
     /// audio recording) into a target `RackZone` or a brand-new `Sampler` Rack + optional
     /// trigger `Node`/`Lane` + optional arranged `Placement` in ONE atomic undoable commit.
     pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
+        let landing = spec.target.resolve(self.doc.project())?;
         let stay_on_sample_deck = self.sample_deck_focused();
         self.assets
             .library
@@ -665,106 +698,73 @@ impl App {
             .load_library_sample(&spec.relative_path)
             .with_context(|| format!("Loading sample {}", spec.relative_path))?;
 
-        if let BounceTarget::RackZone {
+        if let Some(ZoneLanding {
             rack: rack_id,
-            zone_index,
-            midi,
-            zone_name,
-        } = &spec.target
+            slot,
+            name: zone_name,
+        }) = landing
         {
             let r = self
-                .voice_rack(*rack_id)
+                .voice_rack(rack_id)
                 .context("Target Sound Rack missing")?;
-            let rack_name = r.name.clone();
             let mut voice = r
                 .voice_patch()
                 .context("Target Sound Rack missing voice")?
                 .clone();
-            let (z_idx, z_id, mod_id) = if let Some(idx) = *zone_index {
-                ensure!(
-                    idx < voice.zones.len(),
-                    "Zone index z{} out of range on '{rack_name}'",
-                    idx + 1
-                );
-                let mid = Self::ensure_zone_sampler_module(&mut voice.zones[idx], None)?;
-                let fallback = voice.zones[idx].root_midi;
-                voice.zones[idx].apply_sample_metadata(
-                    Some(mid),
-                    spec.relative_path.clone(),
-                    &sample.meta,
-                    sample.frames,
-                    fallback,
-                );
-                if let Some(m) = voice.zones[idx].module_mut(mid) {
-                    if let ModuleKind::Sampler(s) = &mut m.kind {
-                        s.one_shot = true;
+            let (z_idx, mod_id) = match slot {
+                ZoneSlot::Existing(idx) => {
+                    let mid = Self::ensure_zone_sampler_module(&mut voice.zones[idx], None)?;
+                    let fallback = voice.zones[idx].root_midi;
+                    voice.zones[idx].apply_sample_metadata(
+                        Some(mid),
+                        spec.relative_path.clone(),
+                        &sample.meta,
+                        sample.frames,
+                        fallback,
+                    );
+                    if let Some(custom) = zone_name.filter(|s| !s.trim().is_empty()) {
+                        voice.zones[idx].name = custom.trim().chars().take(32).collect();
                     }
+                    (idx, mid)
                 }
-                for m in &mut voice.zones[idx].modules {
-                    if let ModuleKind::Env(e) = &mut m.kind {
-                        e.attack_ms = 0.5;
-                        break;
-                    }
+                ZoneSlot::Append(note) => {
+                    let zname = zone_name
+                        .map_or_else(|| format!("Take {}", note_name(note)), str::to_owned);
+                    let zid = voice.next_zone_id();
+                    let mut zone = RackZone::from_sample_metadata(
+                        zid,
+                        zname,
+                        spec.relative_path.clone(),
+                        &sample.meta,
+                        sample.frames,
+                        note,
+                    );
+                    zone.low_midi = note;
+                    zone.high_midi = note;
+                    zone.root_midi = note;
+                    let mid = Self::ensure_zone_sampler_module(&mut zone, None)?;
+                    voice.zones.push(zone);
+                    (voice.zones.len() - 1, mid)
                 }
-                if let Some(custom) = zone_name.as_deref().filter(|s| !s.trim().is_empty()) {
-                    voice.zones[idx].name = custom.trim().chars().take(32).collect();
-                }
-                let zid = voice.zones[idx].id;
-                (idx, zid, mid)
-            } else {
-                ensure!(
-                    voice.zones.len() < MAX_ZONES,
-                    "Rack '{rack_name}' already has the maximum {MAX_ZONES} zones"
-                );
-                let note = midi.unwrap_or(60).min(127);
-                let zname = zone_name
-                    .clone()
-                    .unwrap_or_else(|| format!("Take {}", note_name(note)));
-                let zid = voice.next_zone_id();
-                let mut zone = RackZone::from_sample_metadata(
-                    zid,
-                    zname,
-                    spec.relative_path.clone(),
-                    &sample.meta,
-                    sample.frames,
-                    note,
-                );
-                zone.low_midi = note;
-                zone.high_midi = note;
-                zone.root_midi = note;
-                let mid = Self::ensure_zone_sampler_module(&mut zone, None)?;
-                if let Some(m) = zone.module_mut(mid) {
-                    if let ModuleKind::Sampler(s) = &mut m.kind {
-                        s.one_shot = true;
-                    }
-                }
-                for m in &mut zone.modules {
-                    if let ModuleKind::Env(e) = &mut m.kind {
-                        e.attack_ms = 0.5;
-                        break;
-                    }
-                }
-                voice.zones.push(zone);
-                (voice.zones.len() - 1, zid, mid)
             };
+            let zone = &mut voice.zones[z_idx];
+            configure_recorded_zone(zone, mod_id);
+            let z_id = zone.id;
             let mut out = self.commit(
-                vec![Edit::UpdateRackVoice {
-                    id: *rack_id,
-                    voice,
-                }],
+                vec![Edit::UpdateRackVoice { id: rack_id, voice }],
                 spec.status_summary.clone(),
             )?;
             self.assets
-                .install_decoded(module_sample_key(*rack_id, z_id, mod_id), sample);
+                .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
 
             if stay_on_sample_deck {
                 self.workspace.sample_mut().cursor_frame = 0;
                 self.workspace.sample_mut().zoom = 1.0;
                 self.workspace.sample_mut().view_start_frame = 0;
-                self.open_sample_deck_for(*rack_id, z_id, mod_id)?;
-                self.workspace.rack_ui_mut_for_rack(*rack_id).zone_cursor = z_idx;
+                self.open_sample_deck_for(rack_id, z_id, mod_id)?;
+                self.workspace.rack_ui_mut_for_rack(rack_id).zone_cursor = z_idx;
             } else {
-                self.open_rack(RackRef::Rack(*rack_id))?;
+                self.open_rack(RackRef::Rack(rack_id))?;
                 self.workspace.rack_ui_mut().zone_cursor = z_idx;
             }
             self.status = spec.status_summary;
@@ -774,7 +774,11 @@ impl App {
         }
 
         let mut voice = RackPatch::default_sampler();
-        let (z_id, mod_id) = if let Some(zone) = voice.zones.first_mut() {
+        let (z_id, mod_id) = {
+            let zone = voice
+                .zones
+                .first_mut()
+                .context("Sampler rack has no zone")?;
             zone.root_midi = 60;
             let mid = Self::ensure_zone_sampler_module(zone, None)?;
             if let Some(m) = zone.module_mut(mid) {
@@ -785,18 +789,10 @@ impl App {
                     s.loop_mode = SampleLoopMode::Off;
                     s.loop_start = 0;
                     s.loop_end = sample.frames;
-                    s.one_shot = true;
                 }
             }
-            for m in &mut zone.modules {
-                if let ModuleKind::Env(e) = &mut m.kind {
-                    e.attack_ms = 0.5;
-                    break;
-                }
-            }
+            configure_recorded_zone(zone, mid);
             (zone.id, mid)
-        } else {
-            (1, 1)
         };
 
         let want_lane = (spec.create_lane || spec.place_in_arrange_at.is_some())

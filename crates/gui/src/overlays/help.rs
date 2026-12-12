@@ -85,7 +85,7 @@ fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayou
     entries
         .iter()
         .map(|entry| {
-            let key_lines = wrap_text(entry.keys, cols.max_key_chars);
+            let key_lines = wrap_text(&entry.keys, cols.max_key_chars);
             let desc_lines = wrap_text(entry.summary, cols.max_desc_chars);
             let lines = key_lines.len().max(desc_lines.len()).max(1);
             let height = (ROW_PAD_Y + lines as f32 * cols.line_h).max(MIN_ROW_H);
@@ -314,7 +314,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
 mod tests {
     use super::*;
     use crate::overlays::centered;
-    use cadence_app::view::{HelpTab, HELP_ENTRIES};
+    use cadence_app::view::{HelpTab, OverlayView};
 
     #[test]
     fn wrap_text_breaks_cleanly_on_words_and_long_delimiters_without_overflow() {
@@ -400,24 +400,17 @@ mod tests {
 
             // Check Navigate tab (DECKS, GRAPH) and Sound & FX tab (RACK PANEL, PATCHBAY, RACK ZONES, STUDIO FX).
             for tab in [HelpTab::Navigate, HelpTab::SoundFx, HelpTab::LiveJam] {
-                let entries: Vec<HelpEntry> = HELP_ENTRIES
-                    .iter()
-                    .copied()
-                    .filter(|e| e.tab == tab)
-                    .collect();
-                let view = HelpView {
-                    tabs: HelpTab::ALL
-                        .iter()
-                        .map(|t| (t.label(), *t == tab))
-                        .collect(),
-                    active_tab: 0,
-                    query: String::new(),
-                    searching: false,
-                    scroll: 0,
-                    total_entries: HELP_ENTRIES.len(),
-                    entries: entries.clone(),
+                let mut app = cadence_app::App::new_in_memory(
+                    cadence_core::material::Project::empty(),
+                    "help.json".into(),
+                )
+                .unwrap();
+                app.open_help_view(Some(tab), 0);
+                let Some(OverlayView::Help(view)) = app.frame_view(&Default::default(), "").overlay
+                else {
+                    panic!("Expected Help");
                 };
-
+                let entries = &view.entries;
                 let mut dl = DisplayList::new(vw, vh, 1.0);
                 dl.begin_overlay();
                 draw_help(&mut dl, modal, &view, &theme);
@@ -435,7 +428,7 @@ mod tests {
                 // pages whenever a tab has more wrapped rows than fit in one viewport).
                 let body_rect = Rect::new(0.0, 0.0, modal.w - 27.0, modal.h - 133.0);
                 let cols_check = HelpColumns::compute(body_rect, &theme);
-                let layouts_check = layout_entries(&entries, &cols_check);
+                let layouts_check = layout_entries(entries, &cols_check);
                 let (_, first_end) = compute_visible_window(&layouts_check, 0, body_rect.h);
                 let mut all_text: String = dl
                     .overlay
@@ -460,7 +453,7 @@ mod tests {
                         all_text.push_str(&run.text);
                     }
                 }
-                for entry in &entries {
+                for entry in entries {
                     for token in entry.summary.split_whitespace() {
                         assert!(
                             all_text.contains(token),
@@ -476,7 +469,7 @@ mod tests {
                         &theme,
                     );
                     let graph = entries.iter().find(|e| e.category == "GRAPH").unwrap();
-                    let graph_layout = &layout_entries(&[*graph], &cols)[0];
+                    let graph_layout = &layout_entries(std::slice::from_ref(graph), &cols)[0];
                     assert!(
                         graph_layout.desc_lines.len() >= 2,
                         "GRAPH summary should wrap into >= 2 lines at {vw}x{vh}, got {:?}",

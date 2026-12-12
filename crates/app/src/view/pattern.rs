@@ -456,18 +456,11 @@ pub struct PatternRhythmStep {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PatternViewTarget<'a> {
-    pub selection: &'a crate::selection::PatternSelection,
+    pub state: &'a crate::layout::DeckState,
     pub node_id: Option<Id>,
     pub scope: EditScope,
-    pub cursor: usize,
-    pub note_voice: usize,
-    pub source_cursor: usize,
     pub focused: bool,
     pub pinned: bool,
-    pub zoom: f32,
-    pub step_scroll: usize,
-    pub free_pan: bool,
-    pub material: MaterialRackState,
 }
 
 fn format_step_event_badge(
@@ -548,19 +541,20 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> PatternDeckView {
         let PatternViewTarget {
-            selection,
+            state,
             node_id,
             scope,
-            cursor,
-            note_voice,
-            source_cursor,
             focused,
             pinned,
-            zoom,
-            step_scroll,
-            free_pan,
-            material,
         } = target;
+        let selection = state.position.selection();
+        let cursor = state.position.step();
+        let note_voice = state.position.voice();
+        let source_cursor = state.position.source();
+        let zoom = state.pattern_zoom();
+        let step_scroll = state.pattern_step_scroll;
+        let free_pan = state.pattern_free_pan;
+        let material = state.material;
         let project = self.project();
         let fallback_step = material.occurrence.map_or_else(
             || self.live_query_time(snapshot).max(0.0).floor() as u64,
@@ -1039,12 +1033,10 @@ impl App {
                         kit_layout.as_ref(),
                         key_root,
                     );
-                    let pitch_range = match self.workspace.view().pattern_pitch_range_lock {
-                        Some((lid, lscope, lo, hi)) if lid == node.id && lscope == scope => {
-                            (lo, hi)
-                        }
-                        _ => natural_pitch_range,
-                    };
+                    let pitch_range = state
+                        .position
+                        .locked_range(node.id, scope)
+                        .unwrap_or(natural_pitch_range);
                     let tuplet_split_prompt = compose_halo.is_some()
                         && self.workspace.view().pattern_compose.tuplet_split_prompt;
                     PatternContentView::Notes {
@@ -1150,11 +1142,7 @@ impl App {
             )
             .map(Box::new);
 
-        let pitch_viewport_locked = matches!(
-            self.workspace.view().pattern_pitch_range_lock,
-            Some((lid, lscope, _, _)) if lid == node.id && lscope == scope
-        );
-
+        let pitch_viewport_locked = state.position.locked_range(node.id, scope).is_some();
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -1204,16 +1192,15 @@ impl App {
             return;
         };
         let scope = self.workspace.pattern_scope();
-        if let Some((lid, lscope, lo, hi)) = self.workspace.view().pattern_pitch_range_lock {
-            if lid == node_id && lscope == scope {
-                let (next_lo, next_hi) = match midi {
-                    Some(m) => (lo.min(m), hi.max(m)),
-                    None => (lo, hi),
-                };
-                self.workspace.view_mut().pattern_pitch_range_lock =
-                    Some((node_id, scope, next_lo, next_hi));
-                return;
-            }
+        if let Some(bounds) = self
+            .workspace
+            .pattern_state()
+            .position
+            .locked_range(node_id, scope)
+        {
+            self.workspace
+                .lock_pitch_range(node_id, scope, bounds, midi);
+            return;
         }
         let project = self.project();
         let (key_root, key_scale) = self.editing_key();
@@ -1226,8 +1213,7 @@ impl App {
                 .pattern_step_scroll
                 .min(length.saturating_sub(visible_steps))
         } else {
-            ((self.workspace.pattern_state().cursor / visible_steps) * visible_steps)
-                .min(length.saturating_sub(1))
+            ((self.cursor() / visible_steps) * visible_steps).min(length.saturating_sub(1))
         };
         let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
         let mut min_midi = 127u8;
@@ -1259,12 +1245,8 @@ impl App {
             );
         }
         let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
-        let (next_lo, next_hi) = match midi {
-            Some(m) => (lo.min(m), hi.max(m)),
-            None => (lo, hi),
-        };
-        self.workspace.view_mut().pattern_pitch_range_lock =
-            Some((node_id, scope, next_lo, next_hi));
+        self.workspace
+            .lock_pitch_range(node_id, scope, (lo, hi), midi);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1289,8 +1271,9 @@ impl App {
                 .filter(|&pid| self.placement(pid).is_some())
                 .or_else(|| {
                     self.selected_placement().filter(|&pid| {
-                        self.placement(pid)
-                            .is_some_and(|(_, p)| self.node_depends_on(p.node, focused_id))
+                        self.placement(pid).is_some_and(|(_, p)| {
+                            project.contains_material(p.node, focused_id, None)
+                        })
                     })
                 }),
         };
@@ -1334,7 +1317,7 @@ impl App {
             .output_node
             .filter(|&out_id| {
                 self.node(out_id).is_some()
-                    && self.node_depends_on_in_scope(out_id, focused_id, override_scope)
+                    && project.contains_material(out_id, focused_id, override_scope)
             })
             .unwrap_or(focused_id);
         let output_name = self
@@ -3102,18 +3085,11 @@ mod tests {
         let app = App::new_in_memory(project, "section-key-pattern.json".into()).unwrap();
         let pv = app.build_pattern_view(
             PatternViewTarget {
-                selection: &crate::selection::PatternSelection::default(),
+                state: &crate::layout::DeckState::default(),
                 node_id: Some(20),
                 scope: EditScope::Placement(40),
-                cursor: 0,
-                note_voice: 0,
-                source_cursor: 0,
                 focused: true,
                 pinned: false,
-                zoom: 1.0,
-                step_scroll: 0,
-                free_pan: false,
-                material: MaterialRackState::default(),
             },
             &AudioSnapshot::default(),
         );

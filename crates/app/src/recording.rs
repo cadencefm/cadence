@@ -8,8 +8,17 @@
 //! `Placement` or target `RackZone` via the shared `land_recorded_sample` pipeline.
 use crate::bounce::{BounceTarget, SampleLandingSpec};
 use crate::*;
-use cadence_core::music::note_name;
 use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec, CapturePhase};
+
+pub(crate) const MAX_RECORDING_BARS: usize = 64;
+
+pub(crate) fn validate_recording_length(bars: usize) -> Result<()> {
+    ensure!(
+        (1..=MAX_RECORDING_BARS).contains(&bars),
+        "Recording length must be 1..={MAX_RECORDING_BARS} bars"
+    );
+    Ok(())
+}
 
 cadence_core::define_choice_enum! {
     /// Timing strategy for live audio input capture.
@@ -143,7 +152,7 @@ impl App {
             RecordingMode::Quantized,
             default_bars,
             target,
-            &self.assets.presets,
+            self.presets(),
         );
         self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
@@ -185,14 +194,17 @@ impl App {
             "No audio input selected · open Devices · Audio (Ctrl+d) to select an input"
         );
         if let Some(bars) = opts.bars {
-            ensure!(
-                (1..=64).contains(&bars),
-                "Recording length must be between 1 and 64 bars"
-            );
+            validate_recording_length(bars)?;
         }
 
         let target = opts.target.unwrap_or_else(|| self.default_record_target());
-        self.validate_bounce_target(&target)?;
+        let requested_name = opts
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Audio Rec");
+        let (rack_name, file_slug_base) = self.sample_destination_names(&target, requested_name)?;
 
         let mode = opts.mode.unwrap_or(RecordingMode::Quantized);
         let place_in_arrange = opts.place_in_arrange.unwrap_or_else(|| {
@@ -300,44 +312,6 @@ impl App {
             }
         };
 
-        let requested_name = opts
-            .name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Audio Rec".into());
-        let (rack_name, file_slug_base) = match &target {
-            BounceTarget::NewSampler => {
-                let base = if requested_name.trim().is_empty() {
-                    "Audio Rec"
-                } else {
-                    requested_name.as_str()
-                };
-                let unique = crate::unique_name_in(base, self.existing_entity_names());
-                (unique.clone(), unique)
-            }
-            BounceTarget::RackZone {
-                rack,
-                zone_index,
-                midi,
-                zone_name,
-            } => {
-                let r = self.voice_rack(*rack).context("Sound Rack missing")?;
-                let patch = r.voice_patch().context("Sound Rack missing voice")?;
-                let zlabel = match *zone_index {
-                    Some(idx) => patch
-                        .zones
-                        .get(idx)
-                        .map_or_else(|| format!("z{}", idx + 1), |z| z.name.clone()),
-                    None => zone_name
-                        .clone()
-                        .unwrap_or_else(|| note_name(midi.unwrap_or(60))),
-                };
-                (
-                    format!("{} [{}]", r.name, zlabel),
-                    format!("{}-{}-{}", r.name, zlabel, requested_name),
-                )
-            }
-        };
         let (relative_path, output_path) =
             self.unique_sample_paths("samples/recordings", &file_slug_base, "rec");
 
@@ -508,7 +482,7 @@ impl App {
             format!(" · !{}", warnings.join(", "))
         };
         let status_summary = match &req.target {
-            BounceTarget::RackZone { .. } => format!(
+            BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
                 "Recorded → {} ({}, {:.2}s · {peak_str}{warn_suffix})",
                 req.rack_name, req.relative_path, completed.duration_sec
             ),

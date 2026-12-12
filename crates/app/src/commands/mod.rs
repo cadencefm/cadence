@@ -5,19 +5,20 @@
 
 mod bindings;
 mod catalog;
+mod help;
+mod shortcuts;
 
 pub(crate) use bindings::{
     normalize_chord_key, resolve_chord_binding, resolve_confirm_binding,
     resolve_file_hub_export_binding, resolve_file_hub_save_binding, resolve_help_binding,
     resolve_inspect_binding, resolve_normal_binding, resolve_property_binding,
-    resolve_settings_binding, CHORD_BINDINGS, NORMAL_BINDINGS,
+    resolve_settings_binding, CLEAR_TEXT,
 };
 #[cfg(test)]
 pub(crate) use bindings::{
-    CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS,
-    INSPECT_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS,
+    CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
+    HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS,
 };
-pub use catalog::HELP_ENTRIES;
 pub(crate) use catalog::{StaticPaletteOp, COMMANDS};
 
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
@@ -200,13 +201,6 @@ pub(crate) enum ScopeSet {
 }
 
 impl ScopeSet {
-    pub(crate) const fn specificity_const(self) -> u8 {
-        match self {
-            Self::Global => 1,
-            Self::PatternAll | Self::ObjectDeck => 2,
-        }
-    }
-
     pub(crate) const fn matches(self, scope: NormalScope) -> bool {
         match self {
             Self::Global => true,
@@ -231,15 +225,27 @@ impl ScopeSet {
     }
 }
 
-impl BindingScope for ScopeSet {
-    type Context = NormalScope;
-    #[inline]
-    fn matches(self, ctx: NormalScope) -> bool {
-        Self::matches(self, ctx)
+/// A shifted assignment takes precedence over the same key's ordinary action.
+/// Shift without a separate binding keeps the action (e.g. Shift+Enter).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NormalSpec {
+    scope: ScopeSet,
+    shifted: bool,
+}
+
+impl BindingScope for NormalSpec {
+    type Context = (NormalScope, bool);
+
+    fn matches(self, (scope, shifted): Self::Context) -> bool {
+        self.scope.matches(scope) && (!self.shifted || shifted)
     }
-    #[inline]
+
     fn specificity(self) -> u8 {
-        self.specificity_const()
+        let scope = match self.scope {
+            ScopeSet::Global => 1,
+            ScopeSet::PatternAll | ScopeSet::ObjectDeck => 2,
+        };
+        scope + u8::from(self.shifted) * 2
     }
 }
 
@@ -594,10 +600,6 @@ impl App {
             let ctx = self.chord_context();
             return resolve_chord_binding(ctx, key).map(|b| CommandIntent::Chord(b.verb));
         }
-        if key.modifiers.contains(KeyModifiers::SHIFT) && key.code == KeyCode::Char(' ') {
-            return Some(CommandIntent::Normal(NormalVerb::PlayFromTarget));
-        }
-        let scope = self.normal_scope();
-        resolve_normal_binding(scope, key.code).map(|b| CommandIntent::Normal(b.verb))
+        resolve_normal_binding(self.normal_scope(), key).map(|b| CommandIntent::Normal(b.verb))
     }
 }

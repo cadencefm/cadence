@@ -1,29 +1,75 @@
-//! Sample banks and their readiness reports are installed together.
-use super::SampleWaveformCache;
-use crate::{browser, HostIo};
+//! Catalog discovery, decoded sample readiness and waveform projections.
+mod waveforms;
+
+use crate::{browser, App, HostIo};
 use cadence_core::assets::{
     load_project_samples_with, SampleIssue, SampleLoadReport, ScheduleSampleLoadReport,
 };
-use cadence_core::filter_patterns::FilterGrooveCatalog;
+use cadence_core::config::UserConfig;
+use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::presets::PresetCatalog;
-use cadence_core::rack::ModuleSampleKey;
+use cadence_core::rack::{module_sample_key, ModuleKind, ModuleSampleKey, RackZone};
 use cadence_core::runtime::SampleBank;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use waveforms::{Waveform, Waveforms};
+
+/// An explicit catalog survives settings changes and project switches until
+/// the user asks for a full rescan of the configured preset directories.
+enum Presets {
+    Discovered(PresetCatalog),
+    Explicit(PresetCatalog),
+}
+
+impl Presets {
+    fn discover(io: &dyn HostIo, project: &Path, config: &UserConfig) -> Self {
+        Self::Discovered(io.discover_presets(&[], Some(project), config))
+    }
+
+    fn catalog(&self) -> &PresetCatalog {
+        match self {
+            Self::Discovered(catalog) | Self::Explicit(catalog) => catalog,
+        }
+    }
+
+    fn groove_roots(&self, asset_base: &Path) -> Vec<PathBuf> {
+        let mut roots = vec![asset_base.join("presets")];
+        for root in self.catalog().roots() {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
+        roots
+    }
+}
+
+/// A synth can sound without a decoded sample. A sampler-only zone needs
+/// at least one decoded source before it can be auditioned.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum ZoneSamples {
+    Optional,
+    Ready,
+    Missing,
+}
+
+pub(crate) enum CatalogRefresh {
+    Project,
+    Settings,
+    Rescan,
+    Grooves,
+}
 
 /// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
     pub library: SampleLibrary,
-    pub(crate) presets: PresetCatalog,
-    pub(crate) filter_grooves: FilterGrooveCatalog,
-    pub(crate) custom_presets: bool,
+    presets: Presets,
+    filter_grooves: FilterGrooveCatalog,
     samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
-    /// Recently displayed sample windows, bounded by the number of possible tiles.
-    pub(crate) waveform_windows: RefCell<VecDeque<SampleWaveformCache>>,
+    waveforms: Waveforms,
     issues: Vec<SampleIssue>,
     pub(crate) browser_loader: Option<browser::BrowserLoader>,
     pub(crate) browser_generation: u64,
@@ -37,22 +83,90 @@ impl AssetCatalogs {
             .collect()
     }
 
-    pub(crate) fn new(
+    pub(crate) fn discover(
         library: SampleLibrary,
-        presets: PresetCatalog,
-        filter_grooves: FilterGrooveCatalog,
+        io: &dyn HostIo,
+        project: &Path,
+        asset_base: &Path,
+        config: &UserConfig,
     ) -> Self {
+        let presets = Presets::discover(io, project, config);
+        let filter_grooves = io.load_filter_grooves(&presets.groove_roots(asset_base));
         Self {
             library,
             presets,
             filter_grooves,
-            custom_presets: false,
             samples: HashMap::new(),
-            waveform_windows: RefCell::default(),
+            waveforms: Waveforms::default(),
             issues: Vec::new(),
             browser_loader: None,
             browser_generation: 0,
         }
+    }
+
+    pub(crate) fn filter_grooves(&self) -> &FilterGrooveCatalog {
+        &self.filter_grooves
+    }
+
+    fn install_presets(&mut self, presets: PresetCatalog) {
+        self.presets = Presets::Explicit(presets);
+    }
+
+    fn install_grooves(&mut self, catalog: FilterGrooveCatalog) -> Arc<[CompiledFilterPattern]> {
+        self.filter_grooves = catalog;
+        self.filter_grooves.compiled_bank()
+    }
+
+    /// Project-local grooves always take priority, even when the instruments
+    /// come from an explicit catalog.
+    fn refresh(
+        &mut self,
+        reason: CatalogRefresh,
+        io: &dyn HostIo,
+        project: &Path,
+        asset_base: &Path,
+        config: &UserConfig,
+    ) -> Option<FilterGrooveCatalog> {
+        use CatalogRefresh::{Grooves, Project, Rescan, Settings};
+        if matches!(reason, Project) {
+            let filename = project
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("project.json"));
+            self.library.set_project_path(&asset_base.join(filename));
+        }
+        match (reason, &self.presets) {
+            (Settings, Presets::Explicit(_)) => return None,
+            (Project, Presets::Explicit(_)) | (Grooves, _) => {}
+            (Project | Settings, Presets::Discovered(_)) | (Rescan, _) => {
+                self.presets = Presets::discover(io, project, config);
+            }
+        }
+        Some(io.load_filter_grooves(&self.presets.groove_roots(asset_base)))
+    }
+
+    pub(crate) fn resolve_groove_bank_path(
+        &self,
+        io: &dyn HostIo,
+        asset_base: &Path,
+        raw: &Path,
+    ) -> PathBuf {
+        if raw.is_relative() && !io.is_file(raw) {
+            let local = asset_base.join(raw);
+            if io.is_file(&local) {
+                return local;
+            }
+            for root in self.presets.groove_roots(asset_base) {
+                let candidate = root.join(raw);
+                if io.is_file(&candidate) {
+                    return candidate;
+                }
+            }
+        }
+        raw.to_path_buf()
+    }
+
+    pub(crate) fn waveform(&self, sample: &Arc<SampleData>, frames: Range<usize>) -> Waveform {
+        self.waveforms.project(sample, frames)
     }
 
     fn load_score(&mut self, score: &ScoreWindow, io: &dyn HostIo) -> SampleLoadReport {
@@ -88,8 +202,31 @@ impl AssetCatalogs {
         self.issues.retain(|issue| issue.key != key);
     }
 
-    pub(crate) fn samples(&self) -> &HashMap<ModuleSampleKey, Arc<SampleData>> {
-        &self.samples
+    pub(crate) fn sample(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
+        self.samples.get(&key)
+    }
+
+    pub(crate) fn zone_samples(&self, rack: u64, zone: &RackZone) -> ZoneSamples {
+        let mut samplers = zone
+            .modules
+            .iter()
+            .filter(|m| matches!(m.kind, ModuleKind::Sampler(_)))
+            .peekable();
+        if samplers.peek().is_none()
+            || zone
+                .modules
+                .iter()
+                .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)))
+        {
+            ZoneSamples::Optional
+        } else if samplers.any(|m| {
+            self.samples
+                .contains_key(&module_sample_key(rack, zone.id, m.id))
+        }) {
+            ZoneSamples::Ready
+        } else {
+            ZoneSamples::Missing
+        }
     }
 
     pub(crate) fn bank(&self) -> SampleBank {
@@ -111,5 +248,103 @@ impl AssetCatalogs {
             .iter()
             .filter(|issue| issue.key.rack_id == rack)
             .count()
+    }
+}
+
+impl App {
+    pub fn presets(&self) -> &PresetCatalog {
+        self.assets.presets.catalog()
+    }
+
+    pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
+        self.assets.filter_grooves()
+    }
+
+    /// Install the host's explicit instrument preset catalog.
+    pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
+        self.assets.install_presets(presets);
+    }
+
+    /// Publish one compiled bank to the document and the live mixer together.
+    pub fn set_filter_grooves(&mut self, catalog: FilterGrooveCatalog) {
+        let bank = self.assets.install_grooves(catalog);
+        self.doc.set_filter_grooves_bank(Arc::clone(&bank));
+        self.session.set_filter_grooves(bank);
+    }
+
+    pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
+        self.assets.presets.groove_roots(self.doc.asset_base())
+    }
+
+    pub(crate) fn refresh_catalogs(&mut self, reason: CatalogRefresh) {
+        if let Some(catalog) = self.assets.refresh(
+            reason,
+            self.io.as_ref(),
+            self.doc.save_path(),
+            self.doc.asset_base(),
+            &self.config,
+        ) {
+            self.set_filter_grooves(catalog);
+        }
+    }
+
+    /// Rescan instrument presets and filter grooves from configured directories.
+    pub fn reload_presets(&mut self) {
+        self.refresh_catalogs(CatalogRefresh::Rescan);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Action, MemoryHostIo, Project};
+    use cadence_core::filter_patterns::FilterEnvPreset;
+
+    #[test]
+    fn save_as_history_rebinds_local_grooves_and_preserves_explicit_presets() {
+        let io = Arc::new(MemoryHostIo::new("/studio"));
+        for (root, slot) in [("a", 1), ("b", 2)] {
+            io.insert_filter_grooves_file(
+                format!("/studio/{root}/presets/filter_grooves.json"),
+                FilterGrooveCatalog::from_grooves(vec![FilterEnvPreset::neutral(slot)]).unwrap(),
+            );
+        }
+        let mut app =
+            App::new_with_host_io(Project::empty(), "/studio/a/demo.json".into(), io.clone())
+                .unwrap();
+        let external = PathBuf::from("/external");
+        app.set_preset_catalog(PresetCatalog::from_entries(
+            vec![external.clone()],
+            Vec::new(),
+            Vec::new(),
+        ));
+        app.apply_config(UserConfig::default()).unwrap();
+
+        let check = |app: &App, slot| {
+            assert_eq!(app.presets().roots(), std::slice::from_ref(&external));
+            assert!(app.filter_grooves().contains(slot));
+            let bank = app.filter_grooves().compiled_bank();
+            assert!(Arc::ptr_eq(
+                &bank,
+                &app.compiled_project().mixer.filter_grooves
+            ));
+            assert!(Arc::ptr_eq(
+                &bank,
+                &app.audio_project().mixer.filter_grooves
+            ));
+        };
+        check(&app, 1);
+        app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
+        app.apply(Action::Save {
+            path: "/studio/b/demo.json".into(),
+        })
+        .unwrap();
+        check(&app, 2);
+        assert!(app.apply(Action::Undo).unwrap().samples_changed);
+        check(&app, 1);
+        assert!(app.apply(Action::Redo).unwrap().samples_changed);
+        check(&app, 2);
+        app.apply(Action::ReloadPresets).unwrap();
+        assert!(app.presets().roots().is_empty());
     }
 }

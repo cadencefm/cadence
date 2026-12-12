@@ -365,20 +365,14 @@ impl App {
         else {
             return None;
         };
-        if points.is_empty() || self.workspace.pattern_state().cursor >= *period as usize {
+        if points.is_empty() || self.cursor() >= *period as usize {
             return None;
         }
-        let NodeValue::Value(value) = self
-            .resolve_node(node.id, self.workspace.pattern_state().cursor as i64)
-            .ok()?
-        else {
+        let NodeValue::Value(value) = self.resolve_node(node.id, self.cursor() as i64).ok()? else {
             return None;
         };
-        let point_index = points
-            .iter()
-            .position(|p| p.step as usize == self.workspace.pattern_state().cursor);
-        let after =
-            points.partition_point(|p| p.step as usize <= self.workspace.pattern_state().cursor);
+        let point_index = points.iter().position(|p| p.step as usize == self.cursor());
+        let after = points.partition_point(|p| p.step as usize <= self.cursor());
         let previous = if after == 0 {
             points.len() - 1
         } else {
@@ -386,8 +380,8 @@ impl App {
         };
         Some(ValueCursorView {
             node: node.id,
-            step: self.workspace.pattern_state().cursor + 1,
-            offset: self.workspace.pattern_state().cursor,
+            step: self.cursor() + 1,
+            offset: self.cursor(),
             unit: *unit,
             mode: *mode,
             value,
@@ -788,7 +782,7 @@ impl App {
             ValueInputTarget::NoteOffset,
             ValueInputPrompt {
                 title: "Sub-Step Offset".into(),
-                subtitle: format!("PATTERN STEP {}", self.workspace.pattern_state().cursor + 1),
+                subtitle: format!("PATTERN STEP {}", self.cursor() + 1),
                 units_hint: "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
                 current_display: crate::editing::format_sub_step_offset(current_offset),
             },
@@ -2659,7 +2653,7 @@ mod tests {
         app.workspace.arrange_mut().step = 16;
         app.select_node(val_node_id).unwrap();
         app.press_keys(["g", "p"]).unwrap();
-        app.workspace.pattern_state_mut().cursor = 0;
+        app.set_cursor(0);
         app.set_from_here(true);
         app.begin_value_input().unwrap();
         app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])

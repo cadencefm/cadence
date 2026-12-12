@@ -205,13 +205,13 @@ impl App {
             return self.load_preset_from_io(&path);
         }
 
-        if let Some(entry) = self.assets.presets.find(trimmed) {
+        if let Some(entry) = self.presets().find(trimmed) {
             return Ok(entry.to_preset());
         }
         bail!(
             "Unknown Rack preset '{}' (available: {}; templates: synth, sampler, kit, modular, or a .json path)",
             trimmed,
-            self.assets.presets.names_hint(None)
+            self.presets().names_hint(None)
         )
     }
 

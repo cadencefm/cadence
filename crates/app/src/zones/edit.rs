@@ -2,7 +2,7 @@
 use super::{format_midi_note, ZoneControl};
 use crate::*;
 use cadence_core::params::parse_midi_note;
-use cadence_core::rack::{module_sample_key, ModuleKind, MAX_CHOKE_GROUPS};
+use cadence_core::rack::{ModuleKind, MAX_CHOKE_GROUPS};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ParsedZoneField {
@@ -261,43 +261,25 @@ impl App {
 
     /// Audition the currently focused Rack zone at its root MIDI note.
     pub(crate) fn audition_focused_zone(&mut self, id: Id) -> Result<Outcome> {
-        let Some((zone_name, midi, zone_id, samplers, has_synth)) =
-            self.voice_patch(id).and_then(|patch| {
-                let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
-                let z = patch.zones.get(idx)?;
-                let midi = z.root_midi.clamp(z.low_midi, z.high_midi);
-                let samplers: Vec<u16> = z
-                    .modules
-                    .iter()
-                    .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
-                    .collect();
-                let has_synth = z
-                    .modules
-                    .iter()
-                    .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)));
-                Some((z.name.clone(), midi, z.id, samplers, has_synth))
-            })
-        else {
+        let Some(zone) = self.voice_patch(id).and_then(|patch| {
+            let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+            patch.zones.get(idx)
+        }) else {
             return Ok(Outcome::default());
         };
-        if !samplers.is_empty() && !has_synth {
-            let any_loaded = samplers.iter().any(|&mid| {
-                self.assets
-                    .samples()
-                    .contains_key(&module_sample_key(id, zone_id, mid))
-            });
-            ensure!(
-                any_loaded,
-                "Zone '{}' sample is unavailable · press Cmd/Ctrl+B to assign a WAV",
-                zone_name
-            );
-        }
+        ensure!(
+            self.assets.zone_samples(id, zone) != state::ZoneSamples::Missing,
+            "Zone '{}' sample is unavailable · press Cmd/Ctrl+B to assign a WAV",
+            zone.name
+        );
+        let zone_id = zone.id;
+        let midi = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
         let preset_id = self
             .overlays
             .preset_browser()
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());
-        let label = format!("zone {zone_name} ({})", format_midi_note(midi));
+        let label = format!("zone {} ({})", zone.name, format_midi_note(midi));
         self.toggle_rack_voice_preview(id, Some(zone_id), preset_id, midi, 0.85, label)
     }
 }

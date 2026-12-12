@@ -1124,8 +1124,8 @@ mod tests {
             kind: "filter".into(),
         })
         .unwrap();
-        assert_eq!(app.assets.filter_grooves.len(), 1);
-        assert_eq!(app.assets.filter_grooves.preset(0).name, "00 Default Pulse");
+        assert_eq!(app.filter_grooves().len(), 1);
+        assert_eq!(app.filter_grooves().preset(0).name, "00 Default Pulse");
 
         // 1. Action::LoadGrooveBank loads custom bank, updates RT bank & GrooveBrowser source label.
         let out = app
@@ -1134,8 +1134,8 @@ mod tests {
             })
             .unwrap();
         assert!(out.changed);
-        assert_eq!(app.assets.filter_grooves.len(), 2);
-        assert_eq!(app.assets.filter_grooves.preset(1).name, "01 Acid Gate");
+        assert_eq!(app.filter_grooves().len(), 2);
+        assert_eq!(app.filter_grooves().preset(1).name, "01 Acid Gate");
         assert_eq!(app.session.audio_score().mixer.filter_grooves.len(), 2);
 
         app.open_groove_browser().unwrap();
@@ -1166,8 +1166,8 @@ mod tests {
 
         // 3. Action::ReloadGrooveBank restores the search-root `presets/filter_grooves.json` bank.
         app.apply(Action::ReloadGrooveBank).unwrap();
-        assert_eq!(app.assets.filter_grooves.len(), 1);
-        assert_eq!(app.assets.filter_grooves.preset(0).name, "00 Default Pulse");
+        assert_eq!(app.filter_grooves().len(), 1);
+        assert_eq!(app.filter_grooves().preset(0).name, "00 Default Pulse");
 
         // 4. Opening File Hub groove bank picker -> navigating Browse -> banks/acid_house.grooves.json auto-closes.
         app.open_file_hub_for_groove_bank_load();
@@ -1190,7 +1190,7 @@ mod tests {
         app.press_keys(["Enter"]).unwrap(); // loads & auto-closes
         assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
-        assert_eq!(app.assets.filter_grooves.len(), 2);
+        assert_eq!(app.filter_grooves().len(), 2);
 
         // 5. Ambiguously named `.json` groove bank via Finder (`OpenProject` & `ImportAsset`) loads & closes cleanly.
         app.open_file_hub(FileHubTab::Import);
@@ -1201,10 +1201,7 @@ mod tests {
         .unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
-        assert_eq!(
-            app.assets.filter_grooves.preset(5).name,
-            "05 Weird Polyrhythm"
-        );
+        assert_eq!(app.filter_grooves().preset(5).name, "05 Weird Polyrhythm");
 
         // 6. Corrupt explicit `*.grooves.json` while project is dirty returns Err, stays in FileHub (never ConfirmAction::Open),
         //    and preserves the active bank.
@@ -1225,7 +1222,7 @@ mod tests {
         assert_eq!(app.mode_name(), "FILES");
         assert!(app.overlays.file_hub().is_some());
         assert_eq!(
-            app.assets.filter_grooves.preset(5).name,
+            app.filter_grooves().preset(5).name,
             "05 Weird Polyrhythm",
             "failed groove bank load must preserve previous bank"
         );

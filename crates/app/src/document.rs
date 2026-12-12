@@ -151,7 +151,6 @@ pub struct Document {
     project: Project,
     flags: LiveFlags,
     compiled: ScoreWindow,
-    filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     revision: u64,
     save_path: PathBuf,
     untitled: bool,
@@ -183,8 +182,7 @@ impl Document {
         filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Self> {
         project.prune_flags(&mut flags);
-        let compiled =
-            project.compile_with_grooves(&flags, &[], Arc::clone(&filter_grooves_bank))?;
+        let compiled = project.compile_with_grooves(&flags, &[], filter_grooves_bank)?;
         Ok(Self {
             high_water: project.max_id(),
             saved: project.clone(),
@@ -193,7 +191,6 @@ impl Document {
             project,
             flags,
             compiled,
-            filter_grooves_bank,
             revision: 0,
             save_path,
             untitled: false,
@@ -209,8 +206,12 @@ impl Document {
         &mut self,
         bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) {
-        self.compiled.mixer.filter_grooves = Arc::clone(&bank);
-        self.filter_grooves_bank = bank;
+        self.compiled.mixer.filter_grooves = bank;
+    }
+    pub(crate) fn filter_grooves_bank(
+        &self,
+    ) -> Arc<[cadence_core::filter_patterns::CompiledFilterPattern]> {
+        Arc::clone(&self.compiled.mixer.filter_grooves)
     }
     pub fn project(&self) -> &Project {
         &self.project
@@ -356,10 +357,10 @@ impl Document {
             next.patch_score_sound_with_grooves(
                 &self.compiled,
                 &self.flags,
-                Arc::clone(&self.filter_grooves_bank),
+                self.filter_grooves_bank(),
             )?
         } else {
-            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
+            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
         };
         Ok(PreparedEdit {
             project: next,
@@ -378,11 +379,11 @@ impl Document {
             self.project.patch_score_sound_with_grooves(
                 &self.compiled,
                 &flags,
-                Arc::clone(&self.filter_grooves_bank),
+                self.filter_grooves_bank(),
             )?
         } else {
             self.project
-                .compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?
+                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?
         };
         self.flags = flags;
         self.compiled = compiled;
@@ -454,10 +455,10 @@ impl Document {
             next.patch_score_sound_with_grooves(
                 base_compiled,
                 &self.flags,
-                Arc::clone(&self.filter_grooves_bank),
+                self.filter_grooves_bank(),
             )?
         } else {
-            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
+            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
         };
         self.project = next;
         self.compiled = compiled;
@@ -493,10 +494,10 @@ impl Document {
             next.patch_score_sound_with_grooves(
                 base_compiled,
                 &self.flags,
-                Arc::clone(&self.filter_grooves_bank),
+                self.filter_grooves_bank(),
             )?
         } else {
-            next.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
+            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
         };
         self.project = next;
         self.compiled = compiled;
@@ -515,9 +516,9 @@ impl Document {
         let mut compiled = if &self.flags == base_flags {
             base_compiled
         } else {
-            project.compile_with_grooves(&self.flags, &[], Arc::clone(&self.filter_grooves_bank))?
+            project.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
         };
-        compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
+        compiled.mixer.filter_grooves = self.filter_grooves_bank();
         self.project = project;
         self.compiled = compiled;
         Ok(())
@@ -555,11 +556,10 @@ impl Document {
             self.flags.clone()
         };
         entry.project.prune_flags(&mut flags);
-        let compiled = entry.project.compile_with_grooves(
-            &flags,
-            &[],
-            Arc::clone(&self.filter_grooves_bank),
-        )?;
+        let compiled =
+            entry
+                .project
+                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
         // Compilation succeeded; now mutate history stacks atomically.
         self.coalesce_key = None;
         let entry = match step {
@@ -589,8 +589,7 @@ impl Document {
     fn install_recovered(&mut self, project: Project, mut flags: LiveFlags) -> Result<()> {
         project.validate()?;
         project.prune_flags(&mut flags);
-        let compiled =
-            project.compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?;
+        let compiled = project.compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
         self.coalesce_key = None;
         self.push_undo();
         self.revision += 1;
@@ -611,8 +610,7 @@ impl Document {
         is_new: bool,
     ) -> Result<()> {
         project.prune_flags(&mut flags);
-        let compiled =
-            project.compile_with_grooves(&flags, &[], Arc::clone(&self.filter_grooves_bank))?;
+        let compiled = project.compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
         self.coalesce_key = None;
         let identity = self
             .identity_high_water
@@ -809,9 +807,7 @@ impl App {
         let resolved = match self.overlays.preview_document(&self.doc) {
             Some(base) => base.samples.get(&sample_key).cloned(),
             None => self
-                .assets
-                .samples()
-                .get(&sample_key)
+                .rack_sample(sample_key)
                 .map(|s| s.resolved_path.clone()),
         }
         .or_else(|| self.resolve_library_sample_path(locator))
@@ -1563,9 +1559,7 @@ impl App {
         if let Err(error) = self.finish_active_take() {
             self.status = format!("Take save error on exit: {error:#}");
         }
-        let mut out = self.release_held();
-        out.live_notes_off
-            .extend(self.release_midi().live_notes_off);
+        let mut out = self.release_all_notes();
         self.session.set_playing(false);
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
@@ -1577,14 +1571,7 @@ impl App {
     fn reset_session_for_document(&mut self, invalidate_cache: bool) -> Result<Outcome> {
         self.workspace.reset_for_document(self.doc.project());
         self.end_pointer_drag();
-        self.assets
-            .library
-            .set_project_path(&self.doc.asset_base().join("project.json"));
-        if !self.assets.custom_presets {
-            self.reload_presets();
-        } else {
-            self.reload_filter_grooves();
-        }
+        self.refresh_catalogs(state::CatalogRefresh::Project);
         if invalidate_cache {
             self.assets.library.invalidate_decoded_cache();
         }
@@ -1596,9 +1583,7 @@ impl App {
         self.normalize_focus();
         self.select_at_cursor();
         self.refresh_audio()?;
-        let mut out = self.release_held();
-        out.live_notes_off
-            .extend(self.release_midi().live_notes_off);
+        let mut out = self.release_all_notes();
         out.changed = true;
         out.samples_changed = true;
         out.project_boundary = true;
@@ -1651,6 +1636,7 @@ impl App {
     pub(super) fn restore_history(&mut self, step: HistoryStep) -> Result<(Option<Outcome>, bool)> {
         let entry = self.doc.peek_step(step).context("History entry missing")?;
         let boundary = entry.identity() != self.doc.identity();
+        let base_changed = entry.asset_base != *self.doc.asset_base();
         let material_changed =
             !boundary && follow::material_changed(self.doc.project(), entry.project());
         let previous = (!boundary).then(|| self.doc.project().clone());
@@ -1673,12 +1659,13 @@ impl App {
         if restored_boundary {
             return Ok((Some(self.reset_session_for_document(false)?), true));
         }
-        self.assets
-            .library
-            .set_project_path(&self.doc.asset_base().join("project.json"));
-        let samples_changed = previous
-            .as_ref()
-            .is_none_or(|prev| sample_bindings_changed(prev, self.doc.project()));
+        if base_changed {
+            self.refresh_catalogs(state::CatalogRefresh::Project);
+        }
+        let samples_changed = base_changed
+            || previous
+                .as_ref()
+                .is_none_or(|prev| sample_bindings_changed(prev, self.doc.project()));
         if samples_changed {
             self.sync_loaded_samples();
         }

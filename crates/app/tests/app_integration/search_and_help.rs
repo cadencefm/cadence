@@ -2,7 +2,7 @@
 //! Help overlay formatting/scroll/search behavior, and live hints accuracy.
 use crate::common::{self, demo_app, hermetic_app_with_roots, snap_view};
 
-use cadence_app::view::{OverlayView, HELP_ENTRIES};
+use cadence_app::view::{HelpEntry, OverlayView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::material::Project;
@@ -273,13 +273,23 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     assert_eq!(app.mode_name(), "STUDIO");
 }
 
+fn help_entries() -> Vec<HelpEntry> {
+    let mut app = demo_app();
+    app.press_keys(["?"]).unwrap();
+    let Some(OverlayView::Help(help)) = snap_view(&app).overlay else {
+        panic!("Expected Help");
+    };
+    help.entries
+}
+
 #[test]
 fn help_entries_use_consistent_separators_and_cover_core_ux() {
-    for entry in HELP_ENTRIES {
+    let entries = help_entries();
+    for entry in &entries {
         for part in entry.keys.split(" · ") {
             assert!(
                 !part.contains(" / "),
-                "HELP_ENTRIES[{}] keys contain spaced slash ` / ` inside token {:?}: {:?}",
+                "entries[{}] keys contain spaced slash ` / ` inside token {:?}: {:?}",
                 entry.category,
                 part,
                 entry.keys
@@ -287,23 +297,23 @@ fn help_entries_use_consistent_separators_and_cover_core_ux() {
         }
         assert!(
             !entry.keys.contains("  "),
-            "HELP_ENTRIES[{}] keys contain double space: {:?}",
+            "entries[{}] keys contain double space: {:?}",
             entry.category,
             entry.keys
         );
         assert!(
             !entry.summary.contains("  "),
-            "HELP_ENTRIES[{}] summary contains double space: {:?}",
+            "entries[{}] summary contains double space: {:?}",
             entry.category,
             entry.summary
         );
     }
 
     let find = |cat: &str| {
-        HELP_ENTRIES
+        entries
             .iter()
             .find(|e| e.category == cat)
-            .unwrap_or_else(|| panic!("missing HELP_ENTRIES category {cat}"))
+            .unwrap_or_else(|| panic!("missing entries category {cat}"))
     };
     let search = find("SEARCH");
     assert!(
@@ -317,12 +327,19 @@ fn help_entries_use_consistent_separators_and_cover_core_ux() {
     );
     let transport = find("TRANSPORT PIE");
     assert!(transport.keys.contains("Space") && transport.keys.contains("T pie"));
+    let browse = if cfg!(target_os = "macos") {
+        "Cmd+b"
+    } else {
+        "Ctrl+b"
+    };
     let samples = find("SAMPLE / SLICE");
-    assert!(samples.keys.contains("Ctrl+b") && samples.keys.contains("Q Sample Pie"));
+    assert!(samples.keys.contains(browse) && samples.keys.contains("Q Sample Pie"));
     let panel = find("RACK PANEL");
     assert!(panel.keys.contains("Rotary knob grid") && panel.keys.contains("DRY SCOPE"));
     let pb = find("PATCHBAY & ZONES");
-    assert!(pb.keys.contains("Drag port to patch") && pb.keys.contains("Ctrl+b sample"));
+    assert!(
+        pb.keys.contains("Drag port to patch") && pb.keys.contains(&format!("{browse} sample"))
+    );
     let knobs = find("ROTARY KNOB GRID");
     assert!(knobs.keys.contains("(dx - dy)") && knobs.keys.contains("Right-Click/Q Bind Pie"));
 }
@@ -369,7 +386,8 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
 
 #[test]
 fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
-    let all_help: String = HELP_ENTRIES
+    let entries = help_entries();
+    let all_help: String = entries
         .iter()
         .map(|e| format!("{} | {} | {}\n", e.category, e.keys, e.summary))
         .collect();
@@ -383,8 +401,16 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         "CONDUCTOR ORBIT",
         "ROTARY KNOB GRID",
         "DRY SCOPE",
-        "Ctrl+f",
-        "Ctrl+z",
+        if cfg!(target_os = "macos") {
+            "Cmd+f"
+        } else {
+            "Ctrl+f"
+        },
+        if cfg!(target_os = "macos") {
+            "Cmd+z"
+        } else {
+            "Ctrl+z"
+        },
         "Shift+Wheel",
         "(dx - dy)",
         "Limiter",
@@ -395,25 +421,25 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
     ] {
         assert!(
             all_help.contains(required),
-            "HELP_ENTRIES missing documentation for `{required}`"
+            "entries missing documentation for `{required}`"
         );
     }
     assert!(
         !all_help.contains("Alt+hjkl")
             && !all_help.contains("Alt+Backspace")
             && !all_help.contains("e EDIT"),
-        "HELP_ENTRIES must document only active Studio & Alt live-performance chords"
+        "entries must document only active Studio & Alt live-performance chords"
     );
 
     // Help overlay entries advertise only valid keyboard shortcuts.
-    for entry in HELP_ENTRIES {
-        for field in [entry.keys, entry.summary] {
+    for entry in &entries {
+        for field in [entry.keys.as_str(), entry.summary] {
             for token in field.split_whitespace() {
                 assert!(
                     !(token.starts_with(':')
                         && token.len() > 1
                         && token.as_bytes()[1].is_ascii_alphabetic()),
-                    "HELP_ENTRIES[{}] must not advertise colon-prefixed token `{token}`: {field:?}",
+                    "entries[{}] must not advertise colon-prefixed token `{token}`: {field:?}",
                     entry.category
                 );
             }

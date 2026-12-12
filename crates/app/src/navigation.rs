@@ -41,12 +41,7 @@ impl App {
         {
             self.push_back();
         }
-        self.workspace.select_node(node);
-        self.workspace.set_pattern_scope(EditScope::Definition);
-        self.workspace.pattern_state_mut().cursor = 0;
-        self.workspace.pattern_state_mut().source_cursor = 0;
-        self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-        self.workspace.view_mut().pattern_pitch_range_lock = None;
+        self.workspace.select_library_material(node);
         if let Some(id) = node {
             self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         }
@@ -104,9 +99,9 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        let next = (self.workspace.pattern_state().source_cursor as isize + delta)
-            .clamp(0, sources.len() as isize - 1) as usize;
-        self.workspace.pattern_state_mut().source_cursor = next;
+        let next =
+            (self.source_cursor() as isize + delta).clamp(0, sources.len() as isize - 1) as usize;
+        self.set_source_cursor(next);
         if let Some(src) = self.node(sources[next]) {
             self.status = format!(
                 "Source {}/{}: {} ({}) · Enter opens",
@@ -167,11 +162,7 @@ impl App {
                 });
             }
             Some(layout::DeckKind::Pattern) => {
-                self.workspace.pattern_state_mut().cursor = if end {
-                    self.current_length().saturating_sub(1)
-                } else {
-                    0
-                };
+                self.set_cursor(if end { usize::MAX } else { 0 });
             }
             Some(layout::DeckKind::Sample) => {
                 self.navigate_sample_deck_edge(end);
@@ -262,12 +253,7 @@ impl App {
         {
             self.workspace.set_pattern_scope(EditScope::Definition);
         }
-        self.workspace.pattern_state_mut().cursor = self
-            .workspace
-            .pattern_state()
-            .cursor
-            .min(self.current_length().saturating_sub(1));
-        self.clamp_note_voice();
+        self.set_cursor(self.cursor());
         self.clamp_mixer_slot();
         self.clamp_macro_binding_cursor();
         self.normalize_arrangement_event();
@@ -291,8 +277,7 @@ impl App {
         scope: EditScope,
     ) {
         if self.selected_node() != prev_node {
-            self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-            self.workspace.view_mut().pattern_pitch_range_lock = None;
+            self.workspace.reset_pitch_viewport();
         }
         if let Some(id) = self.selected_node() {
             self.sync_kit_octave_for_node(id, scope, true);
@@ -305,8 +290,7 @@ impl App {
         self.push_back();
         self.workspace.select_node(Some(id));
         self.show_workspace(Workspace::Pattern);
-        self.workspace.set_pattern_scope(EditScope::Definition);
-        self.workspace.pattern_state_mut().cursor = 0;
+        self.workspace.begin_material(EditScope::Definition);
         self.input.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         Ok(())
@@ -554,7 +538,8 @@ impl App {
     }
 
     pub fn open_help_view(&mut self, tab: Option<HelpTab>, scroll: usize) {
-        let scroll = self.overlays.help.prepare(tab, scroll);
+        let entries = self.studio_shortcuts().help_entries();
+        let scroll = self.overlays.help.prepare(entries, tab, scroll);
         self.open_card_overlay(OverlayCard::Help, scroll);
     }
 
@@ -681,10 +666,7 @@ impl App {
                 self.select_at_cursor();
             }
             Some(layout::DeckKind::Pattern) => {
-                self.workspace.pattern_state_mut().cursor =
-                    (self.workspace.pattern_state().cursor as isize + delta)
-                        .clamp(0, self.current_length().saturating_sub(1) as isize)
-                        as usize;
+                self.set_cursor(self.cursor().saturating_add_signed(delta));
             }
             Some(layout::DeckKind::Mixer) => {
                 let ids = self.all_racks();
@@ -791,9 +773,7 @@ impl App {
                     self.push_back();
                     self.set_placement_context(id)?;
                     self.show_workspace(Workspace::Pattern);
-                    self.workspace.set_pattern_scope(EditScope::Placement(id));
-                    self.workspace.pattern_state_mut().cursor = 0;
-                    self.clamp_note_voice();
+                    self.workspace.begin_material(EditScope::Placement(id));
                     if let Some(node_id) = self.selected_node() {
                         self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
                     }
@@ -900,12 +880,8 @@ impl App {
                         if matches!(node.body, NodeBody::Apply { .. }) {
                             let sources = node.body.sources();
                             if !sources.is_empty() {
-                                let idx = self
-                                    .workspace
-                                    .pattern_state()
-                                    .source_cursor
-                                    .min(sources.len() - 1);
-                                self.workspace.pattern_state_mut().source_cursor = idx;
+                                let idx = self.source_cursor().min(sources.len() - 1);
+                                self.set_source_cursor(idx);
                                 self.select_node(sources[idx])?;
                                 return Ok(Outcome::default());
                             }

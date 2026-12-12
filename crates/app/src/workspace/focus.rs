@@ -180,24 +180,12 @@ impl Workspace {
         self.arrange.pitch_lane = Some(note.lane);
     }
 
-    pub(crate) fn select_voice(&mut self, index: usize) {
-        self.pattern_state_mut().note_voice = index;
-    }
-
     pub(crate) fn set_sub_ticks(&mut self, ticks: u32) {
         self.view.pattern_compose.set_sub_ticks(
             self.selection.node,
-            self.pattern_state().cursor,
+            self.pattern_state().position.step(),
             ticks,
         );
-    }
-
-    pub(crate) fn sync_pattern_selection(&mut self) {
-        let scope = self.pattern_scope();
-        let node = self.selection.node;
-        if !self.pattern_selection().matches_context(node, scope) {
-            self.pattern_selection_mut().sync_context(node, scope);
-        }
     }
 
     /// Keep a focused Material Rack's independent target while the Score cursor
@@ -382,7 +370,7 @@ impl Workspace {
     ) -> RestoredNavigation {
         let previous = self.selection;
         let old_step = self.arrange.step;
-        let old_cursor = self.pattern_state().cursor;
+        let old_cursor = self.pattern_state().position.step();
         let old_scope = self.pattern_scope();
         self.selection = n.selection;
         self.arrange.view = n.arrange.view;
@@ -403,7 +391,7 @@ impl Workspace {
         RestoredNavigation {
             moved: !previous.same_material(self.selection)
                 || old_step != self.arrange.step
-                || old_cursor != self.pattern_state().cursor
+                || old_cursor != self.pattern_state().position.step()
                 || old_scope != self.pattern_scope(),
             inspecting: n.inspecting,
             query: n.query,
@@ -440,7 +428,7 @@ mod tests {
     use super::*;
     use crate::layout::SplitAxis;
     use crate::view::{AudioSnapshot, DeckView};
-    use crate::{Action, NoteEvent};
+    use crate::{Action, NodeBody, NoteEvent};
 
     #[test]
     fn two_material_tiles_keep_distinct_voice_cursors_on_the_same_chord() {
@@ -458,7 +446,8 @@ mod tests {
         app.open_deck(DeckKind::Pattern).unwrap();
         let first = app.layout().focus();
         app.toggle_tile_pin(first).unwrap();
-        app.set_note_voice(1);
+        app.set_note_voice(usize::MAX);
+        app.lock_pattern_pitch_viewport_for_edit(Some(84));
         app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
             .unwrap();
         let second = app.layout().focus();
@@ -470,9 +459,12 @@ mod tests {
                 panic!("expected Material Rack")
             };
             assert_eq!(pattern.node_id, Some(node));
-            pattern.selected_voice
+            (pattern.selected_voice, pattern.pitch_viewport_locked)
         };
-        assert_eq!((voice(first), voice(second)), (1, 0));
+        assert_eq!(voice(first), (1, true));
+        assert_eq!(voice(second), (0, false));
+        app.set_cursor(usize::MAX);
+        assert_eq!((app.cursor(), app.note_voice()), (3, 0));
     }
 
     #[test]

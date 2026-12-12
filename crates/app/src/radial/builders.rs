@@ -260,7 +260,7 @@ impl App {
                 if let Some(node_id) = self.selected_node().filter(|&id| self.node(id).is_some()) {
                     RadialTarget::PatternStep {
                         node_id,
-                        step: self.workspace.pattern_state().cursor,
+                        step: self.cursor(),
                     }
                 } else {
                     RadialTarget::DeckGeneric {

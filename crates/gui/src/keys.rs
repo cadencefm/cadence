@@ -82,53 +82,11 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
         Key::Unidentified(_) => return None,
     };
 
-    // Map native macOS `Cmd` CUA shortcuts (`Cmd+Z`, `Cmd+Shift+Z`, `Cmd+X/C/V/A`,
-    // `Cmd+S`, `Cmd+F`/`Cmd+O`, `Cmd+N`, `Cmd+,`, `Cmd+K`/`Cmd+Shift+P`, `Cmd+J`,
-    // `Cmd+Q`, `Cmd+=/−/0`, `Cmd+Enter`, `Cmd+U`, etc.) cleanly onto Cadence's
-    // `KeyModifiers::CONTROL` CUA bindings while leaving OS window shortcuts
-    // (`Cmd+M` minimize, `Cmd+H` hide) untouched.
+    let key = KeyEvent::new_with_kind(code, modifiers, kind);
     if mods.super_key() && !mods.alt_key() && !mods.control_key() {
-        let is_cua_cmd = match code {
-            KeyCode::Enter => true,
-            KeyCode::Char(c) => matches!(
-                c.to_ascii_lowercase(),
-                'z' | 'y'
-                    | 'r'
-                    | 'x'
-                    | 'c'
-                    | 'v'
-                    | 'a'
-                    | 's'
-                    | 'f'
-                    | 'o'
-                    | 'e'
-                    | 'n'
-                    | ','
-                    | '<'
-                    | 'i'
-                    | 'b'
-                    | 'k'
-                    | 'p'
-                    | '/'
-                    | '?'
-                    | 'j'
-                    | 'q'
-                    | 'u'
-                    | '='
-                    | '+'
-                    | '-'
-                    | '0'
-            ),
-            _ => false,
-        };
-        if is_cua_cmd {
-            modifiers |= KeyModifiers::CONTROL;
-        } else {
-            return None;
-        }
+        return key.with_command_modifier();
     }
-
-    Some(KeyEvent::new_with_kind(code, modifiers, kind))
+    Some(key)
 }
 
 fn physical_fallback(physical: PhysicalKey, shift: bool) -> Option<KeyCode> {

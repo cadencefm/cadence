@@ -4,7 +4,7 @@
 //! A draft owns presentation input only. It never allocates authored identities
 //! or edits a Project; its final submission uses the ordinary application commit path.
 use super::form::{
-    bounded, bounded_integer, parse_midi_note, parse_percent_in, unique_name, FormInputState,
+    bounded, unique_name, validate_new_name, validate_printable_name, FormInputState,
     INLINE_SIDE_PLACEHOLDER_ID,
 };
 pub use super::form::{
@@ -19,11 +19,14 @@ use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
-    ArpMode, Id, NodeBody, NodeType, Project, TransformOp, ValuePoint, ValueUnit, ARP_RATE,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_LITERAL_STEPS, MAX_NODES, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+    ArpMode, Id, NodeBody, NodeType, Project, TransformOp, ValuePoint, ValueUnit, DEGREE_OFFSET,
+    EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, SWING_AMOUNT,
+    TIME_SCALE_FACTOR,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::params::{NodeParam, ValueMode};
+
+const DEFAULT_SEED: &str = "771";
+const INITIAL_MATERIAL_STEPS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NewKind {
@@ -71,6 +74,33 @@ pub(super) enum Operation {
     Concat,
     Stack,
     Variation,
+}
+
+impl Operation {
+    /// Reference fields in order are the main input followed by side ports.
+    fn fields(self) -> &'static [DraftField] {
+        use DraftField::*;
+        match self {
+            Self::Follow => &[Notes, Degrees],
+            Self::Mask => &[Notes, Rhythm],
+            Self::Transpose => &[Notes, Semitones],
+            Self::Velocity => &[Notes, VelocityScale],
+            Self::Shape => &[Notes, VelocitySource, GateSource],
+            Self::Control => &[Notes, ControlSource, ControlTarget],
+            Self::From => &[Degrees, Rhythm, DegreeOffset, Velocity, Gate],
+            Self::TimeScale => &[Source, TimeNum, TimeDen],
+            Self::Swing => &[Notes, SwingAmount],
+            Self::Ratchet => &[Notes, RatchetCount],
+            Self::Shift => &[Source, ShiftSteps],
+            Self::Reverse => &[Source],
+            Self::Chance => &[Source, Probability, Seed],
+            Self::Every => &[EveryInterval, Source, AltSource],
+            Self::Arp => &[Notes, ArpMode, ArpRate],
+            Self::RangeFold => &[Notes, LowMidi, HighMidi],
+            Self::Concat | Self::Stack => &[Source, AltSource, ExtraNodes],
+            Self::Variation => &[Notes],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +189,400 @@ impl GeneratorForm {
         );
         Ok(steps)
     }
+
+    fn pulses(&self, period: u32) -> Result<u16> {
+        let count = self
+            .pulses
+            .trim()
+            .parse::<u16>()
+            .context("Pulses must be an unsigned integer")?;
+        ensure!(
+            u32::from(count) <= period,
+            "Pulses must be 0–{period} (cannot exceed steps)"
+        );
+        Ok(count)
+    }
+
+    fn rotation(&self, period: u32) -> Result<i16> {
+        let bound = i16::try_from(period - 1).context("Rotation period is too large")?;
+        bounded(&self.rotation, &(-bound..=bound), "Rotation")
+    }
+
+    fn seed(&self) -> Result<u64> {
+        self.seed
+            .trim()
+            .parse()
+            .context("Seed must be an unsigned integer")
+    }
+
+    fn chance_seed(&self) -> Result<u32> {
+        self.seed
+            .trim()
+            .parse()
+            .context("Seed must be an unsigned 32-bit integer")
+    }
+
+    fn seed_bound(&self, text: &str, label: &str) -> Result<f32> {
+        if self.kind == NewKind::SeedDegrees {
+            Ok(f32::from(bounded(text, &DEGREE_OFFSET, label)?))
+        } else {
+            parse_normalized(text)
+        }
+    }
+
+    fn seed_range(&self) -> Result<(f32, f32)> {
+        let min = self.seed_bound(&self.minimum, "Minimum")?;
+        let max = self.seed_bound(&self.maximum, "Maximum")?;
+        ensure!(min <= max, "Maximum must be at least the minimum");
+        Ok((min, max))
+    }
+
+    fn body(&self, existing: Option<&NodeBody>) -> Result<NodeBody> {
+        let period = self.period_steps()?;
+        Ok(match self.kind {
+            NewKind::Notes => {
+                let events = match existing {
+                    Some(NodeBody::Notes { events, .. }) => events
+                        .iter()
+                        .filter(|ev| ev.step < period)
+                        .cloned()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                NodeBody::Notes {
+                    length_steps: period,
+                    events,
+                }
+            }
+            NewKind::Rhythm => {
+                let mut steps = match existing {
+                    Some(NodeBody::Rhythm { steps }) => steps.clone(),
+                    _ => Vec::new(),
+                };
+                steps.resize(period as usize, false);
+                NodeBody::Rhythm { steps }
+            }
+            NewKind::Degrees | NewKind::Values => {
+                let mut points = match existing {
+                    Some(NodeBody::Values { points, .. }) => points
+                        .iter()
+                        .copied()
+                        .filter(|pt| pt.step < period)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if points.is_empty() {
+                    points.push(ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    });
+                }
+                NodeBody::Values {
+                    unit: if self.kind == NewKind::Degrees {
+                        ValueUnit::Degrees
+                    } else {
+                        ValueUnit::Normalized
+                    },
+                    period,
+                    mode: if self.kind == NewKind::Degrees {
+                        ValueMode::Hold
+                    } else {
+                        self.interpolation
+                    },
+                    points,
+                }
+            }
+            NewKind::Seed | NewKind::SeedDegrees => {
+                let (min, max) = self.seed_range()?;
+                NodeBody::SeededValues {
+                    unit: if self.kind == NewKind::SeedDegrees {
+                        ValueUnit::Degrees
+                    } else {
+                        ValueUnit::Normalized
+                    },
+                    period,
+                    seed: self.seed()?,
+                    min,
+                    max,
+                }
+            }
+            NewKind::Euclidean => NodeBody::Euclidean {
+                pulses: self.pulses(period)?,
+                steps: u16::try_from(period).context("Euclidean period is too large")?,
+                rotation: self.rotation(period)?,
+            },
+        })
+    }
+}
+
+impl TransformForm {
+    fn semitones(&self) -> Result<i16> {
+        Ok(NodeParam::Transpose.parse_native(&self.semitones)? as i16)
+    }
+
+    fn velocity_scale(&self) -> Result<f32> {
+        NodeParam::Velocity.parse_native(&self.velocity_scale)
+    }
+
+    fn control_target(&self) -> Result<String> {
+        validate_printable_name("Control target", &self.control_target, MAX_NAME_LEN)
+    }
+
+    fn degree_offset(&self) -> Result<i16> {
+        Ok(NodeParam::DegreeOffset.parse_native(&self.degree_offset)? as i16)
+    }
+
+    fn velocity(&self) -> Result<Velocity> {
+        Velocity::new(parse_percent(&self.velocity)?)
+    }
+
+    fn gate(&self) -> Result<NoteGate> {
+        NoteGate::new(NodeParam::NotesGate.parse_native(&self.gate)?)
+    }
+
+    fn numerator(&self) -> Result<u16> {
+        bounded(&self.time_num, &TIME_SCALE_FACTOR, "Speed numerator")
+    }
+
+    fn denominator(&self) -> Result<u16> {
+        bounded(&self.time_den, &TIME_SCALE_FACTOR, "Speed denominator")
+    }
+
+    fn swing_amount(&self) -> Result<f32> {
+        let amount = parse_percent(&self.swing_amount)?;
+        ensure!(
+            SWING_AMOUNT.contains(&amount),
+            "Swing amount must be 0–{:.0}%",
+            SWING_AMOUNT.end() * 100.0
+        );
+        Ok(amount)
+    }
+
+    fn ratchet_count(&self) -> Result<u8> {
+        Ok(NodeParam::RatchetCount.parse_native(&self.ratchet_count)? as u8)
+    }
+
+    fn shift_steps(&self) -> Result<i32> {
+        Ok(NodeParam::ShiftSteps.parse_native(&self.shift_steps)? as i32)
+    }
+
+    fn probability(&self) -> Result<f32> {
+        parse_percent(&self.probability)
+    }
+
+    fn every_interval(&self) -> Result<u16> {
+        bounded(&self.every_interval, &EVERY_INTERVAL, "Every interval")
+    }
+
+    fn arp_rate(&self) -> Result<u8> {
+        Ok(NodeParam::ArpRate.parse_native(&self.arp_rate)? as u8)
+    }
+
+    fn low_midi(&self) -> Result<u8> {
+        let low = NodeParam::RangeLow.parse_native(&self.low_midi)? as u8;
+        TransformOp::validate_fold_range(low, NodeParam::RangeHigh.bounds().1 as u8)?;
+        Ok(low)
+    }
+
+    fn fold_range(&self) -> Result<(u8, u8)> {
+        let low = self.low_midi()?;
+        let high = NodeParam::RangeHigh.parse_native(&self.high_midi)? as u8;
+        TransformOp::validate_fold_range(low, high)?;
+        Ok((low, high))
+    }
+
+    /// Variations retain sparse note changes and have no transform operator.
+    fn parse_operation(&self, generator: &GeneratorForm) -> Result<Option<TransformOp>> {
+        Ok(Some(match self.operation {
+            Operation::Follow => TransformOp::Follow,
+            Operation::Mask => TransformOp::Mask,
+            Operation::Transpose => TransformOp::Transpose {
+                semitones: self.semitones()?,
+            },
+            Operation::Velocity => TransformOp::Velocity {
+                scale: self.velocity_scale()?,
+            },
+            Operation::Shape => TransformOp::Shape,
+            Operation::Control => TransformOp::Control {
+                target: self.control_target()?,
+            },
+            Operation::From => TransformOp::NotesFromValues {
+                degree_offset: self.degree_offset()?,
+                velocity: self.velocity()?,
+                gate: self.gate()?,
+            },
+            Operation::TimeScale => TransformOp::TimeScale {
+                num: self.numerator()?,
+                den: self.denominator()?,
+            },
+            Operation::Swing => TransformOp::Swing {
+                amount: self.swing_amount()?,
+            },
+            Operation::Ratchet => TransformOp::Ratchet {
+                count: self.ratchet_count()?,
+            },
+            Operation::Shift => TransformOp::Shift {
+                steps: self.shift_steps()?,
+            },
+            Operation::Reverse => TransformOp::Reverse,
+            Operation::Chance => TransformOp::Chance {
+                probability: self.probability()?,
+                seed: generator.chance_seed()?,
+            },
+            Operation::Every => TransformOp::Every {
+                interval: self.every_interval()?,
+            },
+            Operation::Arp => TransformOp::Arp {
+                mode: self.arp_mode,
+                rate: self.arp_rate()?,
+            },
+            Operation::RangeFold => {
+                let (low_midi, high_midi) = self.fold_range()?;
+                TransformOp::RangeFold {
+                    low_midi,
+                    high_midi,
+                }
+            }
+            Operation::Concat => TransformOp::Concat,
+            Operation::Stack => TransformOp::Stack,
+            Operation::Variation => return Ok(None),
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InlineCurve {
+    Degrees,
+    Velocity,
+    Control,
+}
+
+impl InlineCurve {
+    fn description(self) -> (&'static str, String) {
+        let (label, kind) = match self {
+            Self::Degrees => ("+ New inline degree curve", "Hold degree"),
+            Self::Velocity => ("+ New inline velocity curve", "normalized Ramp"),
+            Self::Control => ("+ New inline control curve", "normalized Ramp"),
+        };
+        (
+            label,
+            format!("Unnamed {INITIAL_MATERIAL_STEPS}-step {kind} curve owned by this transform"),
+        )
+    }
+
+    pub(super) fn body(self) -> NodeBody {
+        let (unit, mode, value) = match self {
+            Self::Degrees => (ValueUnit::Degrees, ValueMode::Hold, 0.0),
+            Self::Velocity => (
+                ValueUnit::Normalized,
+                ValueMode::Ramp,
+                Velocity::DEFAULT.as_f32(),
+            ),
+            Self::Control => (ValueUnit::Normalized, ValueMode::Ramp, 0.5),
+        };
+        NodeBody::Values {
+            unit,
+            period: INITIAL_MATERIAL_STEPS,
+            mode,
+            points: vec![ValuePoint { step: 0, value }],
+        }
+    }
+}
+
+// The property sheet and its keyboard handler address the same text and
+// reference slots. Navigation checks just the current field, so an incomplete
+// value in another field never blocks the user from reaching it.
+macro_rules! material_fields {
+    (
+        text($draft:ident) { $( $field:ident => $owner:ident.$slot:ident, $parse:expr; )* }
+        inputs { $( $port:ident => $link:ident; )* }
+    ) => {
+        impl Draft {
+            pub(super) fn text_for_field(&self, field: DraftField) -> Option<&str> {
+                match field {
+                    DraftField::Name => Some(&self.name),
+                    $( DraftField::$field => Some(&self.$owner.$slot), )*
+                    _ => None,
+                }
+            }
+
+            fn text_and_input_mut(&mut self) -> Option<(&mut String, &mut FormInputState)> {
+                let text = match self.field {
+                    DraftField::Name => &mut self.name,
+                    $( DraftField::$field => &mut self.$owner.$slot, )*
+                    _ => return None,
+                };
+                Some((text, &mut self.input))
+            }
+
+            fn check_input(&self, field: DraftField) -> Result<()> {
+                let $draft = self;
+                match field {
+                    $( DraftField::$field => { $parse; } )*
+                    _ => {}
+                }
+                Ok(())
+            }
+
+            pub(super) fn reference(&self, field: DraftField) -> Option<Id> {
+                match field {
+                    $( DraftField::$port => self.links.$link, )*
+                    _ => None,
+                }
+            }
+
+            fn set_reference(&mut self, field: DraftField, value: Option<Id>) {
+                match field {
+                    $( DraftField::$port => self.links.$link = value, )*
+                    _ => {}
+                }
+            }
+        }
+
+        impl DraftField {
+            pub(super) fn is_reference(self) -> bool {
+                matches!(self, $( Self::$port )|*)
+            }
+        }
+    };
+}
+
+material_fields! {
+    text(draft) {
+        Period => generator.period, draft.generator.period_steps()?;
+        Pulses => generator.pulses, draft.generator.pulses(draft.generator.period_steps()?)?;
+        Rotation => generator.rotation, draft.generator.rotation(draft.generator.period_steps()?)?;
+        Seed => generator.seed, if draft.derived { draft.generator.chance_seed()?; } else { draft.generator.seed()?; };
+        Minimum => generator.minimum, draft.generator.seed_bound(&draft.generator.minimum, "Minimum")?;
+        Maximum => generator.maximum, draft.generator.seed_range()?;
+        Semitones => transform.semitones, draft.transform.semitones()?;
+        VelocityScale => transform.velocity_scale, draft.transform.velocity_scale()?;
+        ControlTarget => transform.control_target, draft.transform.control_target()?;
+        DegreeOffset => transform.degree_offset, draft.transform.degree_offset()?;
+        Velocity => transform.velocity, draft.transform.velocity()?;
+        Gate => transform.gate, draft.transform.gate()?;
+        TimeNum => transform.time_num, draft.transform.numerator()?;
+        TimeDen => transform.time_den, draft.transform.denominator()?;
+        SwingAmount => transform.swing_amount, draft.transform.swing_amount()?;
+        RatchetCount => transform.ratchet_count, draft.transform.ratchet_count()?;
+        ShiftSteps => transform.shift_steps, draft.transform.shift_steps()?;
+        Probability => transform.probability, draft.transform.probability()?;
+        EveryInterval => transform.every_interval, draft.transform.every_interval()?;
+        ArpRate => transform.arp_rate, draft.transform.arp_rate()?;
+        LowMidi => transform.low_midi, draft.transform.low_midi()?;
+        HighMidi => transform.high_midi, draft.transform.fold_range()?;
+    }
+    inputs {
+        Notes => notes;
+        Degrees => degrees;
+        Rhythm => rhythm;
+        Source => source;
+        AltSource => alt_source;
+        ExtraNodes => extra_cursor;
+        VelocitySource => velocity_source;
+        GateSource => gate_source;
+        ControlSource => control_source;
+    }
 }
 
 impl Default for Draft {
@@ -179,10 +603,10 @@ impl Draft {
             generator: GeneratorForm {
                 kind: NewKind::Notes,
                 interpolation: ValueMode::Hold,
-                period: "16".into(),
+                period: INITIAL_MATERIAL_STEPS.to_string(),
                 pulses: "5".into(),
                 rotation: "0".into(),
-                seed: "771".into(),
+                seed: DEFAULT_SEED.into(),
                 minimum: "0".into(),
                 maximum: "1".into(),
             },
@@ -194,8 +618,8 @@ impl Draft {
                 velocity_scale: "80%".into(),
                 control_target: "cutoff".into(),
                 degree_offset: "0".into(),
-                velocity: "80%".into(),
-                gate: "0.75".into(),
+                velocity: Velocity::DEFAULT.to_string(),
+                gate: NoteGate::DEFAULT.as_f32().to_string(),
                 time_num: "2".into(),
                 time_den: "1".into(),
                 swing_amount: "15%".into(),
@@ -490,16 +914,12 @@ impl Draft {
                         draft.transform.low_midi = cadence_core::music::note_name(*low_midi);
                         draft.transform.high_midi = cadence_core::music::note_name(*high_midi);
                     }
-                    TransformOp::Concat => {
-                        draft.transform.operation = Operation::Concat;
-                        draft.links.source = Some(*main);
-                        draft.links.alt_source = side.first().copied();
-                        draft.links.extra_nodes =
-                            side.get(1..).map(<[Id]>::to_vec).unwrap_or_default();
-                        draft.links.extra_cursor = None;
-                    }
-                    TransformOp::Stack => {
-                        draft.transform.operation = Operation::Stack;
+                    TransformOp::Concat | TransformOp::Stack => {
+                        draft.transform.operation = if matches!(op, TransformOp::Concat) {
+                            Operation::Concat
+                        } else {
+                            Operation::Stack
+                        };
                         draft.links.source = Some(*main);
                         draft.links.alt_source = side.first().copied();
                         draft.links.extra_nodes =
@@ -557,7 +977,7 @@ impl Draft {
         unique_name(
             self.generator.kind.default_name(),
             project.nodes.iter().filter_map(|n| n.name_str()),
-            120,
+            MAX_NAME_LEN,
         )
     }
 
@@ -645,9 +1065,7 @@ impl Draft {
                 KeyCode::Down => self.move_reference(project, 1),
                 KeyCode::Up => self.move_reference(project, -1),
                 KeyCode::Char(c) if self.input.searching && !c.is_control() => {
-                    if self.input.query.chars().count() < 120 {
-                        self.input.query.push(c);
-                    }
+                    self.input.push_query_char(c);
                     self.ensure_reference(project, self.field);
                     self.input.error = None;
                 }
@@ -677,7 +1095,7 @@ impl Draft {
             KeyCode::Char(c) if !c.is_control() => {
                 let field = self.field;
                 let maximum = match field {
-                    DraftField::Name | DraftField::ControlTarget => 120,
+                    DraftField::Name | DraftField::ControlTarget => MAX_NAME_LEN,
                     _ => 32,
                 };
                 if let Some((text, input)) = self.text_and_input_mut() {
@@ -700,45 +1118,16 @@ impl Draft {
             } else {
                 vec![Name, Operation]
             };
-            let main_input = match self.transform.operation {
-                self::Operation::From => Degrees,
-                self::Operation::TimeScale
-                | self::Operation::Shift
-                | self::Operation::Reverse
-                | self::Operation::Chance
-                | self::Operation::Every
-                | self::Operation::Concat
-                | self::Operation::Stack => Source,
-                _ => Notes,
-            };
-            let wrapping = self.wrap.is_some();
+            let parameters = self.transform.operation.fields();
+            let hidden_main = self
+                .wrap
+                .as_ref()
+                .and_then(|_| parameters.iter().find(|f| f.is_reference()));
             fields.extend(
-                match self.transform.operation {
-                    self::Operation::Follow => vec![Notes, Degrees],
-                    self::Operation::Mask => vec![Notes, Rhythm],
-                    self::Operation::Transpose => vec![Notes, Semitones],
-                    self::Operation::Velocity => vec![Notes, VelocityScale],
-                    self::Operation::Shape => vec![Notes, VelocitySource, GateSource],
-                    self::Operation::Control => vec![Notes, ControlSource, ControlTarget],
-                    self::Operation::From => {
-                        vec![Degrees, Rhythm, DegreeOffset, Velocity, Gate]
-                    }
-                    self::Operation::TimeScale => vec![Source, TimeNum, TimeDen],
-                    self::Operation::Swing => vec![Notes, SwingAmount],
-                    self::Operation::Ratchet => vec![Notes, RatchetCount],
-                    self::Operation::Shift => vec![Source, ShiftSteps],
-                    self::Operation::Reverse => vec![Source],
-                    self::Operation::Chance => vec![Source, Probability, Seed],
-                    self::Operation::Every => vec![EveryInterval, Source, AltSource],
-                    self::Operation::Arp => vec![Notes, ArpMode, ArpRate],
-                    self::Operation::RangeFold => vec![Notes, LowMidi, HighMidi],
-                    self::Operation::Concat | self::Operation::Stack => {
-                        vec![Source, AltSource, ExtraNodes]
-                    }
-                    self::Operation::Variation => vec![Notes],
-                }
-                .into_iter()
-                .filter(|field| !(wrapping && *field == main_input)),
+                parameters
+                    .iter()
+                    .filter(|&field| Some(field) != hidden_main)
+                    .copied(),
             );
             fields
         } else if self.target.is_some() {
@@ -783,7 +1172,7 @@ impl Draft {
             }
             MaterialChoice::Operation(op) => {
                 self.transform.operation = op;
-                if op == Operation::Chance && self.generator.seed == "771" {
+                if op == Operation::Chance && self.generator.seed == DEFAULT_SEED {
                     self.generator.seed = "1".into();
                 }
                 for field in self.fields().into_iter().filter(|f| f.is_reference()) {
@@ -797,7 +1186,7 @@ impl Draft {
 
     pub(super) fn enter(&mut self, field: DraftField, project: &Project) {
         self.field = field;
-        self.input.reset_on_enter();
+        self.input.clear_search();
         if field == DraftField::Name
             && self.requires_bank_name(project)
             && !self.input.name_edited
@@ -853,8 +1242,9 @@ impl Draft {
                     self.input.error = Some(error.to_string());
                     return DraftOutcome::Continue;
                 }
-                if 2 + self.links.extra_nodes.len() >= 16 {
-                    self.input.error = Some("At most 16 nodes are supported".into());
+                if 2 + self.links.extra_nodes.len() >= MAX_COMBINE_INPUTS {
+                    self.input.error =
+                        Some(format!("At most {MAX_COMBINE_INPUTS} nodes are supported"));
                     return DraftOutcome::Continue;
                 }
                 self.links.extra_nodes.push(id);
@@ -863,6 +1253,20 @@ impl Draft {
                 return DraftOutcome::Continue;
             }
         }
+        let fields = self.fields();
+        let Some(at) = fields.iter().position(|&f| f == self.field) else {
+            self.input.error = Some("This field is no longer available".into());
+            return DraftOutcome::Continue;
+        };
+        let Some(&next) = fields.get(at + 1) else {
+            return match self.submission(project) {
+                Ok(value) => DraftOutcome::Submit(value),
+                Err(error) => {
+                    self.input.error = Some(error.to_string());
+                    DraftOutcome::Continue
+                }
+            };
+        };
         if let Err(error) = self.validate_field(project, self.field) {
             self.input.error = Some(error.to_string());
             return DraftOutcome::Continue;
@@ -870,168 +1274,30 @@ impl Draft {
         if self.field == DraftField::Name {
             self.name = self.name.trim().into();
         }
-        if self.field == DraftField::ControlTarget {
-            self.transform.control_target = self.transform.control_target.trim().into();
-        }
         if self.field == DraftField::Source {
             self.prune_incompatible_extra_nodes(project);
             self.ensure_reference(project, DraftField::AltSource);
         }
-        let fields = self.fields();
-        let index = fields.iter().position(|&f| f == self.field).unwrap_or(0);
-        if let Some(&next) = fields.get(index + 1) {
-            self.enter(next, project);
-            DraftOutcome::Continue
-        } else {
-            match self.submission(project) {
-                Ok(value) => DraftOutcome::Submit(value),
-                Err(error) => {
-                    self.input.error = Some(error.to_string());
-                    DraftOutcome::Continue
-                }
-            }
-        }
+        self.enter(next, project);
+        DraftOutcome::Continue
     }
 
     pub(super) fn text(&self) -> Option<&str> {
         self.text_for_field(self.field)
     }
 
-    pub(super) fn text_for_field(&self, field: DraftField) -> Option<&str> {
-        Some(match field {
-            DraftField::Name => &self.name,
-            DraftField::Period => &self.generator.period,
-            DraftField::Pulses => &self.generator.pulses,
-            DraftField::Rotation => &self.generator.rotation,
-            DraftField::Seed => &self.generator.seed,
-            DraftField::Minimum => &self.generator.minimum,
-            DraftField::Maximum => &self.generator.maximum,
-            DraftField::Semitones => &self.transform.semitones,
-            DraftField::VelocityScale => &self.transform.velocity_scale,
-            DraftField::ControlTarget => &self.transform.control_target,
-            DraftField::DegreeOffset => &self.transform.degree_offset,
-            DraftField::Velocity => &self.transform.velocity,
-            DraftField::Gate => &self.transform.gate,
-            DraftField::TimeNum => &self.transform.time_num,
-            DraftField::TimeDen => &self.transform.time_den,
-            DraftField::SwingAmount => &self.transform.swing_amount,
-            DraftField::RatchetCount => &self.transform.ratchet_count,
-            DraftField::ShiftSteps => &self.transform.shift_steps,
-            DraftField::Probability => &self.transform.probability,
-            DraftField::EveryInterval => &self.transform.every_interval,
-            DraftField::ArpRate => &self.transform.arp_rate,
-            DraftField::LowMidi => &self.transform.low_midi,
-            DraftField::HighMidi => &self.transform.high_midi,
-            _ => return None,
-        })
-    }
-
-    fn text_and_input_mut(&mut self) -> Option<(&mut String, &mut FormInputState)> {
-        let text = match self.field {
-            DraftField::Name => &mut self.name,
-            DraftField::Period => &mut self.generator.period,
-            DraftField::Pulses => &mut self.generator.pulses,
-            DraftField::Rotation => &mut self.generator.rotation,
-            DraftField::Seed => &mut self.generator.seed,
-            DraftField::Minimum => &mut self.generator.minimum,
-            DraftField::Maximum => &mut self.generator.maximum,
-            DraftField::Semitones => &mut self.transform.semitones,
-            DraftField::VelocityScale => &mut self.transform.velocity_scale,
-            DraftField::ControlTarget => &mut self.transform.control_target,
-            DraftField::DegreeOffset => &mut self.transform.degree_offset,
-            DraftField::Velocity => &mut self.transform.velocity,
-            DraftField::Gate => &mut self.transform.gate,
-            DraftField::TimeNum => &mut self.transform.time_num,
-            DraftField::TimeDen => &mut self.transform.time_den,
-            DraftField::SwingAmount => &mut self.transform.swing_amount,
-            DraftField::RatchetCount => &mut self.transform.ratchet_count,
-            DraftField::ShiftSteps => &mut self.transform.shift_steps,
-            DraftField::Probability => &mut self.transform.probability,
-            DraftField::EveryInterval => &mut self.transform.every_interval,
-            DraftField::ArpRate => &mut self.transform.arp_rate,
-            DraftField::LowMidi => &mut self.transform.low_midi,
-            DraftField::HighMidi => &mut self.transform.high_midi,
-            _ => return None,
-        };
-        Some((text, &mut self.input))
-    }
-
-    pub(super) fn reference(&self, field: DraftField) -> Option<Id> {
-        match field {
-            DraftField::Notes => self.links.notes,
-            DraftField::Degrees => self.links.degrees,
-            DraftField::Rhythm => self.links.rhythm,
-            DraftField::Source => self.links.source,
-            DraftField::AltSource => self.links.alt_source,
-            DraftField::ExtraNodes => self.links.extra_cursor,
-            DraftField::VelocitySource => self.links.velocity_source,
-            DraftField::GateSource => self.links.gate_source,
-            DraftField::ControlSource => self.links.control_source,
-            _ => None,
-        }
-    }
-
-    fn set_reference(&mut self, field: DraftField, value: Option<Id>) {
-        match field {
-            DraftField::Notes => self.links.notes = value,
-            DraftField::Degrees => self.links.degrees = value,
-            DraftField::Rhythm => self.links.rhythm = value,
-            DraftField::Source => self.links.source = value,
-            DraftField::AltSource => self.links.alt_source = value,
-            DraftField::ExtraNodes => self.links.extra_cursor = value,
-            DraftField::VelocitySource => self.links.velocity_source = value,
-            DraftField::GateSource => self.links.gate_source = value,
-            DraftField::ControlSource => self.links.control_source = value,
-            _ => {}
-        }
-    }
-
     fn is_optional_reference(field: DraftField) -> bool {
         matches!(field, DraftField::GateSource | DraftField::ExtraNodes)
     }
 
-    /// True when `field` represents a side-input curve that can stage a fresh unnamed
-    /// inline `1`-pointer `Values` node directly without leaving the form.
-    pub(super) fn supports_inline_side_curve(&self, field: DraftField) -> bool {
+    fn inline_curve(&self, field: DraftField) -> Option<InlineCurve> {
         match field {
-            DraftField::ControlSource | DraftField::VelocitySource => true,
-            DraftField::Degrees => self.derived && self.transform.operation == Operation::Follow,
-            _ => false,
-        }
-    }
-
-    pub(super) fn inline_side_curve_body(&self, field: DraftField) -> Option<NodeBody> {
-        match field {
-            DraftField::ControlSource => Some(NodeBody::Values {
-                unit: ValueUnit::Normalized,
-                period: 16,
-                mode: ValueMode::Ramp,
-                points: vec![ValuePoint {
-                    step: 0,
-                    value: 0.5,
-                }],
-            }),
-            DraftField::VelocitySource => Some(NodeBody::Values {
-                unit: ValueUnit::Normalized,
-                period: 16,
-                mode: ValueMode::Ramp,
-                points: vec![ValuePoint {
-                    step: 0,
-                    value: 0.8,
-                }],
-            }),
+            DraftField::ControlSource => Some(InlineCurve::Control),
+            DraftField::VelocitySource => Some(InlineCurve::Velocity),
             DraftField::Degrees
                 if self.derived && self.transform.operation == Operation::Follow =>
             {
-                Some(NodeBody::Values {
-                    unit: ValueUnit::Degrees,
-                    period: 16,
-                    mode: ValueMode::Hold,
-                    points: vec![ValuePoint {
-                        step: 0,
-                        value: 0.0,
-                    }],
-                })
+                Some(InlineCurve::Degrees)
             }
             _ => None,
         }
@@ -1051,7 +1317,7 @@ impl Draft {
 
     fn eligible(&self, project: &Project, field: DraftField, id: Id) -> bool {
         if id == INLINE_SIDE_PLACEHOLDER_ID {
-            return self.supports_inline_side_curve(field);
+            return self.inline_curve(field).is_some();
         }
         let Ok(kind) = project.node_type(id) else {
             return false;
@@ -1123,16 +1389,16 @@ impl Draft {
             let total = 2 + self.links.extra_nodes.len();
             let label = format!("Done ({total} nodes)");
             let detail = if self.links.extra_nodes.is_empty() {
-                "Accept 2 nodes · pick a node below to append up to 16"
+                format!("Accept 2 nodes · pick a node below to append up to {MAX_COMBINE_INPUTS}")
             } else {
-                "Accept nodes · pick below to append · x removes last extra"
+                "Accept nodes · pick below to append · x removes last extra".into()
             };
-            if matches_q(&label, detail) {
+            if matches_q(&label, &detail) {
                 out.push(DraftCandidate {
                     id: None,
                     key: None,
                     label,
-                    detail: detail.into(),
+                    detail,
                 });
             }
         }
@@ -1182,27 +1448,14 @@ impl Draft {
         out.extend(named_or_shared);
         out.extend(inline_nodes);
 
-        if self.supports_inline_side_curve(field) {
-            let (label, detail) = match field {
-                DraftField::Degrees => (
-                    "+ New inline degree curve",
-                    "Unnamed 16-step Hold degree curve owned by this transform",
-                ),
-                DraftField::VelocitySource => (
-                    "+ New inline velocity curve",
-                    "Unnamed 16-step normalized Ramp curve owned by this transform",
-                ),
-                _ => (
-                    "+ New inline control curve",
-                    "Unnamed 16-step normalized Ramp curve owned by this transform",
-                ),
-            };
-            if matches_q(label, detail) {
+        if let Some(curve) = self.inline_curve(field) {
+            let (label, detail) = curve.description();
+            if matches_q(label, &detail) {
                 out.push(DraftCandidate {
                     id: Some(INLINE_SIDE_PLACEHOLDER_ID),
                     key: None,
                     label: label.into(),
-                    detail: detail.into(),
+                    detail,
                 });
             }
         }
@@ -1292,193 +1545,23 @@ impl Draft {
         Ok(())
     }
 
-    fn is_degree_seed(&self) -> bool {
-        !self.derived && self.generator.kind == NewKind::SeedDegrees
-    }
-
-    fn parse_seed_bound(&self, text: &str, label: &str) -> Result<f32> {
-        if self.is_degree_seed() {
-            Ok(f32::from(bounded_integer(text, -63, 63, label)?))
-        } else {
-            parse_normalized(text)
-        }
-    }
-
     fn validate_field(&self, project: &Project, field: DraftField) -> Result<()> {
         match field {
             DraftField::Name => {
-                let name = self.name.trim();
-                if name.is_empty() {
-                    if self.names_itself() || self.allows_unnamed(project) {
-                        return Ok(());
-                    }
-                    anyhow::bail!(
-                        "Standalone Bank nodes need a name (1–120 chars) so they aren't collected at 0 pointers"
-                    );
-                }
-                ensure!(
-                    name.chars().count() <= 120 && !name.chars().any(char::is_control),
-                    "Use a name with 1–120 printable characters"
-                );
-                ensure!(
-                    !project.nodes.iter().any(|n| {
-                        Some(n.id) != self.target
-                            && n.name_str()
-                                .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
-                    }),
-                    "A node named '{name}' already exists"
-                );
-            }
-            DraftField::Period => {
-                self.generator.period_steps()?;
-            }
-            DraftField::Pulses => {
-                let steps = self.generator.period_steps()?;
-                let pulses = self
-                    .generator
-                    .pulses
-                    .trim()
-                    .parse::<u16>()
-                    .context("Pulses must be an unsigned integer")?;
-                ensure!(
-                    u32::from(pulses) <= steps,
-                    "Pulses must be 0–{steps} (cannot exceed steps)"
-                );
-            }
-            DraftField::Rotation => {
-                let bound = i16::try_from(self.generator.period_steps()? - 1)
-                    .context("Rotation period is too large")?;
-                bounded_integer(&self.generator.rotation, -bound, bound, "Rotation")?;
-            }
-            DraftField::Seed => {
-                if self.derived && self.transform.operation == Operation::Chance {
-                    self.generator
-                        .seed
-                        .trim()
-                        .parse::<u32>()
-                        .context("Seed must be an unsigned 32-bit integer")?;
+                if self.name.trim().is_empty() {
+                    ensure!(self.names_itself() || self.allows_unnamed(project),
+                        "Standalone Bank nodes need a name (1–{MAX_NAME_LEN} chars) so they aren't collected at 0 pointers");
                 } else {
-                    self.generator
-                        .seed
-                        .trim()
-                        .parse::<u64>()
-                        .context("Seed must be an unsigned integer")?;
+                    validate_new_name(
+                        &self.name,
+                        project
+                            .nodes
+                            .iter()
+                            .filter(|n| Some(n.id) != self.target)
+                            .filter_map(|n| n.name_str()),
+                        MAX_NAME_LEN,
+                    )?;
                 }
-            }
-            DraftField::Minimum | DraftField::Maximum => {
-                let value = self.parse_seed_bound(
-                    if field == DraftField::Minimum {
-                        &self.generator.minimum
-                    } else {
-                        &self.generator.maximum
-                    },
-                    field.label(),
-                )?;
-                if field == DraftField::Maximum {
-                    ensure!(
-                        self.parse_seed_bound(&self.generator.minimum, "Minimum")? <= value,
-                        "Maximum must be at least the minimum"
-                    );
-                }
-            }
-            DraftField::Semitones => {
-                bounded(&self.transform.semitones, &TRANSPOSE_SEMITONES, "Transpose")?;
-            }
-            DraftField::VelocityScale => {
-                parse_percent_in(
-                    &self.transform.velocity_scale,
-                    &VELOCITY_SCALE,
-                    "Velocity scale",
-                )?;
-            }
-            DraftField::ControlTarget => {
-                let target = self.transform.control_target.trim();
-                ensure!(
-                    !target.is_empty()
-                        && target.chars().count() <= 120
-                        && !target.chars().any(char::is_control),
-                    "Control target name requires 1–120 printable characters (e.g. cutoff, env_mod, Filter.resonance)"
-                );
-            }
-            DraftField::DegreeOffset => {
-                bounded(
-                    &self.transform.degree_offset,
-                    &DEGREE_OFFSET,
-                    "Degree offset",
-                )?;
-            }
-            DraftField::Velocity => {
-                parse_percent(&self.transform.velocity)?;
-            }
-            DraftField::Gate => {
-                let gate = self
-                    .transform
-                    .gate
-                    .trim()
-                    .parse::<f32>()
-                    .context("Gate must be a number of steps")?;
-                ensure!(
-                    gate.is_finite()
-                        && (crate::param_ops::MIN_STEP_GATE..=crate::param_ops::MAX_STEP_GATE)
-                            .contains(&gate),
-                    "Gate must be 0.05–64 steps"
-                );
-            }
-            DraftField::TimeNum => {
-                bounded(
-                    &self.transform.time_num,
-                    &TIME_SCALE_FACTOR,
-                    "Speed numerator",
-                )?;
-            }
-            DraftField::TimeDen => {
-                bounded(
-                    &self.transform.time_den,
-                    &TIME_SCALE_FACTOR,
-                    "Speed denominator",
-                )?;
-            }
-            DraftField::SwingAmount => {
-                let amt = parse_percent(&self.transform.swing_amount)?;
-                ensure!(
-                    SWING_AMOUNT.contains(&amt),
-                    "Swing amount must be 0–45% (0.0–0.45)"
-                );
-            }
-            DraftField::RatchetCount => {
-                bounded(
-                    &self.transform.ratchet_count,
-                    &RATCHET_COUNT,
-                    "Ratchet hits",
-                )?;
-            }
-            DraftField::ShiftSteps => {
-                bounded(&self.transform.shift_steps, &SHIFT_STEPS, "Shift")?;
-            }
-            DraftField::Probability => {
-                parse_percent(&self.transform.probability)?;
-            }
-            DraftField::EveryInterval => {
-                bounded(
-                    &self.transform.every_interval,
-                    &EVERY_INTERVAL,
-                    "Every interval",
-                )?;
-            }
-            DraftField::ArpRate => {
-                bounded(&self.transform.arp_rate, &ARP_RATE, "Arp rate")?;
-            }
-            DraftField::LowMidi => {
-                let low = parse_midi_note(&self.transform.low_midi)?;
-                ensure!(low <= 116, "Low note must be ≤ 116 (need ≥ 1 octave span)");
-            }
-            DraftField::HighMidi => {
-                let low = parse_midi_note(&self.transform.low_midi)?;
-                let high = parse_midi_note(&self.transform.high_midi)?;
-                ensure!(
-                    low <= high && high <= 127 && (high - low) >= 11,
-                    "High note must be at least 11 semitones above low note (0..=127)"
-                );
             }
             DraftField::GateSource => {
                 if let Some(id) = self.links.gate_source {
@@ -1527,306 +1610,72 @@ impl Draft {
                     );
                 }
             }
-            _ => {}
+            _ => self.check_input(field)?,
         }
         Ok(())
     }
 
+    /// Only the fields in the selected operation participate. A stale reference
+    /// must fail before the body is passed to either the preview or the document.
     pub(super) fn candidate_body(
         &self,
         project: &Project,
     ) -> Result<(NodeBody, Vec<(usize, NodeBody)>)> {
-        for field in self.fields().into_iter().filter(|f| *f != DraftField::Name) {
-            self.validate_field(project, field)?;
+        let existing = self.target.and_then(|id| project.node(id)).map(|n| &n.body);
+        if !self.derived {
+            return Ok((self.generator.body(existing)?, Vec::new()));
         }
+        let operation = self.transform.operation;
+        let mut inputs = operation
+            .fields()
+            .iter()
+            .copied()
+            .filter(|field| field.is_reference());
+        let main_field = inputs.next().context("Missing main input")?;
+        let main = match &self.wrap {
+            Some((_, input, _)) => *input,
+            None => {
+                self.validate_field(project, main_field)?;
+                self.reference(main_field).context("Choose a main input")?
+            }
+        };
         let mut inline_sides = Vec::new();
-        let body = if self.derived {
-            let apply = |op: TransformOp, main: Id, side: Vec<Id>| NodeBody::Apply {
+        let mut side = Vec::new();
+        for field in inputs {
+            self.validate_field(project, field)?;
+            if field == DraftField::ExtraNodes {
+                side.extend(&self.links.extra_nodes);
+            } else if let Some(id) = self.reference(field) {
+                if id == INLINE_SIDE_PLACEHOLDER_ID {
+                    let curve = self
+                        .inline_curve(field)
+                        .context("Missing inline side curve")?;
+                    inline_sides.push((side.len(), curve.body()));
+                }
+                side.push(id);
+            }
+        }
+        let body = if let Some(op) = self.transform.parse_operation(&self.generator)? {
+            NodeBody::Apply {
                 bypassed: self.transform.bypassed && op.can_bypass(),
                 op,
                 main,
                 side,
-            };
-            match self.transform.operation {
-                Operation::Follow => {
-                    let main = self.links.notes.context("Choose notes")?;
-                    let deg = self.links.degrees.context("Choose degree curve")?;
-                    if deg == INLINE_SIDE_PLACEHOLDER_ID {
-                        if let Some(side_body) = self.inline_side_curve_body(DraftField::Degrees) {
-                            inline_sides.push((0, side_body));
-                        }
-                    }
-                    apply(TransformOp::Follow, main, vec![deg])
-                }
-                Operation::Mask => apply(
-                    TransformOp::Mask,
-                    self.links.notes.context("Choose notes")?,
-                    vec![self.links.rhythm.context("Choose a trigger source")?],
-                ),
-                Operation::Transpose => apply(
-                    TransformOp::Transpose {
-                        semitones: bounded(
-                            &self.transform.semitones,
-                            &TRANSPOSE_SEMITONES,
-                            "Transpose",
-                        )?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::Velocity => apply(
-                    TransformOp::Velocity {
-                        scale: parse_percent_in(
-                            &self.transform.velocity_scale,
-                            &VELOCITY_SCALE,
-                            "Velocity scale",
-                        )?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::Shape => {
-                    let vel = self
-                        .links
-                        .velocity_source
-                        .context("Choose normalized velocity curve")?;
-                    if vel == INLINE_SIDE_PLACEHOLDER_ID {
-                        if let Some(side_body) =
-                            self.inline_side_curve_body(DraftField::VelocitySource)
-                        {
-                            inline_sides.push((0, side_body));
-                        }
-                    }
-                    let mut side = vec![vel];
-                    if let Some(gate) = self.links.gate_source {
-                        side.push(gate);
-                    }
-                    apply(
-                        TransformOp::Shape,
-                        self.links.notes.context("Choose notes")?,
-                        side,
-                    )
-                }
-                Operation::Control => {
-                    let ctrl = self
-                        .links
-                        .control_source
-                        .context("Choose normalized control curve")?;
-                    if ctrl == INLINE_SIDE_PLACEHOLDER_ID {
-                        if let Some(side_body) =
-                            self.inline_side_curve_body(DraftField::ControlSource)
-                        {
-                            inline_sides.push((0, side_body));
-                        }
-                    }
-                    apply(
-                        TransformOp::Control {
-                            target: self.transform.control_target.trim().into(),
-                        },
-                        self.links.notes.context("Choose notes")?,
-                        vec![ctrl],
-                    )
-                }
-                Operation::From => apply(
-                    TransformOp::NotesFromValues {
-                        degree_offset: bounded(
-                            &self.transform.degree_offset,
-                            &DEGREE_OFFSET,
-                            "Degree offset",
-                        )?,
-                        velocity: Velocity::new(parse_percent(&self.transform.velocity)?)?,
-                        gate: NoteGate::new(self.transform.gate.trim().parse()?)?,
-                    },
-                    self.links.degrees.context("Choose degree curve")?,
-                    vec![self.links.rhythm.context("Choose a trigger source")?],
-                ),
-                Operation::TimeScale => apply(
-                    TransformOp::TimeScale {
-                        num: bounded(
-                            &self.transform.time_num,
-                            &TIME_SCALE_FACTOR,
-                            "Speed numerator",
-                        )?,
-                        den: bounded(
-                            &self.transform.time_den,
-                            &TIME_SCALE_FACTOR,
-                            "Speed denominator",
-                        )?,
-                    },
-                    self.links.source.context("Choose source node")?,
-                    Vec::new(),
-                ),
-                Operation::Swing => apply(
-                    TransformOp::Swing {
-                        amount: parse_percent(&self.transform.swing_amount)?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::Ratchet => apply(
-                    TransformOp::Ratchet {
-                        count: bounded(
-                            &self.transform.ratchet_count,
-                            &RATCHET_COUNT,
-                            "Ratchet hits",
-                        )?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::Shift => apply(
-                    TransformOp::Shift {
-                        steps: bounded(&self.transform.shift_steps, &SHIFT_STEPS, "Shift")?,
-                    },
-                    self.links.source.context("Choose source node")?,
-                    Vec::new(),
-                ),
-                Operation::Reverse => apply(
-                    TransformOp::Reverse,
-                    self.links.source.context("Choose source node")?,
-                    Vec::new(),
-                ),
-                Operation::Chance => apply(
-                    TransformOp::Chance {
-                        probability: parse_percent(&self.transform.probability)?,
-                        seed: self.generator.seed.trim().parse()?,
-                    },
-                    self.links.source.context("Choose source node")?,
-                    Vec::new(),
-                ),
-                Operation::Every => apply(
-                    TransformOp::Every {
-                        interval: bounded(
-                            &self.transform.every_interval,
-                            &EVERY_INTERVAL,
-                            "Every interval",
-                        )?,
-                    },
-                    self.links.source.context("Choose base node")?,
-                    vec![self.links.alt_source.context("Choose alternate node")?],
-                ),
-                Operation::Arp => apply(
-                    TransformOp::Arp {
-                        mode: self.transform.arp_mode,
-                        rate: bounded(&self.transform.arp_rate, &ARP_RATE, "Arp rate")?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::RangeFold => apply(
-                    TransformOp::RangeFold {
-                        low_midi: parse_midi_note(&self.transform.low_midi)?,
-                        high_midi: parse_midi_note(&self.transform.high_midi)?,
-                    },
-                    self.links.notes.context("Choose notes")?,
-                    Vec::new(),
-                ),
-                Operation::Concat => {
-                    let main = self.links.source.context("Choose first node")?;
-                    let mut side = vec![self.links.alt_source.context("Choose second node")?];
-                    side.extend(&self.links.extra_nodes);
-                    apply(TransformOp::Concat, main, side)
-                }
-                Operation::Stack => {
-                    let main = self.links.source.context("Choose first node")?;
-                    let mut side = vec![self.links.alt_source.context("Choose second node")?];
-                    side.extend(&self.links.extra_nodes);
-                    apply(TransformOp::Stack, main, side)
-                }
-                Operation::Variation => {
-                    let base = self.links.notes.context("Choose base Notes node")?;
-                    let base_period = project.node_period(base).unwrap_or(0);
-                    let changes = match self.target.and_then(|id| project.node(id)).map(|n| &n.body)
-                    {
-                        Some(NodeBody::Variation { changes, .. }) => changes
-                            .iter()
-                            .filter(|c| u64::from(c.step) < base_period)
-                            .cloned()
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    NodeBody::Variation { base, changes }
-                }
             }
         } else {
-            let period = self.generator.period_steps()?;
-            let existing = self.target.and_then(|id| project.node(id));
-            match self.generator.kind {
-                NewKind::Notes => {
-                    let events = match existing.map(|n| &n.body) {
-                        Some(NodeBody::Notes { events, .. }) => events
-                            .iter()
-                            .filter(|ev| ev.step < period)
-                            .cloned()
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    NodeBody::Notes {
-                        length_steps: period,
-                        events,
-                    }
-                }
-                NewKind::Rhythm => {
-                    let mut steps = match existing.map(|n| &n.body) {
-                        Some(NodeBody::Rhythm { steps }) => steps.clone(),
-                        _ => Vec::new(),
-                    };
-                    steps.resize(period as usize, false);
-                    NodeBody::Rhythm { steps }
-                }
-                NewKind::Degrees | NewKind::Values => {
-                    let mut points = match existing.map(|n| &n.body) {
-                        Some(NodeBody::Values { points, .. }) => points
-                            .iter()
-                            .copied()
-                            .filter(|pt| pt.step < period)
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    if points.is_empty() {
-                        points.push(ValuePoint {
-                            step: 0,
-                            value: 0.0,
-                        });
-                    }
-                    NodeBody::Values {
-                        unit: if self.generator.kind == NewKind::Degrees {
-                            ValueUnit::Degrees
-                        } else {
-                            ValueUnit::Normalized
-                        },
-                        period,
-                        mode: if self.generator.kind == NewKind::Degrees {
-                            ValueMode::Hold
-                        } else {
-                            self.generator.interpolation
-                        },
-                        points,
-                    }
-                }
-                NewKind::Seed | NewKind::SeedDegrees => NodeBody::SeededValues {
-                    unit: if self.generator.kind == NewKind::SeedDegrees {
-                        ValueUnit::Degrees
-                    } else {
-                        ValueUnit::Normalized
-                    },
-                    period,
-                    seed: self.generator.seed.trim().parse()?,
-                    min: self.parse_seed_bound(&self.generator.minimum, "Minimum")?,
-                    max: self.parse_seed_bound(&self.generator.maximum, "Maximum")?,
-                },
-                NewKind::Euclidean => NodeBody::Euclidean {
-                    pulses: self.generator.pulses.trim().parse()?,
-                    steps: u16::try_from(period).context("Euclidean period is too large")?,
-                    rotation: self.generator.rotation.trim().parse()?,
-                },
+            let base_period = project.node_period(main)?;
+            let changes = match existing {
+                Some(NodeBody::Variation { changes, .. }) => changes
+                    .iter()
+                    .filter(|c| u64::from(c.step) < base_period)
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            NodeBody::Variation {
+                base: main,
+                changes,
             }
-        };
-        let body = match &self.wrap {
-            Some((_, input, _)) => body
-                .with_main_source(*input)
-                .context("Choose a transform or variation")?,
-            None => body,
         };
         Ok((body, inline_sides))
     }
@@ -1835,7 +1684,8 @@ impl Draft {
         if self.wrap.is_none() {
             self.validate_field(project, DraftField::Name)?;
         }
-        let needed_new = usize::from(self.target.is_none()) + self.inline_side_count(project);
+        let (body, inline_sides) = self.candidate_body(project)?;
+        let needed_new = usize::from(self.target.is_none()) + inline_sides.len();
         ensure!(
             project.nodes.len() + needed_new <= MAX_NODES,
             "The node library is full ({MAX_NODES} definitions)"
@@ -1843,7 +1693,6 @@ impl Draft {
         if let Some(id) = self.target {
             ensure!(project.node(id).is_some(), "The edited node was removed");
         }
-        let (body, inline_sides) = self.candidate_body(project)?;
         // Signature validation catches depth, type, and period overflow without compiling
         // the arrangement or touching its instruments/assets.
         let (preview, root) = preview_project(project, &body, &inline_sides, self.target)?;
@@ -1866,7 +1715,7 @@ impl Draft {
                             unique_name(
                                 &format!("{source} variation"),
                                 project.nodes.iter().filter_map(|n| n.name_str()),
-                                120,
+                                MAX_NAME_LEN,
                             )
                         }
                         _ => self.default_bank_name(project),
@@ -1886,24 +1735,6 @@ impl Draft {
             body,
             inline_sides,
         })
-    }
-
-    fn inline_side_count(&self, _project: &Project) -> usize {
-        if !self.derived {
-            return 0;
-        }
-        match self.transform.operation {
-            Operation::Control => {
-                usize::from(self.links.control_source == Some(INLINE_SIDE_PLACEHOLDER_ID))
-            }
-            Operation::Shape => {
-                usize::from(self.links.velocity_source == Some(INLINE_SIDE_PLACEHOLDER_ID))
-            }
-            Operation::Follow => {
-                usize::from(self.links.degrees == Some(INLINE_SIDE_PLACEHOLDER_ID))
-            }
-            _ => 0,
-        }
     }
 }
 

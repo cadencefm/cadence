@@ -48,6 +48,7 @@ All four external machine-control surfaces share one edge request envelope and d
 - **Request envelope (`#[serde(deny_unknown_fields)]`):**
   - Optional `id`, `expected_revision` (optimistic concurrency — rejects mismatched revisions without side effects), `compact` response toggle, and **exactly one** operation:
     - **`command` / `action`** — edge wire DTO translating into pure Rust domain edits (`EditTx`), transport/live operations, or session operations.
+      - **Bounce and audio recording targets** use `{"kind":"new_sampler"}`, `{"kind":"replace_zone","rack":7,"zone_id":3}` or `{"kind":"new_zone","rack":7,"midi":60}`. Both zone targets accept an optional `zone_name`. Replacement resolves the rack-local zone ID again when the host finishes writing the WAV. A missing zone rejects the edit.
     - **`keys`** — zero-delimiter `KeySequence` array (1-char literals, validated named keys / `+`-separated chords, literal `{"text": "..."}` runs, or explicit `press`/`repeat`/`release` events) dispatched live through the controller.
     - **`pointer`** — structured pointer gestures (`click`, `double_click`, `right_click`, `move`, `drag`, `wheel`, `pinch`) dispatched through the same `HitMap` → `PointerOp` pipeline as native window input.
     - **`meters`** — real-time Rack `Out` peak/hold/`hot`/`clipped` meters, dynamics GR meters, transport position, and audio health.

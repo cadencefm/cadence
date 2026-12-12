@@ -1,4 +1,4 @@
-//! Fuzzy Action Palette (`` ` `` / `Cmd+K` / `:` -> `ActiveOverlay::Palette`).
+//! Fuzzy Action Palette (`` ` `` / `Cmd+K` -> `ActiveOverlay::Palette`).
 use super::*;
 use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
 
@@ -160,148 +160,6 @@ pub(crate) struct PaletteEntry {
     shortcut: String,
     priority: i32,
     action: PaletteAction,
-}
-
-/// Derive shortcuts from the same bindings and tagged petals that dispatch inputs.
-/// Resolve the rings once per palette projection, including any nested sub-rings.
-pub(crate) struct ShortcutIndex {
-    scope: commands::NormalScope,
-    radial: Vec<(RadialCommand, String)>,
-}
-
-impl ShortcutIndex {
-    fn key(&self, verb: commands::NormalVerb) -> Option<String> {
-        commands::NORMAL_BINDINGS
-            .iter()
-            .find(|b| b.verb == verb && b.scope.matches(self.scope))
-            .map(|b| match b.key {
-                KeyCode::Char(' ') => "Space".to_string(),
-                KeyCode::Char(ch) => ch.to_ascii_uppercase().to_string(),
-                _ => format_key_stroke(b.key, KeyModifiers::NONE),
-            })
-    }
-
-    fn chord(verb: commands::ChordVerb) -> Option<String> {
-        let b = commands::CHORD_BINDINGS.iter().find(|b| b.verb == verb)?;
-        let mut mods = KeyModifiers::CONTROL;
-        if b.scope.modifier == commands::ChordMod::CtrlShift {
-            mods |= KeyModifiers::SHIFT;
-        }
-        Some(format_key_stroke(b.key, mods))
-    }
-
-    pub(crate) fn new(app: &App) -> Self {
-        use commands::NormalVerb;
-        let mut index = Self {
-            scope: app.normal_scope(),
-            radial: Vec::new(),
-        };
-        for (leader, verb) in [
-            (RadialLeader::Go, NormalVerb::OpenGoPie),
-            (RadialLeader::Transport, NormalVerb::OpenTransportPie),
-            (RadialLeader::Window, NormalVerb::OpenLayoutPie),
-            (RadialLeader::Lens, NormalVerb::OpenLensPie),
-        ] {
-            if let Some(key) = index.key(verb) {
-                index.add(&key, app.build_leader_radial_ring(leader).petals);
-            }
-        }
-        if let Some(key) = index.key(NormalVerb::OpenTargetPie) {
-            index.add(
-                &key,
-                app.build_radial_ring(app.radial_target_from_focus()).petals,
-            );
-        }
-        index
-    }
-
-    fn add(&mut self, prefix: &str, petals: Vec<RadialPetal>) {
-        for petal in petals {
-            let Some(tag) = petal.tag else { continue };
-            let path = format!("{prefix} → {}", tag.to_ascii_uppercase());
-            match petal.kind {
-                RadialPetalKind::Action { command, .. } => self.radial.push((command, path)),
-                RadialPetalKind::SubRing { petals, .. } => self.add(&path, petals),
-                _ => {}
-            }
-        }
-    }
-
-    pub(crate) fn label(&self, op: commands::StaticPaletteOp) -> String {
-        use commands::{ChordVerb as C, NormalVerb as N, StaticPaletteOp as Op};
-        let direct = match op {
-            Op::GoDeck(DeckKind::Arrange) => self.key(N::FocusArrange),
-            Op::GoDeck(DeckKind::Pattern) => self.key(N::FocusPattern),
-            Op::GoDeck(DeckKind::Rack) => self.key(N::FocusRack),
-            Op::GoDeck(DeckKind::Mixer) => self.key(N::FocusMixer),
-            Op::GoDeck(DeckKind::Sample) => self.key(N::FocusSample),
-            Op::ToggleLoop => self.key(N::ToggleSongLoop),
-            Op::OpenHelp => self.key(N::OpenHelp),
-            Op::MidiLearn => self.key(N::MidiLearn),
-            Op::OpenFileHub(FileHubTab::Quick) => Self::chord(C::OpenFileHubQuick),
-            Op::OpenFileHub(FileHubTab::Save) => Self::chord(C::OpenSaveAs),
-            Op::OpenFileHub(FileHubTab::Export) => Self::chord(C::OpenExport),
-            Op::BrowseSamples => Self::chord(C::BrowseSamples),
-            Op::OpenSettings => Self::chord(C::OpenSettings),
-            Op::NewProject => Self::chord(C::NewProject),
-            Op::Quit => Self::chord(C::Quit),
-            Op::Undo => Self::chord(C::Undo),
-            Op::Redo => Self::chord(C::Redo),
-            Op::CreateNode => Self::chord(C::BeginCreate),
-            Op::ZoomViewIn => Self::chord(C::ZoomIn),
-            Op::ZoomViewOut => Self::chord(C::ZoomOut),
-            Op::ZoomViewReset => Self::chord(C::ZoomReset),
-            _ => None,
-        };
-        let radial = match op {
-            Op::GoDeck(kind) => Some(RadialCommand::GoDeck(kind)),
-            Op::Transport(cmd) => Some(RadialCommand::Transport(cmd)),
-            Op::LayoutPreset(n) => Some(RadialCommand::WindowLayoutPreset(n)),
-            Op::ToggleZoom => Some(RadialCommand::WindowZoomActive),
-            Op::ToggleOutputMonitor => Some(RadialCommand::GoDeck(DeckKind::Output)),
-            Op::ZoomViewIn => Some(RadialCommand::WindowZoomView(1)),
-            Op::ZoomViewOut => Some(RadialCommand::WindowZoomView(-1)),
-            Op::ZoomViewReset => Some(RadialCommand::WindowZoomViewReset),
-            Op::OpenSettings => Some(RadialCommand::OpenSettings),
-            Op::OpenHelp => Some(RadialCommand::OpenHelp),
-            Op::BrowseSamples => Some(RadialCommand::BrowseSamples),
-            Op::OpenFileHub(FileHubTab::Quick) => Some(RadialCommand::OpenFileHub),
-            _ => None,
-        };
-        let path = radial.and_then(|cmd| {
-            self.radial
-                .iter()
-                .find(|(c, _)| *c == cmd)
-                .map(|(_, path)| path)
-        });
-        match (direct, path) {
-            (Some(key), Some(path)) => format!("{key} · {path}"),
-            (Some(key), None) => key,
-            (None, Some(path)) => path.clone(),
-            (None, None) => self
-                .radial
-                .iter()
-                .find_map(|(command, path)| {
-                    use RadialCommand as R;
-                    let matches = match (op, command) {
-                        (Op::SampleAutoSlice, R::SampleDetectTransients { .. })
-                        | (Op::SampleGridSlice, R::SampleEqualGridSlice { .. })
-                        | (Op::SampleSliceToKit, R::SampleBuildPadKit { .. })
-                        | (Op::SampleWriteRiffMeta, R::SampleWriteRiff { .. })
-                        | (Op::FreezeNode, R::FreezeNode { .. })
-                        | (Op::DiscardTake, R::DiscardTake)
-                        | (Op::RescanAudio, R::DevicesRescan)
-                        | (Op::RestartAudio, R::DevicesRestartAudio)
-                        | (Op::AudioPanic, R::DevicesAudioPanic) => true,
-                        (Op::SampleProcess(action), R::SampleProcess { op, .. }) => action == *op,
-                        (Op::GoDevices(tab), R::SetDevicesTab(active)) => tab == *active,
-                        _ => false,
-                    };
-                    matches.then(|| path.clone())
-                })
-                .unwrap_or_default(),
-        }
-    }
 }
 
 /// Lexicographic ranking keeps even a long fuzzy match below a direct title hit.
@@ -581,7 +439,7 @@ impl App {
             PaletteAction::DeleteEntity(EntityRef::Rack(active_rack_target)),
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
-        let shortcuts = ShortcutIndex::new(self);
+        let shortcuts = self.palette_shortcuts();
         for spec in crate::commands::COMMANDS {
             entries.push(PaletteEntry {
                 category: spec.category,
@@ -835,7 +693,7 @@ impl App {
             "Browse Filter Grooves",
             format!(
                 "Live non-destructive Filter groove picker ({} grooves loaded)",
-                self.assets.filter_grooves.len()
+                self.filter_grooves().len()
             ),
             "filter groove browser picker pcf rhythmic envelope pattern",
             PaletteAction::BrowseFilterGrooves,
@@ -984,7 +842,7 @@ impl App {
                 "Set Note Sub-Step Offset",
                 format!(
                     "Set exact micro-timing offset on step {} (e.g. 1/3, 1/2, 2/3, 3/4, 0.15)",
-                    self.workspace.pattern_state().cursor + 1
+                    self.cursor() + 1
                 ),
                 "substep offset micro timing flam triplet swing nudge fraction pattern note",
                 PaletteAction::SetNoteSubStepOffset,
@@ -1293,11 +1151,11 @@ impl App {
                     shortcuts.key(NormalVerb::TogglePlay).unwrap_or_default()
                 }
                 PaletteAction::ToggleJam => {
-                    ShortcutIndex::chord(ChordVerb::ToggleJam).unwrap_or_default()
+                    shortcuts.chord(ChordVerb::ToggleJam).unwrap_or_default()
                 }
-                PaletteAction::SongProperties { edit: false, .. } => {
-                    ShortcutIndex::chord(ChordVerb::OpenSongProperties).unwrap_or_default()
-                }
+                PaletteAction::SongProperties { edit: false, .. } => shortcuts
+                    .chord(ChordVerb::OpenSongProperties)
+                    .unwrap_or_default(),
                 _ => String::new(),
             };
         }
@@ -1346,7 +1204,7 @@ impl App {
 
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('u') => {
+                commands::CLEAR_TEXT => {
                     if let Some(p) = self.overlays.palette_mut() {
                         p.list.query.clear();
                         p.rank();

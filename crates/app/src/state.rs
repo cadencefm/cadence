@@ -1,6 +1,7 @@
 //! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
 mod assets;
 pub use assets::AssetCatalogs;
+pub(crate) use assets::{CatalogRefresh, ZoneSamples};
 mod help;
 mod settings;
 pub(crate) use help::HelpAction;
@@ -16,11 +17,9 @@ use crate::{
 use cadence_core::arrangement_view::EventKey;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
-use cadence_core::sampler::SampleData;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
 
 /// Minimum and maximum vertical row-height zoom for the Arrange deck.
 pub const ARRANGE_V_ZOOM_MIN: f32 = 0.5;
@@ -683,22 +682,6 @@ impl SampleToolbarField {
     }
 }
 
-/// Cached waveform peak + RMS envelopes for the Sample / Waveform deck (`gw`),
-/// avoiding redundant full-WAV PCM scans on 60 Hz redraws.
-#[derive(Clone, Debug)]
-pub(crate) struct SampleWaveformCache {
-    pub target: (Id, u16, u16),
-    /// Weak pointer to the decoded `SampleData` allocation so in-place offline edits
-    /// (normalize/fade/reverse/trim) or reloads with identical frame counts invalidate cleanly.
-    pub sample: Weak<SampleData>,
-    pub total_frames: usize,
-    pub view_start_frame: usize,
-    pub view_end_frame: usize,
-    pub detail_peaks: Arc<[(f32, f32)]>,
-    pub detail_rms: Arc<[f32]>,
-    pub overview_peaks: Arc<[(f32, f32)]>,
-}
-
 /// Dedicated Sample / Waveform deck (`gw`) viewport, slicing analysis parameters, and edit cursor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SampleDeckUiState {
@@ -942,9 +925,6 @@ impl PatternComposeState {
 /// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
 #[derive(Clone, Debug)]
 pub struct ViewState {
-    /// Locked vertical pitch range `(node_id, scope, lo, hi)` captured during pointer note edits
-    /// so consecutive placements never auto-recenter or shift rows under the pointer.
-    pub pattern_pitch_range_lock: Option<(Id, crate::EditScope, u8, u8)>,
     /// Persistent `Phrase Bloom` Compose Halo & Piano Roll visual state on Pattern `Notes`.
     pub pattern_compose: PatternComposeState,
     /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
@@ -1007,7 +987,6 @@ pub struct ViewState {
 impl Default for ViewState {
     fn default() -> Self {
         Self {
-            pattern_pitch_range_lock: None,
             pattern_compose: PatternComposeState::default(),
             mixer_slot: MixerSlot::Fader,
             mixer_page_size: 4,

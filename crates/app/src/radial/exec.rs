@@ -12,7 +12,7 @@ use crate::{
     Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
+use cadence_core::material::{Id, Launchable, Node, TransformOp, MAX_BARS};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
@@ -689,9 +689,7 @@ impl App {
                 self.apply_phrase_tuplet_split(divisor)
             }
             RadialCommand::PatternNoteTweak { step, tweak } => {
-                let max_step = self.current_length().saturating_sub(1);
-                self.workspace.pattern_state_mut().cursor = step.min(max_step);
-                self.clamp_note_voice();
+                self.set_cursor(step);
                 match tweak {
                     PatternNoteTweak::VelocityUp => self.edit_selected_voice_velocity(0.10, false),
                     PatternNoteTweak::VelocityDown => {
@@ -710,53 +708,18 @@ impl App {
                 }
             }
             RadialCommand::InsertPatternNote { step } => {
-                let max_step = self.current_length().saturating_sub(1);
-                self.workspace.pattern_state_mut().cursor = step.min(max_step);
+                self.set_cursor(step);
                 self.stack_chord_voice()
             }
             RadialCommand::DeletePatternNote { step } => {
-                let max_step = self.current_length().saturating_sub(1);
-                self.workspace.pattern_state_mut().cursor = step.min(max_step);
-                self.clamp_note_voice();
+                self.set_cursor(step);
                 self.delete_selected_voice()
             }
             RadialCommand::ToggleRhythmStep { node_id, step } => {
-                self.workspace.select_node(Some(node_id));
-                if let Some(NodeBody::Rhythm { steps }) =
-                    self.node(node_id).map(|n| &n.body).cloned()
-                {
-                    if !steps.is_empty() {
-                        let idx = step % steps.len();
-                        self.workspace.pattern_state_mut().cursor = idx;
-                        return self.commit_material_edit(
-                            cadence_core::material::Edit::SetRhythm {
-                                node: node_id,
-                                step: idx,
-                                active: !steps[idx],
-                            },
-                        );
-                    }
-                }
-                Ok(Outcome::default())
+                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Toggle)
             }
             RadialCommand::ClearRhythmStep { node_id, step } => {
-                self.workspace.select_node(Some(node_id));
-                if let Some(NodeBody::Rhythm { steps }) =
-                    self.node(node_id).map(|n| &n.body).cloned()
-                {
-                    if !steps.is_empty() {
-                        let idx = step % steps.len();
-                        self.workspace.pattern_state_mut().cursor = idx;
-                        return self.commit_material_edit(
-                            cadence_core::material::Edit::SetRhythm {
-                                node: node_id,
-                                step: idx,
-                                active: false,
-                            },
-                        );
-                    }
-                }
-                Ok(Outcome::default())
+                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Clear)
             }
             RadialCommand::NewEuclideanNode => {
                 if let Some(draft) = Draft::new_node_for_key('e', self.doc.project()) {
@@ -770,8 +733,7 @@ impl App {
             }
             RadialCommand::DeleteValuePoint { node_id, step } => {
                 self.workspace.select_node(Some(node_id));
-                let max_step = self.current_length().saturating_sub(1);
-                self.workspace.pattern_state_mut().cursor = step.min(max_step);
+                self.set_cursor(step);
                 self.delete_value_point()
             }
             RadialCommand::AssignValueToParam { node_id } => {

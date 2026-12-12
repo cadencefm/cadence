@@ -962,9 +962,9 @@ impl App {
                 let env_visual = if eff.env_amount.abs() > 0.01 {
                     let (compiled, source_label) = match eff.env_node_id {
                         Some(pid) => {
-                            let c = project.compile_filter_node(pid).unwrap_or_else(|| {
-                                self.assets.filter_grooves.compiled(eff.env_pattern)
-                            });
+                            let c = project
+                                .compile_filter_node(pid)
+                                .unwrap_or_else(|| self.filter_grooves().compiled(eff.env_pattern));
                             let lbl = project.node(pid).map_or_else(
                                 || format!("Node #{pid}"),
                                 |n| format!("Node: {}", n.display_name()),
@@ -972,8 +972,8 @@ impl App {
                             (c, lbl)
                         }
                         None => (
-                            self.assets.filter_grooves.compiled(eff.env_pattern),
-                            self.assets.filter_grooves.preset(eff.env_pattern).name,
+                            self.filter_grooves().compiled(eff.env_pattern),
+                            self.filter_grooves().preset(eff.env_pattern).name,
                         ),
                     };
                     let (active_step, env_level) =

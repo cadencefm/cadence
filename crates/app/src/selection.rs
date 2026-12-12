@@ -4,6 +4,7 @@ use super::*;
 use crate::editing::{
     insert_voice_into_step_events, remove_midis_from_step_events, step_voices_sorted_in_key,
 };
+use crate::workspace::{MaterialPick, MaterialRange};
 use cadence_core::material::{PlayedKind, MAX_BARS};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -47,6 +48,12 @@ pub(crate) struct CopiedPlacementItem {
     pub rel_lane_offset: isize,
     pub rel_step_offset: u32,
     pub placement: Placement,
+}
+
+pub(crate) fn pitch_bounds(notes: &BTreeSet<(usize, u8)>) -> Option<(u8, u8)> {
+    let mut pitches = notes.iter().map(|&(_, pitch)| pitch);
+    let pitch = pitches.next()?;
+    Some(pitches.fold((pitch, pitch), |(lo, hi), p| (lo.min(p), hi.max(p))))
 }
 
 /// Active multi-item / box selection state on the Pattern deck.
@@ -160,33 +167,26 @@ impl App {
     }
 
     pub fn clear_pattern_multi_selection(&mut self) {
-        self.workspace.pattern_selection_mut().clear_multi();
+        self.workspace.clear_pattern_selection();
     }
 
     pub fn clear_arrange_multi_selection(&mut self) {
         self.workspace.view_mut().arrange_selection.clear_multi();
     }
 
-    /// Record a plain piano-roll click at `(step, midi)`, collapsing any prior multi-selection
-    /// and updating `(cursor, note_anchor, target_midi)` for transposing pastes.
-    pub(crate) fn set_pattern_note_click_target(&mut self, step: usize, midi: u8) {
-        let len = self.current_length().max(1);
-        let clamped_step = step.min(len - 1);
-        let clamped_midi = midi.min(127);
-        self.workspace.sync_pattern_selection();
-        self.workspace.pattern_selection_mut().clear_multi();
-        self.workspace.pattern_selection_mut().note_anchor = Some((clamped_step, clamped_midi));
-        self.workspace.pattern_selection_mut().step_anchor = Some(clamped_step);
-        self.workspace.pattern_selection_mut().target_midi = Some(clamped_midi);
+    pub(crate) fn pick_material(&mut self, step: usize, pick: MaterialPick) -> Result<Outcome> {
+        self.suspend_follow();
+        self.workspace.pick_material(self.doc.project(), step, pick);
+        Ok(Outcome::default())
     }
 
-    /// Record a plain step click on Pattern `Rhythm` or `Values`, collapsing any prior span selection.
-    pub(crate) fn set_pattern_step_click_target(&mut self, step: usize) {
-        let len = self.current_length().max(1);
-        let clamped_step = step.min(len - 1);
-        self.workspace.sync_pattern_selection();
-        self.workspace.pattern_selection_mut().clear_multi();
-        self.workspace.pattern_selection_mut().step_anchor = Some(clamped_step);
+    pub(crate) fn select_material_range(&mut self, range: MaterialRange) {
+        if let Some(message) = self
+            .workspace
+            .select_material_range(self.doc.project(), range)
+        {
+            self.status = message;
+        }
     }
 
     /// Record a plain cell/placement click on Arrange, collapsing any prior multi-selection.
@@ -198,113 +198,6 @@ impl App {
             .and_then(|lid| groups.iter().position(|g| g.lane_ids.contains(&lid)))
             .unwrap_or(0);
         self.workspace.view_mut().arrange_selection.anchor = Some((row_idx, step));
-    }
-
-    /// Select all notes inside `(start_step..=end_step, min_midi..=max_midi)` on Pattern `Notes`.
-    pub(crate) fn select_pattern_notes_box(
-        &mut self,
-        start_step: usize,
-        end_step: usize,
-        min_midi: u8,
-        max_midi: u8,
-    ) {
-        let Some(node_id) = self.selected_node() else {
-            return;
-        };
-        let len = self.current_length().max(1);
-        let s0 = start_step.min(end_step).min(len - 1);
-        let s1 = start_step.max(end_step).min(len - 1);
-        let m0 = min_midi.min(max_midi).min(127);
-        let m1 = min_midi.max(max_midi).min(127);
-
-        let mut notes = BTreeSet::new();
-        for step in s0..=s1 {
-            if let Ok(NodeValue::Notes(events)) =
-                self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
-            {
-                let (root_midi, scale) = self.editing_key_at(step);
-                for v in step_voices_sorted_in_key(root_midi, scale, &events) {
-                    if (m0..=m1).contains(&v.midi) {
-                        notes.insert((step, v.midi));
-                    }
-                }
-            }
-        }
-
-        let count = notes.len();
-        self.workspace.sync_pattern_selection();
-        self.workspace.pattern_selection_mut().selected_notes = notes;
-        self.workspace.pattern_selection_mut().note_box = Some(((s0, s1), (m0, m1)));
-        self.workspace.pattern_selection_mut().step_range = Some((s0, s1));
-        self.workspace.pattern_state_mut().cursor = s0;
-        self.clamp_note_voice();
-        self.status = format!(
-            "Selected {count} note{} (steps {}–{})",
-            if count == 1 { "" } else { "s" },
-            s0 + 1,
-            s1 + 1
-        );
-    }
-
-    /// Extend Pattern `Notes` box selection from the current anchor/cursor to `(step, midi)`.
-    pub(crate) fn extend_pattern_note_selection(&mut self, step: usize, midi: u8) {
-        self.workspace.sync_pattern_selection();
-        let fallback_midi = self
-            .current_notes()
-            .ok()
-            .and_then(|evs| {
-                let (r, s) = self.editing_key();
-                let voices = step_voices_sorted_in_key(r, s, &evs);
-                voices
-                    .get(self.note_voice())
-                    .or_else(|| voices.first())
-                    .map(|v| v.midi)
-            })
-            .unwrap_or(midi);
-        let anchor = self
-            .workspace
-            .pattern_selection()
-            .note_anchor
-            .unwrap_or((self.workspace.pattern_state().cursor, fallback_midi));
-        self.workspace.pattern_selection_mut().note_anchor = Some(anchor);
-        self.select_pattern_notes_box(anchor.0, step, anchor.1, midi);
-    }
-
-    /// Select a 1D step span `start_step..=end_step` on Pattern `Rhythm` or `Values`.
-    pub(crate) fn select_pattern_step_range(&mut self, start_step: usize, end_step: usize) {
-        let Some(_) = self.selected_node() else {
-            return;
-        };
-        let len = self.current_length().max(1);
-        let s0 = start_step.min(end_step).min(len - 1);
-        let s1 = start_step.max(end_step).min(len - 1);
-        self.workspace.sync_pattern_selection();
-        self.workspace
-            .pattern_selection_mut()
-            .selected_notes
-            .clear();
-        self.workspace.pattern_selection_mut().note_box = None;
-        self.workspace.pattern_selection_mut().step_range = Some((s0, s1));
-        self.workspace.pattern_state_mut().cursor = s0;
-        let span = s1 - s0 + 1;
-        self.status = format!(
-            "Selected {span} step{} ({}–{})",
-            if span == 1 { "" } else { "s" },
-            s0 + 1,
-            s1 + 1
-        );
-    }
-
-    /// Extend Pattern 1D step selection from the current anchor/cursor to `step`.
-    pub(crate) fn extend_pattern_step_selection(&mut self, step: usize) {
-        self.workspace.sync_pattern_selection();
-        let anchor = self
-            .workspace
-            .pattern_selection()
-            .step_anchor
-            .unwrap_or(self.workspace.pattern_state().cursor);
-        self.workspace.pattern_selection_mut().step_anchor = Some(anchor);
-        self.select_pattern_step_range(anchor, step);
     }
 
     /// Select all placements intersecting visible rows `start_row..=end_row` and `start_step..=end_step`.
@@ -392,42 +285,8 @@ impl App {
 
     /// Visually select all notes/steps in the focused Pattern node (`Cmd/Ctrl+A`).
     pub(crate) fn select_all_pattern_visual(&mut self) -> Result<()> {
-        let node_id = self.selected_node().context("Select a node")?;
-        let len = self.current_length().max(1);
-        let is_notes = matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
-            || matches!(self.doc.project().node_type(node_id), Ok(NodeType::Notes));
-        if is_notes {
-            self.select_pattern_notes_box(0, len - 1, 0, 127);
-            if let Some((&(min_s, _), &(max_s, _))) = self
-                .workspace
-                .pattern_selection()
-                .selected_notes
-                .first()
-                .zip(self.workspace.pattern_selection().selected_notes.last())
-            {
-                let min_m = self
-                    .workspace
-                    .pattern_selection()
-                    .selected_notes
-                    .iter()
-                    .map(|(_, m)| *m)
-                    .min()
-                    .unwrap_or(0);
-                let max_m = self
-                    .workspace
-                    .pattern_selection()
-                    .selected_notes
-                    .iter()
-                    .map(|(_, m)| *m)
-                    .max()
-                    .unwrap_or(127);
-                self.workspace.pattern_selection_mut().note_box =
-                    Some(((0, len - 1), (min_m, max_m)));
-                let _ = (min_s, max_s);
-            }
-        } else {
-            self.select_pattern_step_range(0, len - 1);
-        }
+        self.selected_node().context("Select a node")?;
+        self.select_material_range(MaterialRange::All);
         Ok(())
     }
 
@@ -445,7 +304,7 @@ impl App {
     pub(crate) fn build_selected_notes_box_clip(
         &mut self,
     ) -> Result<(usize, u8, Vec<CopiedNoteVoice>)> {
-        let node_id = self.selected_node().context("Select a note node")?;
+        self.selected_node().context("Select a note node")?;
         let len = self.current_length().max(1);
         let selected = self.workspace.pattern_selection().selected_notes.clone();
         let (s0, s1) = self
@@ -464,23 +323,16 @@ impl App {
         let s1 = s1.max(s0).min(len - 1);
         let span = s1 - s0 + 1;
 
-        let (root_midi, scale_vec) = {
-            let (r, s) = self.editing_key();
-            (r, s.to_vec())
-        };
         let mut voices = Vec::new();
+        let ctx = self.material_context();
         for step in s0..=s1 {
-            if let Ok(NodeValue::Notes(events)) =
-                self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
-            {
-                for v in step_voices_sorted_in_key(root_midi, &scale_vec, &events) {
-                    if selected.contains(&(step, v.midi)) {
-                        voices.push(CopiedNoteVoice {
-                            rel_step: step - s0,
-                            midi: v.midi,
-                            properties: v.properties,
-                        });
-                    }
+            for v in ctx.voices_at(step) {
+                if selected.contains(&(step, v.midi)) {
+                    voices.push(CopiedNoteVoice {
+                        rel_step: step - s0,
+                        midi: v.midi,
+                        properties: v.properties,
+                    });
                 }
             }
         }
@@ -495,7 +347,7 @@ impl App {
                     .map(|(_, (m0, _))| m0)
             })
             .unwrap_or(60);
-        self.workspace.pattern_selection_mut().target_midi = Some(anchor_midi);
+        self.workspace.set_paste_anchor(anchor_midi);
         Ok((span, anchor_midi, voices))
     }
 
@@ -579,16 +431,12 @@ impl App {
             for (step, midi) in selected {
                 by_step.entry(step).or_default().insert(midi);
             }
-            let (root_midi, scale_vec) = {
-                let (r, s) = self.editing_key();
-                (r, s.to_vec())
-            };
             let mut edits = Vec::new();
             let mut removed_count = 0usize;
             for (step, midis) in by_step {
                 let mut events = self.notes_at_step_for_edit(step)?;
-                let removed =
-                    remove_midis_from_step_events(root_midi, &scale_vec, &mut events, &midis);
+                let (root_midi, scale) = self.editing_key_at(step);
+                let removed = remove_midis_from_step_events(root_midi, scale, &mut events, &midis);
                 if !removed.is_empty() {
                     removed_count += removed.len();
                     edits.push(self.edits_for_notes_at_step(step, events)?);
@@ -694,10 +542,7 @@ impl App {
                 .note_box
                 .map(|(sr, _)| sr)
                 .or(self.workspace.pattern_selection().step_range)
-                .unwrap_or((
-                    self.workspace.pattern_state().cursor,
-                    self.workspace.pattern_state().cursor + span.saturating_sub(1),
-                ));
+                .unwrap_or((self.cursor(), self.cursor() + span.saturating_sub(1)));
             let dest_start = s1 + 1;
             ensure!(
                 dest_start < len,
@@ -738,7 +583,7 @@ impl App {
                     edits,
                     format!("Duplicated {count} rhythm steps → step {}", dest_start + 1),
                 )?;
-                self.select_pattern_step_range(dest_start, dest_end);
+                self.select_material_range(MaterialRange::Steps(dest_start, dest_end));
                 Ok(out)
             }
             NodeBody::Values { points, period, .. } => {
@@ -794,7 +639,7 @@ impl App {
                         dest_start + 1
                     ),
                 )?;
-                self.select_pattern_step_range(dest_start, dest_end);
+                self.select_material_range(MaterialRange::Steps(dest_start, dest_end));
                 Ok(out)
             }
             _ => bail!("Select a literal Rhythm or Values node to duplicate span"),
@@ -832,17 +677,13 @@ impl App {
         let mut new_selected = BTreeSet::new();
         for (dst_step, step_voices) in by_step {
             let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
-            self.workspace.pattern_state_mut().cursor = dst_step;
-            let (step_root, step_scale) = {
-                let (r, s) = self.editing_key();
-                (r, s.to_vec())
-            };
+            let (step_root, step_scale) = self.editing_key_at(dst_step);
             for (dst_midi, v) in step_voices {
-                let new_pitch = self.pitch_for_midi(dst_midi);
+                let new_pitch = self.pitch_for_midi_at(dst_step, dst_midi);
 
                 let resolved_midi = insert_voice_into_step_events(
                     step_root,
-                    &step_scale,
+                    step_scale,
                     &mut dst_events,
                     dst_step,
                     new_pitch,
@@ -852,7 +693,6 @@ impl App {
             }
             edits.push(self.edits_for_notes_at_step(dst_step, dst_events)?);
         }
-        self.workspace.pattern_state_mut().cursor = start;
 
         let written_count = new_selected.len();
         let out = self.commit_material(
@@ -865,13 +705,12 @@ impl App {
         )?;
 
         let end_step = (start + span.saturating_sub(1)).min(len - 1);
-        let min_m = new_selected.iter().map(|(_, m)| *m).min().unwrap_or(0);
-        let max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
-        self.workspace.sync_pattern_selection();
-        self.workspace.pattern_selection_mut().selected_notes = new_selected;
-        self.workspace.pattern_selection_mut().note_box = Some(((start, end_step), (min_m, max_m)));
-        self.workspace.pattern_selection_mut().step_range = Some((start, end_step));
-        self.clamp_note_voice();
+        self.workspace.select_written_notes(
+            self.doc.project(),
+            new_selected,
+            (start, end_step),
+            None,
+        );
         Ok(out)
     }
 
@@ -889,25 +728,19 @@ impl App {
             return Ok(Outcome::default());
         }
         let selected = self.workspace.pattern_selection().selected_notes.clone();
-        if selected.is_empty() {
-            return Ok(Outcome::default());
-        }
         let len = self.current_length().max(1);
-        let min_s = selected.iter().map(|(s, _)| *s).min().unwrap_or(0) as isize;
-        let max_s = selected.iter().map(|(s, _)| *s).max().unwrap_or(0) as isize;
-        let min_m = selected.iter().map(|(_, m)| *m).min().unwrap_or(0) as i16;
-        let max_m = selected.iter().map(|(_, m)| *m).max().unwrap_or(0) as i16;
-
+        let Some((&(min_s, _), &(max_s, _))) = selected.first().zip(selected.last()) else {
+            return Ok(Outcome::default());
+        };
+        ensure!(max_s < len, "The selection extends beyond the material");
+        let (min_s, max_s) = (min_s as isize, max_s as isize);
+        let (low, high) = pitch_bounds(&selected).context("Select notes first")?;
+        let (min_m, max_m) = (i16::from(low), i16::from(high));
         let clamped_ds = delta_step.clamp(-min_s, (len as isize - 1) - max_s);
         let clamped_dm = delta_midi.clamp(-min_m, 127 - max_m);
         if clamped_ds == 0 && clamped_dm == 0 {
             return Ok(Outcome::default());
         }
-
-        let (root_midi, scale_vec) = {
-            let (r, s) = self.editing_key();
-            (r, s.to_vec())
-        };
 
         let mut src_by_step: BTreeMap<usize, BTreeSet<u8>> = BTreeMap::new();
         for &(s, m) in &selected {
@@ -918,8 +751,9 @@ impl App {
         let mut extracted: Vec<(usize, u8, editing::StepVoiceInfo)> = Vec::new();
         for (src_step, midis) in src_by_step {
             let mut events = self.notes_at_step_for_edit(src_step)?;
+            let (root_midi, scale) = self.editing_key_at(src_step);
             if duplicate {
-                for v in step_voices_sorted_in_key(root_midi, &scale_vec, &events) {
+                for v in step_voices_sorted_in_key(root_midi, scale, &events) {
                     if midis.contains(&v.midi) {
                         let dst_step = (src_step as isize + clamped_ds) as usize;
                         let dst_midi = (i16::from(v.midi) + clamped_dm) as u8;
@@ -927,8 +761,7 @@ impl App {
                     }
                 }
             } else {
-                let removed =
-                    remove_midis_from_step_events(root_midi, &scale_vec, &mut events, &midis);
+                let removed = remove_midis_from_step_events(root_midi, scale, &mut events, &midis);
                 for v in removed {
                     let dst_step = (src_step as isize + clamped_ds) as usize;
                     let dst_midi = (i16::from(v.midi) + clamped_dm) as u8;
@@ -942,17 +775,10 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        let saved_cursor = self.workspace.pattern_state().cursor;
         let mut new_selected = BTreeSet::new();
         for (dst_step, dst_midi, v) in extracted {
-            self.workspace.pattern_state_mut().cursor = dst_step;
-            let (step_root, step_scale) = {
-                let (r, s) = self.editing_key();
-                (r, s.to_vec())
-            };
-            let new_pitch = self.pitch_for_midi(dst_midi);
-            self.workspace.pattern_state_mut().cursor = saved_cursor;
-
+            let (step_root, step_scale) = self.editing_key_at(dst_step);
+            let new_pitch = self.pitch_for_midi_at(dst_step, dst_midi);
             let dst_events = match step_buffers.entry(dst_step) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
@@ -964,14 +790,14 @@ impl App {
             if !duplicate
                 && !new_selected.contains(&(dst_step, dst_midi))
                 && dst_events.iter().any(|event| {
-                    editing::event_contains_midi(event, step_root, &step_scale, dst_midi)
+                    editing::event_contains_midi(event, step_root, step_scale, dst_midi)
                 })
             {
                 return Ok(Outcome::default());
             }
             let resolved_midi = insert_voice_into_step_events(
                 step_root,
-                &step_scale,
+                step_scale,
                 dst_events,
                 dst_step,
                 new_pitch,
@@ -998,16 +824,14 @@ impl App {
             None => self.commit_material(edits, label)?,
         };
 
-        let new_min_s = new_selected.iter().map(|(s, _)| *s).min().unwrap_or(0);
-        let new_max_s = new_selected.iter().map(|(s, _)| *s).max().unwrap_or(0);
-        let new_min_m = new_selected.iter().map(|(_, m)| *m).min().unwrap_or(0);
-        let new_max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
-        self.workspace.pattern_state_mut().cursor = new_min_s;
-        self.workspace.pattern_selection_mut().selected_notes = new_selected;
-        self.workspace.pattern_selection_mut().note_box =
-            Some(((new_min_s, new_max_s), (new_min_m, new_max_m)));
-        self.workspace.pattern_selection_mut().step_range = Some((new_min_s, new_max_s));
-        self.clamp_note_voice();
+        if let Some((&(first, _), &(last, _))) = new_selected.first().zip(new_selected.last()) {
+            self.workspace.select_written_notes(
+                self.doc.project(),
+                new_selected,
+                (first, last),
+                None,
+            );
+        }
         Ok(out)
     }
 
@@ -1302,5 +1126,77 @@ impl App {
             self.workspace.arrange_mut().step = s;
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pointer::MaterialOp;
+
+    #[test]
+    fn a_local_marquee_resolves_each_voice_across_a_key_change() {
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+        project.root_midi = 60;
+        project
+            .racks
+            .push(Rack::voice(10, "Keys", RackPatch::default_synth()));
+        project.nodes.push(Node::named(
+            20,
+            "Tonic",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        let mut lane = Lane::new(30, "Keys", 10);
+        lane.placements.push(Placement::new(40, 20, 0, 32));
+        project.lanes.push(lane);
+        let mut chorus = Section::new(50, "Chorus", 16);
+        chorus.conductor.key = Some(Key {
+            root_midi: 67,
+            scale: project.scale.clone(),
+        });
+        project.sections.push(chorus);
+        project.instances.push(SectionInstance::new(60, 50, 16));
+        let mut app = App::new_in_memory(project, "harmony.json".into()).unwrap();
+        app.apply(Action::OpenLocalScope {
+            placement: Some(40),
+        })
+        .unwrap();
+        app.apply_pointer_op(MaterialOp::MarqueeSelectPatternNotes {
+            start_step: 0,
+            end_step: 16,
+            min_midi: 0,
+            max_midi: 127,
+        })
+        .unwrap();
+        let before = app.revision();
+        assert_eq!(
+            app.pattern_selection().selected_notes,
+            BTreeSet::from([(0, 60), (16, 67)])
+        );
+        let (_, _, voices) = app.build_selected_notes_box_clip().unwrap();
+        assert_eq!(
+            voices.iter().map(|v| v.midi).collect::<Vec<_>>(),
+            vec![60, 67]
+        );
+        assert_eq!(app.cursor(), 0);
+        assert_eq!(app.revision(), before);
+        app.move_or_duplicate_selected_pattern_notes(1, 0, false, None)
+            .unwrap();
+        assert_eq!(
+            app.pattern_selection().selected_notes,
+            BTreeSet::from([(1, 60), (17, 67)])
+        );
+        app.delete_pattern_multi_selection().unwrap();
+        for step in [1, 17] {
+            assert!(app.notes_at_step_for_edit(step).unwrap().is_empty());
+        }
+        app.apply(Action::Undo).unwrap();
+        for step in [1, 17] {
+            assert_eq!(app.notes_at_step_for_edit(step).unwrap().len(), 1);
+        }
     }
 }

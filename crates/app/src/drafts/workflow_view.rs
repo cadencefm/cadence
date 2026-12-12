@@ -1,4 +1,4 @@
-//! Choice list builders, default naming, view projection, and shortcut tests for `WorkflowDraft`.
+//! Default naming, view projection, and shortcut tests for `WorkflowDraft`.
 use super::form::{
     is_name, parse_section_feel, parse_section_key, parse_section_tempo,
     parse_section_time_signature, unique_name, DraftCandidate, DraftField, DraftFieldView,
@@ -6,34 +6,16 @@ use super::form::{
 };
 use super::plan::WorkflowKind;
 use super::workflow::{
-    BounceActionChoice, BounceScopeKind, BounceTargetKind, Candidate, Choice, KitSourceChoice,
-    ModTargetNode, RecordActionChoice, RefChoice, SamplerSourceChoice, WorkflowDraft,
+    BounceActionChoice, BounceScopeKind, BounceTargetKind, KitSourceChoice, ModTargetNode,
+    RecordActionChoice, RefChoice, SamplerSourceChoice, WorkflowDraft,
 };
-use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
-use cadence_core::material::{NodeType, PhaseMode, Project, ValueUnit};
-use cadence_core::mixer::{OutParam, RackRef, RackRole, MAX_CHAIN_EFFECTS};
+use cadence_core::material::{PhaseMode, Project, MAX_NAME_LEN};
+use cadence_core::mixer::{RackRef, RackRole, MAX_MIXER_NAME_LEN};
 use cadence_core::music::{note_name, scale_label};
-use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
-use cadence_core::rack::{RackParam, RackTemplate, ZoneParam};
+use cadence_core::params::{ConductorSlotParam, ParamRef};
+use cadence_core::rack::RackTemplate;
 
-fn candidate_query_rank(candidate: &Candidate, query: &str) -> u8 {
-    let label = candidate.view.label.trim().to_lowercase();
-    let preset_id = match &candidate.choice {
-        Choice::Preset(Some(id))
-        | Choice::SamplerSource(SamplerSourceChoice::Preset(id))
-        | Choice::KitSource(KitSourceChoice::Preset(id)) => Some(id.to_lowercase()),
-        _ => None,
-    };
-    if label == query || preset_id.as_deref() == Some(query) {
-        return 0;
-    }
-    if label.starts_with(query) || preset_id.as_deref().is_some_and(|id| id.starts_with(query)) {
-        return 1;
-    }
-    2
-}
-
-fn rack_display_name(project: &Project, rack: RackRef) -> String {
+pub(super) fn rack_display_name(project: &Project, rack: RackRef) -> String {
     match rack {
         RackRef::Master => "Master".into(),
         RackRef::Rack(id) => project
@@ -42,72 +24,8 @@ fn rack_display_name(project: &Project, rack: RackRef) -> String {
     }
 }
 
-fn push_all_racks(project: &Project, out: &mut Vec<Candidate>) {
-    for r in &project.racks {
-        out.push(Candidate {
-            view: DraftCandidate {
-                id: Some(r.id),
-                key: None,
-                label: r.name.clone(),
-                detail: format!(
-                    "{} · {}/{MAX_CHAIN_EFFECTS} FX · #{}",
-                    r.role().label(),
-                    r.chain.len(),
-                    r.id
-                ),
-            },
-            choice: Choice::RackRef(r.rack_ref()),
-        });
-    }
-    out.push(Candidate {
-        view: DraftCandidate {
-            id: None,
-            key: None,
-            label: "Master".into(),
-            detail: format!(
-                "Master Rack · {}/{MAX_CHAIN_EFFECTS} FX",
-                project.master.chain.len()
-            ),
-        },
-        choice: Choice::RackRef(RackRef::Master),
-    });
-}
-
-fn push_typed_nodes(
-    project: &Project,
-    want: NodeType,
-    type_tag: &str,
-    mut emit: impl FnMut(u64, String, String),
-) {
-    let counts = project.pointer_counts();
-    let mut named_or_shared = Vec::new();
-    let mut inline_nodes = Vec::new();
-    for n in &project.nodes {
-        if project.node_type(n.id).ok() != Some(want) {
-            continue;
-        }
-        let ptrs = counts.get(&n.id).copied().unwrap_or(0);
-        let is_visible = n.is_named() || ptrs >= 2;
-        let label = n.display_name();
-        let period = project.node_period(n.id).unwrap_or(0);
-        let detail = if is_visible {
-            format!("{type_tag} · {period} steps · #{}", n.id)
-        } else {
-            format!("{type_tag} · {period} steps · inline · #{}", n.id)
-        };
-        if is_visible {
-            named_or_shared.push((n.id, label, detail));
-        } else {
-            inline_nodes.push((n.id, label, detail));
-        }
-    }
-    for (id, label, detail) in named_or_shared.into_iter().chain(inline_nodes) {
-        emit(id, label, detail);
-    }
-}
-
 impl super::workflow::BounceRecordForm {
-    fn length_label(&self) -> String {
+    pub(super) fn length_label(&self) -> String {
         match self.recording_length() {
             Ok(None) if self.record_mode == crate::recording::RecordingMode::Free => {
                 "Manual stop".into()
@@ -121,7 +39,7 @@ impl super::workflow::BounceRecordForm {
 }
 
 impl BounceActionChoice {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::BounceNow => "Bounce now",
             Self::EditScope => "Change scope",
@@ -134,7 +52,7 @@ impl BounceActionChoice {
 }
 
 impl RecordActionChoice {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::RecordNow => "Record now",
             Self::EditMode => "Timing mode",
@@ -147,1305 +65,6 @@ impl RecordActionChoice {
 }
 
 impl WorkflowDraft {
-    pub(super) fn choices(&self, project: &Project, field: DraftField) -> Vec<Candidate> {
-        let mut out = Vec::new();
-        let mut existing = |id, label: String, detail: String| {
-            out.push(Candidate {
-                view: DraftCandidate {
-                    id: Some(id),
-                    key: None,
-                    label,
-                    detail,
-                },
-                choice: Choice::Reference(RefChoice::Existing(id)),
-            })
-        };
-        match field {
-            DraftField::Node => {
-                push_typed_nodes(project, NodeType::Notes, "Notes", |id, label, detail| {
-                    existing(id, label, detail);
-                });
-            }
-            DraftField::Rack => {
-                for r in project.voice_racks() {
-                    let zones = r.voice_patch().map_or(0, |p| p.zones.len());
-                    existing(
-                        r.id,
-                        r.name.clone(),
-                        format!(
-                            "Rack ({zones}z) → {} · #{}",
-                            rack_display_name(project, r.out.output),
-                            r.id
-                        ),
-                    );
-                }
-            }
-            DraftField::Lane => {
-                for l in &project.lanes {
-                    let rack_name = project.rack(l.rack).map_or("Missing", |r| r.name.as_str());
-                    existing(
-                        l.id,
-                        l.name.clone(),
-                        format!(
-                            "{rack_name} · {} placements · {} launch · #{}",
-                            l.placements.len(),
-                            l.launch.len(),
-                            l.id
-                        ),
-                    );
-                }
-            }
-            DraftField::SectionHarmony => {
-                let song_harmony = project.harmony.and_then(|id| project.node(id)).map_or_else(
-                    || "Inherit song harmony (none set)".into(),
-                    |n| format!("Inherit song harmony ({})", n.display_name()),
-                );
-                out.push(Candidate {
-                    view: DraftCandidate {
-                        id: None,
-                        key: Some('n'),
-                        label: "None (Song)".into(),
-                        detail: song_harmony,
-                    },
-                    choice: Choice::OptionalId(None),
-                });
-                push_typed_nodes(
-                    project,
-                    NodeType::Values(ValueUnit::Degrees),
-                    "Degrees",
-                    |id, label, detail| {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(id),
-                                key: None,
-                                label,
-                                detail,
-                            },
-                            choice: Choice::OptionalId(Some(id)),
-                        });
-                    },
-                );
-            }
-            DraftField::RackTemplate => {
-                for (key, label, tmpl, detail) in [
-                    (
-                        's',
-                        "Synth",
-                        RackTemplate::Synth,
-                        "Init Synth Rack (VCO → Filter → VCA → Out) or Rack presets",
-                    ),
-                    (
-                        'm',
-                        "Sampler",
-                        RackTemplate::Sampler,
-                        "Blank Sampler Rack, Sample Browser, or Rack presets",
-                    ),
-                    (
-                        'd',
-                        "Kit / Multi-Zone",
-                        RackTemplate::Kit,
-                        "Blank sample or synth multi-zone Kit Rack, folder import, or Kit presets",
-                    ),
-                    (
-                        'u',
-                        "Modular",
-                        RackTemplate::Modular,
-                        "Blank Eurorack Modular canvas (Out module ready to patch)",
-                    ),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::Template(tmpl),
-                    });
-                }
-            }
-            DraftField::Preset => {
-                if let Some(sound) = self.sound() {
-                    let default_label = sound.rack_template.default_preset_name();
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: None,
-                            label: default_label.into(),
-                            detail: format!(
-                                "init · neutral {} Rack template · A auditions",
-                                sound.rack_template.label()
-                            ),
-                        },
-                        choice: Choice::Preset(None),
-                    });
-                    for preset in &sound.rack_presets {
-                        let cat = preset.category.as_deref().unwrap_or("Rack");
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: preset.name.clone(),
-                                detail: format!("{} · {cat} preset · A auditions", preset.id),
-                            },
-                            choice: Choice::Preset(Some(preset.id.clone())),
-                        });
-                    }
-                }
-            }
-            DraftField::Sample => {
-                if let Some(sound) = self.sound() {
-                    if let Some((path, label)) = &sound.sample {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: label.clone(),
-                                detail: format!("Selected sample · {path}"),
-                            },
-                            choice: Choice::SamplerSource(SamplerSourceChoice::SelectedSample),
-                        });
-                    }
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some('s'),
-                            label: "Blank Sampler".into(),
-                            detail:
-                                "Empty neutral Sampler Rack · assign a sample later with B (Sample Browser)"
-                                    .into(),
-                        },
-                        choice: Choice::SamplerSource(SamplerSourceChoice::Blank),
-                    });
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some('b'),
-                            label: if sound.sample.is_some() {
-                                "Browse / replace sample file…".into()
-                            } else {
-                                "Browse sample files…".into()
-                            },
-                            detail: "Open Sample Browser to audition & choose an audio file".into(),
-                        },
-                        choice: Choice::SamplerSource(SamplerSourceChoice::Browse),
-                    });
-                    for preset in &sound.rack_presets {
-                        let cat = preset.category.as_deref().unwrap_or("Rack");
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: preset.name.clone(),
-                                detail: format!("{} · {cat} preset", preset.id),
-                            },
-                            choice: Choice::SamplerSource(SamplerSourceChoice::Preset(
-                                preset.id.clone(),
-                            )),
-                        });
-                    }
-                }
-            }
-            DraftField::KitSource => {
-                if let Some(sound) = self.sound() {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some('b'),
-                            label: "Blank Kit".into(),
-                            detail:
-                                "Empty sample-based multi-zone Kit Rack · add zones via C or Cmd/Ctrl+B"
-                                    .into(),
-                        },
-                        choice: Choice::KitSource(KitSourceChoice::Blank),
-                    });
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some('s'),
-                            label: "Blank Synth Kit".into(),
-                            detail:
-                                "Pure-synthesis starter drum zones (BD, SD, CH, OH with hat choke group)"
-                                    .into(),
-                        },
-                        choice: Choice::KitSource(KitSourceChoice::BlankSynth),
-                    });
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some('f'),
-                            label: "Sample folder…".into(),
-                            detail:
-                                "Import a folder of audio files with RIFF inst/smpl & key splits"
-                                    .into(),
-                        },
-                        choice: Choice::KitSource(KitSourceChoice::Folder),
-                    });
-                    for kit in sound.rack_presets.iter().filter(|p| p.is_kit) {
-                        let cat = kit.category.as_deref().unwrap_or("Rack");
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: kit.name.clone(),
-                                detail: format!("{} · {cat} preset", kit.id),
-                            },
-                            choice: Choice::KitSource(KitSourceChoice::Preset(kit.id.clone())),
-                        });
-                    }
-                }
-            }
-            DraftField::Phase => {
-                for (key, label, mode, detail) in [
-                    (
-                        's',
-                        "Song",
-                        PhaseMode::Song,
-                        "Follow song time; keep source cycles across placements",
-                    ),
-                    (
-                        'r',
-                        "Restart",
-                        PhaseMode::Restart,
-                        "Start this occurrence's source clock at its beginning",
-                    ),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::Phase(mode),
-                    });
-                }
-            }
-            DraftField::RackRole => {
-                for (key, label, role, detail) in [
-                    (
-                        'b',
-                        "Bus",
-                        RackRole::Bus,
-                        "Stereo submix Bus Rack (supports Voice → Bus and Bus → Bus DAG)",
-                    ),
-                    (
-                        'r',
-                        "Return",
-                        RackRole::Return,
-                        "Parallel FX Return Rack fed by sends → Master",
-                    ),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::RackRole(role),
-                    });
-                }
-            }
-            DraftField::RackOutput => {
-                out.push(Candidate {
-                    view: DraftCandidate {
-                        id: None,
-                        key: None,
-                        label: "Master".into(),
-                        detail: "Route directly to Master Rack".into(),
-                    },
-                    choice: Choice::RackRef(RackRef::Master),
-                });
-                for r in &project.racks {
-                    if r.role() == RackRole::Bus {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(r.id),
-                                key: None,
-                                label: r.name.clone(),
-                                detail: format!(
-                                    "Bus Rack → {} · #{}",
-                                    rack_display_name(project, r.out.output),
-                                    r.id
-                                ),
-                            },
-                            choice: Choice::RackRef(r.rack_ref()),
-                        });
-                    }
-                }
-            }
-            DraftField::EffectKind => {
-                for (key, label, id, detail) in [
-                    (
-                        'e',
-                        "EQ",
-                        "eq",
-                        "Parametric 3-band EQ + HPF + sweepable mid Q",
-                    ),
-                    (
-                        'f',
-                        "Filter",
-                        "filter",
-                        "Node-Controlled Filter (SVF / Acid 303 + rhythmic env)",
-                    ),
-                    (
-                        'c',
-                        "Compressor",
-                        "comp",
-                        "Feed-forward bus compressor with live GR metering",
-                    ),
-                    (
-                        'l',
-                        "Limiter",
-                        "limiter",
-                        "Brickwall lookahead studio peak limiter",
-                    ),
-                    (
-                        'd',
-                        "Drive",
-                        "drive",
-                        "Analog saturation / overdrive + tone LPF",
-                    ),
-                    ('t', "Delay", "delay", "Tempo-synced stereo ping-pong delay"),
-                    ('h', "Chorus", "chorus", "Stereo modulated BBD-style chorus"),
-                    ('r', "Reverb", "reverb", "Coprime FDN stereo studio reverb"),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::EffectKind(id),
-                    });
-                }
-            }
-            DraftField::EffectRack | DraftField::DuckTarget => {
-                push_all_racks(project, &mut out);
-            }
-            DraftField::SendSource => {
-                for r in &project.racks {
-                    if r.role().can_send() {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(r.id),
-                                key: None,
-                                label: r.name.clone(),
-                                detail: format!(
-                                    "{} · {} sends · #{}",
-                                    r.role().label(),
-                                    r.out.sends.len(),
-                                    r.id
-                                ),
-                            },
-                            choice: Choice::ExistingId(r.id),
-                        });
-                    }
-                }
-            }
-            DraftField::SendTarget => {
-                for r in &project.racks {
-                    if r.role() == RackRole::Return {
-                        let current_send = self
-                            .mixer()
-                            .and_then(|m| m.send_source)
-                            .and_then(|src| project.rack(src))
-                            .and_then(|sr| sr.out.sends.iter().find(|s| s.target == r.id))
-                            .map(|s| format!(" · current {:.0}%", s.amount * 100.0))
-                            .unwrap_or_default();
-                        existing(
-                            r.id,
-                            r.name.clone(),
-                            format!(
-                                "Return Rack · {} FX{current_send} · #{}",
-                                r.chain.len(),
-                                r.id
-                            ),
-                        );
-                    }
-                }
-            }
-            DraftField::DuckSource => {
-                for l in &project.lanes {
-                    let rack_name = project.rack(l.rack).map_or("Missing", |r| r.name.as_str());
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(l.id),
-                            key: None,
-                            label: l.name.clone(),
-                            detail: format!("Lane → {rack_name} · #{}", l.id),
-                        },
-                        choice: Choice::ExistingId(l.id),
-                    });
-                }
-            }
-            DraftField::ModNode => {
-                push_typed_nodes(
-                    project,
-                    NodeType::Values(ValueUnit::Normalized),
-                    "Values",
-                    |id, label, detail| {
-                        existing(id, label, detail);
-                    },
-                );
-            }
-            DraftField::ModTarget => {
-                for r in &project.racks {
-                    let detail = match r.voice_patch() {
-                        Some(p) => format!("Sound Rack ({}z) · #{}", p.zones.len(), r.id),
-                        None => format!("{} Rack · #{}", r.role().label(), r.id),
-                    };
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(r.id),
-                            key: None,
-                            label: r.name.clone(),
-                            detail,
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Rack(r.rack_ref())),
-                    });
-                }
-                out.push(Candidate {
-                    view: DraftCandidate {
-                        id: None,
-                        key: None,
-                        label: "Master".into(),
-                        detail: "Master Rack".into(),
-                    },
-                    choice: Choice::ModTargetNode(ModTargetNode::Rack(RackRef::Master)),
-                });
-                for (owner, dev) in project.all_effects_with_owner() {
-                    let owner_name = rack_display_name(project, owner);
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(dev.id),
-                            key: None,
-                            label: format!("{owner_name} · {}", dev.name),
-                            detail: format!(
-                                "{} FX ({}) · #{}",
-                                if owner.is_master() { "Master" } else { "Chain" },
-                                dev.kind.short_tag(),
-                                dev.id
-                            ),
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Effect(dev.id)),
-                    });
-                }
-                for idx in 0..MAX_PROJECT_MACROS {
-                    let index = idx as u8;
-                    let (label, detail) = match project.macro_control(index) {
-                        Some(mac) => (
-                            format!("M{} · {}", idx + 1, mac.name),
-                            format!("Project Macro · {} bindings", mac.bindings.len()),
-                        ),
-                        None => (
-                            format!("M{} · {}", idx + 1, MacroControl::default_name(index)),
-                            "Project Macro · unassigned (auto-creates slot)".into(),
-                        ),
-                    };
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: None,
-                            label,
-                            detail,
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Macro(index)),
-                    });
-                }
-                // Score targets: transform Nodes, Lanes, Song conductor, and Sections!
-                for node in &project.nodes {
-                    let params = node.body.supported_params();
-                    if params.is_empty() {
-                        continue;
-                    }
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(node.id),
-                            key: None,
-                            label: node.display_name(),
-                            detail: format!(
-                                "Score node ({}) · {} param(s) · #{}",
-                                node.body.label(),
-                                params.len(),
-                                node.id
-                            ),
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Node(node.id)),
-                    });
-                }
-                for lane in &project.lanes {
-                    let rack_name = project
-                        .rack(lane.rack)
-                        .map_or("Missing", |r| r.name.as_str());
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(lane.id),
-                            key: None,
-                            label: lane.name.clone(),
-                            detail: format!(
-                                "Score lane ({rack_name}) · Transpose/Dynamics/Feel · #{}",
-                                lane.id
-                            ),
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Lane(lane.id)),
-                    });
-                }
-                out.push(Candidate {
-                    view: DraftCandidate {
-                        id: None,
-                        key: None,
-                        label: "Song".into(),
-                        detail: "Score conductor · Tempo / Feel".into(),
-                    },
-                    choice: Choice::ModTargetNode(ModTargetNode::Song),
-                });
-                for sec in &project.sections {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(sec.id),
-                            key: None,
-                            label: sec.name.clone(),
-                            detail: format!("Score section · Tempo / Feel · #{}", sec.id),
-                        },
-                        choice: Choice::ModTargetNode(ModTargetNode::Section(sec.id)),
-                    });
-                }
-                for lane in &project.lanes {
-                    for pl in &lane.placements {
-                        let nname = project
-                            .node(pl.node)
-                            .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(pl.id),
-                                key: None,
-                                label: format!("{} · {} #{}", lane.name, nname, pl.id),
-                                detail: "Placement voice · Transpose / Dynamics / Feel".into(),
-                            },
-                            choice: Choice::ModTargetNode(ModTargetNode::Placement(pl.id)),
-                        });
-                    }
-                }
-                for item in project.sheet_items() {
-                    if let Some(pl) = item.as_play() {
-                        let lname = project
-                            .lane(item.lane())
-                            .map_or("Lane", |l| l.name.as_str());
-                        let nname = project
-                            .node(pl.node)
-                            .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(pl.id),
-                                key: None,
-                                label: format!("{lname} · {nname} #{}", pl.id),
-                                detail: "Placement voice · Transpose / Dynamics / Feel".into(),
-                            },
-                            choice: Choice::ModTargetNode(ModTargetNode::Placement(pl.id)),
-                        });
-                    }
-                }
-            }
-            DraftField::ModParam => {
-                if let Some(node) = self.modulation().and_then(|m| m.target_node) {
-                    match node {
-                        ModTargetNode::Rack(rack_ref) => {
-                            if let Some(rack_obj) = project.rack_ref(rack_ref) {
-                                if let (RackRef::Rack(rack_id), Some(patch)) =
-                                    (rack_ref, rack_obj.voice_patch())
-                                {
-                                    let multi_zone = patch.zones.len() > 1;
-                                    for p in RackParam::ALL {
-                                        out.push(Candidate {
-                                            view: DraftCandidate {
-                                                id: None,
-                                                key: None,
-                                                label: format!("Rack · {}", p.label()),
-                                                detail: format!("{} · {}", p.module(), p.name()),
-                                            },
-                                            choice: Choice::ModTarget(ParamRef::Rack {
-                                                rack: rack_id,
-                                                param: p,
-                                            }),
-                                        });
-                                    }
-                                    for zone in &patch.zones {
-                                        for zp in ZoneParam::ALL
-                                            .iter()
-                                            .copied()
-                                            .filter(|p| p.is_automatable())
-                                        {
-                                            let label = if multi_zone {
-                                                format!(
-                                                    "z{} {} · {}",
-                                                    zone.id,
-                                                    zone.name,
-                                                    zp.label()
-                                                )
-                                            } else {
-                                                format!("Zone · {}", zp.label())
-                                            };
-                                            out.push(Candidate {
-                                                view: DraftCandidate {
-                                                    id: None,
-                                                    key: None,
-                                                    label,
-                                                    detail: format!("z{} · {}", zone.id, zp.name()),
-                                                },
-                                                choice: Choice::ModTarget(ParamRef::Zone {
-                                                    rack: rack_id,
-                                                    zone: zone.id,
-                                                    param: zp,
-                                                }),
-                                            });
-                                        }
-                                        for m in &zone.modules {
-                                            for &mp in m.kind.tag().params() {
-                                                if !mp.is_automatable() {
-                                                    continue;
-                                                }
-                                                let label = if multi_zone {
-                                                    format!(
-                                                        "{}.{} · {}",
-                                                        zone.name,
-                                                        m.name,
-                                                        mp.label()
-                                                    )
-                                                } else {
-                                                    format!("{} · {}", m.name, mp.label())
-                                                };
-                                                out.push(Candidate {
-                                                    view: DraftCandidate {
-                                                        id: None,
-                                                        key: None,
-                                                        label,
-                                                        detail: format!(
-                                                            "{} · {}",
-                                                            m.kind.tag().short_badge(),
-                                                            mp.name()
-                                                        ),
-                                                    },
-                                                    choice: Choice::ModTarget(ParamRef::Module {
-                                                        rack: rack_id,
-                                                        zone: zone.id,
-                                                        module: m.id,
-                                                        param: mp,
-                                                    }),
-                                                });
-                                            }
-                                        }
-                                        for c in &zone.cables {
-                                            let from = zone.module(c.from_module).map_or_else(
-                                                || format!("m{}", c.from_module),
-                                                |m| m.name.clone(),
-                                            );
-                                            let to = zone.module(c.to_module).map_or_else(
-                                                || format!("m{}", c.to_module),
-                                                |m| m.name.clone(),
-                                            );
-                                            out.push(Candidate {
-                                                view: DraftCandidate {
-                                                    id: None,
-                                                    key: None,
-                                                    label: format!(
-                                                        "Cable c{} · {from} → {to}.{}",
-                                                        c.id,
-                                                        c.to_port.slug()
-                                                    ),
-                                                    detail: format!("z{} attenuverter", zone.id),
-                                                },
-                                                choice: Choice::ModTarget(ParamRef::Cable {
-                                                    rack: rack_id,
-                                                    zone: zone.id,
-                                                    cable: c.id,
-                                                }),
-                                            });
-                                        }
-                                    }
-                                }
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: "Out · Gain".into(),
-                                        detail: format!(
-                                            "{} output gain scale (multiplies fader & duck)",
-                                            rack_obj.name
-                                        ),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Out {
-                                        rack: rack_ref,
-                                        param: OutParam::Gain,
-                                    }),
-                                });
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: "Out · Pan".into(),
-                                        detail: format!("{} stereo balance", rack_obj.name),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Out {
-                                        rack: rack_ref,
-                                        param: OutParam::Pan,
-                                    }),
-                                });
-                                if rack_obj.role().can_send() {
-                                    for ret in project
-                                        .racks
-                                        .iter()
-                                        .filter(|r| r.role() == RackRole::Return)
-                                    {
-                                        out.push(Candidate {
-                                            view: DraftCandidate {
-                                                id: Some(ret.id),
-                                                key: None,
-                                                label: format!("Send → {}", ret.name),
-                                                detail: format!(
-                                                    "Automate send level to Return #{}",
-                                                    ret.id
-                                                ),
-                                            },
-                                            choice: Choice::ModTarget(ParamRef::Send {
-                                                rack: rack_ref,
-                                                target: ret.id,
-                                            }),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        ModTargetNode::Effect(dev_id) => {
-                            if let Some((_, dev)) = project.device(dev_id) {
-                                for &ep in dev.params() {
-                                    out.push(Candidate {
-                                        view: DraftCandidate {
-                                            id: None,
-                                            key: None,
-                                            label: ep.label().into(),
-                                            detail: format!("{} · {}", dev.name, ep.name()),
-                                        },
-                                        choice: Choice::ModTarget(ParamRef::Effect {
-                                            device: dev_id,
-                                            param: ep,
-                                        }),
-                                    });
-                                }
-                            }
-                        }
-                        ModTargetNode::Macro(index) => {
-                            out.push(Candidate {
-                                view: DraftCandidate {
-                                    id: None,
-                                    key: None,
-                                    label: format!("M{} Value", usize::from(index) + 1),
-                                    detail: "Project Macro position (0..100%)".into(),
-                                },
-                                choice: Choice::ModTarget(ParamRef::Macro { index }),
-                            });
-                        }
-                        ModTargetNode::Node(node_id) => {
-                            if let Some(target_node) = project.node(node_id) {
-                                for &np in target_node.body.supported_params() {
-                                    out.push(Candidate {
-                                        view: DraftCandidate {
-                                            id: None,
-                                            key: None,
-                                            label: np.label().into(),
-                                            detail: format!(
-                                                "Score parameter · {} ({})",
-                                                target_node.display_name(),
-                                                np.slug()
-                                            ),
-                                        },
-                                        choice: Choice::ModTarget(ParamRef::Node {
-                                            node: node_id,
-                                            param: np,
-                                        }),
-                                    });
-                                }
-                            }
-                        }
-                        ModTargetNode::Lane(lane_id) => {
-                            let lname = project.lane(lane_id).map_or("Lane", |l| l.name.as_str());
-                            for &slot in VoiceSlotParam::ALL {
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: slot.label().into(),
-                                        detail: format!(
-                                            "Voice slot on '{lname}' ({})",
-                                            slot.slug()
-                                        ),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Lane {
-                                        lane: lane_id,
-                                        slot,
-                                    }),
-                                });
-                            }
-                        }
-                        ModTargetNode::Placement(placement_id) => {
-                            let pl_label =
-                                format_mod_node(project, ModTargetNode::Placement(placement_id));
-                            for &slot in VoiceSlotParam::ALL {
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: slot.label().into(),
-                                        detail: format!(
-                                            "Voice slot on placement '{pl_label}' ({})",
-                                            slot.slug()
-                                        ),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Placement {
-                                        placement: placement_id,
-                                        slot,
-                                    }),
-                                });
-                            }
-                        }
-                        ModTargetNode::Song => {
-                            for &slot in ConductorSlotParam::ALL {
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: slot.label().into(),
-                                        detail: format!("Song conductor ({})", slot.slug()),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Song { slot }),
-                                });
-                            }
-                        }
-                        ModTargetNode::Section(sec_id) => {
-                            let sname = project
-                                .section(sec_id)
-                                .map_or("Section", |s| s.name.as_str());
-                            for &slot in ConductorSlotParam::ALL {
-                                out.push(Candidate {
-                                    view: DraftCandidate {
-                                        id: None,
-                                        key: None,
-                                        label: slot.label().into(),
-                                        detail: format!(
-                                            "Section conductor on '{sname}' ({})",
-                                            slot.slug()
-                                        ),
-                                    },
-                                    choice: Choice::ModTarget(ParamRef::Section {
-                                        section: sec_id,
-                                        slot,
-                                    }),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            DraftField::PresetCategory => {
-                for (key, cat, detail) in [
-                    ('s', "Synth", "Subtractive / FM / polyphonic synth patch"),
-                    ('m', "Sampler", "Single-zone sample instrument"),
-                    ('d', "Drums", "Single-voice drum or percussion synth"),
-                    ('t', "Kit", "Multi-zone drum kit or key-mapped instrument"),
-                    ('u', "Modular", "Complex custom Eurorack patch"),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: cat.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::PresetCategory(cat),
-                    });
-                }
-            }
-            DraftField::BounceAction => {
-                if let Some(capture) = self.capture() {
-                    let scope_desc = self.bounce_scope_summary(project);
-                    let target_desc = self.bounce_target_summary(project);
-                    for (key, act, detail) in [
-                        (
-                            'b',
-                            BounceActionChoice::BounceNow,
-                            format!("{scope_desc} → {target_desc}"),
-                        ),
-                        (
-                            's',
-                            BounceActionChoice::EditScope,
-                            format!("Current: {scope_desc} (Lane / Node / Range)"),
-                        ),
-                        (
-                            'r',
-                            BounceActionChoice::EditRange,
-                            format!("Current range: bars {}", capture.range),
-                        ),
-                        (
-                            't',
-                            BounceActionChoice::EditTarget,
-                            format!(
-                                "Current: {target_desc} (New Sampler / Replace Zone / New Zone)"
-                            ),
-                        ),
-                        (
-                            'n',
-                            BounceActionChoice::EditName,
-                            format!(
-                                "Current: {}",
-                                if self.name.trim().is_empty() {
-                                    "Auto"
-                                } else {
-                                    self.name.trim()
-                                }
-                            ),
-                        ),
-                        (
-                            'l',
-                            BounceActionChoice::EditCreateLane,
-                            format!(
-                                "Current: {}",
-                                if capture.create_lane { "Yes" } else { "No" }
-                            ),
-                        ),
-                    ] {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: Some(key),
-                                label: act.label().into(),
-                                detail,
-                            },
-                            choice: Choice::BounceAction(act),
-                        });
-                    }
-                }
-            }
-            DraftField::BounceScope => {
-                let range_str = self.capture().map_or("1..1", |c| c.range.as_str());
-                for (key, kind, label, detail) in [
-                    (
-                        'r',
-                        BounceScopeKind::Range,
-                        "Bar range",
-                        format!("Render arrangement bars ({range_str})"),
-                    ),
-                    (
-                        'l',
-                        BounceScopeKind::Lane,
-                        "Lane",
-                        "Render one isolated Lane through its instrument & FX".to_string(),
-                    ),
-                    (
-                        'n',
-                        BounceScopeKind::Node,
-                        "Node",
-                        "Render one Notes node through the active instrument".to_string(),
-                    ),
-                ] {
-                    if kind == BounceScopeKind::Lane && project.lanes.is_empty() {
-                        continue;
-                    }
-                    if kind == BounceScopeKind::Node
-                        && !project
-                            .nodes
-                            .iter()
-                            .any(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
-                    {
-                        continue;
-                    }
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail,
-                        },
-                        choice: Choice::BounceScopeKind(kind),
-                    });
-                }
-            }
-            DraftField::BounceLane => {
-                for l in &project.lanes {
-                    let rack_name = project.rack(l.rack).map_or("Missing", |r| r.name.as_str());
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(l.id),
-                            key: None,
-                            label: l.name.clone(),
-                            detail: format!("Lane → {rack_name} · #{}", l.id),
-                        },
-                        choice: Choice::ExistingId(l.id),
-                    });
-                }
-            }
-            DraftField::BounceNode => {
-                push_typed_nodes(project, NodeType::Notes, "Notes", |id, label, detail| {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(id),
-                            key: None,
-                            label,
-                            detail,
-                        },
-                        choice: Choice::ExistingId(id),
-                    });
-                });
-            }
-            DraftField::BounceTarget => {
-                for (key, kind, label, detail) in [
-                    (
-                        's',
-                        BounceTargetKind::NewSampler,
-                        "New Sampler",
-                        "Create a brand-new Sampler Sound Rack",
-                    ),
-                    (
-                        'z',
-                        BounceTargetKind::ReplaceZone,
-                        "Replace Zone",
-                        "Load bounced WAV directly into an existing Rack zone",
-                    ),
-                    (
-                        'n',
-                        BounceTargetKind::NewZoneMidi,
-                        "New Zone + MIDI",
-                        "Append a brand-new zone at a chosen MIDI note on a Rack",
-                    ),
-                ] {
-                    if kind != BounceTargetKind::NewSampler
-                        && project.voice_racks().next().is_none()
-                    {
-                        continue;
-                    }
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::BounceTargetKind(kind),
-                    });
-                }
-            }
-            DraftField::BounceZoneRack => {
-                for r in project.voice_racks() {
-                    let zones = r.voice_patch().map_or(0, |p| p.zones.len());
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: Some(r.id),
-                            key: None,
-                            label: r.name.clone(),
-                            detail: format!("Rack ({zones}z) · #{}", r.id),
-                        },
-                        choice: Choice::ExistingId(r.id),
-                    });
-                }
-            }
-            DraftField::BounceZone => {
-                if let Some(patch) = self
-                    .capture()
-                    .and_then(|c| c.zone_rack)
-                    .and_then(|id| project.voice_rack(id))
-                    .and_then(|r| r.voice_patch())
-                {
-                    for (idx, z) in patch.zones.iter().enumerate() {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: format!("z{} · {}", z.id, z.name),
-                                detail: format!(
-                                    "{}..{} (root {})",
-                                    note_name(z.low_midi),
-                                    note_name(z.high_midi),
-                                    note_name(z.root_midi)
-                                ),
-                            },
-                            choice: Choice::BounceZoneIndex(idx),
-                        });
-                    }
-                }
-            }
-            DraftField::BounceCreateLane => {
-                let (no_detail, yes_label, yes_detail) = if self.kind == WorkflowKind::Record {
-                    (
-                        "Create Sampler Rack only (no Arrangement placement)",
-                        "Yes (Arrange)",
-                        "Create Sampler + inline trigger Notes + Lane placement at punch-in",
-                    )
-                } else {
-                    (
-                        "Bounce WAV into target only",
-                        "Yes",
-                        "Also create an inline trigger Notes node, Lane, and placement",
-                    )
-                };
-                for (key, val, label, detail) in [
-                    ('n', false, "No", no_detail),
-                    ('y', true, yes_label, yes_detail),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: label.into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::Bool(val),
-                    });
-                }
-            }
-            DraftField::RecordAction => {
-                if let Some(capture) = self.capture() {
-                    let target_desc = self.bounce_target_summary(project);
-                    let bars_desc = capture.length_label();
-                    for (key, act, detail) in [
-                        (
-                            'r',
-                            RecordActionChoice::RecordNow,
-                            format!(
-                                "{} ({bars_desc}) → {target_desc}",
-                                capture.record_mode.label()
-                            ),
-                        ),
-                        (
-                            'm',
-                            RecordActionChoice::EditMode,
-                            format!(
-                                "Current: {} (Quantized / 1-Bar Count-in / Free)",
-                                capture.record_mode.label()
-                            ),
-                        ),
-                        (
-                            'b',
-                            RecordActionChoice::EditBars,
-                            format!("Current: {bars_desc} (1..=64 or blank for open/loop)"),
-                        ),
-                        (
-                            't',
-                            RecordActionChoice::EditTarget,
-                            format!(
-                                "Current: {target_desc} (New Sampler / Replace Zone / New Zone)"
-                            ),
-                        ),
-                        (
-                            'n',
-                            RecordActionChoice::EditName,
-                            format!(
-                                "Current: {}",
-                                if self.name.trim().is_empty() {
-                                    "Auto"
-                                } else {
-                                    self.name.trim()
-                                }
-                            ),
-                        ),
-                        (
-                            'p',
-                            RecordActionChoice::EditArrange,
-                            format!(
-                                "Current: {}",
-                                if capture.create_lane { "Yes" } else { "No" }
-                            ),
-                        ),
-                    ] {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: Some(key),
-                                label: act.label().into(),
-                                detail,
-                            },
-                            choice: Choice::RecordAction(act),
-                        });
-                    }
-                }
-            }
-            DraftField::RecordMode => {
-                for (key, mode, detail) in [
-                    (
-                        'q',
-                        crate::recording::RecordingMode::Quantized,
-                        "Start transport & punch in on bar/loop boundary",
-                    ),
-                    (
-                        'c',
-                        crate::recording::RecordingMode::CountIn,
-                        "1-bar count-in before punching in on the beat",
-                    ),
-                    (
-                        'f',
-                        crate::recording::RecordingMode::Free,
-                        "Record immediately without starting transport",
-                    ),
-                ] {
-                    out.push(Candidate {
-                        view: DraftCandidate {
-                            id: None,
-                            key: Some(key),
-                            label: mode.label().into(),
-                            detail: detail.into(),
-                        },
-                        choice: Choice::RecordMode(mode),
-                    });
-                }
-            }
-            _ => {}
-        }
-        let new = match field {
-            DraftField::Node => Some((
-                "New Notes (inline)",
-                "Blank unnamed 1-pointer Notes node; enter notes right after creation",
-            )),
-            DraftField::Rack => Some((
-                "New Sound Rack",
-                "Stage a Sound Rack (Synth, Sampler, Kit, or Modular) with its own Out strip",
-            )),
-            DraftField::SendTarget => Some((
-                "New Return Rack",
-                "Parallel FX Return Rack routed to Master; add reverb/delay after",
-            )),
-            DraftField::Lane => Some((
-                "New lane",
-                "Independent arrangement lane targeting a Sound Rack",
-            )),
-            DraftField::ModNode => Some((
-                "New inline Values curve",
-                "Unnamed 16-step normalized Ramp curve owned by this modulation",
-            )),
-            _ => None,
-        };
-        if let Some((label, detail)) = new {
-            out.push(Candidate {
-                view: DraftCandidate {
-                    id: None,
-                    key: Some('n'),
-                    label: format!("+ {label}"),
-                    detail: format!("{detail} · staged until acceptance"),
-                },
-                choice: Choice::Reference(RefChoice::New),
-            });
-        }
-        if field == self.field && !self.input.query.trim().is_empty() {
-            let trimmed = self.input.query.trim().to_lowercase();
-            let tokens: Vec<_> = trimmed.split_whitespace().map(str::to_string).collect();
-            out.retain(|c| {
-                let text = format!("{} {}", c.view.label, c.view.detail).to_lowercase();
-                tokens.iter().all(|t| text.contains(t))
-            });
-            out.sort_by_key(|c| candidate_query_rank(c, &trimmed));
-        }
-        out
-    }
-
     pub(super) fn name_default(&self, project: &Project, field: DraftField) -> String {
         let base = self.lane_name(project);
         match field {
@@ -1456,15 +75,17 @@ impl WorkflowDraft {
                     &base
                 },
                 project.racks.iter().map(|r| r.name.as_str()),
-                120,
+                MAX_MIXER_NAME_LEN,
             ),
-            DraftField::ReturnName => {
-                unique_name("Return", project.racks.iter().map(|r| r.name.as_str()), 80)
-            }
+            DraftField::ReturnName => unique_name(
+                "Return",
+                project.racks.iter().map(|r| r.name.as_str()),
+                MAX_MIXER_NAME_LEN,
+            ),
             DraftField::LaneName => unique_name(
                 &self.name,
                 project.lanes.iter().map(|l| l.name.as_str()),
-                120,
+                MAX_NAME_LEN,
             ),
             _ => self.name.clone(),
         }
@@ -1477,7 +98,7 @@ impl WorkflowDraft {
                 unique_name(
                     &self.name,
                     project.lanes.iter().map(|l| l.name.as_str()),
-                    120,
+                    MAX_NAME_LEN,
                 )
             } else {
                 lane_name.to_string()
@@ -1495,7 +116,7 @@ impl WorkflowDraft {
             unique_name(
                 &self.lane_name(project),
                 project.racks.iter().map(|r| r.name.as_str()),
-                120,
+                MAX_MIXER_NAME_LEN,
             )
         } else {
             name.to_string()
@@ -1642,7 +263,7 @@ impl WorkflowDraft {
             }
             WorkflowKind::BusRack => {
                 let role = self.mixer().map_or(RackRole::Bus, |m| m.rack_role);
-                let out = self.mixer().map_or(RackRef::Master, |m| m.rack_output);
+                let out = self.output().copied().unwrap_or(RackRef::Master);
                 format!(
                     "{} Rack '{}' → {}",
                     role.label(),
@@ -1781,7 +402,7 @@ impl WorkflowDraft {
         }
     }
 
-    fn bounce_scope_summary(&self, project: &Project) -> String {
+    pub(super) fn bounce_scope_summary(&self, project: &Project) -> String {
         let Some(capture) = self.capture() else {
             return "Range".into();
         };
@@ -1798,23 +419,20 @@ impl WorkflowDraft {
         }
     }
 
-    fn bounce_target_summary(&self, project: &Project) -> String {
+    pub(super) fn bounce_target_summary(&self, project: &Project) -> String {
         let Some(capture) = self.capture() else {
             return "New Sampler".into();
         };
         match capture.target_kind {
             BounceTargetKind::NewSampler => "New Sampler".into(),
-            BounceTargetKind::ReplaceZone => {
-                let rack = capture.zone_rack.and_then(|id| project.voice_rack(id));
-                match rack.and_then(|r| r.voice_patch().map(|p| (r, p))) {
-                    Some((r, p)) => {
-                        let idx = p.clamp_zone_index(capture.zone_index);
-                        let z = &p.zones[idx];
-                        format!("Replace {} · z{} {}", r.name, z.id, z.name)
-                    }
-                    None => "Replace Zone".into(),
-                }
-            }
+            BounceTargetKind::ReplaceZone => capture
+                .zone_rack
+                .and_then(|id| project.voice_rack(id))
+                .and_then(|rack| Some((rack, rack.voice_patch()?.zone(capture.zone_id?)?)))
+                .map_or_else(
+                    || "Choose a zone".into(),
+                    |(r, z)| format!("Replace {} · z{} {}", r.name, z.id, z.name),
+                ),
             BounceTargetKind::NewZoneMidi => {
                 let rname = capture
                     .zone_rack
@@ -1965,13 +583,9 @@ impl WorkflowDraft {
                 .map_or(RackRole::Bus, |m| m.rack_role)
                 .label()
                 .into(),
-            DraftField::RackOutput => rack_display_name(
-                project,
-                self.mixer()
-                    .map(|m| m.rack_output)
-                    .or_else(|| self.sound().map(|s| s.output))
-                    .unwrap_or(RackRef::Master),
-            ),
+            DraftField::RackOutput => {
+                rack_display_name(project, self.output().copied().unwrap_or(RackRef::Master))
+            }
             DraftField::EffectKind => self
                 .mixer()
                 .map_or("eq", |m| m.effect_kind)
@@ -2053,11 +667,8 @@ impl WorkflowDraft {
                     c.zone_rack
                         .and_then(|id| project.voice_rack(id))
                         .and_then(|r| r.voice_patch())
-                        .map(|p| {
-                            let idx = p.clamp_zone_index(c.zone_index);
-                            let z = &p.zones[idx];
-                            format!("z{} · {}", z.id, z.name)
-                        })
+                        .and_then(|p| p.zone(c.zone_id?))
+                        .map(|z| format!("z{} · {}", z.id, z.name))
                 })
                 .unwrap_or_else(|| "Choose…".into()),
             DraftField::BounceZoneMidi => self
@@ -2124,12 +735,12 @@ impl WorkflowDraft {
         unique_name(
             &base,
             project.modulations.iter().map(|m| m.name.as_str()),
-            120,
+            MAX_NAME_LEN,
         )
     }
 }
 
-fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
+pub(super) fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
     match node {
         ModTargetNode::Rack(rack_ref) => rack_display_name(project, rack_ref),
         ModTargetNode::Effect(id) => project.device(id).map_or_else(
@@ -2165,7 +776,7 @@ fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
     }
 }
 
-fn format_mod_param(project: &Project, target: ParamRef) -> String {
+pub(super) fn format_mod_param(project: &Project, target: ParamRef) -> String {
     if let Some((rack, vp)) = target.as_voice() {
         return crate::links_ui::format_voice_param_short(project, rack, vp);
     }

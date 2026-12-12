@@ -317,12 +317,15 @@ impl From<BounceScopeDto> for BounceScope {
 pub enum BounceTargetDto {
     #[default]
     NewSampler,
-    RackZone {
+    ReplaceZone {
         rack: Id,
+        zone_id: u16,
         #[serde(default)]
-        zone_index: Option<usize>,
-        #[serde(default)]
-        midi: Option<u8>,
+        zone_name: Option<String>,
+    },
+    NewZone {
+        rack: Id,
+        midi: u8,
         #[serde(default)]
         zone_name: Option<String>,
     },
@@ -332,14 +335,21 @@ impl From<&BounceTarget> for BounceTargetDto {
     fn from(t: &BounceTarget) -> Self {
         match t {
             BounceTarget::NewSampler => Self::NewSampler,
-            BounceTarget::RackZone {
+            BounceTarget::ReplaceZone {
                 rack,
-                zone_index,
+                zone_id,
+                zone_name,
+            } => Self::ReplaceZone {
+                rack: *rack,
+                zone_id: *zone_id,
+                zone_name: zone_name.clone(),
+            },
+            BounceTarget::NewZone {
+                rack,
                 midi,
                 zone_name,
-            } => Self::RackZone {
+            } => Self::NewZone {
                 rack: *rack,
-                zone_index: *zone_index,
                 midi: *midi,
                 zone_name: zone_name.clone(),
             },
@@ -351,14 +361,21 @@ impl From<BounceTargetDto> for BounceTarget {
     fn from(t: BounceTargetDto) -> Self {
         match t {
             BounceTargetDto::NewSampler => Self::NewSampler,
-            BounceTargetDto::RackZone {
+            BounceTargetDto::ReplaceZone {
                 rack,
-                zone_index,
+                zone_id,
+                zone_name,
+            } => Self::ReplaceZone {
+                rack,
+                zone_id,
+                zone_name,
+            },
+            BounceTargetDto::NewZone {
+                rack,
                 midi,
                 zone_name,
-            } => Self::RackZone {
+            } => Self::NewZone {
                 rack,
-                zone_index,
                 midi,
                 zone_name,
             },

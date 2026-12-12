@@ -460,7 +460,7 @@ impl App {
         let sheets = project.sheets();
         let mut uses = self
             .active_material_highlight_node()
-            .map(|node| crate::workspace::MaterialUses::new(self, node));
+            .map(|node| crate::workspace::MaterialUses::new(self.project(), node));
         // The section block under the cursor: its other instances are drawn as linked.
         let item_under_cursor = self.selected_lane().and_then(|lane| {
             sheets

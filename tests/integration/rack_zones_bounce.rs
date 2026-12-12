@@ -902,10 +902,9 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             }),
             name: None,
             create_lane: false,
-            target: Some(BounceTarget::RackZone {
+            target: Some(BounceTarget::ReplaceZone {
                 rack: kit_id,
-                zone_index: Some(0),
-                midi: None,
+                zone_id: app.voice_patch(kit_id).unwrap().zones[0].id,
                 zone_name: None,
             }),
         })
@@ -913,11 +912,11 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     let req = out.bounce.expect("BounceRequest emitted");
     assert!(matches!(
         req.target,
-        BounceTarget::RackZone {
+        BounceTarget::ReplaceZone {
             rack,
-            zone_index: Some(0),
+            zone_id,
             ..
-        } if rack == kit_id
+        } if rack == kit_id && zone_id==app.voice_patch(kit_id).unwrap().zones[0].id
     ));
     let report = cadence_engine::audio::render::render_bounce_wav(
         &req.score,
@@ -981,10 +980,9 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             }),
             name: Some("HighBounce".into()),
             create_lane: false,
-            target: Some(BounceTarget::RackZone {
+            target: Some(BounceTarget::NewZone {
                 rack: kit_id,
-                zone_index: None,
-                midi: Some(72),
+                midi: 72,
                 zone_name: Some("HighBounce".into()),
             }),
         })
@@ -1023,11 +1021,11 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
         .expect("t r d + Enter from focused multi-zone Rack emits bounce");
     assert!(matches!(
         req3.target,
-        BounceTarget::RackZone {
+        BounceTarget::ReplaceZone {
             rack,
-            zone_index: Some(1),
+            zone_id,
             ..
-        } if rack == kit_id
+        } if rack == kit_id && zone_id==app.voice_patch(kit_id).unwrap().zones[1].id
     ));
 }
 
@@ -1084,7 +1082,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     );
     assert!(matches!(
         req.target,
-        BounceTarget::RackZone { rack, zone_index: Some(0), .. } if rack == rack_id
+        BounceTarget::ReplaceZone { rack, zone_id, .. } if rack == rack_id && zone_id==app.voice_patch(rack_id).unwrap().zones[0].id
     ));
 
     // 2. Customize Target (`New Zone + MIDI`), MIDI (`C5`), Name (`"LoopSlice"`), and arrange lane (`y`) in Bounce modal!
@@ -1105,10 +1103,9 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert!(custom_req.create_lane);
     assert!(matches!(
         custom_req.target,
-        BounceTarget::RackZone {
+        BounceTarget::NewZone {
             rack,
-            zone_index: None,
-            midi: Some(72),
+            midi: 72,
             ..
         } if rack == rack_id
     ));

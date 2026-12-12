@@ -157,17 +157,12 @@ impl App {
                 ..
             } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.workspace.pattern_state_mut().cursor =
-                        step.min(self.current_length().saturating_sub(1));
-                    self.workspace.select_voice(voice);
-                    self.clamp_note_voice();
+                    self.focus_material_voice(step, voice);
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.workspace.pattern_state_mut().cursor =
-                        step.min(self.current_length().saturating_sub(1));
-                    self.clamp_note_voice();
+                    self.set_cursor(step);
                 }
             }
             HoveredEntity::PatternSource { node_id } => {
@@ -176,7 +171,7 @@ impl App {
                     .map(|n| n.body.sources())
                     .and_then(|s| s.into_iter().position(|id| id == node_id))
                 {
-                    self.workspace.pattern_state_mut().source_cursor = pos;
+                    self.set_source_cursor(pos);
                 }
             }
             HoveredEntity::RackModule {
@@ -314,19 +309,9 @@ impl App {
             return Ok(self.unlearn_midi_target(None));
         }
 
-        if key.modifiers.contains(KeyModifiers::SHIFT) && key.code == KeyCode::Char(' ') {
-            if repeat {
-                return Ok(Outcome::default());
-            }
-            self.suspend_follow_for_key(key);
-            let res = self.play_from_hovered_or_selected_target();
-            self.normalize_focus();
-            return res;
-        }
-
         let scope = self.normal_scope();
         self.suspend_follow_for_key(key);
-        if let Some(binding) = keymap::resolve_normal_binding(scope, key.code) {
+        if let Some(binding) = keymap::resolve_normal_binding(scope, key) {
             if repeat && !binding.repeatable {
                 return Ok(Outcome::default());
             }
@@ -438,7 +423,11 @@ impl App {
 
             // ── Transport ──
             NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
-            NormalVerb::PlayFromTarget => Some(self.play_from_hovered_or_selected_target()),
+            NormalVerb::PlayFromTarget => {
+                let result = self.play_from_hovered_or_selected_target();
+                self.normalize_focus();
+                Some(result)
+            }
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
 
             // ── Hover-First Left-Hand Studio Verbs ──
@@ -806,12 +795,12 @@ impl App {
             NormalScope::PatternNotes => {
                 if let Some(node_id) = self.selected_node() {
                     if self
-                        .notes_at_step_for_edit(self.workspace.pattern_state().cursor)
+                        .notes_at_step_for_edit(self.cursor())
                         .is_ok_and(|ev| !ev.is_empty())
                     {
                         return Some(self.begin_note_sculpt_value_input(
                             node_id,
-                            self.workspace.pattern_state().cursor,
+                            self.cursor(),
                             crate::radial::NoteSculptField::Velocity,
                         ));
                     }

@@ -51,7 +51,7 @@ impl LiveSession {
             next,
             &flags,
             Some(self.preview_patch()),
-            Arc::clone(&doc.compiled().mixer.filter_grooves),
+            doc.filter_grooves_bank(),
         )?;
         Ok(PreparedSong {
             performance,

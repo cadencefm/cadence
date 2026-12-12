@@ -8,7 +8,6 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::params::ParamRef;
-use cadence_core::runtime::MidiMessage;
 use std::path::PathBuf;
 
 /// Pending quantized live change summary projected by [`App::live_state`].
@@ -182,8 +181,7 @@ impl App {
 
     /// Recompile the sliding ring window published to the audio engine.
     pub(super) fn refresh_audio(&mut self) -> Result<()> {
-        self.session
-            .refresh_audio(&self.doc, self.assets.filter_grooves.compiled_bank())
+        self.session.refresh_audio(&self.doc)
     }
 
     /// Format a transport step as its musical `bar.beat.step` song position,
@@ -1633,26 +1631,6 @@ impl App {
             .active
             .as_ref()
             .map(|t| (t.start_step(), t.len()))
-    }
-
-    /// MIDI input: MIDI Learn, universal MMC transport, profile/user CC/Note mappings,
-    /// performance pad modes (Notes/Sections/Mutes), live velocity-sensitive play,
-    /// live MIDI note recording, and bi-directional hardware LED/OLED feedback.
-    pub fn handle_midi(&mut self, message: MidiMessage) -> Result<Outcome> {
-        self.handle_midi_event(message)
-    }
-
-    /// Release every note held by MIDI input.
-    pub fn release_midi(&mut self) -> Outcome {
-        Outcome {
-            live_notes_off: self
-                .input
-                .midi_held
-                .drain(..)
-                .map(|(midi, rack_id)| super::RackNoteOff { rack_id, midi })
-                .collect(),
-            ..Outcome::default()
-        }
     }
 }
 

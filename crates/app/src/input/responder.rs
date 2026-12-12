@@ -139,13 +139,15 @@ impl App {
                 });
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) {
-                let (norm, shifted) = crate::commands::normalize_chord_key(key);
-                if norm == KeyCode::Char('q') {
+                if crate::commands::resolve_chord_binding(self.chord_context(), key)
+                    .is_some_and(|binding| binding.verb == crate::commands::ChordVerb::Quit)
+                {
                     if key.kind == KeyEventKind::Repeat {
                         return ResponderDecision::Consumed(Ok(Outcome::default()));
                     }
                     return ResponderDecision::Consumed(Ok(self.request_quit()));
                 }
+                let (norm, shifted) = crate::commands::normalize_chord_key(key);
                 if !shifted && norm == KeyCode::Char('c') && !self.overlays.is_empty() {
                     if key.kind == KeyEventKind::Repeat {
                         return ResponderDecision::Consumed(Ok(Outcome::default()));
@@ -300,7 +302,8 @@ impl App {
             Some(ActiveOverlay::ArrangementInspect) => self.handle_arrangement_inspection(key),
             Some(ActiveOverlay::Search { .. }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && crate::commands::normalize_chord_key(key) != (KeyCode::Char('u'), false)
+                    && crate::commands::normalize_chord_key(key)
+                        != (crate::commands::CLEAR_TEXT, false)
                 {
                     return Ok(Outcome::default());
                 }
@@ -315,7 +318,8 @@ impl App {
             }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !(self.overlays.help.searching()
-                        && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
+                        && crate::commands::normalize_chord_key(key)
+                            == (crate::commands::CLEAR_TEXT, false))
                 {
                     return Ok(Outcome::default());
                 }
@@ -327,7 +331,8 @@ impl App {
             Some(ActiveOverlay::Settings) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !(self.overlays.settings.editing().is_some()
-                        && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
+                        && crate::commands::normalize_chord_key(key)
+                            == (crate::commands::CLEAR_TEXT, false))
                 {
                     return Ok(Outcome::default());
                 }

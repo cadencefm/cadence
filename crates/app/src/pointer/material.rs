@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::{MaterialPick, MaterialRange};
 
 /// Material commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -136,44 +137,12 @@ pub enum MaterialOp {
 impl MaterialOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
-            Self::SelectPatternStep { step } => {
-                app.suspend_follow();
-                let max_step = app.current_length().saturating_sub(1);
-                let clamped = step.min(max_step);
-                app.set_pattern_step_click_target(clamped);
-                app.workspace.pattern_state_mut().cursor = clamped;
-                app.clamp_note_voice();
-                Ok(Outcome::default())
-            }
+            Self::SelectPatternStep { step } => app.pick_material(step, MaterialPick::Step),
             Self::SelectPatternNote { step, voice } => {
-                app.suspend_follow();
-                let max_step = app.current_length().saturating_sub(1);
-                let clamped = step.min(max_step);
-                app.workspace.pattern_state_mut().cursor = clamped;
-                app.workspace.select_voice(voice);
-                app.clamp_note_voice();
-                if let Ok(events) = app.current_notes() {
-                    let (r, s) = app.editing_key();
-                    let voices = editing::step_voices_sorted_in_key(r, s, &events);
-                    if let Some(v) = voices.get(app.note_voice()).or_else(|| voices.first()) {
-                        app.set_pattern_note_click_target(clamped, v.midi);
-                    } else {
-                        app.set_pattern_step_click_target(clamped);
-                    }
-                }
-                Ok(Outcome::default())
+                app.pick_material(step, MaterialPick::Voice(voice))
             }
             Self::ClickPatternNoteCell { step, midi, voice } => {
-                app.suspend_follow();
-                let max_step = app.current_length().saturating_sub(1);
-                let clamped = step.min(max_step);
-                app.set_pattern_note_click_target(clamped, midi);
-                app.workspace.pattern_state_mut().cursor = clamped;
-                if let Some(v) = voice {
-                    app.workspace.select_voice(v);
-                }
-                app.clamp_note_voice();
-                Ok(Outcome::default())
+                app.pick_material(step, MaterialPick::Cell { midi, voice })
             }
             Self::MarqueeSelectPatternNotes {
                 start_step,
@@ -182,7 +151,10 @@ impl MaterialOp {
                 max_midi,
             } => {
                 app.suspend_follow();
-                app.select_pattern_notes_box(start_step, end_step, min_midi, max_midi);
+                app.select_material_range(MaterialRange::Notes {
+                    start: (start_step, min_midi),
+                    end: (end_step, max_midi),
+                });
                 Ok(Outcome::default())
             }
             Self::MarqueeSelectPatternSteps {
@@ -190,17 +162,17 @@ impl MaterialOp {
                 end_step,
             } => {
                 app.suspend_follow();
-                app.select_pattern_step_range(start_step, end_step);
+                app.select_material_range(MaterialRange::Steps(start_step, end_step));
                 Ok(Outcome::default())
             }
             Self::ExtendPatternNoteSelection { step, midi } => {
                 app.suspend_follow();
-                app.extend_pattern_note_selection(step, midi);
+                app.select_material_range(MaterialRange::ExtendNotes(step, midi));
                 Ok(Outcome::default())
             }
             Self::ExtendPatternStepSelection { step } => {
                 app.suspend_follow();
-                app.extend_pattern_step_selection(step);
+                app.select_material_range(MaterialRange::ExtendSteps(step));
                 Ok(Outcome::default())
             }
             Self::DuplicatePatternMultiNotes {
@@ -227,26 +199,8 @@ impl MaterialOp {
                 app.move_or_duplicate_step_note(from, to_step, to_midi, true, None)
             }
             Self::ToggleRhythmStep { step } => {
-                app.suspend_follow();
-                app.set_pattern_step_click_target(step);
-                let Some(id) = app.selected_node() else {
-                    return Ok(Outcome::default());
-                };
-                if let Some(NodeBody::Rhythm { steps }) = app.node(id).map(|n| &n.body).cloned() {
-                    if steps.is_empty() {
-                        return Ok(Outcome::default());
-                    }
-                    let idx = step % steps.len();
-                    app.workspace.pattern_state_mut().cursor = idx;
-                    return app.commit_material_edit(Edit::SetRhythm {
-                        node: id,
-                        step: idx,
-                        active: !steps[idx],
-                    });
-                }
-                let max_step = app.current_length().saturating_sub(1);
-                app.workspace.pattern_state_mut().cursor = step.min(max_step);
-                Ok(Outcome::default())
+                let node = app.selected_node().context("Select material")?;
+                app.edit_rhythm_step(node, step, crate::editing::RhythmChange::Toggle)
             }
             Self::OpenSourceNode { node_id } => {
                 if app.node(node_id).is_some() {
@@ -260,7 +214,7 @@ impl MaterialOp {
             }
             Self::SetMaterialRackTab { tile, tab } => {
                 app.focus_material_tile(tile)?;
-                app.workspace.material_state_mut().tab = tab;
+                app.workspace.set_material_tab(tab);
                 app.status = format!("Material Rack → {}", tab.label());
                 Ok(Outcome::default())
             }
@@ -294,9 +248,7 @@ impl MaterialOp {
             }
             Self::ToggleMaterialTrace { tile } => {
                 app.focus_material_tile(tile)?;
-                let material = app.workspace.material_state_mut();
-                material.trace_open = !material.trace_open;
-                app.status = if material.trace_open {
+                app.status = if app.workspace.toggle_material_trace() {
                     "Trace step ribbon shown".into()
                 } else {
                     "Trace step ribbon hidden".into()

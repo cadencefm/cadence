@@ -320,9 +320,9 @@ impl App {
         let (step_idx, step_events, label, recorded_step) = if !self.session.performance().playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
-            let idx = self.workspace.pattern_state().cursor % node_len;
+            let idx = self.cursor() % node_len;
             let event = NoteEvent::note(idx as u32, pitch).with_velocity(vel);
-            self.workspace.pattern_state_mut().cursor = (idx + 1) % node_len;
+            self.set_cursor((idx + 1) % node_len);
             (
                 idx as u32,
                 vec![event],
@@ -335,7 +335,7 @@ impl App {
             // played here: in the key at this step, under the harmony it will follow.
             let pitch = self.pitch_sounding_at(midi, song_step, node_id);
             let idx = ((song_step as usize) % node_len) as u32;
-            let mut step_events = self.authored_notes_at(node_id, idx)?;
+            let mut step_events = self.material_context().authored_notes_at(node_id, idx)?;
             let same_live_step =
                 self.midi().recorded_step() == Some(song_step) && !step_events.is_empty();
             if same_live_step

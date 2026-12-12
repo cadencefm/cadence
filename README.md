@@ -6,7 +6,7 @@ Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) with texturele
 
 > Documentation & user guide: **[cadence.fm](https://cadence.fm)** (built directly from `docs/`).
 
-![Afterglow in Cadence Arrange, Bank, and 32-bit float Output](docs/screenshots/01-arrange.png)
+![Afterglow in Score, Material Rack and 32-bit float Output](docs/screenshots/01-arrange.png)
 
 ---
 
@@ -54,7 +54,7 @@ A freely tiled BSP workspace of pinnable **Lenses** (**`Score`**, **`Material Ra
 - **One Rack grammar on both axes:** Select any placement on the **Score** to open its upstream composition chain in the **Material Rack** (`Panel | Patchbay`, clickable stage strip + Piano Roll / Step Grid / Curve / `INPUT → OUTPUT` diff, `Trace step` provenance, `Uses` cross-highlighting, `This visit` / `Shared source` edit scope); select any lane or bus to open its **Sound Rack** (Macro Circuit + Drill-In + `Patchbay` + `Zones` + terminal `Out`).
 - **Direct manipulation & zero-modal creation:** Drag dials, faders, clips, piano-roll notes, quantized gate handles, 2D curves, and patch cables directly (`Shift` `0.1×` fine, `Alt+Click` reset); double-click empty Score lanes to create and place material, click `+ Lane` / `+ Stage`, and press `R` for inline rename.
 - **Dwell-free Capsule Radials & Phrase Bloom:** `Right-Click` / `Q` opens contextual marking and sculpt pies (`G`/`T`/`V`/`Z` for navigation, transport, view, and layout); `Middle-Click` toggles on-canvas `Phrase Bloom` melodic continuation.
-- **Perform live (`Alt`) & search anywhere:** `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` / `Alt+Enter` for live performance, `Cmd/Ctrl+J` for Jam Mode, `` ` `` / `Cmd+K` for the Action Palette, and `?` for searchable Help.
+- **Perform live (`Alt`) & search anywhere:** `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` / `Alt+Enter` for live performance, `Cmd/Ctrl+J` for Jam Mode, `` ` `` / `Cmd/Ctrl+K` for the Action Palette, and `?` for searchable Help.
 - Full reference: [Material Rack and Sound Rack](docs/material-and-sound-racks.md) · [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
 
 ### Modular Rack & Preset Library
@@ -63,7 +63,7 @@ Every instrument is a unified Eurorack **Rack** (`Panel | Patchbay | Zones`) —
 
 - **11 patchable modules:** VCO (unison + 2× through-zero FM), Sampler (RIFF loop/root metadata), Noise, ADSR/Hold-Decay/Multi-Burst Env, LFO, multi-mode Filter (incl. 4-pole `AcidLowPass`), VCA/RingMod, Drive, LoFi, 32-mode physical Resonator, and Out.
 - **Patchbay & Quick Panel:** Patch bipolar attenuverter cables (including safe 1-sample `z-1` feedback loops) and pin favorite controls onto the per-instrument Quick Panel.
-- **Preset Browser (`P`):** Browse external MIT-licensed kits (`TR-808`, `TR-909`, `EDM Kit`), single-voice drums, and synths with instant non-destructive audio preview (`Esc` reverts cleanly).
+- **Preset Browser** (Action Palette → **Browse Rack Presets**) · Browse external MIT-licensed kits (`TR-808`, `TR-909`, `EDM Kit`), single-voice drums, and synths with instant non-destructive audio preview (`Esc` reverts cleanly).
 - Full reference: [Instruments, Rack & Assets](docs/guide/03-instruments-and-assets.md).
 
 ### Mixing, Studio Effects & Graphs
@@ -71,8 +71,8 @@ Every instrument is a unified Eurorack **Rack** (`Panel | Patchbay | Zones`) —
 An unclipped 32-bit float console feeds native effects, nested buses, and dual interactive patchable graphs of the whole project:
 
 - **8 studio effects:** 4-band EQ, rhythmic step-envelope Filter (with browsable/editable groove banks and project-node binding), soft-knee Compressor, lookahead PDC Limiter, 3-mode 2×-oversampled Drive (`Tape` / `HardClip` / `Fold`), Chorus, dual-mode Delay (`PingPong` / `Stereo`), and Hadamard FDN Reverb.
-- **Console routing:** Nested `Group → Group` buses, parallel aux sends, lane-triggered sidechain ducking, equal-power stereo panning, `+6 dB` fader headroom, and up to 8 song-level **Project Macros** (`gk`) with inverted-range support.
-- **Signal & Composition Graphs (`gG` → `v`):** Inspect and edit audio/modulation/send/duck routing in the **Signal Graph**, or press `v` for the **Composition Graph** to trace sources, inline transform chains, lanes, and instruments.
+- **Console routing:** Nested `Group → Group` buses, parallel aux sends, lane-triggered sidechain ducking, equal-power stereo panning, `+6 dB` fader headroom, and up to 8 song-level **Project Macros** (`G` → `E` → `1`) with inverted-range support.
+- **Signal & Composition Graphs** (`G` → `E` → `2`) · Use the Lens pie (`V`) to choose **Signal Graph** for audio, modulation, send and duck routing, or **Composition Graph** to trace sources, transforms, lanes and instruments.
 - Full reference: [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md).
 
 ### Retained Nodes, Mixed Meters & Live Performance
@@ -80,16 +80,17 @@ An unclipped 32-bit float console feeds native effects, nested buses, and dual i
 Musical material stays linked and composable from first sketch to stage set:
 
 - **Retained node algebra & sub-step editing:** Compose melodies, chords, arps, Euclidean rhythms, ratchets, swings, per-note `Control` locks, and live `Variation`s from shared sources — and sculpt fractional sub-step flams, triplets, and micro-timing directly on the Pattern piano roll and via contextual `Q` / `Right-Click` pies.
-- **Song & per-section meters (`gP`):** Set the song **Time Signature** (and per-section/instance meter overrides) with proportional `BarMap` bar rulers and compound `/8` beat grouping.
-- **Perform & capture:** Launch lane overrides on bar boundaries from the Bank Launchpad (`gb`, `BankMode::Launch`) or **Jam Mode** (`gj`), batch multi-gesture drops in **Stage Mode** (`S`), fork from the playhead (`'`), and explicitly arm crash-safe performance **Takes** (`tr` / `gt`) to mark and keep ranges back into the arrangement.
+- **Song & per-section meters** (`Cmd/Ctrl+I`) · Set the song **Time Signature** (and per-section/instance meter overrides) with proportional `BarMap` bar rulers and compound `/8` beat grouping.
+- **Perform & capture** · Launch lane overrides on bar boundaries from the Bank Launchpad (`G` → `W`) or **Jam Mode** (`Cmd/Ctrl+J`). Use `Alt+Enter` to stage changes. Arm a performance **Take** with `T` → `R` → `T`, then mark and keep ranges in the Take lens (`G` → `E` → `3`).
 - Full reference: [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md).
 
 ### Audio Recording, Sample Slicer, Hardware MIDI & Themes
 
-- **Audio Devices, 24-Bit Recording & Sample Edits (`gd` / `ta` / `gw`):** Select hardware input/output devices, sample rate, buffer size, and input monitoring (`Off | Auto | On`), record 24-bit WAV takes straight into a project Sampler, Node, Lane, and Placement, and apply undoable offline WAV edits (`E` in Sample deck: `Trim`, `Normalize`, `Reverse`, `Fade In`, `Fade Out`).
-- **Hardware MIDI:** Hot-plug ports, 1-key MIDI Learn (`M`), real-time Note/CC/Macro recording (`R`), soft-pickup takeover, and built-in profiles (including bi-directional Arturia MiniLab 3 DAW feedback).
-- **File Hub & Themes (`gf` / `g,`):** Portable bundles, parallel per-channel WAV stem export, clean-room ReBirth `.rbs` import, native OS file dialogs, embedded `JetBrains Mono` typography, and 3 GPU themes (`Cadence Dark`, `Midnight Neon`, `Studio Light`).
-- Full reference: [Audio Devices, Recording & MIDI](docs/guide/06-devices-audio-and-midi.md).
+- **Audio devices, 24-bit recording & sample edits** · Choose a device, sample rate, buffer size and input monitoring in Devices (`G` → `E` → `4`). Record from `T` → **Record & Bounce**. Use Sample (`5`) to trim, normalize, reverse or fade audio.
+- **Hardware MIDI** · Point at a control and press `M` to learn a mapping. For step entry, overdubbing and automation, choose **Toggle MIDI Note + CC Recording** in the Action Palette. Devices → MIDI supports soft pickup and built-in profiles including MiniLab 3 DAW display and pad feedback.
+- **File Hub & Themes** · Open File Hub (`Cmd/Ctrl+F`) for portable bundles, parallel WAV stem export and ReBirth `.rbs` import. Open Settings (`Cmd/Ctrl+,`) to choose Cadence Dark, Midnight Neon or Studio Light.
+- **Virtual MIDI controller** · On macOS or Linux, run `cargo run --release --bin cadence-midi` and choose **Cadence Virtual** in Devices → MIDI. [Play notes and automate controls](docs/guide/06-devices-audio-and-midi.md#play-through-virtual-midi-ports) with the same OS ports used by hardware.
+- [Audio Devices, Recording & MIDI](docs/guide/06-devices-audio-and-midi.md) covers recording, setup and troubleshooting.
 
 ---
 
@@ -97,42 +98,42 @@ Musical material stays linked and composable from first sketch to stage set:
 
 All captures below are `1440×860` Metal GPU renders driven by real-time 48 kHz engine telemetry across *Afterglow*, *Iron Circuit*, and *Fivefold Live*.
 
-| Interactive Signal Graph (`gG` · *Iron Circuit*) | 32-Bit Float Mixer Console (`gm` · *Afterglow*) |
+| Interactive Signal Graph (`G` → `E` → `2` · *Iron Circuit*) | 32-Bit Float Mixer Console (`4` · *Afterglow*) |
 | --- | --- |
 | ![Iron Circuit Interactive Signal Graph](docs/screenshots/02-signal-graph.png) | ![Afterglow 32-bit float Mixer Console](docs/screenshots/03-mixer.png) |
 
-| Eurorack Quick Panel (`gi` · *Afterglow*) | Eurorack Patchbay & `z-1` Feedback (`gi` · *Iron Circuit*) |
+| Eurorack Quick Panel (`3` · *Afterglow*) | Eurorack Patchbay & `z-1` Feedback (`3` · *Iron Circuit*) |
 | --- | --- |
 | ![Afterglow Eurorack Quick Panel](docs/screenshots/05-rack-panel.png) | ![Iron Circuit Eurorack Patchbay](docs/screenshots/11-rack-patchbay.png) |
 
-| `TR-808` 2D Zones Map (`gi` · *Iron Circuit*) | Project Macros Deck (`gk` · *Iron Circuit*) |
+| `TR-808` 2D Zones Map (`3` · *Iron Circuit*) | Project Macros Deck (`G` → `E` → `1` · *Iron Circuit*) |
 | --- | --- |
 | ![Iron Circuit TR-808 2D Zones Map](docs/screenshots/04-rack-zones.png) | ![Iron Circuit Project Macros Deck](docs/screenshots/07-macros-deck.png) |
 
 <details>
 <summary>More screenshots (11 more views: Sample Waveform &amp; Slicer Deck, Preset Browser, Filter PCF, Pattern Sub-Step Edit Roll, Action Palette, Audio &amp; MIDI Devices, Jam HUD, Take Deck, Light &amp; Neon themes)</summary>
 
-**Sample / Waveform & Slicer Deck (`gw` · *Afterglow*)**
+**Sample / Waveform & Slicer Deck (`5` · *Afterglow*)**
 
 ![Afterglow Sample Waveform and Slicer Deck](docs/screenshots/18-sample-deck.png)
 
-| 6-Category Preset Browser (`P` · *Iron Circuit*) | Rhythmic `Filter` & Response Curve (*Iron Circuit*) |
+| Preset Browser (*Iron Circuit*) | Rhythmic `Filter` & Response Curve (*Iron Circuit*) |
 | --- | --- |
 | ![Iron Circuit Preset Browser](docs/screenshots/14-preset-browser.png) | ![Iron Circuit Rhythmic Filter](docs/screenshots/06-fx-filter-pcf.png) |
 
-| Pattern Sub-Step Roll (*Afterglow*) | Fuzzy Action Palette (`` ` `` / `Cmd+K` · *Afterglow*) |
+| Pattern Sub-Step Roll (*Afterglow*) | Fuzzy Action Palette (`` ` `` / `Cmd/Ctrl+K` · *Afterglow*) |
 | --- | --- |
 | ![Afterglow Pattern Sub-Step Edit Roll](docs/screenshots/08-pattern-substeps.png) | ![Afterglow Fuzzy Action Palette](docs/screenshots/16-action-palette.png) |
 
-| `Devices · Audio` Interface & Input Meters (`gd`) | `Devices · MIDI` Controller & RGB Pads (`gd`) |
+| `Devices · Audio` Interface & Input Meters (`G` → `E` → `4`) | `Devices · MIDI` Controller & RGB Pads (`G` → `E` → `4`) |
 | --- | --- |
 | ![Afterglow Devices Audio Tab](docs/screenshots/12-devices-audio.png) | ![Afterglow Devices MIDI Tab](docs/screenshots/13-devices-midi.png) |
 
-| Jam Mode HUD & Bank Launchpad (`gj` · *Afterglow*) | Armed Take Deck & Visual Range (`gt` · *Fivefold Live*) |
+| Jam Mode HUD & Bank Launchpad (`Cmd/Ctrl+J` · *Afterglow*) | Armed Take Deck & Visual Range (`G` → `E` → `3` · *Fivefold Live*) |
 | --- | --- |
 | ![Afterglow Jam Mode HUD](docs/screenshots/09-jam-perform.png) | ![Fivefold Live Take Deck](docs/screenshots/15-take-deck.png) |
 
-| `Studio Light` Theme (`g,` · *Afterglow*) | Settings & `Midnight Neon` Theme (`g,` · *Afterglow*) |
+| `Studio Light` Theme (`Cmd/Ctrl+,` · *Afterglow*) | Settings & `Midnight Neon` Theme (`Cmd/Ctrl+,` · *Afterglow*) |
 | --- | --- |
 | ![Afterglow Studio Light Theme](docs/screenshots/10-studio-light.png) | ![Afterglow Settings in Midnight Neon](docs/screenshots/17-settings-neon.png) |
 
@@ -142,10 +143,11 @@ All captures below are `1440×860` Metal GPU renders driven by real-time 48 kHz 
 
 ## Essential Controls
 
-Press **`?`** anywhere in Cadence for the tabbed, `/` searchable reference (or see the full [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md)).
+Press **`?`** in Studio or Jam for the tabbed, `/` searchable reference (or see the full [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md)).
 
 | Input | Action |
 | --- | --- |
+| `1` · `2` · `3` · `4` · `5` in Studio | Score · Material Rack · Sound Rack · Mixer · Sample |
 | `Drag` · `Shift+Drag` · `Alt+Click` | Direct sculpt on dials, faders, notes, gate handles, clips, and curves · `0.1×` fine precision · reset / release live value |
 | `Right-Click` / `Q` · `G` · `T` · `V` · `Z` | Dwell-free contextual, Go/Lens, Transport, View, and Layout capsule radials |
 | `` ` `` or `Cmd/Ctrl+K` | Fuzzy Action Palette |
@@ -153,7 +155,9 @@ Press **`?`** anywhere in Cadence for the tabbed, `/` searchable reference (or s
 | `Double-click` lane · `+ Lane` · `+ New` / `+ Branch` | Zero-modal creation for patterns, lanes/racks, and derived materials |
 | `Middle-Click` *(Pattern Notes)* | Toggle on-canvas `Phrase Bloom` melodic continuation halo |
 | `Space` · `Home` · `\` | Play/pause · stop · toggle loop |
-| `M` · `R` *(MIDI)* · `Cmd/Ctrl+J` · `Alt+1..0` / `Alt+q..p` | 1-key MIDI Learn · live MIDI recording · Jam Mode · universal `Alt` live performance |
+| `M` · `R` in Devices → MIDI | MIDI Learn · rescan MIDI ports |
+| Action Palette → **Toggle MIDI Note + CC Recording** | Arm or disarm MIDI recording |
+| `Cmd/Ctrl+J` · `Alt+1..0` / `Alt+q..p` | Jam Mode · live performance |
 
 ---
 
@@ -176,7 +180,7 @@ cadence --import-rbs song.rbs
 cadence --project examples/iron-circuit/project.json --ctl
 cadence ctl state --compact
 cadence ctl action '{"op":"set_tempo","bpm":134.0}' --compact
-cadence ctl keys g m Space
+cadence ctl keys 4 Space
 cadence ctl screenshot --out /tmp/cadence.png
 cadence ctl listen --bars 17..25 --solo "Acid 303,808 Kit" --out /tmp/acid-check.wav
 

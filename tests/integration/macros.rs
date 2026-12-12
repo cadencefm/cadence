@@ -1073,7 +1073,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     app.apply_config(fixture).unwrap();
     app.set_config_persist_on_change(false);
     for val in [40u8, 60, 80, 100] {
-        let _ = app.handle_midi_event(MidiMessage::Control {
+        let _ = app.handle_midi(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: val,

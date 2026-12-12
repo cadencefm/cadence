@@ -4,11 +4,9 @@ use crate::sample_deck::{
     active_slice_index_for_cursor, effective_sampler_bounds, format_sample_time, is_wav_locator,
     sample_deck_window_with_follow,
 };
-use crate::state::SampleWaveformCache;
 use crate::SampleToolbarField;
 use cadence_core::dsp::{
-    compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, slice_regions,
-    step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS,
+    slice_regions, step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS,
 };
 use cadence_core::material::Id;
 use cadence_core::music::note_name;
@@ -18,9 +16,6 @@ use cadence_core::runtime::{
 };
 use std::path::Path;
 use std::sync::Arc;
-
-const WAVEFORM_DETAIL_BINS: usize = 512;
-const WAVEFORM_OVERVIEW_BINS: usize = 160;
 
 fn format_duration_short(frames: usize, sample_rate: u32) -> String {
     if sample_rate == 0 {
@@ -117,10 +112,10 @@ pub struct SampleDeckView {
     pub zoom: f32,
     pub v_zoom: f32,
     pub cursor_frame: usize,
-    pub peaks: Vec<(f32, f32)>,
+    pub peaks: Arc<[(f32, f32)]>,
     /// Parallel RMS envelope (`0.0..=1.0`, 1:1 with `peaks`) for dual-layer studio waveform rendering.
-    pub rms_peaks: Vec<f32>,
-    pub overview_peaks: Vec<(f32, f32)>,
+    pub rms_peaks: Arc<[f32]>,
+    pub overview_peaks: Arc<[(f32, f32)]>,
     pub cursor_time_label: String,
     pub duration_label: String,
     pub root_note_label: String,
@@ -364,9 +359,9 @@ impl App {
                 zoom: 1.0,
                 v_zoom,
                 cursor_frame: 0,
-                peaks: Vec::new(),
-                rms_peaks: Vec::new(),
-                overview_peaks: Vec::new(),
+                peaks: Arc::default(),
+                rms_peaks: Arc::default(),
+                overview_peaks: Arc::default(),
                 cursor_time_label: "0f".into(),
                 duration_label: "—".into(),
                 root_note_label: note_name(60),
@@ -421,9 +416,9 @@ impl App {
                 zoom: 1.0,
                 v_zoom,
                 cursor_frame: 0,
-                peaks: Vec::new(),
-                rms_peaks: Vec::new(),
-                overview_peaks: Vec::new(),
+                peaks: Arc::default(),
+                rms_peaks: Arc::default(),
+                overview_peaks: Arc::default(),
                 cursor_time_label: "0f".into(),
                 duration_label: "—".into(),
                 root_note_label: note_name(smp.root_midi),
@@ -440,7 +435,6 @@ impl App {
             };
         };
 
-        let target = (rack_id, zone_id, module_id);
         let total_frames = sample.frames;
         let (sample_start, sample_end) = effective_sampler_bounds(smp, total_frames);
         let loop_start = smp.loop_start.min(total_frames.saturating_sub(1));
@@ -460,73 +454,9 @@ impl App {
             prev_start,
         );
 
-        let (peaks, rms_peaks, overview_peaks) = {
-            let mut windows = self.assets.waveform_windows.borrow_mut();
-            let same_sample = |entry: &SampleWaveformCache| {
-                entry.target == target
-                    && entry.total_frames == total_frames
-                    && entry
-                        .sample
-                        .upgrade()
-                        .is_some_and(|prev| Arc::ptr_eq(&prev, &sample))
-            };
-            let hit = windows
-                .iter()
-                .position(|entry| {
-                    same_sample(entry)
-                        && entry.view_start_frame == view_start_frame
-                        && entry.view_end_frame == view_end_frame
-                })
-                .and_then(|idx| windows.remove(idx));
-            if let Some(window) = hit {
-                let data = (
-                    window.detail_peaks.to_vec(),
-                    window.detail_rms.to_vec(),
-                    window.overview_peaks.to_vec(),
-                );
-                windows.push_back(window);
-                data
-            } else {
-                let (detail_peaks_vec, detail_rms_vec) = compute_waveform_peaks_and_rms_window(
-                    &sample.left,
-                    sample.right.as_deref(),
-                    view_start_frame,
-                    view_end_frame,
-                    WAVEFORM_DETAIL_BINS,
-                );
-                let overview_arc: Arc<[(f32, f32)]> =
-                    if let Some(previous) = windows.iter().find(|entry| same_sample(entry)) {
-                        Arc::clone(&previous.overview_peaks)
-                    } else if sample.peaks.len() <= WAVEFORM_OVERVIEW_BINS {
-                        Arc::from(sample.peaks.as_ref())
-                    } else {
-                        Arc::from(compute_waveform_peaks_window(
-                            &sample.left,
-                            sample.right.as_deref(),
-                            0,
-                            total_frames,
-                            WAVEFORM_OVERVIEW_BINS,
-                        ))
-                    };
-                let detail_peaks_arc: Arc<[(f32, f32)]> = Arc::from(detail_peaks_vec.as_slice());
-                let detail_rms_arc: Arc<[f32]> = Arc::from(detail_rms_vec.as_slice());
-                let overview_vec = overview_arc.to_vec();
-                if windows.len() >= crate::layout::MAX_TILES {
-                    windows.pop_front();
-                }
-                windows.push_back(SampleWaveformCache {
-                    target,
-                    sample: Arc::downgrade(&sample),
-                    total_frames,
-                    view_start_frame,
-                    view_end_frame,
-                    detail_peaks: detail_peaks_arc,
-                    detail_rms: detail_rms_arc,
-                    overview_peaks: overview_arc,
-                });
-                (detail_peaks_vec, detail_rms_vec, overview_vec)
-            }
-        };
+        let waveform = self
+            .assets
+            .waveform(&sample, view_start_frame..view_end_frame);
 
         let cursor_time_label = format_sample_time(cursor_frame, sample.sample_rate);
         let duration_label = format_duration_short(total_frames, sample.sample_rate);
@@ -620,9 +550,9 @@ impl App {
             zoom,
             v_zoom,
             cursor_frame,
-            peaks,
-            rms_peaks,
-            overview_peaks,
+            peaks: waveform.peaks,
+            rms_peaks: waveform.rms,
+            overview_peaks: waveform.overview,
             cursor_time_label,
             duration_label,
             root_note_label,

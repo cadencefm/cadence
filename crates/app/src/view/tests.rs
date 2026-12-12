@@ -2040,7 +2040,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
     app.toggle_tile_pin(tile).unwrap();
     app.workspace.score_state_mut().zoom = 2.0;
-    app.workspace.pattern_state_mut().set_pattern_zoom(2.0);
+    app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
     for deck in [
         DeckKind::Mixer,
         DeckKind::Bank,
@@ -2374,7 +2374,7 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
     // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
     app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
-    app.workspace.pattern_state_mut().cursor = 0;
+    app.set_cursor(0);
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
@@ -3190,6 +3190,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
             s.v_zoom,
             s.view_start_frame,
             s.view_end_frame,
+            std::sync::Arc::clone(&s.rms_peaks),
         )
     };
     app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
@@ -3214,14 +3215,15 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     let right = window(&app, second);
     assert_eq!((right.0, right.1, right.2), (700, 2.0, 0.75));
     assert_ne!(left.4, right.4);
-    let cached_windows = app.assets.waveform_windows.borrow().len();
     for tile in [first, second, first] {
         app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
         assert!(!app.sample_ui().view_follow_cursor);
-        assert_eq!(window(&app, first), left);
-        assert_eq!(window(&app, second), right);
+        for (id, expected) in [(first, &left), (second, &right)] {
+            let current = window(&app, id);
+            assert_eq!(&current, expected);
+            assert!(std::sync::Arc::ptr_eq(&current.5, &expected.5));
+        }
     }
-    assert_eq!(app.assets.waveform_windows.borrow().len(), cached_windows);
     app.apply_pointer_op(ViewportOp::ResetDeckZoom {
         deck: DeckKind::Sample,
     })
@@ -3237,8 +3239,9 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
     use std::path::PathBuf;
     use std::sync::Arc;
     let (mut app, key) = sample_window_app();
-    let frames = app.assets.samples()[&key].frames;
-    let sr = app.assets.samples()[&key].sample_rate;
+    let sample = app.rack_sample(key).unwrap();
+    let frames = sample.frames;
+    let sr = sample.sample_rate;
     let snap = AudioSnapshot::default();
     let fv1 = app.frame_view(&snap, "silent");
     let sv1 = fv1
@@ -3284,30 +3287,19 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
     assert!(!sv1.root_note_label.is_empty());
     assert!(!sv1.crop_range_label.is_empty());
 
-    // Cache must be populated and reused on identical viewport frames.
-    let ptr_before = app
-        .assets
-        .waveform_windows
-        .borrow()
-        .back()
-        .expect("waveform cache populated")
-        .detail_rms
-        .as_ptr();
-    let _ = app.frame_view(&snap, "silent");
-    let ptr_after = app
-        .assets
-        .waveform_windows
-        .borrow()
-        .back()
-        .expect("waveform cache still present")
-        .detail_rms
-        .as_ptr();
-    assert_eq!(
-        ptr_before, ptr_after,
-        "identical viewport frame must hit SampleWaveformCache without rescanning PCM"
-    );
+    let repeat = app.frame_view(&snap, "silent");
+    let repeated = repeat
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert!(Arc::ptr_eq(&sv1.peaks, &repeated.peaks));
+    assert!(Arc::ptr_eq(&sv1.rms_peaks, &repeated.rms_peaks));
+    assert!(Arc::ptr_eq(&sv1.overview_peaks, &repeated.overview_peaks));
 
-    // Replacing Arc<SampleData> with identical frame count must invalidate cache via Weak ptr.
     let quiet_left: Box<[f32]> = vec![0.1; frames].into_boxed_slice();
     let sample_v2 = Arc::new(SampleData {
         path_label: "quiet.wav".into(),
@@ -3333,7 +3325,7 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
         .expect("SampleDeckView after reload");
     assert!(
         sv2.rms_peaks.iter().all(|&r| (r - 0.1).abs() < 1e-3),
-        "new Arc<SampleData> with same frame count must invalidate SampleWaveformCache"
+        "replacing the decoded audio must invalidate the waveform even at the same frame count"
     );
 }
 

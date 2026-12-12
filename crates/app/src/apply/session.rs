@@ -84,23 +84,12 @@ impl App {
         document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
         let base_changed = parent != *self.doc.asset_base();
         let bindings_changed = document::sample_bindings_changed(self.doc.project(), &saved);
-        self.doc
-            .record_saved_at(saved, parent.clone(), path.clone());
-        let file_name = path
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("project.json"));
-        self.assets
-            .library
-            .set_project_path(&parent.join(file_name));
+        self.doc.record_saved_at(saved, parent, path.clone());
+        if base_changed {
+            self.refresh_catalogs(state::CatalogRefresh::Project);
+        }
         if base_changed || bindings_changed {
             self.sync_loaded_samples();
-        }
-        if base_changed {
-            if !self.assets.custom_presets {
-                self.reload_presets();
-            } else {
-                self.reload_filter_grooves();
-            }
         }
         self.status = format!("Saved {}", path.display());
         self.note_project_success(&path);
@@ -136,7 +125,7 @@ impl App {
             // Surface the host's format-specific disabled-feature or unsupported-format error.
             let _ = self
                 .io
-                .import_bytes_with_presets(ext, &[], "", &self.assets.presets)?;
+                .import_bytes_with_presets(ext, &[], "", self.presets())?;
             anyhow::bail!("Unsupported import format for {}", path.display());
         };
         let bytes = self
@@ -147,9 +136,9 @@ impl App {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(spec.label);
-        let imported =
-            self.io
-                .import_bytes_with_presets(ext, &bytes, fallback, &self.assets.presets)?;
+        let imported = self
+            .io
+            .import_bytes_with_presets(ext, &bytes, fallback, self.presets())?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
         let json_path = path.with_extension("cadence.json");
         let out = self.replace_document(

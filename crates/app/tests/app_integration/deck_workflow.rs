@@ -337,8 +337,19 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     })
     .unwrap();
     a.set_arrange_cursor(None, 48);
+    a.apply(Action::CreateNode {
+        name: Some("Both motifs".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Stack,
+            bypassed: false,
+            main: node_id(&a, "One motif"),
+            side: vec![node_id(&a, "Two motif")],
+        },
+    })
+    .unwrap();
     a.set_cursor(3);
     a.set_source_cursor(1);
+    assert_eq!(a.source_cursor(), 1);
     a.set_query("motif");
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.workspace_zoomed());

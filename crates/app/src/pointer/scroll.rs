@@ -19,15 +19,7 @@ fn trunc_scroll_steps(delta: f32) -> isize {
 
 #[inline]
 fn step_clamped(cur: usize, delta: isize, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let max = len.saturating_sub(1);
-    if delta < 0 {
-        cur.saturating_sub(delta.unsigned_abs())
-    } else {
-        cur.saturating_add(delta as usize).min(max)
-    }
+    cur.saturating_add_signed(delta).min(len.saturating_sub(1))
 }
 
 impl App {
@@ -130,7 +122,7 @@ impl App {
                                     self.doc.flags(),
                                     self.live_projection(observed),
                                     req,
-                                    state.cursor,
+                                    state.position.step(),
                                     vis,
                                 )
                                 .ok()
@@ -143,28 +135,24 @@ impl App {
                         .is_some_and(|d| d.kind == DeckKind::Pattern)
                     && tile.is_none_or(|id| id == self.layout().focus())
                 {
-                    (state.cursor / vis) * vis
+                    (state.position.step() / vis) * vis
                 } else {
                     state.pattern_step_scroll
                 }
                 .min(max_start);
-                self.suspend_follow();
-                self.workspace.pattern_at_mut(tile).pattern_step_scroll = pre_follow_start;
-                self.workspace.pattern_at_mut(tile).pattern_free_pan = true;
-                if dx != 0 {
-                    let stride = if vis <= 8 { 1 } else { 4 };
-                    self.workspace.pattern_at_mut(tile).pattern_step_scroll =
-                        step_clamped(pre_follow_start, dx.saturating_mul(stride), max_start + 1);
-                }
-                if dy != 0 {
-                    let is_notes = node
-                        .and_then(|id| self.doc.project().node_type(id).ok())
-                        .is_some_and(|t| t == cadence_core::material::NodeType::Notes);
-                    if is_notes {
-                        self.workspace.pattern_at_mut(tile).pattern_pitch_scroll =
-                            (self.workspace.pattern_at(tile).pattern_pitch_scroll + dy)
-                                .clamp(-127, 127);
-                    }
+                let vertical = if dy != 0
+                    && node.is_some_and(|id| {
+                        matches!(self.project().node_type(id), Ok(NodeType::Notes))
+                    }) {
+                    dy
+                } else {
+                    0
+                };
+                if self
+                    .workspace
+                    .pan_material(tile, pre_follow_start, vis, max_start, dx, vertical)
+                {
+                    self.suspend_follow();
                 }
             }
             DeckKind::Sample => {

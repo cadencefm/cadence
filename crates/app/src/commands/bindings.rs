@@ -3,7 +3,7 @@
 
 use super::{
     resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ChordVerb, ConfirmVerb,
-    FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalVerb,
+    FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalSpec, NormalVerb,
     OverlayModeSet, OverlaySubMode, PropertyMove, PropertyVerb, ScopeSet, ScopedBinding,
     SettingsVerb, Unscoped,
 };
@@ -55,156 +55,64 @@ const fn cbind(
 // 1. Stationary Left-Hand `WASD`-Zone Workspace Keymap ("Zero Keyboard Workspace Nav")
 // ============================================================================
 
-pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
-    // Command Palette, Help & Filter
-    sbind(ScopeSet::Global, ch('`'), NormalVerb::OpenPalette, false),
-    sbind(ScopeSet::Global, ch('?'), NormalVerb::OpenHelp, false),
-    sbind(ScopeSet::Global, ch('/'), NormalVerb::OpenSearch, false),
-    // Direct Top-Row Deck Focus (`1..5`) & Pane Cycling (`Tab` / `Shift+Tab`)
-    sbind(ScopeSet::Global, ch('1'), NormalVerb::FocusArrange, false),
-    sbind(ScopeSet::Global, ch('2'), NormalVerb::FocusPattern, false),
-    sbind(ScopeSet::Global, ch('3'), NormalVerb::FocusRack, false),
-    sbind(ScopeSet::Global, ch('4'), NormalVerb::FocusMixer, false),
-    sbind(ScopeSet::Global, ch('5'), NormalVerb::FocusSample, false),
-    sbind(
-        ScopeSet::Global,
-        KeyCode::Tab,
-        NormalVerb::CycleFocusNext,
-        true,
-    ),
-    sbind(
-        ScopeSet::Global,
-        KeyCode::BackTab,
-        NormalVerb::CycleFocusPrev,
-        true,
-    ),
-    // Left-Hand Cursor Pie Radials (`Q`, `G`, `T`, `Z`, `V`)
-    sbind(ScopeSet::Global, ch('q'), NormalVerb::OpenTargetPie, false),
-    sbind(ScopeSet::Global, ch('Q'), NormalVerb::OpenTargetPie, false),
-    sbind(ScopeSet::Global, ch('g'), NormalVerb::OpenGoPie, false),
-    sbind(ScopeSet::Global, ch('G'), NormalVerb::OpenGoPie, false),
-    sbind(
-        ScopeSet::Global,
-        ch('t'),
-        NormalVerb::OpenTransportPie,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('T'),
-        NormalVerb::OpenTransportPie,
-        false,
-    ),
-    sbind(ScopeSet::Global, ch('z'), NormalVerb::OpenLayoutPie, false),
-    sbind(ScopeSet::Global, ch('Z'), NormalVerb::OpenLayoutPie, false),
-    sbind(ScopeSet::Global, ch('v'), NormalVerb::OpenLensPie, false),
-    sbind(ScopeSet::Global, ch('V'), NormalVerb::OpenLensPie, false),
-    // Hover-First Left-Hand Studio Verbs
-    sbind(ScopeSet::Global, ch('w'), NormalVerb::MuteOrBypass, false),
-    sbind(ScopeSet::Global, ch('W'), NormalVerb::MuteOrBypass, false),
-    sbind(ScopeSet::Global, ch('s'), NormalVerb::SoloTarget, false),
-    sbind(ScopeSet::Global, ch('S'), NormalVerb::SoloTarget, false),
-    sbind(
-        ScopeSet::Global,
-        ch('e'),
-        NormalVerb::ExactValueEntry,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('E'),
-        NormalVerb::ExactValueEntry,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('='),
-        NormalVerb::ExactValueEntry,
-        false,
-    ),
-    sbind(ScopeSet::Global, ch('0'), NormalVerb::ResetDefault, false),
-    sbind(
-        ScopeSet::Global,
-        ch('r'),
-        NormalVerb::RenameOrProperties,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('R'),
-        NormalVerb::RenameOrProperties,
-        false,
-    ),
-    sbind(ScopeSet::Global, ch('m'), NormalVerb::MidiLearn, false),
-    sbind(ScopeSet::Global, ch('M'), NormalVerb::MidiLearn, false),
-    sbind(ScopeSet::Global, ch('a'), NormalVerb::AuditionTarget, false),
-    sbind(ScopeSet::Global, ch('A'), NormalVerb::AuditionTarget, false),
-    sbind(
-        ScopeSet::Global,
-        ch('d'),
-        NormalVerb::DuplicateOrDerive,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('D'),
-        NormalVerb::DeriveTransform,
-        false,
-    ),
-    sbind(ScopeSet::Global, ch('f'), NormalVerb::FitFrameZoom, false),
-    sbind(ScopeSet::Global, ch('F'), NormalVerb::FitFrameZoom, false),
-    sbind(ScopeSet::Global, ch('x'), NormalVerb::DeleteOrClear, false),
-    sbind(
-        ScopeSet::Global,
-        KeyCode::Delete,
-        NormalVerb::DeleteOrClear,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        KeyCode::Backspace,
-        NormalVerb::GoBack,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('X'),
-        NormalVerb::DeleteContainer,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('c'),
-        NormalVerb::ComposeOrCreate,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        ch('C'),
-        NormalVerb::ComposeOrCreate,
-        false,
-    ),
-    sbind(
-        ScopeSet::Global,
-        KeyCode::Enter,
-        NormalVerb::ActivateOrOpen,
-        false,
-    ),
-    // Transport
-    sbind(ScopeSet::Global, ch(' '), NormalVerb::TogglePlay, false),
-    sbind(
-        ScopeSet::Global,
-        ch('\\'),
-        NormalVerb::ToggleSongLoop,
-        false,
-    ),
+const GLOBAL: NormalSpec = NormalSpec {
+    scope: ScopeSet::Global,
+    shifted: false,
+};
+const SHIFT: NormalSpec = NormalSpec {
+    shifted: true,
+    ..GLOBAL
+};
+
+pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
+    sbind(GLOBAL, ch('`'), NormalVerb::OpenPalette, false),
+    sbind(GLOBAL, ch('?'), NormalVerb::OpenHelp, false),
+    sbind(GLOBAL, ch('/'), NormalVerb::OpenSearch, false),
+    sbind(GLOBAL, ch('1'), NormalVerb::FocusArrange, false),
+    sbind(GLOBAL, ch('2'), NormalVerb::FocusPattern, false),
+    sbind(GLOBAL, ch('3'), NormalVerb::FocusRack, false),
+    sbind(GLOBAL, ch('4'), NormalVerb::FocusMixer, false),
+    sbind(GLOBAL, ch('5'), NormalVerb::FocusSample, false),
+    sbind(GLOBAL, KeyCode::Tab, NormalVerb::CycleFocusNext, true),
+    sbind(GLOBAL, KeyCode::BackTab, NormalVerb::CycleFocusPrev, true),
+    sbind(GLOBAL, ch('q'), NormalVerb::OpenTargetPie, false),
+    sbind(GLOBAL, ch('g'), NormalVerb::OpenGoPie, false),
+    sbind(GLOBAL, ch('t'), NormalVerb::OpenTransportPie, false),
+    sbind(GLOBAL, ch('z'), NormalVerb::OpenLayoutPie, false),
+    sbind(GLOBAL, ch('v'), NormalVerb::OpenLensPie, false),
+    sbind(GLOBAL, ch('w'), NormalVerb::MuteOrBypass, false),
+    sbind(GLOBAL, ch('s'), NormalVerb::SoloTarget, false),
+    sbind(GLOBAL, ch('e'), NormalVerb::ExactValueEntry, false),
+    sbind(GLOBAL, ch('='), NormalVerb::ExactValueEntry, false),
+    sbind(GLOBAL, ch('0'), NormalVerb::ResetDefault, false),
+    sbind(GLOBAL, ch('r'), NormalVerb::RenameOrProperties, false),
+    sbind(GLOBAL, ch('m'), NormalVerb::MidiLearn, false),
+    sbind(GLOBAL, ch('a'), NormalVerb::AuditionTarget, false),
+    sbind(GLOBAL, ch('d'), NormalVerb::DuplicateOrDerive, false),
+    sbind(SHIFT, ch('d'), NormalVerb::DeriveTransform, false),
+    sbind(GLOBAL, ch('f'), NormalVerb::FitFrameZoom, false),
+    sbind(GLOBAL, ch('x'), NormalVerb::DeleteOrClear, false),
+    sbind(GLOBAL, KeyCode::Delete, NormalVerb::DeleteOrClear, false),
+    sbind(GLOBAL, KeyCode::Backspace, NormalVerb::GoBack, false),
+    sbind(SHIFT, ch('x'), NormalVerb::DeleteContainer, false),
+    sbind(GLOBAL, ch('c'), NormalVerb::ComposeOrCreate, false),
+    sbind(GLOBAL, KeyCode::Enter, NormalVerb::ActivateOrOpen, false),
+    sbind(GLOBAL, ch(' '), NormalVerb::TogglePlay, false),
+    sbind(SHIFT, ch(' '), NormalVerb::PlayFromTarget, false),
+    sbind(GLOBAL, ch('\\'), NormalVerb::ToggleSongLoop, false),
 ];
 
 pub(crate) fn resolve_normal_binding(
     scope: NormalScope,
-    code: KeyCode,
-) -> Option<&'static ScopedBinding<ScopeSet, NormalVerb>> {
-    resolve_scoped_binding(NORMAL_BINDINGS, scope, code)
+    key: KeyEvent,
+) -> Option<&'static ScopedBinding<NormalSpec, NormalVerb>> {
+    let shifted = key.modifiers.contains(KeyModifiers::SHIFT)
+        || matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase());
+    let code = match key.code {
+        KeyCode::Char(c) => ch(c.to_ascii_lowercase()),
+        code => code,
+    };
+    resolve_scoped_binding(NORMAL_BINDINGS, (scope, shifted), code)
 }
 
 // ============================================================================
@@ -443,6 +351,24 @@ pub(crate) fn normalize_chord_key(key: KeyEvent) -> (KeyCode, bool) {
         other => other,
     };
     (norm, shifted)
+}
+
+/// Text fields handle clear and commit before the scoped command map.
+pub(crate) const CLEAR_TEXT: KeyCode = ch('u');
+
+impl KeyEvent {
+    /// Translate the platform command key to the control chord used by Studio.
+    /// Leave unassigned system shortcuts such as minimize and hide to the OS.
+    pub fn with_command_modifier(mut self) -> Option<Self> {
+        let (code, _) = normalize_chord_key(self);
+        if !matches!(code, KeyCode::Enter | CLEAR_TEXT)
+            && !CHORD_BINDINGS.iter().any(|binding| binding.key == code)
+        {
+            return None;
+        }
+        self.modifiers |= KeyModifiers::CONTROL;
+        Some(self)
+    }
 }
 
 pub(crate) fn resolve_chord_binding(

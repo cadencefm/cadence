@@ -295,7 +295,9 @@ impl App {
                 let meter = self.material_meter(occurrence);
                 let span = Span::pattern(length, meter.steps_per_bar());
                 let following = self.session.follow().active();
-                let viewport = self.workspace.pattern_at_mut(tile);
+                let Some(viewport) = self.workspace.material_viewport_mut(tile) else {
+                    return;
+                };
                 let zoom = span.apply(viewport.pattern_zoom(), change);
                 let visible = span.visible(zoom);
                 viewport.set_pattern_zoom(zoom);
@@ -303,9 +305,9 @@ impl App {
                     viewport.set_pattern_v_zoom(1.0);
                     viewport.pattern_pitch_scroll = 0;
                     viewport.pattern_free_pan = false;
-                    viewport.pattern_step_scroll =
-                        (viewport.cursor / visible * visible).min(length.saturating_sub(visible));
-                    self.workspace.view_mut().pattern_pitch_range_lock = None;
+                    viewport.pattern_step_scroll = (viewport.position.step() / visible * visible)
+                        .min(length.saturating_sub(visible));
+                    viewport.position.clear_pitch_lock();
                 } else if let Zoom::Scale(_, Some(anchor)) = change {
                     if !following {
                         viewport.pattern_step_scroll = anchor.origin(visible, length);
@@ -426,10 +428,13 @@ impl App {
                     state::PATTERN_V_ZOOM_MIN,
                     state::PATTERN_V_ZOOM_MAX,
                 );
-                self.workspace.pattern_at_mut(tile).set_pattern_v_zoom(next);
+                let Some(viewport) = self.workspace.material_viewport_mut(tile) else {
+                    return;
+                };
+                viewport.set_pattern_v_zoom(next);
                 if (next - 1.0).abs() <= 1e-4 {
-                    self.workspace.pattern_at_mut(tile).pattern_pitch_scroll = 0;
-                    self.workspace.view_mut().pattern_pitch_range_lock = None;
+                    viewport.pattern_pitch_scroll = 0;
+                    viewport.position.clear_pitch_lock();
                 }
                 self.status = format!("Material Rack vertical zoom {:.0}%", next * 100.0);
             }

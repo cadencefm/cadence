@@ -7,12 +7,16 @@ use crate::layout::{
     TileId,
 };
 mod focus;
+mod material;
+pub(crate) use material::{MaterialPick, MaterialPosition, MaterialRange};
+mod subject;
+pub(crate) use subject::MaterialContext;
 mod tiles;
 mod viewport;
 mod zoom;
 use crate::state::{ArrangeUiState, RackUiState, SampleDeckUiState, ViewState};
 use crate::{App, EditScope};
-use cadence_core::material::{Edit, Id, NodeBody};
+use cadence_core::material::{Edit, Id, Project};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{EntityRef, ParamRef};
 pub(crate) use focus::{Navigation, Selection};
@@ -281,17 +285,24 @@ impl Workspace {
     pub(crate) fn pattern_state(&self) -> &DeckState {
         self.pattern_at(None)
     }
-    pub(crate) fn pattern_state_mut(&mut self) -> &mut DeckState {
-        self.pattern_at_mut(None)
+    fn pattern_state_mut(&mut self) -> &mut DeckState {
+        self.layout
+            .active_tile_id_for_kind(DeckKind::Pattern)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_pattern_state, |deck| &mut deck.state)
     }
     pub(crate) fn pattern_at(&self, tile: Option<TileId>) -> &DeckState {
         self.lens_at(DeckKind::Pattern, tile)
             .map_or(&self.fallback_pattern_state, |d| &d.state)
     }
-    pub(crate) fn pattern_at_mut(&mut self, tile: Option<TileId>) -> &mut DeckState {
-        self.lens_id(DeckKind::Pattern, tile)
-            .and_then(|id| self.layout.deck_mut(id))
-            .map_or(&mut self.fallback_pattern_state, |d| &mut d.state)
+    fn material_viewport_mut(&mut self, tile: Option<TileId>) -> Option<&mut DeckState> {
+        let Some(id) = tile else {
+            return Some(self.pattern_state_mut());
+        };
+        self.layout
+            .deck_mut(id)
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .map(|deck| &mut deck.state)
     }
     /// Authoritative [`MaterialRackState`] for the active Material Rack tile.
     pub(crate) fn material_state(&self) -> &MaterialRackState {
@@ -299,19 +310,8 @@ impl Workspace {
     }
 
     /// Mutable [`MaterialRackState`] for the active Material Rack tile.
-    pub(crate) fn material_state_mut(&mut self) -> &mut MaterialRackState {
+    fn material_state_mut(&mut self) -> &mut MaterialRackState {
         &mut self.pattern_state_mut().material
-    }
-
-    /// Mutable [`MaterialRackState`] for a specific `TileId`.
-    pub(crate) fn material_state_for_tile_mut(
-        &mut self,
-        tile_id: TileId,
-    ) -> Option<&mut MaterialRackState> {
-        self.layout
-            .deck_mut(tile_id)
-            .filter(|d| d.kind == DeckKind::Pattern)
-            .map(|d| &mut d.state.material)
     }
 
     pub(crate) fn score_state(&self) -> &ScoreLensState {
@@ -349,14 +349,6 @@ impl Workspace {
             }
             EditScope::Definition => {}
         }
-    }
-
-    pub(crate) fn pattern_selection(&self) -> &crate::selection::PatternSelection {
-        self.pattern_state().pattern_selection()
-    }
-
-    pub(crate) fn pattern_selection_mut(&mut self) -> &mut crate::selection::PatternSelection {
-        self.pattern_state_mut().pattern_selection_mut()
     }
 
     /// Authoritative control-row cursor for the active object/rack tile.
@@ -559,59 +551,12 @@ impl App {
         ctx
     }
 
-    /// True if `root` equals `needle` or references `needle` anywhere in its upstream Material DAG
-    /// (following `Apply::main`, `Apply::side`, and `Variation::base` with cycle protection).
-    pub(crate) fn node_depends_on(&self, root: Id, needle: Id) -> bool {
-        self.node_depends_on_in_scope(root, needle, None)
-    }
-
-    /// Same as [`App::node_depends_on`], honoring optional scoped `node_overrides` (`Section` or
-    /// `Instance`) so an active visit/section override stays anchored inside its Material Rack.
-    pub(crate) fn node_depends_on_in_scope(
-        &self,
-        root: Id,
-        needle: Id,
-        scope: Option<cadence_core::material::NodeOverrideScope>,
-    ) -> bool {
-        if root == needle {
-            return true;
-        }
-        let project = self.doc.project();
-        let mut stack = vec![root];
-        let mut seen = HashSet::new();
-        while let Some(authored) = stack.pop() {
-            if authored == needle {
-                return true;
-            }
-            let (effective, _) = project.resolve_node_override(scope, authored);
-            if effective == needle {
-                return true;
-            }
-            if !seen.insert(effective) {
-                continue;
-            }
-            if let Some(node) = project.node(effective) {
-                match &node.body {
-                    NodeBody::Apply { main, side, .. } => {
-                        stack.push(*main);
-                        stack.extend(side.iter().copied());
-                    }
-                    NodeBody::Variation { base, .. } => {
-                        stack.push(*base);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        false
-    }
-
     /// Count distinct uses, preserving the first audible position when a rest
     /// splits a placement inside the same visit.
     pub(crate) fn material_uses(&self, node: Id) -> Vec<crate::layout::MaterialOccurrence> {
         let project = self.project();
         let sheets = project.sheets();
-        let mut index = MaterialUses::new(self, node);
+        let mut index = MaterialUses::new(project, node);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for lane in &project.lanes {
@@ -652,16 +597,15 @@ impl App {
 /// Partition visible material at conductor boundaries without splitting
 /// authored blocks or their drag handles. Cache each graph walk for the query.
 pub(crate) struct MaterialUses<'a> {
-    app: &'a App,
+    project: &'a Project,
     node: Id,
     cuts: Vec<u32>,
     cache: std::collections::HashMap<(Id, Option<cadence_core::material::NodeOverrideScope>), bool>,
 }
 
 impl<'a> MaterialUses<'a> {
-    pub(crate) fn new(app: &'a App, node: Id) -> Self {
-        let mut cuts: Vec<_> = app
-            .project()
+    pub(crate) fn new(project: &'a Project, node: Id) -> Self {
+        let mut cuts: Vec<_> = project
             .placed_sections()
             .flat_map(|(inst, section)| {
                 [
@@ -673,7 +617,7 @@ impl<'a> MaterialUses<'a> {
         cuts.sort_unstable();
         cuts.dedup();
         Self {
-            app,
+            project,
             node,
             cuts,
             cache: Default::default(),
@@ -689,7 +633,7 @@ impl<'a> MaterialUses<'a> {
         let Some(place) = played.as_play() else {
             return;
         };
-        let project = self.app.project();
+        let project = self.project;
         let mut start = played.from;
         let i = self.cuts.partition_point(|&step| step <= start);
         let j = if place.context == ContextMode::Follow {
@@ -706,9 +650,7 @@ impl<'a> MaterialUses<'a> {
             let scope = project.override_scope_for(anchor);
             let used = self.cache.entry((place.node, scope)).or_insert_with(|| {
                 project.resolve_node_override(scope, self.node).0 == self.node
-                    && self
-                        .app
-                        .node_depends_on_in_scope(place.node, self.node, scope)
+                    && project.contains_material(place.node, self.node, scope)
             });
             if *used {
                 let visit = played
@@ -823,8 +765,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(app.node_depends_on(derived_id, base_id));
-        assert!(!app.node_depends_on(base_id, derived_id));
+        assert!(app.project().derives_from(derived_id, base_id));
+        assert!(!app.project().derives_from(base_id, derived_id));
 
         let uses = app.material_uses(base_id);
         let first_pl = app.project().lanes[0].placements[0].id;
@@ -880,9 +822,12 @@ mod tests {
         );
         let sheets = app.project().sheets();
         let span = &sheets.lane(lane)[0];
-        assert_eq!(MaterialUses::new(&app, source).ranges(span), vec![0..32]);
         assert_eq!(
-            MaterialUses::new(&app, replacement).ranges(span),
+            MaterialUses::new(app.project(), source).ranges(span),
+            vec![0..32]
+        );
+        assert_eq!(
+            MaterialUses::new(app.project(), replacement).ranges(span),
             vec![32..64]
         );
     }

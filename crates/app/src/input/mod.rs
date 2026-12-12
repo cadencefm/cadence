@@ -26,10 +26,8 @@ pub(super) struct Input {
     pub(super) workspace_mode: WorkspaceMode,
     /// A count typed before a command, such as the 4 in `4l`.
     pub(super) count: Option<usize>,
-    /// Keys sounding notes: the key, its instrument and MIDI note.
-    pub(super) held: Vec<(char, Id, u8)>,
-    /// MIDI notes sounding: the note and its instrument.
-    pub(super) midi_held: Vec<(u8, Id)>,
+    /// The original destination stays bound to the key until release.
+    held: std::collections::BTreeMap<char, RackNoteOff>,
     /// The octave of the Jam keyboard.
     pub(super) octave: i8,
     /// The lane whose layer is open after a lane key: the next key chooses
@@ -51,8 +49,7 @@ impl Default for Input {
             drag: Default::default(),
             workspace_mode: WorkspaceMode::Normal,
             count: None,
-            held: Vec::new(),
-            midi_held: Vec::new(),
+            held: Default::default(),
             octave: 4,
             lane_layer: None,
             focused_lane: None,
@@ -63,6 +60,18 @@ impl Default for Input {
 }
 
 impl Input {
+    pub(crate) fn held_pitches(&self) -> impl Iterator<Item = u8> + '_ {
+        self.held.values().map(|n| n.midi)
+    }
+
+    fn release_key(&mut self, key: char) -> Option<RackNoteOff> {
+        self.held.remove(&key.to_ascii_lowercase())
+    }
+
+    fn release_notes(&mut self) -> Vec<RackNoteOff> {
+        std::mem::take(&mut self.held).into_values().collect()
+    }
+
     /// Drop project-specific input targets. Keep held notes until the controller
     /// drains their note-offs to the host, and preserve the player's octave.
     pub(crate) fn reset_document_context(&mut self) {

@@ -191,11 +191,11 @@ impl HelpTab {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct HelpEntry {
     pub tab: HelpTab,
     pub category: &'static str,
-    pub keys: &'static str,
+    pub keys: String,
     pub summary: &'static str,
 }
 
@@ -466,8 +466,6 @@ impl crate::SettingsUiState {
         }
     }
 }
-
-pub use crate::commands::HELP_ENTRIES;
 
 impl App {
     pub(crate) fn build_help_view(&self) -> HelpView {
@@ -1056,13 +1054,8 @@ impl App {
                 }
                 let source_node_id = self.node(*node_id).and_then(|n| {
                     let srcs = n.body.sources();
-                    srcs.get(
-                        self.workspace
-                            .pattern_state()
-                            .source_cursor
-                            .min(srcs.len().saturating_sub(1)),
-                    )
-                    .copied()
+                    srcs.get(self.source_cursor().min(srcs.len().saturating_sub(1)))
+                        .copied()
                 });
                 Some(FocusedEntityAnchor::PatternStep {
                     step: *step,
@@ -1201,7 +1194,7 @@ impl App {
                 }),
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.workspace.pattern_state().cursor,
+                        step: self.cursor(),
                         voice: self.note_voice(),
                         source_node_id: None,
                     })
@@ -1226,7 +1219,7 @@ impl App {
             RadialTarget::Leader(_) => match scope {
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.workspace.pattern_state().cursor,
+                        step: self.cursor(),
                         voice: self.note_voice(),
                         source_node_id: None,
                     })

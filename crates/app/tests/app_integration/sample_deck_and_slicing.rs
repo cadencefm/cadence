@@ -686,10 +686,9 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     };
     assert_eq!(
         req.target,
-        BounceTarget::RackZone {
+        BounceTarget::ReplaceZone {
             rack: vocal_id,
-            zone_index: Some(0),
-            midi: None,
+            zone_id: app.voice_patch(vocal_id).unwrap().zones[0].id,
             zone_name: None,
         }
     );

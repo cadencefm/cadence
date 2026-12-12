@@ -282,54 +282,11 @@ impl DraftField {
         }
     }
 
-    pub(super) fn is_reference(self) -> bool {
-        matches!(
-            self,
-            Self::Notes
-                | Self::Degrees
-                | Self::Rhythm
-                | Self::Source
-                | Self::AltSource
-                | Self::ExtraNodes
-                | Self::VelocitySource
-                | Self::GateSource
-                | Self::ControlSource
-        )
-    }
-
     pub(super) fn workflow_input_kind(self) -> DraftInput {
+        if let Some(kind) = self.picker_input() {
+            return kind;
+        }
         match self {
-            Self::RackTemplate
-            | Self::Sample
-            | Self::KitSource
-            | Self::Phase
-            | Self::RackRole
-            | Self::EffectKind
-            | Self::PresetCategory
-            | Self::BounceAction
-            | Self::BounceScope
-            | Self::BounceTarget
-            | Self::BounceCreateLane
-            | Self::RecordAction
-            | Self::RecordMode => DraftInput::Choice,
-            Self::Node
-            | Self::Rack
-            | Self::Lane
-            | Self::Preset
-            | Self::SectionHarmony
-            | Self::RackOutput
-            | Self::EffectRack
-            | Self::SendSource
-            | Self::SendTarget
-            | Self::DuckSource
-            | Self::DuckTarget
-            | Self::ModNode
-            | Self::ModTarget
-            | Self::ModParam
-            | Self::BounceLane
-            | Self::BounceNode
-            | Self::BounceZoneRack
-            | Self::BounceZone => DraftInput::Reference,
             Self::SampleFolder
             | Self::SectionKey
             | Self::SectionTempo
@@ -372,10 +329,11 @@ pub(super) struct FormInputState {
 }
 
 impl FormInputState {
-    pub(super) fn reset_on_enter(&mut self) {
-        self.query.clear();
-        self.searching = false;
-        self.error = None;
+    pub(super) fn push_query_char(&mut self, c: char) {
+        const MAX_QUERY_CHARS: usize = 120;
+        if self.query.chars().count() < MAX_QUERY_CHARS {
+            self.query.push(c);
+        }
     }
 
     pub(super) fn begin_search(&mut self) {
@@ -511,12 +469,7 @@ pub(super) fn is_name(field: DraftField) -> bool {
 /// workflows, `Action::RenameRack`, and `Action::RenameEffect`.
 pub(crate) fn validate_printable_name(entity: &str, name: &str, limit: usize) -> Result<String> {
     let trimmed = name.trim();
-    ensure!(
-        !trimmed.is_empty()
-            && trimmed.chars().count() <= limit
-            && !trimmed.chars().any(char::is_control),
-        "{entity} name must be 1–{limit} printable characters"
-    );
+    cadence_core::params::validate_entity_name(trimmed, limit, entity)?;
     Ok(trimmed.to_string())
 }
 
@@ -562,21 +515,6 @@ where
     );
     Ok(value)
 }
-
-pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> Result<i16> {
-    let value = text
-        .trim()
-        .parse::<i16>()
-        .with_context(|| format!("{label} must be an integer"))?;
-    ensure!(
-        (low..=high).contains(&value),
-        "{label} must be {low}..{high}"
-    );
-    Ok(value)
-}
-
-/// Parse a percentage or unit-decimal scalar held within `bounds` (delegating to `cadence-core`).
-pub(super) use cadence_core::params::parse_percent_in;
 
 /// Parse a section key override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `"F major"` / `"D3 dorian"`).
 pub(super) fn parse_section_key(
@@ -653,8 +591,6 @@ pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSigna
     }
     Ok(Some(TimeSignature::parse(trimmed)?))
 }
-
-pub(super) use cadence_core::params::parse_midi_note;
 
 fn parse_units(text: &str) -> Result<(u32, bool)> {
     let text = text.trim();

@@ -6,7 +6,7 @@ use super::common::demo_app;
 use cadence_app::drafts::{
     Draft, DraftField, DraftOutcome, WorkflowContext, WorkflowDraft, WorkflowKind, WorkflowOutcome,
 };
-use cadence_app::view::{OverlayView, HELP_ENTRIES};
+use cadence_app::view::OverlayView;
 use cadence_app::{
     Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MemoryHostIo, RackTab,
@@ -637,7 +637,13 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     app.press_keys(["Esc"]).unwrap();
 
     // 7. `?` Help documents left-hand rename (`R rename/props`) cleanly.
-    assert!(HELP_ENTRIES
+    app.press_keys(["?"]).unwrap();
+    let Some(OverlayView::Help(help)) = app.frame_view(&AudioSnapshot::default(), "").overlay
+    else {
+        panic!("Expected Help");
+    };
+    assert!(help
+        .entries
         .iter()
         .any(|e| e.category == "LEFT-HAND CLUSTER" && e.keys.contains("R rename/props")));
 }

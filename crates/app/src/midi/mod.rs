@@ -20,18 +20,18 @@ pub(super) const RELATIVE_STEP: f32 = 0.015;
 
 /// Typed rows of the `DEVICE & PROFILE` section on the MIDI Devices tab,
 /// mirroring [`crate::AudioDeckRow`] and [`crate::SettingsCoreRow`].
-#[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MidiDeckRow {
-    In = 0,
-    Out = 1,
-    Profile = 2,
-    Pads = 3,
-    Pickup = 4,
+    In,
+    Out,
+    Profile,
+    Pads,
+    Pickup,
 }
 
 impl MidiDeckRow {
-    pub const COUNT: usize = 5;
+    const ROWS: &'static [Self] = &[Self::In, Self::Out, Self::Profile, Self::Pads, Self::Pickup];
+    pub const COUNT: usize = Self::ROWS.len();
 
     pub const fn last_index(mappings: usize) -> usize {
         Self::COUNT - 1 + mappings
@@ -41,15 +41,8 @@ impl MidiDeckRow {
         self as usize
     }
 
-    pub const fn from_index(idx: usize) -> Option<Self> {
-        match idx {
-            0 => Some(Self::In),
-            1 => Some(Self::Out),
-            2 => Some(Self::Profile),
-            3 => Some(Self::Pads),
-            4 => Some(Self::Pickup),
-            _ => None,
-        }
+    pub fn from_index(idx: usize) -> Option<Self> {
+        Self::ROWS.get(idx).copied()
     }
 }
 
@@ -61,21 +54,68 @@ pub struct MidiLogEntry {
     pub action: String,
 }
 
-/// Request from `cadence-app` to the host bridge to change connected hardware MIDI ports.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The connection requested or observed for one direction. Only a previously
+/// configured or connected port may reconnect after a hardware change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MidiPort {
+    #[default]
+    Off,
+    Connected(String),
+    Missing(String),
+}
+
+impl MidiPort {
+    pub fn active(&self) -> Option<&str> {
+        match self {
+            Self::Connected(name) => Some(name),
+            Self::Off | Self::Missing(_) => None,
+        }
+    }
+
+    pub(crate) fn reconcile(&self, available: &[String]) -> Option<Self> {
+        match self {
+            Self::Off => None,
+            Self::Connected(name) if !available.contains(name) => Some(Self::Missing(name.clone())),
+            Self::Missing(name) if available.iter().filter(|other| *other == name).count() == 1 => {
+                Some(Self::Connected(name.clone()))
+            }
+            Self::Connected(_) | Self::Missing(_) => None,
+        }
+    }
+}
+
+impl From<Option<String>> for MidiPort {
+    fn from(port: Option<String>) -> Self {
+        port.map_or(Self::Off, Self::Connected)
+    }
+}
+
+/// An absent direction leaves its current connection intact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MidiConnectRequest {
-    /// `None` = unchanged, `Some(None)` = disconnect, `Some(Some(name))` = connect matching port.
-    pub input: Option<Option<String>>,
-    /// `None` = unchanged, `Some(None)` = disconnect, `Some(Some(name))` = connect matching port.
-    pub output: Option<Option<String>>,
+    pub input: Option<MidiPort>,
+    pub output: Option<MidiPort>,
+}
+
+impl MidiConnectRequest {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none() && self.output.is_none()
+    }
+
+    pub fn merge(&mut self, next: Self) {
+        if next.input.is_some() {
+            self.input = next.input;
+        }
+        if next.output.is_some() {
+            self.output = next.output;
+        }
+    }
 }
 
 impl App {
     /// Whether the Devices lens currently has focus.
     pub fn devices_focused(&self) -> bool {
-        self.layout()
-            .focused()
-            .is_some_and(|d| d.kind == layout::DeckKind::Midi)
+        self.focused_deck_kind() == Some(DeckKind::Midi)
     }
 
     /// Active device profile (custom loaded JSON overrides built-in ID).
@@ -116,8 +156,13 @@ impl App {
     }
 
     /// Update the discovered OS MIDI input/output port lists from the host bridge.
-    pub fn set_midi_available_ports(&mut self, inputs: Vec<String>, outputs: Vec<String>) {
-        self.capture.discover_midi_ports(inputs, outputs);
+    #[must_use = "apply the connection changes on the host"]
+    pub fn observe_midi_ports(
+        &mut self,
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    ) -> MidiConnectRequest {
+        self.capture.discover_midi_ports(inputs, outputs)
     }
 
     pub fn reset_midi_pickup(&mut self) {
@@ -138,14 +183,13 @@ impl App {
     }
 
     /// Dispatch an incoming MIDI message through Learn, live recording, profile bindings, or note playback.
-    pub fn handle_midi_event(&mut self, message: MidiMessage) -> Result<Outcome> {
+    pub fn handle_midi(&mut self, message: MidiMessage) -> Result<Outcome> {
         let res = self.handle_midi_event_inner(message);
         self.sync_viewports();
         res
     }
 
     fn handle_midi_event_inner(&mut self, message: MidiMessage) -> Result<Outcome> {
-        // 1. Update live status string & CC meter array.
         let (src_text, val_text) = match message {
             MidiMessage::NoteOn {
                 channel,
@@ -191,7 +235,19 @@ impl App {
             return Ok(self.complete_midi_learn(target, source));
         }
 
-        // 3. Universal MMC transport SysEx (works with every hardware controller out of the box!).
+        // A key already sounding belongs to the rack that received its attack,
+        // even if a mapping has since been installed for that note.
+        if let MidiMessage::NoteOff { note, .. } = message {
+            if let Some(off) = self.capture.release_midi_note(note) {
+                let mut out = Outcome {
+                    live_notes_off: vec![off],
+                    ..Outcome::default()
+                };
+                self.sync_midi_feedback(&mut out);
+                return Ok(out);
+            }
+        }
+
         if let MidiMessage::Mmc { command } = message {
             let mut out = match command {
                 0x01 => self.apply_stop()?,
@@ -206,7 +262,6 @@ impl App {
             return Ok(out);
         }
 
-        // 4. Check explicit & profile MidiMappings first!
         let mappings = self.effective_midi_mappings();
         let matched: Vec<MidiMapping> = mappings
             .into_iter()
@@ -236,14 +291,13 @@ impl App {
                 if !res.1.is_empty() {
                     action_desc = res.1;
                 }
-                merge_outcomes(&mut total_out, res.0);
+                total_out.merge(res.0);
             }
             self.capture.push_midi_log(src_text, val_text, action_desc);
             self.sync_midi_feedback(&mut total_out);
             return Ok(total_out);
         }
 
-        // 5. Check performance pad modes (Sections / Mutes) for the profile's 8 pads.
         let profile = self.active_midi_profile();
         if let MidiMessage::NoteOn { channel, note, .. } = message {
             let channel_ok = profile.pad_channel.is_none_or(|pc| pc == channel);
@@ -299,25 +353,18 @@ impl App {
             }
         }
 
-        // 6. Standard live note playing + Program Change + Live MIDI Note Recording!
         let mut out = match message {
             MidiMessage::NoteOn { note, velocity, .. } => {
                 let rack = self
                     .jam_rack()
                     .context("MIDI note: select a lane or Voice Rack to play")?;
                 let mut out = Outcome::default();
-                if let Some(at) = self.input.midi_held.iter().position(|(n, _)| *n == note) {
-                    let (_, previous) = self.input.midi_held.remove(at);
-                    out.live_notes_off.push(RackNoteOff {
-                        rack_id: previous,
-                        midi: note,
-                    });
-                }
-                self.input.midi_held.push((note, rack));
+                out.live_notes_off
+                    .extend(self.capture.press_midi_note(note, rack));
                 out.live_notes_on.push(RackNoteOn {
                     rack_id: rack,
                     midi: note,
-                    velocity: f32::from(velocity) / 127.0,
+                    velocity: cadence_core::domain::Velocity::from_midi_u7(velocity).as_f32(),
                     sustain: true,
                     lane_id: self
                         .selected_lane()
@@ -327,7 +374,7 @@ impl App {
                 if self.midi().recording() {
                     match self.record_midi_note(note, velocity) {
                         Ok((rec_out, rec_label)) => {
-                            merge_outcomes(&mut out, rec_out);
+                            out.merge(rec_out);
                             action = rec_label;
                         }
                         Err(err) => {
@@ -340,19 +387,7 @@ impl App {
                 self.capture.push_midi_log(src_text, val_text, action);
                 out
             }
-            MidiMessage::NoteOff { note, .. } => {
-                let Some(at) = self.input.midi_held.iter().position(|(n, _)| *n == note) else {
-                    return Ok(Outcome::default());
-                };
-                let (_, rack) = self.input.midi_held.remove(at);
-                Outcome {
-                    live_notes_off: vec![RackNoteOff {
-                        rack_id: rack,
-                        midi: note,
-                    }],
-                    ..Outcome::default()
-                }
-            }
+            MidiMessage::NoteOff { .. } => return Ok(Outcome::default()),
             MidiMessage::ProgramChange { program, .. } => {
                 let out = self.trigger_section_jump(usize::from(program))?;
                 self.capture
@@ -369,8 +404,4 @@ impl App {
         self.sync_midi_feedback(&mut out);
         Ok(out)
     }
-}
-
-fn merge_outcomes(dst: &mut Outcome, src: Outcome) {
-    dst.merge(src);
 }

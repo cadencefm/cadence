@@ -647,7 +647,7 @@ impl App {
         })?;
         let label = match next {
             None => {
-                let count = self.assets.filter_grooves.len();
+                let count = self.filter_grooves().len();
                 if count == 0 {
                     "Env Source → Groove Bank (empty · neutral pulse)".into()
                 } else {

@@ -26,7 +26,7 @@ impl Workspace {
         ViewportAnchors {
             selection: self.selection,
             arrange_step: self.arrange.step,
-            pattern_cursor: self.pattern_state().cursor,
+            pattern_cursor: self.pattern_state().position.step(),
             sample_tile: self
                 .layout
                 .active_tile_id_for_kind(crate::layout::DeckKind::Sample),
@@ -56,7 +56,7 @@ impl Workspace {
         if self.selection.lane() != before.selection.lane() {
             self.score_state_mut().lane_follow_cursor = true;
         }
-        if self.pattern_state().cursor != before.pattern_cursor
+        if self.pattern_state().position.step() != before.pattern_cursor
             || self.selection.node() != before.selection.node()
         {
             self.pattern_state_mut().pattern_free_pan = false;
