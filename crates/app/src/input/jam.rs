@@ -1,125 +1,113 @@
 //! Jam: the computer keyboard as an instrument. The number row moves the song to a section,
 //! the q row names lanes and the bottom two rows play notes. Jam is the Alt
 //! layer locked on: the same section and lane keys work from every mode with Alt.
-use super::keyboard::{midi_note, note_key, octave_step, shift_octave, ACCENT_VELOCITY, VELOCITY};
+use super::keyboard::{midi_note, note_key, ACCENT_VELOCITY, VELOCITY};
 use super::*;
+use crate::commands::performance::{JamVerb, PART_KEYS};
 
 impl App {
     pub fn is_jam(&self) -> bool {
-        self.input.mode == Mode::Jam
+        self.overlays.is_empty() && self.input.mode() == crate::state::WorkspaceMode::Jam
     }
 
     /// The lane whose layer is open after a lane key.
     pub fn lane_layer(&self) -> Option<Id> {
-        self.input.lane_layer
+        self.input.lane_layer()
     }
 
     /// The lane performance keys act on: the last one named with a lane key,
     /// otherwise the selected lane.
     pub fn focused_lane(&self) -> Option<Id> {
-        self.input.focused_lane.or(self.selected_lane)
+        self.input.focused_lane().or(self.selected_lane())
     }
 
     /// The octave the bottom-row notes play in.
     pub fn note_octave(&self) -> i8 {
-        self.input.octave
+        self.input.octave()
     }
 
     pub(crate) fn enter_jam(&mut self) -> Outcome {
-        self.dismiss_transient_modals();
-        self.input.mode = Mode::Jam;
-        self.input.count = None;
-        self.input.lane_layer = None;
-        // Notes go to what you are on until a lane key names a lane.
-        self.input.focused_lane = None;
-        let jam_inst = self.jam_instrument();
-        if let Some(layout) =
-            jam_inst.and_then(|id| crate::navigation::kit_zone_layout(self.doc.project(), id))
-        {
-            if !crate::navigation::octave_overlaps_range(
-                self.input.octave,
-                layout.raw_min_midi,
-                layout.raw_max_midi,
-            ) {
-                self.input.octave = layout.default_octave;
+        let out = match self.cancel_active_preview_browser() {
+            Ok(out) => out,
+            Err(error) => {
+                self.feedback.show(error.to_string());
+                return Outcome::default();
             }
-        }
-        self.status = match jam_inst.and_then(|id| self.instrument(id)) {
-            Some(instrument) => format!("Jam · notes play {}", instrument.name),
-            None => "Jam".into(),
         };
-        Outcome::default()
+        self.dismiss_transient_modals();
+        self.input.enter_jam();
+        self.workspace.set_bloom_active(false);
+        let jam_rack = self.jam_rack();
+        if let Some(layout) =
+            jam_rack.and_then(|id| crate::navigation::kit_zone_layout(self.doc.project(), id))
+        {
+            self.input.align_kit_octave(layout, false);
+        }
+        self.feedback
+            .show(match jam_rack.and_then(|id| self.rack(id)) {
+                Some(rack) => format!("Jam · notes play {}", rack.name),
+                None => "Jam".into(),
+            });
+        out
     }
 
     pub(crate) fn leave_jam(&mut self) -> Outcome {
-        self.input.mode = Mode::Normal;
-        self.input.lane_layer = None;
-        self.status = "Left Jam".into();
-        self.release_held()
+        self.input.enter_studio();
+        self.feedback.show("Left Jam".into());
+        let mut out = self.release_held();
+        if self.has_preview_audition() {
+            out.merge(self.stop_preview_audition_silent());
+        }
+        out
     }
 
     pub(crate) fn handle_jam(&mut self, key: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
         if key.kind == KeyEventKind::Repeat {
             return Ok(Outcome::default());
         }
-        match key.code {
-            KeyCode::Esc => Ok(self.leave_jam()),
-            KeyCode::Char(' ') => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            }),
-            KeyCode::Backspace => self.apply(Action::CancelPending { all: false }),
-            KeyCode::Char('\\') => self.toggle_song_loop(),
-            KeyCode::Enter => match self.staging.as_deref() {
+        let Some(verb) = JamVerb::resolve(key.code) else {
+            return match key.code {
+                KeyCode::Char(c) if SECTION_KEYS.contains(&c) => self.number_key(c),
+                KeyCode::Char(c) if LANE_KEYS.contains(&c.to_ascii_lowercase()) => {
+                    self.open_lane_layer(c.to_ascii_lowercase())
+                }
+                KeyCode::Char(c) => Ok(self.jam_note(c, sustain_notes)?.unwrap_or_default()),
+                _ => Ok(Outcome::default()),
+            };
+        };
+        match verb {
+            JamVerb::Leave => Ok(self.leave_jam()),
+            JamVerb::Play => self.toggle_play_or_stop_preview(),
+            JamVerb::CancelQueued => self.cancel_pending(false),
+            JamVerb::ToggleLoop => self.toggle_song_loop(),
+            JamVerb::Fire => match self.session.staging() {
                 None => Ok(Outcome::default()),
                 Some([]) => {
-                    let out = self.apply(Action::FinishStaging {
-                        choice: StageChoice::Discard,
-                    })?;
-                    self.status = "Exited staging".into();
+                    let out = self.finish_staging(StageChoice::Discard)?;
+                    self.feedback.show("Exited staging".into());
                     Ok(out)
                 }
-                Some(_) => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                }),
+                Some(_) => self.finish_staging(StageChoice::Fire),
             },
-            KeyCode::BackTab => {
-                self.input.bank = self.clamped_bank().saturating_sub(1);
-                self.status = format!("Bank {}", self.input.bank + 1);
+            JamVerb::PreviousBank | JamVerb::NextBank => {
+                let delta = if verb == JamVerb::PreviousBank { -1 } else { 1 };
+                let bank = self.input.step_bank(self.jam_bank_count(), delta);
+                self.feedback.show(format!("Bank {}", bank + 1));
                 Ok(Outcome::default())
             }
-            KeyCode::Tab => {
-                let bank = self.clamped_bank();
-                self.input.bank = if bank + 1 < self.jam_bank_count() {
-                    bank + 1
-                } else {
-                    bank
-                };
-                self.status = format!("Bank {}", self.input.bank + 1);
+            JamVerb::Palette => {
+                self.open_palette(String::new());
                 Ok(Outcome::default())
             }
-            KeyCode::Char(':') => {
-                self.open_palette(String::new(), Some(Mode::Jam));
+            JamVerb::Help => {
+                self.open_help_overlay();
                 Ok(Outcome::default())
             }
-            KeyCode::Char('?') => {
-                self.input.mode = Mode::Help;
-                self.input.resume_mode = Some(Mode::Jam);
-                self.help_ui.overlay_scroll = 0;
+            JamVerb::Octave(step) => {
+                let octave = self.input.shift_octave(step);
+                self.feedback.show(format!("Octave {octave}"));
                 Ok(Outcome::default())
             }
-            KeyCode::Char(c) if octave_step(c).is_some() => {
-                let step = octave_step(c).expect("octave key");
-                self.input.octave = shift_octave(self.input.octave, step);
-                self.status = format!("Octave {}", self.input.octave);
-                Ok(Outcome::default())
-            }
-            KeyCode::Char(c) if SECTION_KEYS.contains(&c) => self.number_key(c),
-            // Uppercase lane keys still name lanes, so Caps Lock only accents.
-            KeyCode::Char(c) if LANE_KEYS.contains(&c.to_ascii_lowercase()) => {
-                self.open_lane_layer(c.to_ascii_lowercase())
-            }
-            KeyCode::Char(c) => Ok(self.jam_note(c, sustain_notes)?.unwrap_or_default()),
-            _ => Ok(Outcome::default()),
         }
     }
 
@@ -144,12 +132,9 @@ impl App {
             .get(index)
             .copied()
             .with_context(|| format!("No lane on {key}"))?;
-        self.input.lane_layer = Some(lane);
-        self.input.focused_lane = Some(lane);
+        self.input.open_lane_layer(lane);
         let name = self.lane(lane).map_or("?".into(), |l| l.name.clone());
-        self.status = format!(
-            "{name} · 1–9 live override · {key} toggle override · Alt+x release · Alt+c keep"
-        );
+        self.feedback.show(format!("Live launch · {name}"));
         Ok(Outcome::default())
     }
 
@@ -164,83 +149,70 @@ impl App {
     /// a lane key and then a note focuses the lane and plays the note.
     pub(crate) fn lane_layer_key(&mut self, lane: Id, key: KeyEvent) -> Option<Result<Outcome>> {
         if key.kind == KeyEventKind::Repeat {
-            self.input.lane_layer = Some(lane);
+            self.input.open_lane_layer(lane);
             return Some(Ok(Outcome::default()));
         }
         match key.code {
-            KeyCode::Esc => {
-                self.status = "Lane layer closed".into();
+            crate::commands::dialog::CANCEL => {
+                self.feedback.show("Lane layer closed".into());
                 Some(Ok(Outcome::default()))
             }
             KeyCode::Char(c) if Some(c.to_ascii_lowercase()) == self.lane_key(lane) => {
-                Some(self.apply(Action::ToggleLane { lane, at: None }))
+                Some(self.toggle_lane(lane, None))
             }
-            KeyCode::Char(c @ '1'..='9') => {
-                let index = c as usize - '1' as usize;
-                Some(self.lane_launch_at(lane, index).and_then(|entry| {
-                    self.apply(Action::Launch {
-                        lane,
-                        entry,
-                        at: None,
-                    })
-                }))
+            KeyCode::Char(c) => {
+                let index = PART_KEYS.iter().position(|&tag| tag == c)?;
+                Some(
+                    self.lane_launch_at(lane, index)
+                        .and_then(|entry| self.launch(lane, entry, None)),
+                )
             }
             _ => None,
         }
     }
 
-    /// The instrument Jam and MIDI notes play: the named lane's instrument,
-    /// otherwise what you are on, otherwise the selected lane's instrument.
-    pub(crate) fn jam_instrument(&self) -> Option<Id> {
-        let lane_instrument = |lane: Id| self.lane(lane).map(|l| l.instrument);
+    /// The Voice Rack Jam and MIDI notes play: the named lane's Rack,
+    /// otherwise the active Voice Rack, otherwise the selected lane's Rack.
+    pub(crate) fn jam_rack(&self) -> Option<Id> {
+        let lane_rack = |lane: Id| self.lane(lane).map(|l| l.rack);
         self.input
-            .focused_lane
-            .and_then(lane_instrument)
-            .or_else(|| self.active_instrument())
-            .or_else(|| self.selected_lane.and_then(lane_instrument))
+            .focused_lane()
+            .and_then(lane_rack)
+            .or_else(|| self.active_voice_rack_id())
+            .or_else(|| self.selected_lane().and_then(lane_rack))
     }
 
-    /// Play a note key. Without any instrument, the preview patch sounds.
+    /// Play a note key. Without any Voice Rack, the preview patch sounds.
     pub(crate) fn jam_note(&mut self, c: char, sustain_notes: bool) -> Result<Option<Outcome>> {
         let Some((semitone, accent)) = note_key(c) else {
             return Ok(None);
         };
-        let held = c.to_ascii_lowercase();
-        if self.input.held.iter().any(|&(k, _, _)| k == held) {
-            return Ok(Some(Outcome::default()));
-        }
-        let midi = midi_note(self.input.octave, semitone);
+        let midi = midi_note(self.input.octave(), semitone);
         let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
-        let Some(instrument) = self.jam_instrument() else {
-            return Ok(Some(Outcome {
-                rack_audition: Some((self.preview_patch.clone(), midi, velocity)),
-                ..Outcome::default()
-            }));
+        let Some(rack) = self.jam_rack() else {
+            let mut out = Outcome::default();
+            self.start_transient_note_audition(&mut out, None, midi, velocity);
+            return Ok(Some(out));
         };
-        self.instrument_samples_ready(instrument)?;
-        if sustain_notes {
-            self.input.held.push((held, instrument, midi));
-        }
-        Ok(Some(Outcome {
-            live_notes_on: vec![InstrumentNoteOn {
-                instrument_id: instrument,
-                midi,
-                velocity,
-                sustain: sustain_notes,
-                lane_id: self
-                    .focused_lane()
-                    .filter(|lane| self.lane(*lane).is_some_and(|l| l.instrument == instrument)),
-            }],
-            ..Outcome::default()
-        }))
+        self.rack_samples_ready(rack)?;
+        let attack = RackNoteOn {
+            rack_id: rack,
+            midi,
+            velocity,
+            sustain: sustain_notes,
+            lane_id: self
+                .focused_lane()
+                .filter(|lane| self.lane(*lane).is_some_and(|l| l.rack == rack)),
+        };
+        Ok(Some(self.capture.press_jam_key(c, attack)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::Project;
+    use cadence_core::mixer::{Rack, RackRef};
     use cadence_core::rack::{RackPatch, RackZone};
 
     fn make_kit(pads: &[(u8, &str)]) -> RackPatch {
@@ -266,44 +238,35 @@ mod tests {
     #[test]
     fn enter_jam_snaps_out_of_range_octave_for_kit_and_preserves_in_range_or_synth() {
         let mut project = Project::empty();
-        let ch = 1;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(ch, ChannelKind::Audio, "Main"));
         let synth_id = 2;
         let kit_id = 3;
-        project.instruments.push(InstrumentInstance {
-            id: synth_id,
-            name: "Lead".into(),
-            channel: ch,
-            rack: RackPatch::default_synth(),
-        });
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "Drums".into(),
-            channel: ch,
-            rack: make_kit(&[(36, "Kick"), (38, "Snare"), (42, "Hat"), (51, "Ride")]),
-        });
+        project
+            .racks
+            .push(Rack::voice(synth_id, "Lead", RackPatch::default_synth()));
+        project.racks.push(Rack::voice(
+            kit_id,
+            "Drums",
+            make_kit(&[(36, "Kick"), (38, "Snare"), (42, "Hat"), (51, "Ride")]),
+        ));
 
         let mut app = App::new_in_memory(project, "jam-kit-octave.json".into()).unwrap();
 
         // Single-zone synth keeps current octave untouched.
-        app.selected_instrument = Some(synth_id);
-        app.input.octave = 4;
+        app.set_selected_rack(RackRef::Rack(synth_id));
+        app.input.shift_octave(4 - app.note_octave());
         app.enter_jam();
         assert_eq!(app.note_octave(), 4);
         app.leave_jam();
 
         // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
-        app.selected_instrument = Some(kit_id);
-        app.input.octave = 4;
+        app.set_selected_rack(RackRef::Rack(kit_id));
+        app.input.shift_octave(4 - app.note_octave());
         app.enter_jam();
         assert_eq!(app.note_octave(), 2);
         app.leave_jam();
 
         // Multi-zone kit with overlapping octave (3 = MIDI 48..59 overlaps Ride 51) preserves 3.
-        app.input.octave = 3;
+        app.input.shift_octave(3 - app.note_octave());
         app.enter_jam();
         assert_eq!(app.note_octave(), 3);
     }

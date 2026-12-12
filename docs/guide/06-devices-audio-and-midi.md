@@ -1,147 +1,105 @@
-# Chapter 6 · Audio Devices, Recording & Hardware MIDI
+# 6 · Devices and settings
 
-> Previous: [Project Macros, Unified Addressing & Live Values](05-macros-and-modulation.md) · **Chapter 6** · Next: [Live Performance & Armed Takes](07-performing-and-takes.md)
+[Modulation and live values](05-macros-and-modulation.md) · [Performance and takes](07-performing-and-takes.md)
 
-Cadence puts your audio interface, 24-bit audio recording, hardware MIDI controllers, and global studio settings inside two dedicated, zero-friction surfaces: the unified **`Devices` (`Audio | MIDI`)** deck (`gd` / `Ctrl+d`) and **Global Settings** (`g,` / `Ctrl+,`), both persisted cleanly to your user `config.json`.
+Click the active audio device in the upper header row to open **Devices → Audio**. You can also tap `G` → `E` → `4` for Devices or search the Action Palette for **Devices · Audio** or **Devices · MIDI**. With Devices focused, `V` → `W` opens Audio and `V` → `E` opens MIDI. Click a row or select it and press `Enter` to activate it.
 
----
+## Set up playback
 
-## 1. `Devices · Audio` Tab (`gd` / `Ctrl+d`)
+![Devices showing audio interface, input and monitoring controls](../screenshots/12-devices-audio.png)
 
-Press **`gd`** or **`Ctrl+d`** to open the `Devices` deck and configure hardware audio output, input capture, latency, and engine health without restarting Cadence. Switch between the **`Audio`** and **`MIDI`** tabs anytime with **`H`/`L`**.
+1. Choose **Output**. Start with the system default or select your interface. Play a song and check the Master and device meters.
+2. Start with the device’s preferred **Sample Rate**. Choose a **Buffer Size** the interface supports. A smaller buffer reduces delay. If playback crackles or the overload indicator appears, increase it and play the same passage again.
+3. The device list refreshes in the background. Choose **Rescan Devices** to check immediately, or **Restart Audio** if the stream has stopped. **Audio Panic** clears sounding voices and effect tails.
 
-![Afterglow Devices Audio tab showing audio interface, stereo input meters, CPU load, and engine recovery controls](../screenshots/12-devices-audio.png)
+For playback troubleshooting, watch the DSP load and audio alerts in the upper row while the loudest section plays. Check the xrun count in Devices if audio breaks up. If the Master meter moves but nothing reaches your headphones, check the output device. If a particular part is missing, check its lane, rack and sample readiness.
 
-### Engine Health & Active Stream Panel
-The right-hand health panel monitors your real-time audio callback continuously:
-- **`ENGINE HEALTH`:** Callback **`AUDIO CPU`** load and peak CPU marker, stream status (`RUNNING`, `SILENT`, `OVERLOADED`, `FAILED`), and **`XRUNS`** buffer overrun counter.
-- **`ACTIVE STREAM`:** Active hardware device, sample rate, callback buffer size + exact buffer latency (`ms`), sample format (`32-bit float`), and channel count.
-- **`AUDIO INPUT`:** Stereo L/R input peak and peak-hold meters (`dBFS`), `MON` / `ACTIVE` / `CLIP` / `SILENCE` indicators, active routing mode, and estimated round-trip latency (`ms`).
+## Record audio
 
-### Audio Configuration Rows (`j`/`k` navigate · `w`/`b` jump groups · `e` `EDIT`)
+Select **Input** and choose **Stereo (1+2)**, **Mono (Ch 1)** or **Mono (Ch 2)** under **Input Mode**. Check for activity on the incoming meters. Leave **Input Monitor** off if your interface already feeds the input to your headphones. **Auto (Armed)** monitors while the recorder is armed or recording. **On** monitors continuously.
 
-Navigate rows in `NORMAL` with **`j`/`k`** (`w`/`b` jump groups). Press **`e`** to enter **`EDIT`** mode (`h`/`l` cycle/adjust fine, `H`/`L` coarse, `j`/`k` step rows, `Backspace` reset to default, `Esc` return to `NORMAL`), or press **`Enter`** on any row for a picker, exact **`ValueInput`**, or immediate action:
+Start with `T` → `R` → `E` for **Record Dialog…** or search for **Record Audio Input Dialog**. Check **Change target** first. Opening the dialog from a focused sampler or a multi-zone rack can preselect an existing zone. Choose **New Sampler** for an independent recording.
 
-| Group | Row | Values & Behavior |
-|---|---|---|
-| **`AUDIO INTERFACE`** | **`Output`** | `System Default` or any detected OS audio output device (`e` + `h`/`l` cycle; `Enter` opens device picker; `Backspace` in Edit resets to System Default). |
-| | **`Sample Rate`** | `Auto (Device)` or discrete `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz`. |
-| | **`Buffer Size`** | `Auto` (`512` frames release / `1024` debug) or discrete `64 / 128 / 256 / 512 / 1024 / 2048` frames, displaying exact callback latency (`ms`) and device min/max range. |
-| | **`Cue Out`** | Reserved device selector for a future independent cue bus (`Off` by default). |
-| **`AUDIO INPUT & RECORDING`** | **`Input`** | `None` (no OS microphone/input stream opened) or any detected hardware audio input. Changing input settings never interrupts active output playback. |
-| | **`Input Mode`** | Channel routing before metering and capture: **`Stereo (1+2)`**, **`Mono (Ch 1)`**, or **`Mono (Ch 2)`**. |
-| | **`Input Monitor`** | Software monitoring policy: **`Off`** *(default — prevents speaker/mic feedback loops)*, **`Auto (Armed)`**, or **`On`** (also cycled globally anytime with **`ti`**; lights the top Chrome `● IN MON` badge when active). |
-| | **`Latency Trim`** | Manual recording alignment offset (`-250.0..=+250.0 ms`, `e` + `h`/`l` fine `±1 ms`, `Enter` exact `ValueInput`, `Backspace` in Edit resets to `0.0 ms`) applied on top of measured hardware round-trip buffer latency. |
-| **`ENGINE & RECOVERY`** | **`Audio Panic`** | Immediately silences all ringing voices, synths, and FX tails and clears any overload latch (`Enter`, Action Palette, or `Action::AudioPanic`). |
-| | **`Restart Audio`** | Reopens the active hardware audio stream with your current device settings (`Enter` or `Action::RestartAudio`). |
-| | **`Rescan Devices`** | Re-enumerates hot-plugged USB/Thunderbolt audio interfaces and MIDI ports (`Enter`, **`r`**, or `Action::RescanAudio`). |
-
-Press **`Ctrl+s`** in `Devices` to save your Audio & MIDI device preferences to `config.json`.
-
-### Audio CLI Overrides (Per-Session)
-Override saved device settings for a single launch without mutating `config.json`:
-
-```sh
-cargo run --release -- --project examples/demo/project.json \
-  --audio-device "Scarlett" \
-  --buffer-size 256
-
-# Run GUI interactively without opening any OS audio device
-cargo run --release -- --project examples/demo/project.json --silent
-```
-
----
-
-## 2. 24-Bit WAV Audio Recording (`ta` / `tA` / `ti`)
-
-Record vocals, hardware synths, guitars, drum machines, or external percussion straight into Cadence as **24-bit stereo WAV** files wired automatically into a portable `Sampler` Rack instrument, Lane, and Arrangement placement:
-
-1. **Select & check your input in `Devices · Audio` (`gd` / `Ctrl+d`):** Pick your `Input` device and `Input Mode` (`Stereo (1+2)` / `Mono (Ch 1)` / `Mono (Ch 2)`), watch the stereo input meters to set clean preamp gain without clipping, and adjust `Latency Trim` if needed. If your hardware input and output run at different sample rates, Cadence converts the stream automatically.
-2. **Monitor safely (`ti`):** Press **`ti`** from any deck (or send `Action::CycleInputMonitor` / `Action::ConfigureAudioInput`) to cycle input monitoring (`Off` by default to prevent acoustic feedback).
-3. **Record immediately (`ta`) or open the Record Audio dialog (`tA`):**
-   - **`ta`** starts/stops capture immediately using your current recording settings (`Action::ToggleAudioRecord`, `Action::StartAudioRecord`, `Action::StopAudioRecord`, `Action::CancelAudioRecord`).
-   - **`tA`** opens the **Record Audio** workflow dialog to choose:
-     - **Timing mode:** **`Synced`** (quantized bar-aligned punch-in/out), **`CountIn`** (bar pre-roll before punch-in), or **`Free`** (unquantized start/stop).
-     - **Length:** Fixed bar count (`1..=64` bars) or manual stop.
-     - **Destination:** A brand-new **`Sampler` Rack** (with Lane + Placement on the arrangement) or directly into an existing multi-zone Rack slot.
-4. **Latency-trimmed portable commit:** Stopping capture waits for the lock-free post-roll compensation tail, trims round-trip latency, writes a clean 24-bit WAV under `<project>/recordings/` (or your session recordings directory for untitled projects), reloads the sample bank, and commits the Sampler Rack + Lane + Placement as a **single undoable transaction** (`u` undoes cleanly).
-
----
-
-## 3. `Devices · MIDI` Tab (`H`/`L`, `M`, `R`)
-
-Cadence treats hardware MIDI controllers as first-class instruments—with hot-plugging, 1-key MIDI Learn, real-time Note+CC recording, soft-pickup takeover, Focused Smart Macros, and bi-directional LED/OLED feedback.
-
-```sh
-cargo run --release -- --list-midi
-cargo run --release -- --project examples/demo/project.json \
-  --midi-in "MiniLab" --midi-out "MiniLab"
-```
-
-![Afterglow Devices MIDI tab showing Arturia MiniLab 3 DAW profile, RGB performance pads, Focused Smart Macros, MIDI monitor, and mappings](../screenshots/13-devices-midi.png)
-
-The **`MIDI`** tab presents **Performance Pads** (RGB mirrors), **Project + Smart Macros (`Knobs 1–8`)**, vertical **`DEVICE & PROFILE`** rows (`IN`, `OUT`, `Profile`, `Pads`, `Pickup`) above **`MAPPINGS`**, and a **`LIVE MIDI MONITOR`** log on the right:
-
-| Keys in `Devices · MIDI` | Action |
+| Choice | When to use it |
 |---|---|
-| `H`/`L` | Switch between **`Audio`** and **`MIDI`** tabs |
-| `j`/`k` · `w`/`b` | Move vertically across `DEVICE & PROFILE` (`IN`, `OUT`, `Profile`, `Pads`, `Pickup`) and `MAPPINGS` |
-| **`e`** … **`Esc`** (`EDIT` mode) | **`h`/`l`** cycles active port, profile (`generic` / `standard_cc` / `minilab3_daw`), pad mode (`notes` / `sections` / `mutes`), soft pickup, or mapping value mode (`Abs`, `Rel±`, `Rel64`, `Trig`, `Tog`, `Mom`); **`j`/`k`** steps rows; **`Backspace`** resets |
-| `Enter` / `M` | Open port/profile picker, toggle Pickup, or arm/re-learn selected mapping |
-| `a` · `v` · `r` | Add mapping (`a`) · toggle invert (`v`) · rescan OS MIDI ports (`r`) |
-| `x` / `X` | Delete focused user mapping (`x`) · clear all user mappings (`X`, confirm-guarded) |
-| `R` | Arm/disarm MIDI Note, Chord & CC automation recording |
-| `Ctrl+s` | Persist Audio & MIDI ports, profile, pad mode, pickup, and learned mappings to `config.json` |
+| **Quantized (Transport)** | Start at the loop start or cursor bar when stopped. During playback, punch in on the launch boundary or the next loop start for an open-length loop recording. |
+| **1-Bar Count-in** | Leave one bar of lead-in before the punch. Check the displayed punch position. |
+| **Free (No Transport)** | Start immediately without starting transport. Stop manually. |
+| **Length (bars)** | For transport recording, choose 1–64 bars or clear the field for **Open / Loop**. A loop supplies the duration. Without a loop, stop manually. |
+| **Change target** | Create a sampler, replace the selected zone’s sample or add a zone where offered. |
+| **Place in Arrange** | Add a trigger on the Score when creating a new sampler. |
 
-### 1-Key MIDI Learn (`M`) & Unlearn (`M` then `x`)
-From anywhere in Cadence, focus a target and press **`M`**:
-- Focused control inside an **Instrument Rack** (`Panel`, `Patchbay` cable attenuverter, or `Zones`), **Effect**, **Channel**, **Lane**, or **Placement** deck
-- Focused slot `M1–M8` inside **Project Macros (`gk`)**
-- Selected channel strip inside **Mixer (`gm`)**
-- Selected launchable node card inside **Bank Launchpad (`gb`)**
+Choose **Record now**. The shortcut `T` → `R` → `R` toggles **Record Audio**. From idle it uses the current target and quantized defaults. While waiting for the punch it cancels the arm. During recording it stops and finalizes the WAV.
 
-Cadence arms Learn (and displays `MIDI LEARN` on hardware OLEDs). Move any CC knob, fader, Pitch Bend, or Note pad to bind it immediately and save it globally. Press **`M` then `x`** to unlearn the focused target, or **`Esc`** to cancel.
+Wait for the 24-bit WAV to finish writing. Transport recording compensates for estimated round-trip latency. Free recording leaves the start untrimmed. Inspect the attack against the beat in **Sample**. Use **Latency Trim** to correct a consistent offset on subsequent transport recordings. Keep the audio with the project using **File Hub → Save & Bundle**.
 
-### MIDI Note, Chord & CC Automation Recording (`R`)
-Press **`R`** (or your hardware **Record** MMC button) to arm recording:
-- **While Stopped (Step Entry):** Play single notes or polyphonic chords (up to 6 tones) on your MIDI keyboard to write directly into the selected literal `Notes` node and advance step-by-step.
-- **While Playing (`REC · NOTE+CC`):**
-  - Notes and chords overdub quantized onto the playing node (stored in degrees relative to the active conductor key, harmony, and voice transpose so what you play is what plays back!).
-  - Twisting **any mapped hardware CC, Pitch Bend, or Project Macro knob** automatically records smooth `Ramp` automation points into a normalized `Values` modulation node (lazily creating the node and `Modulation` if none exists) with 1.5-second gesture undo coalescing—so one knob sweep undoes cleanly with a single **`u`**.
+## Connect a MIDI controller
 
-### Built-In Device Profiles, Smart Macros & Bi-Directional Feedback
-- **Universal MMC Transport:** Standard MIDI Machine Control SysEx (Play, Stop, Pause, Record) works on every controller out of the box—even on the blank `Generic MIDI` profile.
-- **Focused Smart Macros 1–8:** Profiles map 8 encoders to `FocusedMacro 0..7`, which automatically follow whichever Instrument, Effect, or Channel deck you focus (and control Project Macros `M1–M8` when outside an object deck).
-- **3 Built-In Profiles** (save/load custom profile JSON files via **File Hub `gf`** → *Save* / *Import*, or switch via `Action::SetMidiProfile`):
-  1. **`Generic MIDI` (`generic`):** Clean MIDI Learn canvas + MMC + `StandardCcNote` feedback.
-  2. **`Standard CC` (`standard_cc`):** Knobs CC 74/71/72/93/73/75/79/78 → Focused Macros 1–8; Faders CC 22–25 → Lanes 1–3 + Master; CCs 105–109 → Loop/Stop/Play/Rec/Tap.
-  3. **`Arturia MiniLab 3 (DAW)` (`minilab3_daw`):** Switch the MiniLab 3 to DAW mode (`Shift+Pad 3`) for instant 8-knob Focused Macros, 4 channel/master faders, endless main-encoder scroll/click, Shift+Pads 4–8 transport, **2-line OLED feedback** (parameter names, native units, value bars, Learn/Rec banners), and **RGB pad & transport LED feedback** via `ArturiaDaw` SysEx.
+![Devices showing MIDI ports, profile and controller mappings](../screenshots/13-devices-midi.png)
 
----
+Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Select an output if the controller accepts feedback. Try a profile before creating individual mappings.
 
-## 4. Global Settings & GPU Themes (`g,` / `Ctrl+,`)
+The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
 
-Press **`g,`** (or **`Ctrl+,`**) to open **Settings & Live Timing**. Navigate rows with **`j`/`k`** (`w`/`b` jump groups), press **`e`** to adjust rows with **`h`/`l`** (`H`/`L` coarse, `Backspace` reset, `Esc` return to browse), press **`Enter`** for exact values or toggles, **`r`** to restore defaults, and **`Ctrl+s`** to write your user `config.json`.
+- **Generic MIDI** gives you a starting point for your own bindings.
+- **Standard CC** maps eight focused controls, three lane outputs and Master gain. CC 74 is the first focused control. CCs 105–109 toggle the loop, stop, play or pause, toggle MIDI recording and tap tempo, respectively.
+- **Arturia MiniLab 3 (DAW)** adds display and pad feedback. In DAW mode, choose the controller’s input and feedback output. On the tested macOS setup both ports were named **Minilab3 MIDI**. Turn the knob below the display to navigate controls and press it to confirm. The four faders control the racks playing the first three lanes and Master. Lanes sharing a rack share its fader.
 
-![Afterglow Settings overlay rendered in the Midnight Neon GPU theme](../screenshots/17-settings-neon.png)
+Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first of the eight knobs controls **Filter Lift**. Focus a Sound Rack or effect and the same knobs can address its controls instead. Learn a target directly to keep a knob on one parameter. With **Pickup** enabled, move an absolute knob slowly toward the displayed software value to take control without a jump.
 
-### Built-In Semantic GPU Themes
-Switch **`GPU Theme`** instantly with zero restart—every deck, Bezier cable, 32-bit float meter, oscilloscope, visualizer, and HUD updates on the very next frame (zero hardcoded colors exist outside the theme palette):
-- **`Cadence Dark`** *(default)* — balanced charcoal studio canvas with high-contrast cyan, amber, and violet accents for extended sessions.
-- **`Midnight Neon`** *(shown above)* — deep obsidian background with luminous neon-cyan, electric-magenta, and acid-green highlights tailored for dark stages and clubs.
-- **`Studio Light`** *(see [Chapter 1](01-quick-tour.md))* — crisp daylight workstation theme engineered for sunlit studios and projectors.
+### Learn a knob or pad
 
-### Complete Settings Reference
+1. In Studio, point to an automatable control and press `M`. The hovered control takes precedence over the focused selection. You can also use **MIDI Learn** from a binding menu or the Action Palette.
+2. Check the target in the status line. Move one knob, play one pad or send a pitch bend. The next compatible message supplies the input for that target.
+3. Test the mapping. To cancel while armed, press `M` again or `Esc`. To unlearn a user mapping, arm Learn on that target and press `X`.
+4. In **Devices → MIDI**, `C` opens the mapping target picker. A mapping row can be selected for re-learning. `W` inverts the focused mapping where supported. `R` rescans ports.
 
-| Group | Settings | Notes |
-|---|---|---|
-| **`APPEARANCE`** | **`GPU Theme`** | `Cadence Dark` · `Midnight Neon` · `Studio Light` |
-| **`WORKSPACE`** | **`Startup Layout`** · **`Output Monitor`** · **`Top-Bar DSP CPU`** · **`Top-Bar Stereo Meter`** · **`Arrange Lane Meters`** · **`Contextual Key Hints`** | Default launch layout (`z1–z4`), visibility of Output (`go`), top-bar telemetry pills, Arrange gutter L/R meters, and footer key hints |
-| **`TRANSPORT`** | **`Viewport Follow`** · **`Auto-Record Takes`** | Default follow mode (`tf`); opt-in automatic take arming on `Space` (default **Off** so everyday playback stays lean; **`tr`** toggles anytime) |
-| **`NEW PROJECT`** | **`Default Tempo`** · **`Default Key`** · **`Default Scale`** | Starting BPM (`20–300`), root note (`C1–C6`), and scale (all 13 named scales) for new blank projects |
-| **`LIVE TIMING (PROJECT)`** | **`Launch Quantize`** · **`Live Edit Timing`** · **`Late Tolerance`** | Project-level launch boundary (`c` picks a `Cycle` node), immediate vs. quantized live edits (`tE`), and `0–4` step late-hit grace window |
-| **`ASSET DIRECTORIES`** | **`Sample Directories (sample_dirs)`** · **`Preset Directories (preset_dirs)`** | Persistent library roots across sessions: **`a`/`Enter`** types a path, **`F`** opens a native OS folder picker, **`x`** removes a directory, and saving automatically rescans the Sample Browser and Preset Catalog |
+Use **Save Active MIDI Profile** in File Hub or the palette to export the active profile and learned mappings. Use **Load Custom MIDI Profile** to import one.
 
----
+### Record MIDI notes and automation
 
-> **Next:** Work with stacked arrangement sheets (`Song`, `Section §`, `Instance ‡`, `Live`), jam over your arrangement, stage multi-lane drops, commit live improvisations, and capture crash-safe Takes in [Chapter 7 · Live Performance & Armed Takes](07-performing-and-takes.md).
+Focus an editable **Notes** or **Variation** stage in Material Rack. Check which phrases use that stage before recording into it. Choose **Toggle MIDI Note + CC Recording** in the Action Palette. Check the recording indicator before playing.
+
+- With playback stopped, each note writes the current step and advances the cursor.
+- During playback, notes land on the current step of the pattern. The first attack replaces the step’s contents. Further pitches played on that same step form a chord.
+- Move a mapped continuous control during playback to record automation. Cadence writes into an existing normalized Values curve when possible, or creates one for the target. Other readers of a shared curve hear the edits too. Check the resulting curve and listen through the pass.
+- Run **Toggle MIDI Note + CC Recording** again when finished. Verify that playing the controller no longer writes notes.
+
+This switch is independent of **Record Audio**, which writes a WAV, and **Arm Take**, which captures a performance over the song.
+
+### Play through virtual MIDI ports
+
+On macOS or Linux, run `cadence-midi --name CadenceTest` in a terminal. From the repository, use `cargo run --bin cadence-midi -- --name CadenceTest`. Leave the terminal open. When it prints `READY CadenceTest`, open **Devices → MIDI** and choose **CadenceTest** for both input and output. You can also start the editor with `cadence --midi-in CadenceTest --midi-out CadenceTest`.
+
+Open Afterglow, choose **Standard CC**, then select the Lead lane in Score. Leave MIDI recording off to audition without writing notes. Paste these commands into the controller terminal to play middle C for half a second and send a midpoint value to the first focused control.
+
+```text
+on 1 60 96
+wait 500
+off 1 60
+cc 1 74 64
+```
+
+Channels run from 1 to 16. Notes, controllers and program numbers run from 0 to 127. Use a velocity of 1 to 127 for `on`. With Pickup active, send values near the current macro position first. Run `cadence-midi --help` for pitch bend, program change and transport commands.
+
+For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
+
+## Set studio defaults
+
+Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `Cmd/Ctrl+S` in Settings saves the configuration.
+
+Preferences are shared across projects. Launch with a separate [configuration path](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor) for a test setup. If Cadence reports an unreadable configuration, it starts with defaults and suppresses automatic writes. Copy the original file before saving replacement settings.
+
+![Settings with the Midnight Neon theme](../screenshots/17-settings-neon.png)
+
+| Setting | What to check |
+|---|---|
+| Appearance | Choose Cadence Dark, Midnight Neon or Studio Light, select a font family and set interface scale from 85% to 150%. This changes the whole interface. Zoom inside a lens to see more music. |
+| Workspace | **Startup Layout** controls which preset opens at launch. To change the current workspace, close Settings and use `Z` → `D` → `1`–`4` or search for “layout” in the palette. |
+| Monitoring | **Top-Bar Stereo Meter** has Auto, Always and Off choices. Auto shows the compact meter only when the Output monitor is hidden. Output Monitor and Score Lane Meters have their own switches. |
+| Transport | Set viewport follow and whether to arm performance takes automatically. |
+| New Project | Choose the tempo, root and scale for blank projects. Use Song Properties to change the song already open. |
+| Live Timing (Project) | Set launch quantization, edit timing and late tolerance for the current project. |
+| Asset directories | Add or remove sample and preset locations. If typing a path, the first `Esc` cancels the entry and leaves Settings open. |
+
+[Next · Performance and takes](07-performing-and-takes.md)

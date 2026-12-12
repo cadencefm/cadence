@@ -2,8 +2,9 @@
 //! rhythmic step envelopes.
 
 use crate::dsp::math::{
-    decay_coeff_60db_ms, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_sample_f64,
-    sanitize_sample_rate, CHOKE_MS, DECAY_LN_60DB, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32,
+    sanitize_sample_f64, sanitize_sample_rate, step_seconds_at_bpm, CHOKE_MS, DECAY_LN_60DB,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::filter_patterns::CompiledFilterPattern;
 use crate::rack::TriggerMode;
@@ -406,24 +407,17 @@ impl Default for ModularEnvParams {
 impl ModularEnvParams {
     #[inline]
     fn sanitized(self) -> Self {
-        let finite_clamp = |v: f32, lo: f32, hi: f32, fallback: f32| {
-            if v.is_finite() {
-                v.clamp(lo, hi)
-            } else {
-                fallback
-            }
-        };
         Self {
             mode: self.mode,
-            attack_ms: finite_clamp(self.attack_ms, 0.1, 10_000.0, 4.0),
-            hold_ms: finite_clamp(self.hold_ms, 0.0, 500.0, 0.0),
-            decay_ms: finite_clamp(self.decay_ms, 1.0, 20_000.0, 250.0),
-            sustain: finite_clamp(self.sustain, 0.0, 1.0, 0.7),
-            release_ms: finite_clamp(self.release_ms, 1.0, 20_000.0, 180.0),
+            attack_ms: sanitize_clamp_f32(self.attack_ms, 0.1, 10_000.0, 4.0),
+            hold_ms: sanitize_clamp_f32(self.hold_ms, 0.0, 500.0, 0.0),
+            decay_ms: sanitize_clamp_f32(self.decay_ms, 1.0, 20_000.0, 250.0),
+            sustain: sanitize_clamp_f32(self.sustain, 0.0, 1.0, 0.7),
+            release_ms: sanitize_clamp_f32(self.release_ms, 1.0, 20_000.0, 180.0),
             trigger_mode: self.trigger_mode,
-            delay_ms: finite_clamp(self.delay_ms, 0.0, 500.0, 0.0),
+            delay_ms: sanitize_clamp_f32(self.delay_ms, 0.0, 500.0, 0.0),
             bursts: self.bursts.clamp(1, 8),
-            burst_spacing_ms: finite_clamp(self.burst_spacing_ms, 2.0, 50.0, 10.0),
+            burst_spacing_ms: sanitize_clamp_f32(self.burst_spacing_ms, 2.0, 50.0, 10.0),
         }
     }
 }
@@ -584,13 +578,12 @@ impl ModularEnv {
         self.burst_countdown = 0;
         self.hd_release_coeff = decay_coeff_60db_ms(f64::from(p.release_ms), sr);
         self.hd_releasing = false;
+        self.level = prev_level;
         if self.delay_remaining == 0 {
-            self.level = prev_level;
             self.fire_burst(true);
         } else {
             self.started = false;
             self.hd_done = false;
-            self.level = 0.0;
         }
     }
 
@@ -601,16 +594,39 @@ impl ModularEnv {
             return;
         }
         if !self.started {
-            // Released before pre-delay expired: cancel cleanly so it never fires late.
+            // Released before pre-delay expired: cancel pending burst cleanly.
+            // If an active pre-retrigger tail is still decaying, release it smoothly
+            // from its current level instead of dropping to 0.0 with a click.
             self.delay_remaining = 0;
             self.bursts_left = 0;
             self.burst_countdown = 0;
             self.started = true;
-            self.level = 0.0;
-            self.adsr.stage = AdsrStage::Done;
-            self.adsr.level = 0.0;
-            self.hd_level = 0.0;
-            self.hd_done = true;
+            if self.level <= ENV_SILENCE {
+                self.level = 0.0;
+                self.adsr.stage = AdsrStage::Done;
+                self.adsr.level = 0.0;
+                self.hd_level = 0.0;
+                self.hd_done = true;
+            } else {
+                match self.params.mode {
+                    EnvMode::Adsr => {
+                        self.adsr = AdsrState::new(
+                            self.sample_rate,
+                            self.params.attack_ms,
+                            self.params.decay_ms,
+                            self.params.release_ms,
+                            self.params.trigger_mode,
+                        );
+                        self.adsr.level = self.level;
+                        self.adsr.release();
+                    }
+                    EnvMode::HoldDecay => {
+                        self.hd_level = self.level;
+                        self.hd_releasing = true;
+                        self.hd_done = false;
+                    }
+                }
+            }
             return;
         }
         self.bursts_left = 0;
@@ -634,11 +650,27 @@ impl ModularEnv {
         self.burst_countdown = 0;
         if !self.started {
             self.started = true;
-            self.level = 0.0;
-            self.adsr.stage = AdsrStage::Done;
-            self.adsr.level = 0.0;
-            self.hd_level = 0.0;
-            self.hd_done = true;
+            if self.level <= ENV_SILENCE {
+                self.level = 0.0;
+                self.adsr.stage = AdsrStage::Done;
+                self.adsr.level = 0.0;
+                self.hd_level = 0.0;
+                self.hd_done = true;
+            } else {
+                match self.params.mode {
+                    EnvMode::Adsr => {
+                        self.adsr.level = self.level;
+                        self.adsr.stage = AdsrStage::Attack;
+                        self.adsr.choke(sr);
+                    }
+                    EnvMode::HoldDecay => {
+                        self.hd_level = self.level;
+                        self.hd_release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+                        self.hd_releasing = true;
+                        self.hd_done = false;
+                    }
+                }
+            }
             return;
         }
         match self.params.mode {
@@ -652,20 +684,63 @@ impl ModularEnv {
         }
     }
 
-    /// Legato progress transfer from a previously active mono voice.
+    /// Legato progress transfer from a previously active mono voice, including
+    /// seamless cross-mode transitions (`Adsr <-> HoldDecay`).
     pub fn adopt_progress_from(&mut self, previous: Self) {
         self.started = previous.started;
         self.delay_remaining = previous.delay_remaining;
         self.bursts_left = previous.bursts_left;
         self.burst_countdown = previous.burst_countdown;
-        self.level = previous.level;
-        match self.params.mode {
-            EnvMode::Adsr => self.adsr.adopt_progress_from(previous.adsr),
-            EnvMode::HoldDecay => {
+        let prev_level = previous.level.clamp(0.0, 1.0);
+        self.level = prev_level;
+        match (previous.params.mode, self.params.mode) {
+            (EnvMode::Adsr, EnvMode::Adsr) => self.adsr.adopt_progress_from(previous.adsr),
+            (EnvMode::HoldDecay, EnvMode::HoldDecay) => {
                 self.hold_decay = previous.hold_decay;
                 self.hd_level = previous.hd_level;
                 self.hd_releasing = previous.hd_releasing;
                 self.hd_done = previous.hd_done;
+            }
+            (EnvMode::HoldDecay, EnvMode::Adsr) => {
+                if !previous.started {
+                    self.adsr.level = prev_level;
+                } else if previous.hd_done || prev_level < ENV_SILENCE {
+                    self.adsr.stage = AdsrStage::Done;
+                    self.adsr.level = 0.0;
+                    self.adsr.remaining = 0;
+                    self.level = 0.0;
+                } else if previous.hd_releasing {
+                    self.adsr.stage = AdsrStage::Release;
+                    self.adsr.level = prev_level;
+                    self.adsr.remaining = self.adsr.release_frames;
+                } else {
+                    self.adsr.stage = AdsrStage::Decay;
+                    self.adsr.level = prev_level;
+                    self.adsr.remaining = self.adsr.decay_frames;
+                }
+            }
+            (EnvMode::Adsr, EnvMode::HoldDecay) => {
+                if !previous.started {
+                    self.hd_level = prev_level;
+                    self.hd_releasing = false;
+                    self.hd_done = false;
+                } else if previous.adsr.is_done() || prev_level < ENV_SILENCE {
+                    self.hd_level = 0.0;
+                    self.hd_releasing = false;
+                    self.hd_done = true;
+                    self.level = 0.0;
+                } else if previous.adsr.is_releasing() {
+                    self.hd_level = prev_level;
+                    self.hd_releasing = true;
+                    self.hd_done = false;
+                } else {
+                    let mut hd = HoldDecayEnv::new(self.sample_rate, 0.0, self.params.decay_ms);
+                    hd.level = prev_level;
+                    self.hold_decay = hd;
+                    self.hd_level = prev_level;
+                    self.hd_releasing = false;
+                    self.hd_done = false;
+                }
             }
         }
     }
@@ -676,10 +751,15 @@ impl ModularEnv {
         if !self.started {
             if self.delay_remaining > 0 {
                 self.delay_remaining -= 1;
-                self.level = 0.0;
-                return 0.0;
+                if self.level > 0.0 {
+                    self.level *= self.hd_release_coeff;
+                    if self.level < ENV_SILENCE {
+                        self.level = 0.0;
+                    }
+                }
+                return self.level;
             }
-            self.fire_burst(false);
+            self.fire_burst(self.level > 0.0);
         }
 
         let is_pre_burst = self.bursts_left > 0;
@@ -919,6 +999,31 @@ pub fn eval_modular_env_curve(params: ModularEnvParams, samples: usize) -> Vec<(
         xs.push((bx + burst_w - 1e-4).clamp(0.0, 1.0));
     }
     xs.push(tail_start);
+    match p.mode {
+        EnvMode::HoldDecay => {
+            if p.hold_ms > 0.01 {
+                let w_h = seg(p.hold_ms).clamp(0.04, 0.35);
+                let w_d = seg(p.decay_ms).clamp(0.15, 0.85);
+                let h_end = w_h / (w_h + w_d);
+                xs.push((tail_start + h_end * tail_w).clamp(0.0, 1.0));
+            }
+        }
+        EnvMode::Adsr => {
+            let a = seg(p.attack_ms).clamp(0.03, 0.30);
+            let d = seg(p.decay_ms).clamp(0.05, 0.30);
+            if one_shot {
+                let t_a = a / (a + d);
+                xs.push((tail_start + t_a * tail_w).clamp(0.0, 1.0));
+            } else {
+                let r = seg(p.release_ms).clamp(0.05, 0.30);
+                let hold = (1.0 - a - d - r).max(0.14);
+                let sum = a + d + hold + r;
+                xs.push((tail_start + (a / sum) * tail_w).clamp(0.0, 1.0));
+                xs.push((tail_start + ((a + d) / sum) * tail_w).clamp(0.0, 1.0));
+                xs.push((tail_start + ((a + d + hold) / sum) * tail_w).clamp(0.0, 1.0));
+            }
+        }
+    }
     xs.push(1.0_f32);
 
     let extra = n.saturating_sub(xs.len());
@@ -985,29 +1090,34 @@ impl RhythmicEnv {
     const DEFAULT_DECAY_MS: f64 = 240.0;
 
     #[inline]
+    fn sanitize_decay_ms(env_decay_ms: f32) -> f32 {
+        sanitize_clamp_f32(
+            env_decay_ms,
+            Self::MIN_DECAY_MS as f32,
+            Self::MAX_DECAY_MS as f32,
+            Self::DEFAULT_DECAY_MS as f32,
+        )
+    }
+
+    #[inline]
     fn sanitize_decay_sec(env_decay_ms: f32) -> f64 {
-        sanitize_clamp_f64(
-            f64::from(env_decay_ms),
-            Self::MIN_DECAY_MS,
-            Self::MAX_DECAY_MS,
-            Self::DEFAULT_DECAY_MS,
-        ) * 0.001
+        f64::from(Self::sanitize_decay_ms(env_decay_ms)) * 0.001
     }
 
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let default_tau = Self::DEFAULT_DECAY_MS * 0.001;
+        let default_ms = Self::DEFAULT_DECAY_MS as f32;
         Self {
             sample_rate: sr,
             pattern: CompiledFilterPattern::default(),
-            decay_coef: (-1.0 / (default_tau * sr)).exp(),
-            cached_decay_tau_bits: default_tau.to_bits(),
+            decay_coef: one_pole_decay_ms(default_ms, sr),
+            cached_decay_tau_bits: f64::from(default_ms).to_bits(),
             fast_attack: one_pole_coeff_ms(Self::FAST_ATTACK_MS, sr),
             smooth_attack: one_pole_coeff_ms(Self::SMOOTH_ATTACK_MS, sr),
             env_raw: 0.0,
             env_smooth: 0.0,
             song_pos: 0.0,
-            steps_per_sample: 120.0 / (15.0 * sr),
+            steps_per_sample: 1.0 / (step_seconds_at_bpm(120.0) * sr),
             last_pat_step: u64::MAX,
             last_ctrl_pos: f64::NAN,
             transport_running: false,
@@ -1027,11 +1137,11 @@ impl RhythmicEnv {
     /// Update pattern and decay time without disturbing clock synchronization.
     pub fn set_pattern(&mut self, compiled: CompiledFilterPattern, env_decay_ms: f32) {
         self.pattern = compiled;
-        let tau = Self::sanitize_decay_sec(env_decay_ms);
-        let tau_bits = tau.to_bits();
+        let ms = Self::sanitize_decay_ms(env_decay_ms);
+        let tau_bits = f64::from(ms).to_bits();
         if tau_bits != self.cached_decay_tau_bits {
             self.cached_decay_tau_bits = tau_bits;
-            self.decay_coef = (-1.0 / (tau * self.sample_rate)).exp();
+            self.decay_coef = one_pole_decay_ms(ms, self.sample_rate);
         }
     }
 
@@ -1048,12 +1158,7 @@ impl RhythmicEnv {
         bpm: f64,
     ) {
         self.set_pattern(compiled, env_decay_ms);
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        self.steps_per_sample = safe_bpm / (15.0 * self.sample_rate);
+        self.steps_per_sample = 1.0 / (step_seconds_at_bpm(bpm) * self.sample_rate);
         let pos = sanitize_sample_f64(song_pos).max(0.0);
 
         if !self.clock_synced {
@@ -1080,13 +1185,7 @@ impl RhythmicEnv {
             let backward_or_big_jump = delta < -Self::SEEK_THRESHOLD_STEPS || delta > 0.5;
             self.song_pos = pos;
             if backward_or_big_jump && !was_stopped {
-                let (new_pat_step, _, _) = self.pattern.step_at(pos);
-                if new_pat_step != self.last_pat_step {
-                    self.last_pat_step = u64::MAX;
-                } else {
-                    // Loop wrap landed on the same step index (e.g. seek back to bar 0): re-arm.
-                    self.last_pat_step = u64::MAX;
-                }
+                self.last_pat_step = u64::MAX;
             } else if was_stopped {
                 let (new_pat_step, _, _) = self.pattern.step_at(pos);
                 if new_pat_step != self.last_pat_step {
@@ -1199,12 +1298,7 @@ impl RhythmicEnv {
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
 
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
+        let step_sec = crate::dsp::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
@@ -1243,12 +1337,7 @@ impl RhythmicEnv {
         let len =
             usize::from(compiled.length).clamp(1, crate::filter_patterns::MAX_FILTER_ENV_STEPS);
         let pps = points_per_step.max(1);
-        let safe_bpm = if bpm.is_finite() {
-            bpm.max(20.0)
-        } else {
-            120.0
-        };
-        let step_sec = 60.0 / (safe_bpm * 4.0 * compiled.steps_per_sixteenth());
+        let step_sec = crate::dsp::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
@@ -1632,5 +1721,132 @@ mod tests {
                 "sr={sr}: HoldDecayEnv must flush cleanly at TAIL_SILENCE_FLOOR_F64"
             );
         }
+    }
+
+    #[test]
+    fn modular_env_retrigger_with_delay_avoids_hard_zero_click_and_cross_mode_adopt_is_smooth() {
+        let sr = 48_000.0;
+
+        // 1. Retrigger with delay_ms > 0 decays active output smoothly instead of dropping to 0.0.
+        let mut env = ModularEnv::new(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::Adsr,
+                attack_ms: 1.0,
+                decay_ms: 50.0,
+                sustain: 0.8,
+                release_ms: 20.0,
+                delay_ms: 0.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        for _ in 0..((sr * 0.08) as usize) {
+            let _ = env.next(0.8);
+        }
+        let before = env.level();
+        assert!(
+            (before - 0.8).abs() < 0.05,
+            "expected ~0.8 sustain, got {before}"
+        );
+        env.retrigger(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::Adsr,
+                attack_ms: 5.0,
+                decay_ms: 100.0,
+                sustain: 0.8,
+                release_ms: 20.0,
+                delay_ms: 10.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        let first_after = env.next(0.8);
+        assert!(
+            (first_after - before).abs() < 0.05 && first_after > 0.7,
+            "retrigger with delay_ms > 0 must not click to 0.0: before={before}, first_after={first_after}"
+        );
+        // Step through the entire pre-delay and into the delayed attack: no sharp click anywhere.
+        let mut prev = first_after;
+        for _ in 0..800 {
+            let cur = env.next(0.8);
+            assert!(
+                (cur - prev).abs() < 0.05,
+                "discontinuity during delayed retrigger: prev={prev}, cur={cur}"
+            );
+            prev = cur;
+        }
+        assert!(
+            prev > 0.5,
+            "delayed retrigger must fire its burst and rise cleanly"
+        );
+
+        // 2. adopt_progress_from across Adsr -> HoldDecay must preserve sounding level (no instant death).
+        let mut adsr_src = ModularEnv::new(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::Adsr,
+                attack_ms: 1.0,
+                decay_ms: 40.0,
+                sustain: 0.7,
+                release_ms: 80.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        for _ in 0..((sr * 0.05) as usize) {
+            let _ = adsr_src.next(0.7);
+        }
+        let src_lvl = adsr_src.level();
+        let mut hd_dst = ModularEnv::new(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::HoldDecay,
+                hold_ms: 10.0,
+                decay_ms: 200.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        hd_dst.adopt_progress_from(adsr_src);
+        assert!(
+            !hd_dst.is_done(),
+            "Adsr -> HoldDecay adopt must not mark active voice done"
+        );
+        let hd_first = hd_dst.next(0.0);
+        assert!(
+            (hd_first - src_lvl).abs() < 0.02,
+            "Adsr -> HoldDecay adopt must continue from live level: src={src_lvl}, got={hd_first}"
+        );
+
+        // 3. adopt_progress_from across HoldDecay -> Adsr must continue from live level (no reset to 0).
+        let mut hd_src = ModularEnv::new(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::HoldDecay,
+                hold_ms: 5.0,
+                decay_ms: 200.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        for _ in 0..((sr * 0.02) as usize) {
+            let _ = hd_src.next(0.0);
+        }
+        let hd_lvl = hd_src.level();
+        assert!(hd_lvl > 0.3);
+        let mut adsr_dst = ModularEnv::new(
+            sr,
+            ModularEnvParams {
+                mode: EnvMode::Adsr,
+                attack_ms: 50.0,
+                decay_ms: 200.0,
+                sustain: 0.2,
+                release_ms: 80.0,
+                ..ModularEnvParams::default()
+            },
+        );
+        adsr_dst.adopt_progress_from(hd_src);
+        let adsr_first = adsr_dst.next(0.2);
+        assert!(
+            (adsr_first - hd_lvl).abs() < 0.02,
+            "HoldDecay -> Adsr adopt must continue smoothly: src={hd_lvl}, got={adsr_first}"
+        );
     }
 }

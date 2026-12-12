@@ -1,46 +1,34 @@
-//! Dedicated GPU Sample / Waveform & Live Input Recording Monitor deck (`gw`):
-//! zoomable high-res waveform canvas, overview minimap, beat/time ruler, crop & loop overlays,
-//! numbered/labeled RIFF slice markers, edit cursor bar, live hardware input recording
-//! waveform/oscilloscope monitor, and bottom slicing/edit toolbar.
+//! Sample waveform and live recording monitor.
+//! zoomable dual-layer peak+RMS studio waveform canvas inside a recessed glass stage,
+//! overview minimap, beat/time ruler, crop & translucent loop/crossfade overlays,
+//! numbered/labeled RIFF slice flags, edit cursor bar, live hardware input recording
+//! waveform/oscilloscope monitor (`Oscilloscope` + `StereoMeter`), and bottom edit toolbar.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::output::{db_norm, db_to_meter_norm, fmt_db_fixed};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
-use crate::theme::Theme;
-use cadence_app::view::{SampleDeckView, SampleRecordMonitorView, SampleSliceView, UiModeKind};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, SampleHit};
+use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::CardShell;
+use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
+use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
+use cadence_app::view::{
+    AudioInputMode, CapturePhase, InputMonitorMode, SampleDeckView, SampleLoopMode,
+    SampleRecordMonitorView, SampleSliceView, UiModeKind,
+};
 use cadence_app::SampleToolbarField;
-use cadence_core::music::note_name;
-use cadence_core::rack::SampleLoopMode;
-use cadence_core::runtime::CapturePhase;
 
 const TOP_STRIP_H: f32 = 24.0;
 const MINIMAP_H: f32 = 18.0;
 const RULER_H: f32 = 18.0;
-const TOOLBAR_H: f32 = 30.0;
+const TOOLBAR_H: f32 = 38.0;
 
-fn fmt_time(frame: usize, sample_rate: u32) -> String {
-    if sample_rate == 0 {
-        return format!("{frame}f");
-    }
-    let secs = frame as f64 / f64::from(sample_rate);
-    if secs < 1.0 {
-        format!("{:.0}ms", secs * 1000.0)
-    } else if secs < 10.0 {
-        format!("{secs:.2}s")
-    } else {
-        format!("{secs:.1}s")
-    }
-}
-
-fn fmt_time_precise(frame: usize, sample_rate: u32) -> String {
-    if sample_rate == 0 {
-        return format!("{frame}f");
-    }
-    let secs = frame as f64 / f64::from(sample_rate);
-    if secs < 1.0 {
-        format!("{:.1}ms", secs * 1000.0)
-    } else {
-        format!("{secs:.3}s")
-    }
+fn recessed_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
+    let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
+    shell.shadow_offset_y = 2.0;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.16;
+    shell.sheen_inset_x = (radius + 4.0).max(8.0);
+    shell
 }
 
 fn pick_ruler_interval_secs(visible_secs: f64, width_px: f32) -> f64 {
@@ -61,14 +49,21 @@ fn pick_ruler_interval_secs(visible_secs: f64, width_px: f32) -> f64 {
     60.0
 }
 
-pub fn draw_sample(
+#[allow(clippy::too_many_arguments)]
+pub fn draw_sample_with_zoom(
     dl: &mut DisplayList,
     area: Rect,
     view: &SampleDeckView,
+    v_zoom: f32,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    let v_zoom = if v_zoom.is_finite() {
+        v_zoom.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
     let active_rec = view
         .record_monitor
         .as_ref()
@@ -77,9 +72,9 @@ pub fn draw_sample(
     let (title, badge, accent) = if let Some(rec) = active_rec {
         let sr_khz = f64::from(rec.sample_rate) / 1000.0;
         let ch_tag = match rec.input_mode {
-            cadence_core::runtime::AudioInputMode::Stereo => "ST",
-            cadence_core::runtime::AudioInputMode::MonoLeft => "CH1",
-            cadence_core::runtime::AudioInputMode::MonoRight => "CH2",
+            AudioInputMode::Stereo => "ST",
+            AudioInputMode::MonoLeft => "CH1",
+            AudioInputMode::MonoRight => "CH2",
         };
         let (title, badge, accent) = match rec.phase {
             CapturePhase::Recording => {
@@ -113,7 +108,7 @@ pub fn draw_sample(
             }
             CapturePhase::Idle => (
                 "SAMPLE  ·  INPUT MONITOR",
-                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag} · ta record"),
+                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag}"),
                 theme.accent.focus,
             ),
         };
@@ -125,7 +120,6 @@ pub fn draw_sample(
                 2 => "ST",
                 n => return_channels_tag(n),
             };
-            let dur = fmt_time(view.total_frames, view.sample_rate);
             let sr_khz = f64::from(view.sample_rate) / 1000.0;
             let slice_part = if view.slices.is_empty() {
                 String::new()
@@ -137,14 +131,15 @@ pub fn draw_sample(
                 )
             };
             format!(
-                "{} · {sr_khz:.1}kHz {ch} · {dur}{slice_part} · {:.1}×",
+                "{} · {sr_khz:.1}kHz {ch} · {}{slice_part} · {:.1}×",
                 trim_label(&view.sample_name, 26),
+                view.duration_label,
                 view.zoom
             )
         } else if view.load_error.is_some() {
             format!("{} · load error", trim_label(&view.sample_name, 24))
         } else {
-            "No sample loaded · B browse · ta record".into()
+            "No sample loaded".into()
         };
 
         let accent = if view.load_error.is_some() {
@@ -173,58 +168,54 @@ pub fn draw_sample(
         return;
     }
 
-    dl.push_clip(inner);
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
+        if let Some(rec) = active_rec {
+            draw_recording_monitor(dl, inner, rec, theme);
+            return;
+        }
 
-    if let Some(rec) = active_rec {
-        draw_recording_monitor(dl, inner, rec, theme);
-        dl.pop_clip();
-        return;
-    }
+        if !view.loaded {
+            draw_empty_state(dl, inner, view, theme);
+            return;
+        }
 
-    if !view.loaded {
-        draw_empty_state(dl, inner, view, theme);
-        dl.pop_clip();
-        return;
-    }
-
-    let (top_strip, rest) = inner.split_top(TOP_STRIP_H);
-    let (canvas_and_mini, toolbar_rect) = if rest.h >= TOOLBAR_H + 54.0 {
-        let (top, bot) = rest.split_bottom(TOOLBAR_H);
-        (
-            Rect::new(top.x, top.y + 3.0, top.w, (top.h - 6.0).max(1.0)),
-            Some(bot),
-        )
-    } else {
-        (
-            Rect::new(rest.x, rest.y + 3.0, rest.w, (rest.h - 3.0).max(1.0)),
-            None,
-        )
-    };
-
-    draw_top_strip(dl, top_strip, view, theme);
-
-    let (minimap_rect, wave_frame) =
-        if canvas_and_mini.h >= MINIMAP_H + 72.0 && !view.overview_peaks.is_empty() {
-            let (m, w) = canvas_and_mini.split_top(MINIMAP_H);
+        let (top_strip, rest) = inner.split_top(TOP_STRIP_H);
+        let (canvas_and_mini, toolbar_rect) = if rest.h >= TOOLBAR_H + 54.0 {
+            let (top, bot) = rest.split_bottom(TOOLBAR_H);
             (
-                Some(m),
-                Rect::new(w.x, w.y + 4.0, w.w, (w.h - 4.0).max(1.0)),
+                Rect::new(top.x, top.y + 3.0, top.w, (top.h - 6.0).max(1.0)),
+                Some(bot),
             )
         } else {
-            (None, canvas_and_mini)
+            (
+                Rect::new(rest.x, rest.y + 3.0, rest.w, (rest.h - 3.0).max(1.0)),
+                None,
+            )
         };
 
-    if let Some(mini) = minimap_rect {
-        draw_minimap(dl, mini, view, theme);
-    }
+        draw_top_strip(dl, top_strip, view, v_zoom, theme);
 
-    draw_waveform_canvas(dl, wave_frame, view, theme);
+        let (minimap_rect, wave_frame) =
+            if canvas_and_mini.h >= MINIMAP_H + 72.0 && !view.overview_peaks.is_empty() {
+                let (m, w) = canvas_and_mini.split_top(MINIMAP_H);
+                (
+                    Some(m),
+                    Rect::new(w.x, w.y + 4.0, w.w, (w.h - 4.0).max(1.0)),
+                )
+            } else {
+                (None, canvas_and_mini)
+            };
 
-    if let Some(tb) = toolbar_rect {
-        draw_toolbar(dl, tb, view, focused, theme);
-    }
+        if let Some(mini) = minimap_rect {
+            draw_minimap(dl, mini, view, theme);
+        }
 
-    dl.pop_clip();
+        draw_waveform_canvas(dl, wave_frame, view, v_zoom, theme);
+
+        if let Some(tb) = toolbar_rect {
+            draw_toolbar(dl, tb, view, focused, theme);
+        }
+    });
 }
 
 fn return_channels_tag(ch: u8) -> &'static str {
@@ -237,26 +228,19 @@ fn return_channels_tag(ch: u8) -> &'static str {
 }
 
 fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, theme: &Theme) {
-    let box_h = 84.0_f32.min(inner.h - 12.0).max(44.0);
+    let box_h = 108.0_f32.min(inner.h - 12.0).max(56.0);
     let box_w = 540.0_f32.min(inner.w - 16.0).max(120.0);
     let bx = inner.x + (inner.w - box_w) * 0.5;
     let by = inner.y + (inner.h - box_h) * 0.5;
     let card = Rect::new(bx, by, box_w, box_h);
-    dl.panel(
-        card,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let (hdr, body) = card.inset(14.0, 10.0).split_top(22.0);
+    let card_inner = recessed_glass_shell(theme.radii.panel, 14.0, 10.0).draw(dl, card, theme);
+    let (hdr, rest) = card_inner.split_top(22.0);
     let crumb = if view.zone_name.eq_ignore_ascii_case(&view.module_name) {
-        format!("{} › {}", view.instrument_name, view.zone_name)
+        format!("{} › {}", view.rack_name, view.zone_name)
     } else {
         format!(
             "{} › {} › {}",
-            view.instrument_name, view.zone_name, view.module_name
+            view.rack_name, view.zone_name, view.module_name
         )
     };
     dl.text(
@@ -267,10 +251,15 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
         theme.text.primary,
         TextAlign::Center,
     );
+    let (body, btn_row) = if rest.h >= 44.0 {
+        rest.split_bottom(24.0)
+    } else {
+        (rest, Rect::new(rest.x, rest.bottom(), rest.w, 0.0))
+    };
     let msg = if let Some(err) = &view.load_error {
         format!("Sample error: {err}")
     } else {
-        "No audio file assigned · press B to browse samples or ta to record hardware input".into()
+        "Assign a sample or record live input.".into()
     };
     dl.text(
         body,
@@ -284,62 +273,102 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
         },
         TextAlign::Center,
     );
-}
-
-fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: &Theme) {
-    // Right-aligned semantic status badges first so we know how much width remains for the breadcrumb.
-    let cw = theme.char_width(theme.font.small - 0.5);
-    let mut right_x = rect.right();
-
-    let mut draw_right_pill = |dl: &mut DisplayList,
-                               label: &str,
-                               fg: crate::theme::Color,
-                               bg: crate::theme::Color,
-                               border: crate::theme::Color| {
-        let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
-        if right_x - w < rect.x + 120.0 {
-            return;
-        }
-        right_x -= w;
-        let pr = Rect::new(right_x, rect.y + 3.0, w, (rect.h - 6.0).max(14.0));
-        dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+    if btn_row.h >= 20.0 {
+        let bw = 136.0_f32.min(btn_row.w);
+        let btn = Rect::new(
+            btn_row.x + (btn_row.w - bw) * 0.5,
+            btn_row.y + 1.0,
+            bw,
+            22.0,
+        );
+        let (bg, border, fg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(
+            btn,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(
-            pr.inset(5.0, 0.0),
-            label,
-            theme.font.small - 0.5,
+            btn.inset(8.0, 0.0),
+            "Browse Samples…",
+            theme.font.small,
             true,
             fg,
             TextAlign::Center,
         );
-        right_x -= 6.0;
-    };
+        dl.push_hit_rect(btn, HitTarget::Sample(SampleHit::Browse));
+    }
+}
+
+fn draw_top_strip(
+    dl: &mut DisplayList,
+    rect: Rect,
+    view: &SampleDeckView,
+    v_zoom: f32,
+    theme: &Theme,
+) {
+    // Right-aligned semantic status badges first so we know how much width remains for the breadcrumb.
+    let cw = theme.char_width(theme.font.caption);
+    let mut right_x = rect.right();
+
+    let mut draw_right_pill =
+        |dl: &mut DisplayList, label: &str, accent: Option<Color>, hit: Option<SampleHit>| {
+            let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
+            if right_x - w < rect.x + 120.0 {
+                return;
+            }
+            right_x -= w;
+            let pr = Rect::new(right_x, rect.y + 3.0, w, (rect.h - 6.0).max(14.0));
+            let (bg, border, fg) = match accent {
+                Some(col) => theme.pill_colors(col, false),
+                None => (
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    theme.text.muted,
+                ),
+            };
+            dl.panel(
+                pr,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(
+                pr.inset(5.0, 0.0),
+                label,
+                theme.font.caption,
+                true,
+                fg,
+                TextAlign::Center,
+            );
+            if let Some(target) = hit {
+                dl.push_hit_rect(pr, HitTarget::Sample(target));
+            }
+            right_x -= 6.0;
+        };
 
     // RIFF WAV sync badge
     if view.is_wav_file {
         if view.riff_sync_dirty {
             draw_right_pill(
                 dl,
-                "RIFF MOD · W",
-                theme.accent.warning_key,
-                theme.accent.warning_key.with_alpha(0.16),
-                theme.accent.warning_key.with_alpha(0.75),
+                "RIFF MOD",
+                Some(theme.accent.warning_key),
+                Some(SampleHit::RiffSyncButton),
             );
         } else if view.has_riff_cues {
             draw_right_pill(
                 dl,
                 "RIFF CUE ✓",
-                theme.meter.low,
-                theme.meter.low.with_alpha(0.14),
-                theme.meter.low.with_alpha(0.65),
+                Some(theme.meter.low),
+                Some(SampleHit::RiffSyncButton),
             );
         } else {
-            draw_right_pill(
-                dl,
-                "WAV · W save",
-                theme.text.muted,
-                theme.surface.recessed,
-                theme.border.subtle,
-            );
+            draw_right_pill(dl, "WAV", None, Some(SampleHit::RiffSyncButton));
         }
     }
 
@@ -348,57 +377,60 @@ fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme
         draw_right_pill(
             dl,
             "SNAP ZC",
-            theme.accent.routing,
-            theme.accent.routing.with_alpha(0.14),
-            theme.accent.routing.with_alpha(0.65),
+            Some(theme.accent.routing),
+            Some(SampleHit::ToggleSnapZero),
         );
     } else {
-        draw_right_pill(
-            dl,
-            "SNAP FREE",
-            theme.text.muted,
-            theme.surface.recessed,
-            theme.border.subtle,
-        );
+        draw_right_pill(dl, "SNAP FREE", None, Some(SampleHit::ToggleSnapZero));
     }
 
-    // Loop mode badge
+    // Loop mode badge (with pre-formatted loop range when room permits)
     let (loop_lbl, loop_active) = match view.loop_mode {
-        SampleLoopMode::Off => ("LOOP OFF", false),
-        SampleLoopMode::Forward => ("LOOP FWD", true),
-        SampleLoopMode::PingPong => ("LOOP P-P", true),
+        SampleLoopMode::Off => ("LOOP OFF".to_string(), false),
+        SampleLoopMode::Forward => (
+            if rect.w >= 760.0 {
+                format!("LOOP FWD {}", view.loop_range_label)
+            } else {
+                "LOOP FWD".into()
+            },
+            true,
+        ),
+        SampleLoopMode::PingPong => (
+            if rect.w >= 760.0 {
+                format!("LOOP P-P {}", view.loop_range_label)
+            } else {
+                "LOOP P-P".into()
+            },
+            true,
+        ),
     };
-    if loop_active {
-        draw_right_pill(
-            dl,
-            loop_lbl,
-            theme.accent.playhead,
-            theme.accent.playhead.with_alpha(0.16),
-            theme.accent.playhead.with_alpha(0.75),
-        );
-    } else {
-        draw_right_pill(
-            dl,
-            loop_lbl,
-            theme.text.muted,
-            theme.surface.recessed,
-            theme.border.subtle,
-        );
+    draw_right_pill(
+        dl,
+        &loop_lbl,
+        loop_active.then_some(theme.accent.playhead),
+        Some(SampleHit::ToggleLoop),
+    );
+
+    if (v_zoom - 1.0).abs() > 0.05 {
+        let vz_lbl = format!("V {v_zoom:.1}×");
+        draw_right_pill(dl, &vz_lbl, Some(theme.accent.focus), None);
     }
 
-    // Left breadcrumb + cropped musical length + active slice summary.
+    // Left breadcrumb + cropped musical length + pre-formatted root/crop + active slice summary.
     let left_w = (right_x - rect.x - 4.0).max(0.0);
     if left_w > 40.0 {
-        let crop_frames = view.sample_end.saturating_sub(view.sample_start);
-        let crop_secs = if view.sample_rate > 0 {
-            crop_frames as f64 / f64::from(view.sample_rate)
+        let bars = view.crop_bars();
+        let cropped = view.sample_start > 0 || view.sample_end < view.total_frames;
+        let span_str = if cropped {
+            format!(
+                "Crop {} ({bars:.2} bar @ {:.0} BPM)",
+                view.crop_range_label, view.bpm
+            )
         } else {
-            0.0
-        };
-        let bars = if view.bpm > 0.0 {
-            crop_secs / (240.0 / view.bpm)
-        } else {
-            0.0
+            format!(
+                "{} ({bars:.2} bar @ {:.0} BPM)",
+                view.duration_label, view.bpm
+            )
         };
         let active_str = view
             .active_slice_idx
@@ -410,24 +442,23 @@ fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme
                     .map(|s| format!(" '{}'", trim_label(s, 14)))
                     .unwrap_or_default();
                 let note = sl
-                    .midi_note
-                    .map(|m| format!(" {}", note_name(m)))
+                    .midi_note_label
+                    .as_deref()
+                    .map(|n| format!(" {n}"))
                     .unwrap_or_default();
-                let dur = fmt_time(sl.end_frame.saturating_sub(sl.frame), view.sample_rate);
                 format!(
-                    "  ·  SLICE {:02}/{:02}{lbl}{note} ({dur})",
+                    "  ·  SLICE {:02}/{:02}{lbl}{note} ({})",
                     sl.index + 1,
-                    view.slices.len()
+                    view.slices.len(),
+                    sl.duration_label
                 )
             })
             .unwrap_or_default();
         let line = format!(
-            "{} › {}  ·  {:.2}s ({bars:.2} bar @ {:.0} BPM)  ·  Root {}{active_str}",
-            trim_label(&view.instrument_name, 16),
+            "{} › {}  ·  {span_str}  ·  Root {}{active_str}",
+            trim_label(&view.rack_name, 16),
             trim_label(&view.zone_name, 14),
-            crop_secs,
-            view.bpm,
-            note_name(view.root_midi),
+            view.root_note_label,
         );
         let max_chars = (left_w / theme.char_width(theme.font.small))
             .floor()
@@ -444,94 +475,87 @@ fn draw_top_strip(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme
 }
 
 fn draw_minimap(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: &Theme) {
-    dl.panel(
+    let (top_c, bot_c, _) = theme.card_surface(theme.accent.focus, false, false);
+    dl.quad_full(
         rect,
-        theme.surface.recessed,
-        theme.border.hairline,
-        theme.radii.badge,
-        1.0,
-        0.0,
+        QuadStyle::gradient(bot_c, top_c)
+            .with_radius(theme.radii.badge)
+            .with_border(theme.border.hairline, theme.stroke.hairline),
     );
     let plot = rect.inset(2.0, 2.0);
     if plot.is_empty() || view.total_frames == 0 {
         return;
     }
-    dl.push_clip(plot);
-    dl.peak_envelope(
-        plot,
-        &view.overview_peaks,
-        theme.accent.focus.with_alpha(0.42),
-        0.0,
-    );
-    let tf = view.total_frames as f32;
-    let frame_x = |f: usize| plot.x + (f as f32 / tf).clamp(0.0, 1.0) * plot.w;
-
-    // Dimmed crop regions on minimap
-    let sx = frame_x(view.sample_start);
-    let ex = frame_x(view.sample_end);
-    if sx > plot.x {
-        dl.fill(
-            Rect::new(plot.x, plot.y, sx - plot.x, plot.h),
-            theme.surface.canvas.with_alpha(0.55),
+    dl.with_clip(plot, |dl| {
+        dl.push_hit_rect(plot, HitTarget::Sample(SampleHit::MinimapCanvas));
+        dl.peak_envelope(
+            plot,
+            &view.overview_peaks,
+            theme.muted_accent(theme.accent.focus),
+            0.0,
         );
-    }
-    if ex < plot.right() {
-        dl.fill(
-            Rect::new(ex, plot.y, plot.right() - ex, plot.h),
-            theme.surface.canvas.with_alpha(0.55),
+        let tf = view.total_frames as f32;
+        let frame_x = |f: usize| plot.x + (f as f32 / tf).clamp(0.0, 1.0) * plot.w;
+
+        // Dimmed crop regions on minimap
+        let sx = frame_x(view.sample_start);
+        let ex = frame_x(view.sample_end);
+        let mask_col = theme.scrim(0.75);
+        if sx > plot.x {
+            dl.fill(Rect::new(plot.x, plot.y, sx - plot.x, plot.h), mask_col);
+        }
+        if ex < plot.right() {
+            dl.fill(Rect::new(ex, plot.y, plot.right() - ex, plot.h), mask_col);
+        }
+
+        // Tiny slice ticks on minimap
+        for sl in &view.slices {
+            let x = frame_x(sl.frame);
+            let col = if sl.active {
+                theme.accent.warning_key
+            } else {
+                theme.dimmed(theme.accent.modulation, theme.opacity.prominent)
+            };
+            dl.fill(Rect::new(x, plot.y, 1.0, plot.h), col);
+        }
+
+        // Viewport lens highlight box
+        let vx0 = frame_x(view.view_start_frame);
+        let vx1 = frame_x(view.view_end_frame);
+        let vw = (vx1 - vx0).max(4.0).min(plot.w);
+        dl.panel(
+            Rect::new(vx0, plot.y, vw, plot.h),
+            theme.translucent_tint(
+                theme.accent.focus,
+                if view.zoom > 1.01 { 0.30 } else { 0.14 },
+            ),
+            if view.zoom > 1.01 {
+                theme.focus_ring(theme.accent.focus)
+            } else {
+                theme.subtle_border(theme.accent.focus)
+            },
+            1.5,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
-    }
 
-    // Tiny slice ticks on minimap
-    for sl in &view.slices {
-        let x = frame_x(sl.frame);
-        let col = if sl.active {
-            theme.accent.warning_key
-        } else {
-            theme.accent.modulation.with_alpha(0.70)
-        };
-        dl.fill(Rect::new(x, plot.y, 1.0, plot.h), col);
-    }
-
-    // Viewport lens highlight box
-    let vx0 = frame_x(view.view_start_frame);
-    let vx1 = frame_x(view.view_end_frame);
-    let vw = (vx1 - vx0).max(4.0).min(plot.w);
-    dl.panel(
-        Rect::new(vx0, plot.y, vw, plot.h),
-        theme
-            .accent
-            .focus
-            .with_alpha(if view.zoom > 1.01 { 0.16 } else { 0.06 }),
-        theme
-            .accent
-            .focus
-            .with_alpha(if view.zoom > 1.01 { 0.90 } else { 0.40 }),
-        1.5,
-        1.0,
-        0.0,
-    );
-
-    // Edit cursor hairline on minimap
-    let cx = frame_x(view.cursor_frame);
-    dl.fill(
-        Rect::new((cx - 0.75).max(plot.x), plot.y, 1.5, plot.h),
-        theme.accent.edit_cursor,
-    );
-
-    dl.pop_clip();
+        // Edit cursor hairline on minimap
+        let cx = frame_x(view.cursor_frame);
+        dl.fill(
+            Rect::new((cx - 0.75).max(plot.x), plot.y, 1.5, plot.h),
+            theme.accent.edit_cursor,
+        );
+    });
 }
 
-fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView, theme: &Theme) {
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = rect.inset(2.0, 2.0);
+fn draw_waveform_canvas(
+    dl: &mut DisplayList,
+    rect: Rect,
+    view: &SampleDeckView,
+    v_zoom: f32,
+    theme: &Theme,
+) {
+    let inner = recessed_glass_shell(theme.radii.panel, 2.0, 2.0).draw(dl, rect, theme);
     if inner.w < 24.0 || inner.h < 32.0 || view.total_frames == 0 {
         return;
     }
@@ -550,281 +574,411 @@ fn draw_waveform_canvas(dl: &mut DisplayList, rect: Rect, view: &SampleDeckView,
         wave_body.x + (rel as f32) * wave_body.w
     };
 
-    dl.push_clip(inner);
-
-    // 1. Ruler background + time ticks + grid verticals
-    if !ruler.is_empty() {
-        dl.fill(ruler, theme.surface.header);
-        dl.fill(
-            Rect::new(ruler.x, ruler.bottom() - 1.0, ruler.w, 1.0),
-            theme.border.hairline,
-        );
-    }
-
-    if view.sample_rate > 0 {
-        let sr = f64::from(view.sample_rate);
-        let vis_secs = vis_span / sr;
-        let step_secs = pick_ruler_interval_secs(vis_secs, wave_body.w);
-        let start_secs = vis_start as f64 / sr;
-        let first_idx = (start_secs / step_secs).floor() as i64;
-        let end_secs = vis_end as f64 / sr;
-        let last_idx = (end_secs / step_secs).ceil() as i64;
-        let mut last_lbl_right = wave_body.x - 100.0;
-        let cw = theme.char_width(theme.font.small - 1.0);
-
-        for tick_i in first_idx..=last_idx {
-            let t = tick_i as f64 * step_secs;
-            if t < 0.0 {
-                continue;
-            }
-            let frame = (t * sr).round() as usize;
-            let x = frame_to_x(frame);
-            if x < wave_body.x - 1.0 || x > wave_body.right() + 1.0 {
-                continue;
-            }
+    dl.with_clip(inner, |dl| {
+        dl.push_hit_rect(wave_body, HitTarget::Sample(SampleHit::WaveformCanvas));
+        // 1. Ruler background + time ticks + grid verticals
+        if !ruler.is_empty() {
+            dl.quad_full(
+                ruler,
+                QuadStyle::gradient(theme.surface.header, theme.surface.recessed),
+            );
             dl.fill(
-                Rect::new(x, wave_body.y, 1.0, wave_body.h),
-                theme.border.grid_step.with_alpha(0.45),
+                Rect::new(ruler.x, ruler.bottom() - 1.0, ruler.w, 1.0),
+                theme.border.hairline,
+            );
+        }
+
+        if view.sample_rate > 0 {
+            let sr = f64::from(view.sample_rate);
+            let vis_secs = vis_span / sr;
+            let step_secs = pick_ruler_interval_secs(vis_secs, wave_body.w);
+            let start_secs = vis_start as f64 / sr;
+            let first_idx = (start_secs / step_secs).floor() as i64;
+            let end_secs = vis_end as f64 / sr;
+            let last_idx = (end_secs / step_secs).ceil() as i64;
+            let mut last_lbl_right = wave_body.x - 100.0;
+            let cw = theme.char_width(theme.font.caption);
+
+            for tick_i in first_idx..=last_idx {
+                let t = tick_i as f64 * step_secs;
+                if t < 0.0 {
+                    continue;
+                }
+                let frame = (t * sr).round() as usize;
+                let x = frame_to_x(frame);
+                if x < wave_body.x - 1.0 || x > wave_body.right() + 1.0 {
+                    continue;
+                }
+                dl.fill(
+                    Rect::new(x, wave_body.y, 1.0, wave_body.h),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.secondary),
+                );
+                if !ruler.is_empty() {
+                    dl.fill(
+                        Rect::new(x, ruler.bottom() - 5.0, 1.0, 5.0),
+                        theme.border.grid_beat,
+                    );
+                    let lbl = if step_secs < 0.1 {
+                        format!("{:.0}ms", t * 1000.0)
+                    } else if step_secs < 1.0 {
+                        format!("{t:.2}s")
+                    } else {
+                        format!("{t:.1}s")
+                    };
+                    let lw = lbl.chars().count() as f32 * cw + 6.0;
+                    // Offset the frame-0 label clear of the edit-cursor cap notch on the left edge.
+                    let cursor_x = frame_to_x(view.cursor_frame);
+                    let lx = if tick_i == 0 && (cursor_x - x).abs() <= 10.0 {
+                        x + 12.0
+                    } else {
+                        x + 3.0
+                    };
+                    if lx >= last_lbl_right && lx + lw <= ruler.right() {
+                        dl.text(
+                            Rect::new(lx, ruler.y, lw, ruler.h - 2.0),
+                            lbl,
+                            theme.font.caption,
+                            false,
+                            theme.text.muted,
+                            TextAlign::Left,
+                        );
+                        last_lbl_right = lx + lw + 6.0;
+                    }
+                }
+            }
+        }
+
+        // 2. Horizontal waveform reference lines (0 center + ±50%)
+        let mid_y = wave_body.y + wave_body.h * 0.5;
+        dl.fill(
+            Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
+            theme.dimmed(theme.border.grid_beat, theme.opacity.strong),
+        );
+        for frac in [0.25_f32, 0.75] {
+            dl.fill(
+                Rect::new(
+                    wave_body.x,
+                    wave_body.y + wave_body.h * frac,
+                    wave_body.w,
+                    1.0,
+                ),
+                theme.dimmed(theme.border.hairline, theme.opacity.secondary),
+            );
+        }
+
+        // 3. Active slice highlight band
+        if let Some(active_sl) = view.active_slice_idx.and_then(|i| view.slices.get(i)) {
+            let ax0 = frame_to_x(active_sl.frame).clamp(wave_body.x, wave_body.right());
+            let ax1 = frame_to_x(active_sl.end_frame).clamp(wave_body.x, wave_body.right());
+            if ax1 > ax0 {
+                dl.fill(
+                    Rect::new(ax0, wave_body.y, ax1 - ax0, wave_body.h),
+                    theme.translucent_tint(theme.accent.focus, 0.14),
+                );
+            }
+        }
+
+        // 4. Translucent loop & loop-crossfade regions (when Forward or PingPong)
+        if view.loop_mode != SampleLoopMode::Off && view.loop_end > view.loop_start {
+            let raw_lx0 = frame_to_x(view.loop_start);
+            let raw_lx1 = frame_to_x(view.loop_end);
+            let lx0 = raw_lx0.clamp(wave_body.x, wave_body.right());
+            let lx1 = raw_lx1.clamp(wave_body.x, wave_body.right());
+            if lx1 > lx0 {
+                dl.fill(
+                    Rect::new(lx0, wave_body.y, lx1 - lx0, wave_body.h),
+                    theme.translucent_tint(theme.accent.playhead, 0.16),
+                );
+                dl.fill(
+                    Rect::new(lx0, wave_body.y, lx1 - lx0, 1.0),
+                    theme.subtle_border(theme.accent.playhead),
+                );
+                dl.fill(
+                    Rect::new(lx0, wave_body.bottom() - 1.0, lx1 - lx0, 1.0),
+                    theme.subtle_border(theme.accent.playhead),
+                );
+
+                // Visualize loop crossfade transition zone when configured (`loop_xfade_ms > 0`).
+                if view.loop_xfade_ms > 0.0 && view.sample_rate > 0 {
+                    let loop_len = view.loop_end.saturating_sub(view.loop_start);
+                    let xfade_frames = ((f64::from(view.loop_xfade_ms) / 1000.0)
+                        * f64::from(view.sample_rate))
+                    .round() as usize;
+                    let clamped_xf = xfade_frames.min(loop_len / 2);
+                    if clamped_xf > 0 {
+                        let draw_xfade_zone = |dl: &mut DisplayList, f0: usize, f1: usize| {
+                            let x0 = frame_to_x(f0).clamp(wave_body.x, wave_body.right());
+                            let x1 = frame_to_x(f1).clamp(wave_body.x, wave_body.right());
+                            if x1 - x0 >= 2.0 {
+                                dl.hatched_band(
+                                    Rect::new(
+                                        x0,
+                                        wave_body.y + 1.0,
+                                        x1 - x0,
+                                        (wave_body.h - 2.0).max(1.0),
+                                    ),
+                                    theme.translucent_tint(theme.accent.routing, 0.28),
+                                    theme.subtle_border(theme.accent.routing),
+                                    0.0,
+                                    6.0,
+                                    0.0,
+                                );
+                            }
+                        };
+                        draw_xfade_zone(dl, view.loop_end - clamped_xf, view.loop_end);
+                        if view.loop_mode == SampleLoopMode::PingPong {
+                            draw_xfade_zone(dl, view.loop_start, view.loop_start + clamped_xf);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Dual-layer high-res zoomed studio waveform: outer peak envelope + richer darker inner RMS core.
+        let wave_pad_top = if view.slices.is_empty() { 4.0 } else { 20.0 };
+        let wave_plot = Rect::new(
+            wave_body.x,
+            wave_body.y + wave_pad_top,
+            wave_body.w,
+            (wave_body.h - wave_pad_top - 4.0).max(16.0),
+        );
+        if !view.peaks.is_empty() {
+            let outer_col = if theme.is_light() {
+                theme.muted_accent(theme.accent.focus)
+            } else {
+                theme.accent.focus
+            };
+            dl.peak_envelope_scaled(
+                wave_plot,
+                &view.peaks,
+                v_zoom,
+                outer_col,
+                theme.glow.scope * 0.45,
+            );
+            if !view.rms_peaks.is_empty() {
+                dl.symmetric_envelope_scaled(
+                    wave_plot,
+                    &view.rms_peaks,
+                    v_zoom,
+                    theme.waveform_rms_color(),
+                    0.0,
+                );
+            }
+        }
+
+        // Shade cropped samples independently of whether either edge is visible.
+        let x0 = frame_to_x(view.sample_start);
+        let x1 = frame_to_x(view.sample_end);
+        let crop_mask = theme.scrim(theme.opacity.prominent);
+        let left = x0.clamp(wave_body.x, wave_body.right());
+        let right = x1.clamp(wave_body.x, wave_body.right());
+        dl.fill(
+            Rect::new(wave_body.x, wave_body.y, left - wave_body.x, wave_body.h),
+            crop_mask,
+        );
+        dl.fill(
+            Rect::new(right, wave_body.y, wave_body.right() - right, wave_body.h),
+            crop_mask,
+        );
+
+        let markers = MarkerGeometry::new(wave_body, theme);
+        let crop = markers.boundaries(x0, x1, BoundaryKind::Crop, theme);
+        let looping = view.loop_mode != SampleLoopMode::Off && view.loop_end > view.loop_start;
+        let loops = looping.then(|| {
+            markers.boundaries(
+                frame_to_x(view.loop_start),
+                frame_to_x(view.loop_end),
+                BoundaryKind::Loop,
+                theme,
+            )
+        });
+        let edges = loops.iter().flatten().chain(&crop).flatten();
+        for edge in edges.clone() {
+            markers.line(dl, edge.x, edge.hit, edge.color, theme.stroke.focus);
+        }
+        for slice in &view.slices {
+            let x = frame_to_x(slice.frame);
+            if !markers.visible(x) {
+                continue;
+            }
+            let (color, width) = if slice.active {
+                (theme.accent.warning_key, theme.stroke.accent)
+            } else {
+                (
+                    theme.dimmed(theme.accent.modulation, theme.opacity.prominent),
+                    theme.stroke.hairline,
+                )
+            };
+            markers.line(
+                dl,
+                x,
+                SampleHit::SliceFlag(slice.marker_index),
+                color,
+                width,
+            );
+        }
+
+        // 8. Full-height Edit Cursor bar with ruler cap notch
+        let cx = frame_to_x(view.cursor_frame);
+        if cx >= wave_body.x - 1.0 && cx <= wave_body.right() + 1.0 {
+            let clamped_cx = cx.clamp(wave_body.x, wave_body.right() - 2.0);
+            dl.fill(
+                Rect::new(clamped_cx, wave_body.y, 2.0, wave_body.h),
+                theme.accent.edit_cursor,
             );
             if !ruler.is_empty() {
-                dl.fill(
-                    Rect::new(x, ruler.bottom() - 5.0, 1.0, 5.0),
-                    theme.border.grid_beat,
+                let cap = Rect::new(
+                    (clamped_cx - 4.0).clamp(ruler.x, ruler.right() - 10.0),
+                    ruler.bottom() - 7.0,
+                    10.0,
+                    7.0,
                 );
-                let lbl = if step_secs < 0.1 {
-                    format!("{:.0}ms", t * 1000.0)
-                } else if step_secs < 1.0 {
-                    format!("{t:.2}s")
-                } else {
-                    format!("{t:.1}s")
-                };
-                let lw = lbl.chars().count() as f32 * cw + 6.0;
-                if x + 3.0 >= last_lbl_right && x + 3.0 + lw <= ruler.right() {
-                    dl.text(
-                        Rect::new(x + 3.0, ruler.y, lw, ruler.h - 2.0),
-                        lbl,
-                        theme.font.small - 1.0,
-                        false,
-                        theme.text.muted,
-                        TextAlign::Left,
-                    );
-                    last_lbl_right = x + 3.0 + lw + 6.0;
-                }
+                dl.rounded(cap, theme.accent.edit_cursor, 2.0);
             }
         }
-    }
 
-    // 2. Horizontal waveform reference lines (0 center + ±50%)
-    let mid_y = wave_body.y + wave_body.h * 0.5;
-    dl.fill(
-        Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
-        theme.border.grid_beat.with_alpha(0.75),
-    );
-    dl.fill(
-        Rect::new(
-            wave_body.x,
-            wave_body.y + wave_body.h * 0.25,
-            wave_body.w,
-            1.0,
-        ),
-        theme.border.hairline.with_alpha(0.55),
-    );
-    dl.fill(
-        Rect::new(
-            wave_body.x,
-            wave_body.y + wave_body.h * 0.75,
-            wave_body.w,
-            1.0,
-        ),
-        theme.border.hairline.with_alpha(0.55),
-    );
-
-    // 3. Active slice highlight band
-    if let Some(active_sl) = view.active_slice_idx.and_then(|i| view.slices.get(i)) {
-        let ax0 = frame_to_x(active_sl.frame).clamp(wave_body.x, wave_body.right());
-        let ax1 = frame_to_x(active_sl.end_frame).clamp(wave_body.x, wave_body.right());
-        if ax1 > ax0 {
-            dl.fill(
-                Rect::new(ax0, wave_body.y, ax1 - ax0, wave_body.h),
-                theme.accent.focus.with_alpha(0.11),
+        // All full-height line hits precede all flags, including at frame zero.
+        for edge in edges {
+            let (bg, border, fg) = theme.pill_colors(edge.color, false);
+            dl.panel(
+                edge.rect,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
-        }
-    }
-
-    // 4. Loop region overlay (when Forward or PingPong)
-    if view.loop_mode != SampleLoopMode::Off && view.loop_end > view.loop_start {
-        let raw_lx0 = frame_to_x(view.loop_start);
-        let raw_lx1 = frame_to_x(view.loop_end);
-        let lx0 = raw_lx0.clamp(wave_body.x, wave_body.right());
-        let lx1 = raw_lx1.clamp(wave_body.x, wave_body.right());
-        if lx1 > lx0 {
-            dl.fill(
-                Rect::new(lx0, wave_body.y, lx1 - lx0, wave_body.h),
-                theme.accent.playhead.with_alpha(0.12),
-            );
-            dl.fill(
-                Rect::new(lx0, wave_body.y, lx1 - lx0, 1.0),
-                theme.accent.playhead.with_alpha(0.65),
-            );
-            dl.fill(
-                Rect::new(lx0, wave_body.bottom() - 1.0, lx1 - lx0, 1.0),
-                theme.accent.playhead.with_alpha(0.65),
-            );
-            let start_in_view = view.loop_start >= vis_start && view.loop_start <= vis_end;
-            let end_in_view = view.loop_end >= vis_start && view.loop_end <= vis_end;
-            if start_in_view {
-                dl.fill(
-                    Rect::new(lx0, wave_body.y, 1.5, wave_body.h),
-                    theme.accent.playhead.with_alpha(0.85),
-                );
-                if lx0 < wave_body.right() - 24.0 {
-                    let tag = Rect::new(lx0 + 2.0, wave_body.bottom() - 16.0, 22.0, 14.0);
-                    dl.rounded(tag, theme.accent.playhead.with_alpha(0.28), 2.0);
-                    dl.text(
-                        tag,
-                        "{L",
-                        theme.font.small - 1.5,
-                        true,
-                        theme.accent.playhead,
-                        TextAlign::Center,
-                    );
-                }
-            }
-            if end_in_view {
-                dl.fill(
-                    Rect::new((lx1 - 1.5).max(wave_body.x), wave_body.y, 1.5, wave_body.h),
-                    theme.accent.playhead.with_alpha(0.85),
-                );
-                if lx1 > wave_body.x + 24.0 {
-                    let tag = Rect::new(lx1 - 24.0, wave_body.bottom() - 16.0, 22.0, 14.0);
-                    dl.rounded(tag, theme.accent.playhead.with_alpha(0.28), 2.0);
-                    dl.text(
-                        tag,
-                        "L}",
-                        theme.font.small - 1.5,
-                        true,
-                        theme.accent.playhead,
-                        TextAlign::Center,
-                    );
-                }
-            }
-        }
-    }
-
-    // 5. High-res zoomed waveform envelope
-    let wave_pad_top = if view.slices.is_empty() { 4.0 } else { 20.0 };
-    let wave_plot = Rect::new(
-        wave_body.x,
-        wave_body.y + wave_pad_top,
-        wave_body.w,
-        (wave_body.h - wave_pad_top - 4.0).max(16.0),
-    );
-    if !view.peaks.is_empty() {
-        dl.peak_envelope(
-            wave_plot,
-            &view.peaks,
-            theme.accent.focus,
-            theme.glow.scope * 0.55,
-        );
-    }
-
-    // 6. Dimmed crop masks & [ / ] handles outside [sample_start..sample_end]
-    let crop_sx = frame_to_x(view.sample_start);
-    let crop_ex = frame_to_x(view.sample_end);
-    if crop_sx > wave_body.x {
-        let mask_w = (crop_sx - wave_body.x).min(wave_body.w);
-        dl.fill(
-            Rect::new(wave_body.x, wave_body.y, mask_w, wave_body.h),
-            theme.surface.canvas.with_alpha(0.62),
-        );
-        if crop_sx <= wave_body.right() {
-            dl.fill(
-                Rect::new(crop_sx, wave_body.y, 1.5, wave_body.h),
-                theme.accent.warning_key,
-            );
-            let flag = Rect::new(crop_sx, wave_body.bottom() - 16.0, 14.0, 14.0);
-            dl.rounded(flag, theme.accent.warning_key.with_alpha(0.85), 2.0);
             dl.text(
-                flag,
-                "[",
-                theme.font.small - 1.0,
+                edge.rect,
+                edge.label,
+                markers.font,
                 true,
-                theme.text.inverted,
+                fg,
                 TextAlign::Center,
             );
+            dl.push_hit_rect(edge.rect, HitTarget::Sample(edge.hit));
         }
-    }
-    if crop_ex < wave_body.right() {
-        let left = crop_ex.max(wave_body.x);
-        let mask_w = (wave_body.right() - left).max(0.0);
-        dl.fill(
-            Rect::new(left, wave_body.y, mask_w, wave_body.h),
-            theme.surface.canvas.with_alpha(0.62),
-        );
-        if crop_ex >= wave_body.x {
-            dl.fill(
-                Rect::new(crop_ex - 1.5, wave_body.y, 1.5, wave_body.h),
-                theme.accent.warning_key,
-            );
-            let flag = Rect::new(
-                (crop_ex - 14.0).max(wave_body.x),
-                wave_body.bottom() - 16.0,
-                14.0,
-                14.0,
-            );
-            dl.rounded(flag, theme.accent.warning_key.with_alpha(0.85), 2.0);
-            dl.text(
-                flag,
-                "]",
-                theme.font.small - 1.0,
-                true,
-                theme.text.inverted,
-                TextAlign::Center,
-            );
-        }
-    }
-
-    // 7. Slice markers & collision-free top flag pills
-    draw_slice_markers(dl, wave_body, &view.slices, frame_to_x, theme);
-
-    // 8. Full-height Edit Cursor bar with ruler cap notch
-    let cx = frame_to_x(view.cursor_frame);
-    if cx >= wave_body.x - 1.0 && cx <= wave_body.right() + 1.0 {
-        let clamped_cx = cx.clamp(wave_body.x, wave_body.right() - 2.0);
-        dl.fill(
-            Rect::new(clamped_cx, wave_body.y, 2.0, wave_body.h),
-            theme.accent.edit_cursor,
-        );
-        if !ruler.is_empty() {
-            let cap = Rect::new(
-                (clamped_cx - 4.0).clamp(ruler.x, ruler.right() - 10.0),
-                ruler.bottom() - 7.0,
-                10.0,
-                7.0,
-            );
-            dl.rounded(cap, theme.accent.edit_cursor, 2.0);
-        }
-    }
-
-    dl.pop_clip();
+        draw_slice_flags(dl, markers, &view.slices, frame_to_x, theme);
+    });
 }
 
-fn draw_slice_markers(
+#[derive(Clone, Copy)]
+enum BoundaryKind {
+    Crop,
+    Loop,
+}
+
+struct BoundaryFlag {
+    x: f32,
+    hit: SampleHit,
+    label: &'static str,
+    rect: Rect,
+    color: Color,
+}
+
+/// Work in the shared lens coordinate system so painting and hit testing scale
+/// together. Slices occupy the top row, loop and crop occupy two bottom rows.
+#[derive(Clone, Copy)]
+struct MarkerGeometry {
+    body: Rect,
+    gap: f32,
+    height: f32,
+    font: f32,
+    grab_width: f32,
+}
+
+impl MarkerGeometry {
+    fn new(body: Rect, theme: &Theme) -> Self {
+        let gap = theme.space.xs * 0.5;
+        let available = (body.h - 4.0 * gap) / 3.0;
+        let height = available.min(theme.font.line_height(theme.font.micro) + theme.space.xs);
+        Self {
+            body,
+            gap,
+            height,
+            font: if height < theme.font.line_height(theme.font.micro) {
+                theme.font.nano
+            } else {
+                theme.font.micro
+            },
+            grab_width: theme.scale_px(10.0).min(body.w),
+        }
+    }
+
+    fn visible(self, x: f32) -> bool {
+        (self.body.x..=self.body.right()).contains(&x)
+    }
+
+    fn line(self, dl: &mut DisplayList, x: f32, hit: SampleHit, color: Color, width: f32) {
+        let strip = |w: f32| {
+            let left = (x - w * 0.5).clamp(self.body.x, self.body.right() - w);
+            Rect::new(left, self.body.y, w, self.body.h)
+        };
+        dl.fill(strip(width), color);
+        dl.push_hit_rect(strip(self.grab_width), HitTarget::Sample(hit));
+    }
+
+    fn boundaries(
+        self,
+        start: f32,
+        end: f32,
+        kind: BoundaryKind,
+        theme: &Theme,
+    ) -> [Option<BoundaryFlag>; 2] {
+        let (hits, labels, color, row) = match kind {
+            BoundaryKind::Crop => (
+                [SampleHit::CropStart, SampleHit::CropEnd],
+                ["[", "]"],
+                theme.accent.warning_key,
+                1.0,
+            ),
+            BoundaryKind::Loop => (
+                [SampleHit::LoopStart, SampleHit::LoopEnd],
+                ["{L", "L}"],
+                theme.accent.playhead,
+                2.0,
+            ),
+        };
+        let top = self.body.bottom() - row * (self.height + self.gap);
+        let width = (theme.char_width(self.font) * labels[0].len() as f32 + theme.space.sm)
+            .max(self.height)
+            .min((self.body.w - self.gap) * 0.5);
+        let clamp = |left: f32| left.clamp(self.body.x, self.body.right() - width);
+        let mut x = [clamp(start + self.gap), clamp(end - width - self.gap)];
+        if self.visible(start) && self.visible(end) && x[0] + width + self.gap > x[1] {
+            // Keep both endpoints draggable on ranges narrower than two flags.
+            let span = width * 2.0 + self.gap;
+            let left = ((start + end - span) * 0.5)
+                .clamp(self.body.x, (self.body.right() - span).max(self.body.x));
+            x = [left, left + width + self.gap];
+        }
+        std::array::from_fn(|i| {
+            let marker = [start, end][i];
+            self.visible(marker).then(|| BoundaryFlag {
+                x: marker,
+                hit: hits[i],
+                label: labels[i],
+                color,
+                rect: Rect::new(x[i], top, width, self.height),
+            })
+        })
+    }
+}
+
+fn draw_slice_flags(
     dl: &mut DisplayList,
-    wave_body: Rect,
+    markers: MarkerGeometry,
     slices: &[SampleSliceView],
     frame_to_x: impl Fn(usize) -> f32,
     theme: &Theme,
 ) {
-    if slices.is_empty() {
-        return;
-    }
-    let cw = theme.char_width(theme.font.small - 1.5);
-    let mut last_pill_right = wave_body.x - 100.0;
+    let wave_body = markers.body;
+    let cw = theme.char_width(markers.font);
+    let mut last_pill_right = wave_body.x - markers.gap;
 
     for sl in slices {
         let x = frame_to_x(sl.frame);
-        if x < wave_body.x - 1.0 || x > wave_body.right() + 1.0 {
+        if !markers.visible(x) {
             continue;
         }
         let col = if sl.active {
@@ -832,24 +986,18 @@ fn draw_slice_markers(
         } else {
             theme.accent.modulation
         };
-        let line_w = if sl.active { 1.75 } else { 1.0 };
-        dl.fill(
-            Rect::new(x, wave_body.y, line_w, wave_body.h),
-            col.with_alpha(if sl.active { 0.95 } else { 0.72 }),
-        );
-
         let next_x = frame_to_x(sl.end_frame).min(wave_body.right());
-        let avail_w = (next_x - x - 4.0).max(0.0);
+        let avail_w = (next_x - x - theme.space.xs).max(0.0);
         let pill_text = if let Some(lbl) = &sl.label {
             let full = format!("{:02} {}", sl.index + 1, trim_label(lbl, 12));
-            if full.chars().count() as f32 * cw + 10.0 <= avail_w || sl.active {
+            if full.chars().count() as f32 * cw + theme.space.sm <= avail_w {
                 full
             } else {
                 format!("{:02}", sl.index + 1)
             }
-        } else if let Some(midi) = sl.midi_note {
-            let with_note = format!("{:02} {}", sl.index + 1, note_name(midi));
-            if with_note.chars().count() as f32 * cw + 10.0 <= avail_w {
+        } else if let Some(note_lbl) = sl.midi_note_label.as_deref() {
+            let with_note = format!("{:02} {note_lbl}", sl.index + 1);
+            if with_note.chars().count() as f32 * cw + theme.space.sm <= avail_w {
                 with_note
             } else {
                 format!("{:02}", sl.index + 1)
@@ -858,33 +1006,34 @@ fn draw_slice_markers(
             format!("{:02}", sl.index + 1)
         };
 
-        let pw = (pill_text.chars().count() as f32 * cw + 8.0).max(20.0);
-        let px = x + 2.0;
-        let overlaps_prev = px < last_pill_right + 2.0;
-        if (!overlaps_prev || sl.active) && px + pw <= wave_body.right() {
-            let pr = Rect::new(px, wave_body.y + 2.0, pw, 15.0);
-            let bg = if sl.active {
-                col.with_alpha(0.92)
+        let pw = (pill_text.chars().count() as f32 * cw + theme.space.sm).min(wave_body.w);
+        let px = (x + markers.gap).min(wave_body.right() - pw);
+        let overlaps_prev = px < last_pill_right + markers.gap;
+        if !overlaps_prev || sl.active {
+            let pr = Rect::new(px, wave_body.y + markers.gap, pw, markers.height);
+            let (bg, border, fg) = if sl.active {
+                (col, theme.focus_ring(col), theme.text.inverted)
             } else {
-                theme.surface.elevated.with_alpha(0.90)
+                let (pbg, pbdr, pfg) = theme.pill_colors(col, false);
+                (pbg, pbdr, pfg)
             };
-            let fg = if sl.active { theme.text.inverted } else { col };
             dl.panel(
                 pr,
                 bg,
-                col.with_alpha(if sl.active { 1.0 } else { 0.65 }),
+                border,
                 theme.radii.badge,
-                1.0,
-                0.0,
+                theme.stroke.hairline,
+                theme.glow.none,
             );
             dl.text(
                 pr.inset(3.0, 0.0),
                 pill_text,
-                theme.font.small - 1.5,
+                markers.font,
                 true,
                 fg,
                 TextAlign::Center,
             );
+            dl.push_hit_rect(pr, HitTarget::Sample(SampleHit::SliceFlag(sl.marker_index)));
             last_pill_right = pr.right();
         }
     }
@@ -907,29 +1056,34 @@ fn draw_toolbar(
     let card_w = ((fields_w - gap * (count.saturating_sub(1)) as f32) / count as f32).max(40.0);
 
     let mut x = rect.x;
-    for field in SampleToolbarField::ALL {
+    for (idx, &field) in SampleToolbarField::ALL.iter().enumerate() {
         let selected = focused && view.toolbar_field == field;
         let card = Rect::new(x, rect.y + 2.0, card_w, (rect.h - 2.0).max(20.0));
-        let (bg, border, glow) = if selected {
-            (
-                theme.accent.focus.with_alpha(0.20),
-                theme.accent.focus,
-                theme.glow.focus_border * 0.45,
-            )
-        } else {
-            (theme.surface.elevated, theme.border.subtle, 0.0)
-        };
-        dl.panel(
+        dl.push_hit_rect(card, HitTarget::Sample(SampleHit::ToolbarField(idx)));
+        let (fill_top, fill_bot, border) =
+            theme.card_surface(theme.accent.focus, selected, selected);
+        dl.quad_full(
             card,
-            bg,
-            border,
-            theme.radii.pill,
-            if selected { 1.5 } else { 1.0 },
-            glow,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(theme.radii.pill)
+                .with_border(
+                    border,
+                    if selected {
+                        theme.stroke.focus
+                    } else {
+                        theme.stroke.hairline
+                    },
+                )
+                .with_emissive(if selected {
+                    theme.glow.focus_border * 0.45
+                } else {
+                    0.0
+                }),
         );
+        draw_glass_top_sheen(dl, card, theme.radii.pill + 1.0, theme.glass.highlight);
 
         let value_str = match field {
-            SampleToolbarField::Cursor => fmt_time_precise(view.cursor_frame, view.sample_rate),
+            SampleToolbarField::Cursor => view.cursor_time_label.clone(),
             SampleToolbarField::Sensitivity => format!("{:.0}%", view.sensitivity * 100.0),
             SampleToolbarField::MinGap => format!("{:.0}ms", view.min_gap_ms),
             SampleToolbarField::GridDivisions => format!("{} div", view.grid_divisions),
@@ -954,37 +1108,77 @@ fn draw_toolbar(
         } else {
             field.label()
         };
-        if inner.w >= 96.0 {
-            let (l_rect, r_rect) = inner.split_left(inner.w * 0.54);
+        let knob_norm = view.toolbar_norm(field);
+
+        let text_area = if let Some(base_norm) = knob_norm.filter(|_| inner.w >= 72.0) {
+            let radius = (inner.h * 0.36).clamp(7.0, 11.5);
+            let dial_cx = inner.x + radius + 2.0;
+            let dial_cy = inner.y + inner.h * 0.54;
+            draw_rotary_dial(
+                dl,
+                &RotaryDialSpec {
+                    cx: dial_cx,
+                    cy: dial_cy,
+                    radius,
+                    stroke: 2.0,
+                    base_norm,
+                    effective_norm: None,
+                    bipolar: false,
+                    show_inner_cap: true,
+                    mod_from_origin: false,
+                    rim_dot_only: false,
+                    disabled: !view.loaded,
+                    active: selected,
+                    accent: if selected {
+                        theme.accent.focus
+                    } else {
+                        theme.accent.routing
+                    },
+                },
+                theme,
+            );
+            let tx = dial_cx + radius + 5.0;
+            Rect::new(tx, inner.y, (inner.right() - tx).max(12.0), inner.h)
+        } else {
+            inner
+        };
+
+        if text_area.h >= 24.0 && text_area.w >= 44.0 {
+            let (top_r, bot_r) = text_area.split_top(text_area.h * 0.46);
+            let align = if knob_norm.is_some() && inner.w >= 72.0 {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            };
             dl.text(
-                l_rect,
+                top_r,
                 field_lbl,
-                theme.font.small - 1.0,
+                theme.font.micro,
                 selected,
                 if selected {
                     theme.accent.focus
                 } else {
                     theme.text.muted
                 },
-                TextAlign::Left,
+                align,
             );
             dl.text(
-                r_rect,
+                bot_r,
                 value_str,
-                theme.font.small - 0.5,
+                theme.font.caption,
                 true,
                 if selected {
                     theme.text.primary
                 } else {
                     theme.text.secondary
                 },
-                TextAlign::Right,
+                align,
             );
         } else {
             dl.text(
-                inner,
+                text_area,
                 format!("{} {}", trim_label(field_lbl, 4), value_str),
-                theme.font.small - 1.5,
+                theme.font.micro,
                 selected,
                 if selected {
                     theme.text.primary
@@ -1000,22 +1194,24 @@ fn draw_toolbar(
     if edit_w > 0.0 {
         let edit_x = rect.right() - kit_w - if kit_w > 0.0 { 6.0 } else { 0.0 } - edit_w;
         let edit_rect = Rect::new(edit_x, rect.y + 2.0, edit_w, (rect.h - 2.0).max(20.0));
+        let (ebg, ebdr, efg) = theme.pill_colors(theme.accent.routing, false);
         dl.panel(
             edit_rect,
-            theme.accent.routing.with_alpha(0.14),
-            theme.accent.routing.with_alpha(0.75),
+            ebg,
+            ebdr,
             theme.radii.pill,
-            1.0,
-            0.0,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
         dl.text(
             edit_rect.inset(4.0, 0.0),
-            "[E] EDIT",
-            theme.font.small - 0.5,
+            "WAV EDIT",
+            theme.font.caption,
             true,
-            theme.accent.routing,
+            efg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(edit_rect, HitTarget::Sample(SampleHit::WavEditButton));
     }
 
     if kit_w > 0.0 {
@@ -1026,39 +1222,41 @@ fn draw_toolbar(
             (rect.h - 2.0).max(20.0),
         );
         let ready = !view.slices.is_empty();
-        let accent = if ready {
-            theme.accent.edit
+        let (kbg, kbdr, kfg) = if ready {
+            let (bg, _, fg) = theme.pill_colors(theme.accent.edit, false);
+            (bg, theme.focus_ring(theme.accent.edit), fg)
         } else {
-            theme.text.muted
+            (
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.text.muted,
+            )
         };
         dl.panel(
             kit_rect,
-            if ready {
-                accent.with_alpha(0.18)
-            } else {
-                theme.surface.recessed
-            },
-            if ready {
-                accent.with_alpha(0.85)
-            } else {
-                theme.border.hairline
-            },
+            kbg,
+            kbdr,
             theme.radii.pill,
-            1.0,
-            if ready { 0.14 } else { 0.0 },
+            theme.stroke.hairline,
+            if ready {
+                theme.glow.active
+            } else {
+                theme.glow.none
+            },
         );
         dl.text(
             kit_rect.inset(6.0, 0.0),
             if ready {
-                format!("[K] KIT ({})", view.slices.len().min(32))
+                format!("KIT ({})", view.slices.len().min(32))
             } else {
-                "[d/D] SLICE".into()
+                "SLICE".into()
             },
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
-            accent,
+            kfg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(kit_rect, HitTarget::Sample(SampleHit::SliceActionButton));
     }
 }
 
@@ -1092,24 +1290,35 @@ fn draw_recording_monitor(
     };
 
     // 1. Top status strip: phase pill + target/device breadcrumb + right status pills.
-    let cw = theme.char_width(theme.font.small - 0.5);
+    let cw = theme.char_width(theme.font.caption);
     let mut right_x = top_strip.right();
-    let mut draw_right_pill = |dl: &mut DisplayList,
-                               label: &str,
-                               fg: crate::theme::Color,
-                               bg: crate::theme::Color,
-                               border: crate::theme::Color| {
+    let mut draw_right_pill = |dl: &mut DisplayList, label: &str, accent: Option<Color>| {
         let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
         if right_x - w < top_strip.x + 150.0 {
             return;
         }
         right_x -= w;
         let pr = Rect::new(right_x, top_strip.y + 3.0, w, (top_strip.h - 6.0).max(14.0));
-        dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+        let (bg, border, fg) = match accent {
+            Some(col) => theme.pill_colors(col, false),
+            None => (
+                theme.surface.recessed,
+                theme.border.subtle,
+                theme.text.muted,
+            ),
+        };
+        dl.panel(
+            pr,
+            bg,
+            border,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
+        );
         dl.text(
             pr.inset(5.0, 0.0),
             label,
-            theme.font.small - 0.5,
+            theme.font.caption,
             true,
             fg,
             TextAlign::Center,
@@ -1118,52 +1327,22 @@ fn draw_recording_monitor(
     };
 
     let mon_lbl = match rec.monitor_mode {
-        cadence_core::runtime::InputMonitorMode::Off => "MON OFF",
-        cadence_core::runtime::InputMonitorMode::Auto => "MON AUTO",
-        cadence_core::runtime::InputMonitorMode::On => "MON ON",
+        InputMonitorMode::Off => "MON OFF",
+        InputMonitorMode::Auto => "MON AUTO",
+        InputMonitorMode::On => "MON ON",
     };
-    if rec.monitoring {
-        draw_right_pill(
-            dl,
-            mon_lbl,
-            theme.accent.playhead,
-            theme.accent.playhead.with_alpha(0.16),
-            theme.accent.playhead.with_alpha(0.75),
-        );
-    } else {
-        draw_right_pill(
-            dl,
-            mon_lbl,
-            theme.text.muted,
-            theme.surface.recessed,
-            theme.border.subtle,
-        );
-    }
+    draw_right_pill(dl, mon_lbl, rec.monitoring.then_some(theme.accent.playhead));
     if rec.clipped {
-        draw_right_pill(
-            dl,
-            "CLIP!",
-            theme.accent.alert,
-            theme.accent.alert.with_alpha(0.20),
-            theme.accent.alert,
-        );
+        draw_right_pill(dl, "CLIP!", Some(theme.accent.alert));
     }
     if rec.digital_silence {
-        draw_right_pill(
-            dl,
-            "! DIGITAL SILENCE",
-            theme.accent.warning_key,
-            theme.accent.warning_key.with_alpha(0.18),
-            theme.accent.warning_key,
-        );
+        draw_right_pill(dl, "! DIGITAL SILENCE", Some(theme.accent.warning_key));
     }
     if rec.dropped_frames > 0 {
         draw_right_pill(
             dl,
             &format!("! {} DROPPED", rec.dropped_frames),
-            theme.accent.alert,
-            theme.accent.alert.with_alpha(0.18),
-            theme.accent.alert,
+            Some(theme.accent.alert),
         );
     }
 
@@ -1180,24 +1359,25 @@ fn draw_recording_monitor(
         pw,
         (top_strip.h - 6.0).max(14.0),
     );
+    let (pbg, _, pfg) = theme.pill_colors(phase_col, false);
     dl.panel(
         pr,
-        phase_col.with_alpha(0.20),
-        phase_col,
+        pbg,
+        theme.focus_ring(phase_col),
         theme.radii.badge,
-        1.1,
+        theme.stroke.hairline,
         if rec.phase == CapturePhase::Recording {
-            0.25
+            theme.glow.focus_border
         } else {
-            0.0
+            theme.glow.none
         },
     );
     dl.text(
         pr,
         phase_lbl,
-        theme.font.small - 0.5,
+        theme.font.caption,
         true,
-        phase_col,
+        pfg,
         TextAlign::Center,
     );
 
@@ -1223,12 +1403,12 @@ fn draw_recording_monitor(
         );
     }
 
-    // 2. Live stereo L/R hardware input meter strip.
+    // 2. Live stereo L/R hardware input meter strip (`StereoMeter`).
     if let Some(mrect) = meter_rect {
         draw_recording_meter_strip(dl, mrect, rec, theme);
     }
 
-    // 3. Main live recording waveform / armed oscilloscope canvas.
+    // 3. Main live recording waveform / armed oscilloscope canvas (`Oscilloscope`).
     draw_recording_canvas(dl, wave_rect, rec, theme);
 
     // 4. Bottom telemetry & key-hint bar.
@@ -1256,19 +1436,19 @@ fn draw_recording_monitor(
                     .unwrap_or_else(|| "Waiting for transport punch-in".into());
                 format!("{punch}  ·  {sr_khz:.1}kHz 24-bit WAV")
             }
-            CapturePhase::Idle => format!(
-                "Live hardware input ready  ·  {sr_khz:.1}kHz  ·  press ta to record into Sampler"
-            ),
+            CapturePhase::Idle => {
+                format!("Live hardware input ready  ·  {sr_khz:.1}kHz 24-bit WAV")
+            }
         };
-        let right_hint = match rec.phase {
-            CapturePhase::Recording => "ta / Space stop & save  ·  ti monitor",
+        let right_status = match rec.phase {
+            CapturePhase::Recording => "Recording 24-bit WAV",
             CapturePhase::Finishing => "Finalizing 24-bit WAV…",
-            CapturePhase::Armed => "ta cancel  ·  ti monitor  ·  tA options",
-            CapturePhase::Idle => "ta record  ·  tA options  ·  ti monitor  ·  B browse",
+            CapturePhase::Armed => "Armed for punch-in",
+            CapturePhase::Idle => "Ready · 24-bit WAV",
         };
-        let hint_w = (right_hint.chars().count() as f32 * theme.char_width(theme.font.small - 0.5)
+        let hint_w = (right_status.chars().count() as f32 * theme.char_width(theme.font.caption)
             + 8.0)
-            .min(frect.w * 0.52);
+            .min(frect.w * 0.42);
         let (l_rect, r_rect) = frect.split_right(hint_w);
         dl.text(
             l_rect,
@@ -1284,12 +1464,21 @@ fn draw_recording_monitor(
         dl.text(
             r_rect,
             trim_label(
-                right_hint,
-                (r_rect.w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize,
+                right_status,
+                (r_rect.w / theme.char_width(theme.font.caption)).max(8.0) as usize,
             ),
-            theme.font.small - 0.5,
-            true,
-            theme.accent.warning_key,
+            theme.font.caption,
+            matches!(
+                rec.phase,
+                CapturePhase::Recording | CapturePhase::Armed | CapturePhase::Finishing
+            ),
+            if matches!(rec.phase, CapturePhase::Recording) {
+                theme.accent.alert
+            } else if matches!(rec.phase, CapturePhase::Armed) {
+                theme.accent.warning_key
+            } else {
+                theme.text.muted
+            },
             TextAlign::Right,
         );
     }
@@ -1301,81 +1490,42 @@ fn draw_recording_meter_strip(
     rec: &SampleRecordMonitorView,
     theme: &Theme,
 ) {
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
-    let inner = rect.inset(8.0, 4.0);
+    let inner = recessed_glass_shell(theme.radii.badge, 8.0, 4.0).draw(dl, rect, theme);
     if inner.w < 80.0 || inner.h < 18.0 {
         return;
     }
-    let zero_norm = db_to_meter_norm(0.0);
     let ch_lbl_w = 14.0;
     let readout_w = 54.0;
     let bar_x = inner.x + ch_lbl_w + 4.0;
     let bar_w = (inner.w - ch_lbl_w - readout_w - 10.0).max(24.0);
-    let row_h = (inner.h * 0.5).floor();
-    let bar_h = (row_h - 4.0).clamp(5.0, 9.0);
+    let meter_rect = Rect::new(bar_x, inner.y, bar_w, inner.h);
+    StereoMeter::from_norms(rec.meter)
+        .clipped(rec.clipped)
+        .orientation(MeterOrientation::Horizontal)
+        .channel_gap(2.0)
+        .show_graticules(true)
+        .draw(dl, meter_rect, theme);
 
-    let channels = [
-        ("L", rec.peak_left, rec.hold_left),
-        ("R", rec.peak_right, rec.hold_right),
-    ];
-    for (idx, (lbl, peak, hold)) in channels.into_iter().enumerate() {
-        let ry = inner.y + idx as f32 * row_h;
+    let row_h = (inner.h - 2.0) * 0.5;
+    for (idx, lbl) in ["L", "R"].into_iter().enumerate() {
+        let ry = inner.y + idx as f32 * (row_h + 2.0);
         dl.text(
             Rect::new(inner.x, ry, ch_lbl_w, row_h),
             lbl,
-            theme.font.small - 1.5,
+            theme.font.micro,
             true,
             theme.text.muted,
             TextAlign::Left,
         );
-        let track = Rect::new(bar_x, ry + (row_h - bar_h) * 0.5, bar_w, bar_h);
-        dl.rounded(track, theme.meter.track_bg, 2.0);
-        dl.fill(
-            Rect::new(track.x + track.w * zero_norm, track.y, 1.0, track.h),
-            theme.border.hairline,
-        );
-        let norm = db_norm(peak);
-        let fw = track.w * norm;
-        if fw > 0.5 {
-            let col = if rec.clipped || peak >= 0.999 {
-                theme.meter.clip
-            } else if peak >= 0.70 {
-                theme.meter.hot
-            } else if peak >= 0.25 {
-                theme.meter.mid
-            } else {
-                theme.meter.low
-            };
-            dl.rounded_glow(
-                Rect::new(track.x, track.y, fw, track.h),
-                col,
-                2.0,
-                if peak >= 0.70 { 0.20 } else { 0.08 },
-            );
-        }
-        if hold > 1e-4 {
-            let hx = (track.x + track.w * db_norm(hold) - 1.0).clamp(track.x, track.right() - 2.0);
-            dl.fill(
-                Rect::new(hx, track.y - 1.0, 2.0, track.h + 2.0),
-                theme.meter.hold_tick,
-            );
-        }
         let db_str = if idx == 0 && rec.clipped {
             format!("{:>6}", "CLIP!")
         } else {
-            fmt_db_fixed(hold.max(peak))
+            rec.peak_db_labels[idx].clone()
         };
         dl.text(
             Rect::new(inner.right() - readout_w, ry, readout_w, row_h),
             db_str,
-            theme.font.small - 1.0,
+            theme.font.caption,
             rec.clipped && idx == 0,
             if rec.clipped && idx == 0 {
                 theme.meter.clip
@@ -1387,31 +1537,6 @@ fn draw_recording_meter_strip(
     }
 }
 
-fn draw_live_scope_curve(
-    dl: &mut DisplayList,
-    plot: Rect,
-    samples: &[f32],
-    color: crate::theme::Color,
-    glow: f32,
-) {
-    if samples.len() < 2 || plot.w < 8.0 || plot.h < 8.0 {
-        return;
-    }
-    let mid_y = plot.y + plot.h * 0.5;
-    let half_h = (plot.h * 0.44).max(1.0);
-    let n = samples.len();
-    let pts: Vec<(f32, f32)> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, &s)| {
-            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-            let y = mid_y - s.clamp(-1.0, 1.0) * half_h;
-            (x, y)
-        })
-        .collect();
-    dl.polyline(&pts, 1.75, color, glow, Some((mid_y, 0.16)));
-}
-
 fn draw_recording_canvas(
     dl: &mut DisplayList,
     rect: Rect,
@@ -1419,19 +1544,15 @@ fn draw_recording_canvas(
     theme: &Theme,
 ) {
     let border_col = match rec.phase {
-        CapturePhase::Recording => theme.accent.alert.with_alpha(0.75),
-        CapturePhase::Armed | CapturePhase::Finishing => theme.accent.warning_key.with_alpha(0.70),
+        CapturePhase::Recording => theme.subtle_border(theme.accent.alert),
+        CapturePhase::Armed | CapturePhase::Finishing => {
+            theme.subtle_border(theme.accent.warning_key)
+        }
         CapturePhase::Idle => theme.border.subtle,
     };
-    dl.panel(
-        rect,
-        theme.surface.recessed,
-        border_col,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = rect.inset(2.0, 2.0);
+    let inner = recessed_glass_shell(theme.radii.panel, 2.0, 2.0)
+        .with_border(border_col)
+        .draw(dl, rect, theme);
     if inner.w < 24.0 || inner.h < 32.0 {
         return;
     }
@@ -1443,203 +1564,190 @@ fn draw_recording_canvas(
         (Rect::new(inner.x, inner.y, inner.w, 0.0), inner)
     };
 
-    dl.push_clip(inner);
-
-    // 1. Time ruler when actively recording / finalizing.
-    let axis_secs = rec
-        .target_secs
-        .unwrap_or_else(|| rec.elapsed_secs.max(1.0))
-        .max(rec.elapsed_secs.max(0.5));
-    if !ruler.is_empty() {
-        dl.fill(ruler, theme.surface.header);
-        dl.fill(
-            Rect::new(ruler.x, ruler.bottom() - 1.0, ruler.w, 1.0),
-            theme.border.hairline,
-        );
-        let step_secs = pick_ruler_interval_secs(axis_secs, wave_body.w);
-        let max_tick = (axis_secs / step_secs).ceil() as usize;
-        let cw = theme.char_width(theme.font.small - 1.0);
-        let mut last_lbl_right = wave_body.x - 100.0;
-        for ti in 0..=max_tick {
-            let t = ti as f64 * step_secs;
-            if t > axis_secs + 1e-6 {
-                break;
+    dl.with_clip(inner, |dl| {
+        // 1. Time ruler when actively recording / finalizing.
+        let axis_secs = rec
+            .target_secs
+            .unwrap_or_else(|| rec.elapsed_secs.max(1.0))
+            .max(rec.elapsed_secs.max(0.5));
+        if !ruler.is_empty() {
+            dl.quad_full(
+                ruler,
+                QuadStyle::gradient(theme.surface.header, theme.surface.recessed),
+            );
+            dl.fill(
+                Rect::new(ruler.x, ruler.bottom() - 1.0, ruler.w, 1.0),
+                theme.border.hairline,
+            );
+            let step_secs = pick_ruler_interval_secs(axis_secs, wave_body.w);
+            let max_tick = (axis_secs / step_secs).ceil() as usize;
+            let cw = theme.char_width(theme.font.caption);
+            let mut last_lbl_right = wave_body.x - 100.0;
+            for ti in 0..=max_tick {
+                let t = ti as f64 * step_secs;
+                if t > axis_secs + 1e-6 {
+                    break;
+                }
+                let x = wave_body.x + ((t / axis_secs) as f32).clamp(0.0, 1.0) * wave_body.w;
+                dl.fill(
+                    Rect::new(x, wave_body.y, 1.0, wave_body.h),
+                    theme.dimmed(theme.grid_line(false), theme.opacity.muted),
+                );
+                dl.fill(
+                    Rect::new(x, ruler.bottom() - 5.0, 1.0, 5.0),
+                    theme.border.grid_beat,
+                );
+                let lbl = if step_secs < 1.0 {
+                    format!("{t:.2}s")
+                } else {
+                    format!("{t:.1}s")
+                };
+                let lw = lbl.chars().count() as f32 * cw + 6.0;
+                if x + 3.0 >= last_lbl_right && x + 3.0 + lw <= ruler.right() {
+                    dl.text(
+                        Rect::new(x + 3.0, ruler.y, lw, ruler.h - 2.0),
+                        lbl,
+                        theme.font.caption,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Left,
+                    );
+                    last_lbl_right = x + 3.0 + lw + 6.0;
+                }
             }
-            let x = wave_body.x + ((t / axis_secs) as f32).clamp(0.0, 1.0) * wave_body.w;
+        }
+
+        // 2. Center & ±50% amplitude reference lines.
+        let mid_y = wave_body.y + wave_body.h * 0.5;
+        dl.fill(
+            Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
+            theme.dimmed(theme.border.grid_beat, theme.opacity.strong),
+        );
+        for frac in [0.25_f32, 0.75] {
             dl.fill(
-                Rect::new(x, wave_body.y, 1.0, wave_body.h),
-                theme.border.grid_step.with_alpha(0.40),
+                Rect::new(
+                    wave_body.x,
+                    wave_body.y + wave_body.h * frac,
+                    wave_body.w,
+                    1.0,
+                ),
+                theme.dimmed(theme.border.hairline, theme.opacity.secondary),
             );
-            dl.fill(
-                Rect::new(x, ruler.bottom() - 5.0, 1.0, 5.0),
-                theme.border.grid_beat,
-            );
-            let lbl = if step_secs < 1.0 {
-                format!("{t:.2}s")
+        }
+
+        let plot = wave_body.inset(4.0, 8.0);
+        if is_capturing {
+            // Growing crimson recorded waveform envelope + leading recordhead cursor.
+            let fill_frac = if let Some(target) = rec.target_secs.filter(|&t| t > 0.0) {
+                (rec.elapsed_secs / target).clamp(0.015, 1.0) as f32
             } else {
-                format!("{t:.1}s")
+                1.0
             };
-            let lw = lbl.chars().count() as f32 * cw + 6.0;
-            if x + 3.0 >= last_lbl_right && x + 3.0 + lw <= ruler.right() {
+            let fill_w = (plot.w * fill_frac).max(2.0);
+            let env_rect = Rect::new(plot.x, plot.y, fill_w, plot.h);
+            if !rec.recording_peaks.is_empty() {
+                dl.peak_envelope(
+                    env_rect,
+                    &rec.recording_peaks,
+                    theme.accent.alert,
+                    theme.glow.scope * 0.60,
+                );
+            } else if !rec.live_scope.is_empty() {
+                Oscilloscope::new(&rec.live_scope, theme.accent.alert)
+                    .stroke_width(1.75)
+                    .framed(false)
+                    .trigger_lock(true)
+                    .draw(dl, plot, theme);
+            }
+            // Bright vertical recordhead leading bar.
+            let head_x = (plot.x + fill_w).clamp(wave_body.x, wave_body.right() - 2.0);
+            dl.fill(
+                Rect::new(head_x, wave_body.y, 2.0, wave_body.h),
+                theme.accent.alert,
+            );
+
+            // Sleek inset live hardware oscilloscope in the top-right corner when room allows.
+            if !rec.live_scope.is_empty() && wave_body.w >= 440.0 && wave_body.h >= 110.0 {
+                let inset_w = 176.0_f32.min(wave_body.w * 0.30);
+                let inset_h = 46.0_f32;
+                let inset = Rect::new(
+                    wave_body.right() - inset_w - 8.0,
+                    wave_body.y + 8.0,
+                    inset_w,
+                    inset_h,
+                );
+                let scope_inner =
+                    recessed_glass_shell(theme.radii.badge, 3.0, 3.0).draw(dl, inset, theme);
+                Oscilloscope::new(&rec.live_scope, theme.accent.playhead)
+                    .stroke_width(1.5)
+                    .framed(true)
+                    .show_graticules(true)
+                    .trigger_lock(true)
+                    .draw(dl, scope_inner, theme);
                 dl.text(
-                    Rect::new(x + 3.0, ruler.y, lw, ruler.h - 2.0),
-                    lbl,
-                    theme.font.small - 1.0,
-                    false,
+                    Rect::new(inset.x + 6.0, inset.y + 3.0, inset.w - 12.0, 12.0),
+                    "LIVE IN",
+                    theme.font.micro,
+                    true,
                     theme.text.muted,
                     TextAlign::Left,
                 );
-                last_lbl_right = x + 3.0 + lw + 6.0;
-            }
-        }
-    }
-
-    // 2. Center & ±50% amplitude reference lines.
-    let mid_y = wave_body.y + wave_body.h * 0.5;
-    dl.fill(
-        Rect::new(wave_body.x, mid_y, wave_body.w, 1.0),
-        theme.border.grid_beat.with_alpha(0.75),
-    );
-    for frac in [0.25_f32, 0.75] {
-        dl.fill(
-            Rect::new(
-                wave_body.x,
-                wave_body.y + wave_body.h * frac,
-                wave_body.w,
-                1.0,
-            ),
-            theme.border.hairline.with_alpha(0.55),
-        );
-    }
-
-    let plot = wave_body.inset(4.0, 8.0);
-    if is_capturing {
-        // Growing crimson recorded waveform envelope + leading recordhead cursor.
-        let fill_frac = if let Some(target) = rec.target_secs.filter(|&t| t > 0.0) {
-            (rec.elapsed_secs / target).clamp(0.015, 1.0) as f32
-        } else {
-            1.0
-        };
-        let fill_w = (plot.w * fill_frac).max(2.0);
-        let env_rect = Rect::new(plot.x, plot.y, fill_w, plot.h);
-        if !rec.recording_peaks.is_empty() {
-            dl.peak_envelope(
-                env_rect,
-                &rec.recording_peaks,
-                theme.accent.alert,
-                theme.glow.scope * 0.60,
-            );
-        } else if !rec.live_scope.is_empty() {
-            draw_live_scope_curve(
-                dl,
-                plot,
-                &rec.live_scope,
-                theme.accent.alert,
-                theme.glow.scope,
-            );
-        }
-        // Bright vertical recordhead leading bar.
-        let head_x = (plot.x + fill_w).clamp(wave_body.x, wave_body.right() - 2.0);
-        dl.fill(
-            Rect::new(head_x, wave_body.y, 2.0, wave_body.h),
-            theme.accent.alert,
-        );
-
-        // Sleek inset live hardware oscilloscope in the top-right corner when room allows.
-        if !rec.live_scope.is_empty() && wave_body.w >= 440.0 && wave_body.h >= 110.0 {
-            let inset_w = 176.0_f32.min(wave_body.w * 0.30);
-            let inset_h = 46.0_f32;
-            let inset = Rect::new(
-                wave_body.right() - inset_w - 8.0,
-                wave_body.y + 8.0,
-                inset_w,
-                inset_h,
-            );
-            dl.panel(
-                inset,
-                theme.surface.canvas.with_alpha(0.86),
-                theme.border.subtle,
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-            let scope_inner = inset.inset(4.0, 4.0);
-            let smid = scope_inner.y + scope_inner.h * 0.5;
-            dl.fill(
-                Rect::new(scope_inner.x, smid, scope_inner.w, 1.0),
-                theme.border.hairline,
-            );
-            draw_live_scope_curve(
-                dl,
-                scope_inner,
-                &rec.live_scope,
-                theme.accent.playhead,
-                theme.glow.scope * 0.4,
-            );
-            dl.text(
-                Rect::new(inset.x + 5.0, inset.y + 2.0, inset.w - 10.0, 12.0),
-                "LIVE IN",
-                theme.font.small - 2.0,
-                true,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-        }
-    } else {
-        // Armed / Idle live hardware input oscilloscope monitor.
-        let scope_col = if rec.phase == CapturePhase::Armed {
-            theme.accent.warning_key
-        } else {
-            theme.accent.playhead
-        };
-        if !rec.live_scope.is_empty() {
-            draw_live_scope_curve(dl, plot, &rec.live_scope, scope_col, theme.glow.scope);
-        } else {
-            dl.text(
-                wave_body,
-                "Awaiting live hardware input audio…",
-                theme.font.small,
-                false,
-                theme.text.muted,
-                TextAlign::Center,
-            );
-        }
-        let banner = if rec.phase == CapturePhase::Armed {
-            match &rec.punch_in_label {
-                Some(p) => format!("ARMED  ·  WAITING FOR PUNCH-IN @ {p}  ·  LIVE INPUT SCOPE"),
-                None => "ARMED  ·  WAITING FOR TRANSPORT  ·  LIVE INPUT SCOPE".into(),
             }
         } else {
-            format!(
-                "LIVE INPUT MONITOR  ·  PRESS ta TO RECORD INTO {}",
-                trim_label(&rec.target_label, 24)
-            )
-        };
-        let bw = (banner.chars().count() as f32 * theme.char_width(theme.font.small - 0.5) + 18.0)
-            .min(wave_body.w - 16.0);
-        if bw >= 80.0 {
-            let br = Rect::new(wave_body.x + 8.0, wave_body.y + 8.0, bw, 20.0);
-            dl.panel(
-                br,
-                theme.surface.canvas.with_alpha(0.86),
-                scope_col.with_alpha(0.75),
-                theme.radii.badge,
-                1.0,
-                0.0,
-            );
-            dl.text(
-                br.inset(6.0, 0.0),
-                trim_label(
-                    &banner,
-                    ((br.w - 12.0) / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize,
-                ),
-                theme.font.small - 0.5,
-                true,
-                scope_col,
-                TextAlign::Center,
-            );
+            // Armed / Idle live hardware input oscilloscope monitor (`Oscilloscope`).
+            let scope_col = if rec.phase == CapturePhase::Armed {
+                theme.accent.warning_key
+            } else {
+                theme.accent.playhead
+            };
+            if !rec.live_scope.is_empty() {
+                Oscilloscope::new(&rec.live_scope, scope_col)
+                    .stroke_width(1.75)
+                    .framed(false)
+                    .trigger_lock(true)
+                    .draw(dl, plot, theme);
+            } else {
+                dl.text(
+                    wave_body,
+                    "Awaiting live hardware input audio…",
+                    theme.font.small,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+            }
+            let banner = if rec.phase == CapturePhase::Armed {
+                match &rec.punch_in_label {
+                    Some(p) => format!("ARMED  ·  WAITING FOR PUNCH-IN @ {p}  ·  LIVE INPUT SCOPE"),
+                    None => "ARMED  ·  WAITING FOR TRANSPORT  ·  LIVE INPUT SCOPE".into(),
+                }
+            } else {
+                format!("LIVE INPUT  ·  {}", trim_label(&rec.target_label, 24))
+            };
+            let bw = (banner.chars().count() as f32 * theme.char_width(theme.font.caption) + 18.0)
+                .min(wave_body.w - 16.0);
+            if bw >= 80.0 {
+                let br = Rect::new(wave_body.x + 8.0, wave_body.y + 8.0, bw, 20.0);
+                dl.panel(
+                    br,
+                    theme.translucent_overlay(0.88),
+                    theme.subtle_border(scope_col),
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
+                dl.text(
+                    br.inset(6.0, 0.0),
+                    trim_label(
+                        &banner,
+                        ((br.w - 12.0) / theme.char_width(theme.font.caption)).max(8.0) as usize,
+                    ),
+                    theme.font.caption,
+                    true,
+                    scope_col,
+                    TextAlign::Center,
+                );
+            }
         }
-    }
-
-    dl.pop_clip();
+    });
 }

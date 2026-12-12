@@ -7,12 +7,54 @@
 //! never drift from heard audio.
 
 use crate::dsp::math::{
-    clamp_freq_hz, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms,
-    sanitize_clamp_f32, sanitize_frame, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
-    BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
+    clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
+    one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
+    sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
 };
-use crate::mixer::EqPatch;
+use crate::mixer::{EffectParam, EqPatch};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+/// Maximum boost/cut magnitude (dB) accepted by RBJ shelf and peaking helpers so
+/// `10^(gain_db / 40)` stays strictly bounded and finite.
+pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
+
+/// High-pass cutoff (Hz) at or below which the 4-band studio [`Eq`] bypasses its HPF stage.
+pub const EQ_HPF_BYPASS_HZ: f32 = 21.0;
+
+/// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
+
+/// Fixed high-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+pub const EQ_HIGH_SHELF_HZ: f64 = 6_000.0;
+
+/// Bilinear-prewarped normalized frequency ratio `tan(pi * f / sr) / tan(pi * fc / sr)`
+/// shared by TPT 1-pole filters, SVF, and Acid Ladder analytical frequency responses.
+#[inline]
+pub(crate) fn prewarped_freq_ratio(
+    cutoff_hz: f64,
+    freq_hz: f64,
+    min_fc_hz: f64,
+    default_fc_hz: f64,
+    sample_rate: f64,
+) -> f64 {
+    let sr = sanitize_sample_rate(sample_rate);
+    let fc = clamp_freq_hz(cutoff_hz, min_fc_hz, sr, default_fc_hz);
+    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499_999, 0.0);
+    (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12)
+}
+
+/// Geometric half-gain bandwidth edges `(f_lo, f_hi)` (Hz) of a peaking EQ band centered
+/// at `center_hz` with quality factor `q`, clamped into `20..=20_000 Hz`.
+#[inline]
+pub fn eq_band_half_gain_edges(center_hz: f32, q: f32) -> (f32, f32) {
+    let fc = sanitize_clamp_f64(f64::from(center_hz), 20.0, 20_000.0, 1_000.0);
+    let q = sanitize_clamp_f64(f64::from(q), 0.1, 32.0, 1.0);
+    let inv_2q = 0.5 / q;
+    let rad = (1.0 + inv_2q * inv_2q).sqrt();
+    let f_lo = (fc * (rad - inv_2q)).clamp(20.0, 20_000.0) as f32;
+    let f_hi = (fc * (rad + inv_2q)).clamp(20.0, 20_000.0) as f32;
+    (f_lo, f_hi)
+}
 
 /// Normalized second-order biquad coefficients (`a0 == 1.0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +87,25 @@ impl BiquadCoeffs {
         }
     }
 
+    /// Whether all five normalized biquad coefficients are finite.
+    #[inline]
+    pub fn is_finite(&self) -> bool {
+        self.b0.is_finite()
+            && self.b1.is_finite()
+            && self.b2.is_finite()
+            && self.a1.is_finite()
+            && self.a2.is_finite()
+    }
+
+    #[inline]
+    fn validated(self) -> Self {
+        if self.is_finite() {
+            self
+        } else {
+            Self::bypass()
+        }
+    }
+
     /// 12 dB/oct RBJ Cookbook high-pass filter.
     pub fn highpass(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
@@ -62,16 +123,17 @@ impl BiquadCoeffs {
             a2: (1.0 - alpha) / a0,
             active: true,
         }
+        .validated()
     }
 
     /// RBJ Cookbook low-shelf filter (`S = 1.0` Butterworth shelf slope).
     pub fn low_shelf(sample_rate: f64, freq_hz: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_sample_f64(gain_db);
+        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
@@ -86,16 +148,17 @@ impl BiquadCoeffs {
             a2: ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0,
             active: true,
         }
+        .validated()
     }
 
     /// RBJ Cookbook peaking EQ filter.
     pub fn peaking(sample_rate: f64, freq_hz: f64, q: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_sample_f64(gain_db);
+        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let q = sanitize_sample_f64(q).max(0.1);
         let w0 = TAU * f / sr;
@@ -110,16 +173,17 @@ impl BiquadCoeffs {
             a2: (1.0 - alpha / a) / a0,
             active: true,
         }
+        .validated()
     }
 
     /// RBJ Cookbook high-shelf filter (`S = 1.0` Butterworth shelf slope).
     pub fn high_shelf(sample_rate: f64, freq_hz: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_sample_f64(gain_db);
+        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = 10.0_f64.powf(gain_db / 40.0);
+        let a = db_to_lin_f64(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
@@ -134,6 +198,7 @@ impl BiquadCoeffs {
             a2: ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0,
             active: true,
         }
+        .validated()
     }
 
     /// Exact linear magnitude `|H(e^{jω})|` at `freq_hz` for `sample_rate`.
@@ -217,20 +282,23 @@ impl StereoBiquad {
             .all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
     }
 
-    /// Snap coefficients immediately (for initialization or reset).
+    /// Snap coefficients immediately (for initialization or reset). Non-finite
+    /// coefficient sets fall back cleanly to [`BiquadCoeffs::bypass`].
     pub fn snap_coeffs(&mut self, coeffs: BiquadCoeffs) {
-        self.current = coeffs;
-        self.target = coeffs;
-        if !coeffs.active {
+        let safe = coeffs.validated();
+        self.current = safe;
+        self.target = safe;
+        if !safe.active {
             self.z1 = [0.0; 2];
             self.z2 = [0.0; 2];
         }
     }
 
     /// Set new target coefficients to interpolate smoothly (convex combination of
-    /// stable 2nd-order denominators preserves strict BIBO stability).
+    /// stable 2nd-order denominators preserves strict BIBO stability). Non-finite
+    /// coefficient sets fall back cleanly to [`BiquadCoeffs::bypass`].
     pub fn set_coeffs(&mut self, target: BiquadCoeffs) {
-        self.target = target;
+        self.target = target.validated();
     }
 
     /// Advance coefficient interpolation across `frames` silent or idle-bypassed samples.
@@ -242,6 +310,11 @@ impl StereoBiquad {
         if frames == 0 {
             return;
         }
+        if !self.current.is_finite() {
+            self.current = self.target.validated();
+            self.z1 = [0.0; 2];
+            self.z2 = [0.0; 2];
+        }
         if self.current == self.target {
             if !self.current.active {
                 self.z1 = [0.0; 2];
@@ -252,7 +325,11 @@ impl StereoBiquad {
         let a = self.smooth_coeff;
         for _ in 0..frames {
             let diff = self.current.max_diff(self.target);
-            if diff <= SMOOTH_SETTLE_EPS_F64 {
+            if !diff.is_finite() || diff <= SMOOTH_SETTLE_EPS_F64 {
+                if !diff.is_finite() {
+                    self.z1 = [0.0; 2];
+                    self.z2 = [0.0; 2];
+                }
                 self.current = self.target;
                 if !self.current.active {
                     self.z1 = [0.0; 2];
@@ -274,7 +351,11 @@ impl StereoBiquad {
     pub fn process(&mut self, input: [f64; 2]) -> [f64; 2] {
         let x = [sanitize_sample_f64(input[0]), sanitize_sample_f64(input[1])];
         let diff = self.current.max_diff(self.target);
-        if diff <= SMOOTH_SETTLE_EPS_F64 {
+        if !diff.is_finite() || diff <= SMOOTH_SETTLE_EPS_F64 {
+            if !diff.is_finite() {
+                self.z1 = [0.0; 2];
+                self.z2 = [0.0; 2];
+            }
             self.current = self.target;
             if !self.current.active {
                 self.z1 = [0.0; 2];
@@ -370,13 +451,18 @@ impl TptOnePoleLpf {
         out
     }
 
+    /// Exact complex transfer function `H_LP(jw) = (re, im)` at `freq_hz` for `cutoff_hz`.
+    #[inline]
+    pub fn transfer(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
+        let u = prewarped_freq_ratio(cutoff_hz, freq_hz, 5.0, 5.0, sample_rate);
+        let denom = (1.0 + u * u).max(1e-24);
+        (1.0 / denom, -u / denom)
+    }
+
     /// Exact linear magnitude `|H_LP(jw)|` at `freq_hz` for `cutoff_hz` and `sample_rate`.
     #[inline]
     pub fn magnitude(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 5.0, sr, 5.0);
-        let f = sanitize_sample_f64(freq_hz).clamp(0.0, sr * 0.499_999);
-        let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+        let u = prewarped_freq_ratio(cutoff_hz, freq_hz, 5.0, 5.0, sample_rate);
         1.0 / (1.0 + u * u).sqrt()
     }
 
@@ -417,6 +503,12 @@ impl TptOnePoleHpf {
         self.lpf.reset();
     }
 
+    /// Whether both channel integrator states have decayed below silence (`1e-7`).
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.lpf.quiet()
+    }
+
     #[inline]
     pub fn process_mono(&mut self, input: f64) -> f64 {
         let x = sanitize_sample_f64(input);
@@ -433,10 +525,7 @@ impl TptOnePoleHpf {
     /// Exact linear magnitude `|H_HP(jw)|` at `freq_hz` for `cutoff_hz` and `sample_rate`.
     #[inline]
     pub fn magnitude(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 5.0, sr, 5.0);
-        let f = sanitize_sample_f64(freq_hz).clamp(0.0, sr * 0.499_999);
-        let u = (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12);
+        let u = prewarped_freq_ratio(cutoff_hz, freq_hz, 5.0, 5.0, sample_rate);
         u / (1.0 + u * u).sqrt()
     }
 
@@ -464,6 +553,9 @@ impl Default for DcBlocker {
 
 impl DcBlocker {
     pub const CUTOFF_HZ: f64 = 12.0;
+    /// `-96.5 dBFS` voice-retirement floor (below 16-bit LSB) so stopped voices release in
+    /// `< 85 ms` instead of holding active polyphony slots ~214 ms down to `1e-7`.
+    pub const VOICE_RETIRE_FLOOR_F64: f64 = 1.5e-5;
 
     pub fn new(sample_rate: f64) -> Self {
         let mut blocker = Self {
@@ -519,18 +611,37 @@ impl DcBlocker {
         self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
             && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
     }
+
+    /// Whether both channels have settled below [`Self::VOICE_RETIRE_FLOOR_F64`] (`1.5e-5`)
+    /// for retiring stopped modular voices without lingering 200+ ms on the 12 Hz pole.
+    #[inline]
+    pub fn quiet_for_voice_retire(&self) -> bool {
+        self.x1
+            .iter()
+            .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
+            && self
+                .y1
+                .iter()
+                .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
+    }
 }
 
 #[inline]
 fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
     let def = EqPatch::default();
+    let (hpf_lo, hpf_hi) = EffectParam::Hpf.range();
+    let (low_lo, low_hi) = EffectParam::Low.range();
+    let (mid_lo, mid_hi) = EffectParam::Mid.range();
+    let (mid_f_lo, mid_f_hi) = EffectParam::MidFreq.range();
+    let (mid_q_lo, mid_q_hi) = EffectParam::MidQ.range();
+    let (high_lo, high_hi) = EffectParam::High.range();
     EqPatch {
-        hpf_hz: sanitize_clamp_f32(patch.hpf_hz, 20.0, 20_000.0, def.hpf_hz),
-        low_db: sanitize_sample(patch.low_db),
-        mid_db: sanitize_sample(patch.mid_db),
-        mid_hz: sanitize_clamp_f32(patch.mid_hz, 160.0, 6_000.0, def.mid_hz),
-        mid_q: sanitize_clamp_f32(patch.mid_q, 0.3, 8.0, def.mid_q),
-        high_db: sanitize_sample(patch.high_db),
+        hpf_hz: sanitize_clamp_f32(patch.hpf_hz, hpf_lo, hpf_hi, def.hpf_hz),
+        low_db: sanitize_clamp_f32(patch.low_db, low_lo, low_hi, def.low_db),
+        mid_db: sanitize_clamp_f32(patch.mid_db, mid_lo, mid_hi, def.mid_db),
+        mid_hz: sanitize_clamp_f32(patch.mid_hz, mid_f_lo, mid_f_hi, def.mid_hz),
+        mid_q: sanitize_clamp_f32(patch.mid_q, mid_q_lo, mid_q_hi, def.mid_q),
+        high_db: sanitize_clamp_f32(patch.high_db, high_lo, high_hi, def.high_db),
     }
 }
 
@@ -539,19 +650,19 @@ fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
 pub fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
     let sr = sanitize_sample_rate(sample_rate);
     let p = sanitize_eq_patch(patch);
-    let hpf = if p.hpf_hz <= 21.0 {
+    let hpf = if p.hpf_hz <= EQ_HPF_BYPASS_HZ {
         BiquadCoeffs::bypass()
     } else {
         BiquadCoeffs::highpass(sr, f64::from(p.hpf_hz), FRAC_1_SQRT_2)
     };
-    let low = BiquadCoeffs::low_shelf(sr, 120.0, f64::from(p.low_db));
+    let low = BiquadCoeffs::low_shelf(sr, EQ_LOW_SHELF_HZ, f64::from(p.low_db));
     let mid = BiquadCoeffs::peaking(
         sr,
         f64::from(p.mid_hz),
         f64::from(p.mid_q),
         f64::from(p.mid_db),
     );
-    let high = BiquadCoeffs::high_shelf(sr, 6_000.0, f64::from(p.high_db));
+    let high = BiquadCoeffs::high_shelf(sr, EQ_HIGH_SHELF_HZ, f64::from(p.high_db));
     [hpf, low, mid, high]
 }
 
@@ -682,21 +793,9 @@ impl crate::dsp::StereoEffect for Eq {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Eq::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -871,5 +970,68 @@ mod tests {
         );
         let y = dc.process_stereo([0.5, -0.25]);
         assert!(y[0].is_finite() && y[1].is_finite());
+    }
+
+    #[test]
+    fn rbj_gain_clamp_and_stereo_biquad_nan_recovery_prevent_poisoning() {
+        let sr = 48_000.0;
+        for huge in [10_000.0, -10_000.0, 1e12, -1e12, f64::NAN, f64::INFINITY] {
+            let ls = BiquadCoeffs::low_shelf(sr, 120.0, huge);
+            let pk = BiquadCoeffs::peaking(sr, 1_000.0, 1.5, huge);
+            let hs = BiquadCoeffs::high_shelf(sr, 6_000.0, huge);
+            assert!(ls.is_finite(), "low_shelf non-finite for {huge}");
+            assert!(pk.is_finite(), "peaking non-finite for {huge}");
+            assert!(hs.is_finite(), "high_shelf non-finite for {huge}");
+        }
+
+        // sanitize_eq_patch clamps huge finite gains to EffectParam range.
+        let extreme = EqPatch {
+            hpf_hz: 5_000.0,
+            low_db: 1e20,
+            mid_db: -1e20,
+            mid_hz: 99_999.0,
+            mid_q: 99.0,
+            high_db: 1e20,
+        };
+        for c in eq_stage_coeffs(&extreme, sr) {
+            assert!(c.is_finite());
+        }
+
+        // Non-finite set_coeffs / snap_coeffs reject poisoned coefficients cleanly.
+        let poison = BiquadCoeffs {
+            b0: f64::NAN,
+            b1: f64::INFINITY,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            active: true,
+        };
+        let mut biq = StereoBiquad::new(sr);
+        biq.snap_coeffs(poison);
+        assert_eq!(biq.current, BiquadCoeffs::bypass());
+        biq.set_coeffs(poison);
+        assert_eq!(biq.target, BiquadCoeffs::bypass());
+
+        // Even if internal current coeffs were corrupted to NaN, process() and advance_silent()
+        // snap cleanly to valid target coefficients instead of latching NaN permanently.
+        let valid = BiquadCoeffs::peaking(sr, 1_000.0, 1.0, 6.0);
+        biq.current = poison;
+        biq.set_coeffs(valid);
+        let y = biq.process([0.25, -0.25]);
+        assert!(y[0].is_finite() && y[1].is_finite());
+        assert_eq!(biq.current, valid);
+
+        biq.current = poison;
+        biq.set_coeffs(valid);
+        biq.advance_silent(4);
+        assert_eq!(biq.current, valid);
+
+        // TptOnePoleHpf::quiet reflects settled vs excited state cleanly.
+        let mut hpf = TptOnePoleHpf::new(sr, 120.0);
+        assert!(hpf.quiet());
+        let _ = hpf.process_stereo([0.5, -0.5]);
+        assert!(!hpf.quiet());
+        hpf.reset();
+        assert!(hpf.quiet());
     }
 }

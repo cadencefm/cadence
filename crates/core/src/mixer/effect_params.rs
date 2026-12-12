@@ -4,19 +4,17 @@ use super::{DelayMode, DriveMode, EffectKind};
 use crate::dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
-use crate::filter_patterns::{
-    filter_env_preset_name, find_filter_groove_index, FILTER_ENV_PATTERN_COUNT,
-};
+use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
-    format_choice_index, format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token,
-    parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
+    format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
+    format_compact_octaves, format_compact_ratio, format_compact_seconds, format_compact_steps,
+    format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token, nudge_log,
+    nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
 };
 use crate::rack::FilterMode;
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterUnit {
     SixteenthSteps,
     Ratio,
@@ -58,8 +56,7 @@ macro_rules! define_effect_params {
             )
         ),+ $(,)?
     ) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum EffectParam {
             $( $variant, )+
@@ -115,7 +112,7 @@ define_effect_params! {
     Drive      => ("drive",       "Drive",      0.0,    1.0,                                Ratio,            lin),
     Tone       => ("tone",        "Tone",       DRIVE_MIN_TONE_HZ,   DRIVE_MAX_TONE_HZ,                  Hertz,            log),
     Output     => ("output",      "Output",     DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB,                Decibels,         lin),
-    FilterMode => ("mode",        "Mode",       0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filter_mode", "filtermode"]),
+    FilterMode => ("filter_mode", "Mode",      0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filtermode"]),
     Cutoff     => ("cutoff",      "Cutoff",     20.0,   18000.0,                            Hertz,            log, ["freq", "frequency"]),
     Resonance  => ("resonance",   "Resonance",  0.0,    0.95,                               Ratio,            lin, ["res", "q"]),
     Threshold  => ("threshold",   "Threshold",  -48.0,  0.0,                                Decibels,         lin, ["thresh"]),
@@ -195,6 +192,11 @@ impl EffectParam {
         self.spec().label
     }
 
+    #[inline]
+    pub fn is_logarithmic(self) -> bool {
+        self.spec().log
+    }
+
     pub fn is_discrete(self) -> bool {
         matches!(
             self.unit(),
@@ -203,6 +205,23 @@ impl EffectParam {
                 | ParameterUnit::DriveMode
                 | ParameterUnit::FilterPattern
         )
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
+        let (lo, hi) = self.range();
+        ensure!(
+            value.is_finite() && (lo..=hi).contains(&value),
+            "{} must be within {lo}..{hi}",
+            self.label()
+        );
+        if self.is_discrete() {
+            ensure!(
+                (value - value.round()).abs() <= 1e-4,
+                "{} expects a whole discrete value",
+                self.label()
+            );
+        }
+        Ok(())
     }
 
     pub fn parse_for_kind(kind: &EffectKind, input: &str) -> Option<Self> {
@@ -227,7 +246,150 @@ impl EffectParam {
         self.spec().unit
     }
 
+    /// Human-readable accepted units hint for exact text entry.
+    pub fn units_hint(self) -> &'static str {
+        match self.unit() {
+            ParameterUnit::SixteenthSteps => {
+                "16th-note steps or fractions (e.g. 3, 1.5, 3/16, 1/8)"
+            }
+            ParameterUnit::Ratio => "0..1 or 0%..100% (e.g. 0.5, 50%)",
+            ParameterUnit::BipolarRatio => "-1..+1 or -100%..+100% (e.g. +25%, -0.5, sym)",
+            ParameterUnit::Seconds => "s or ms (e.g. 2.5s, 400ms)",
+            ParameterUnit::Milliseconds => "ms or s (e.g. 25ms, 0.2s)",
+            ParameterUnit::Hertz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            ParameterUnit::Decibels => "dB (e.g. -6db, +3db, 0db)",
+            ParameterUnit::FilterMode => "lp / bp / hp / acid / lp6 (or index)",
+            ParameterUnit::DelayMode => "ping_pong / stereo (or index)",
+            ParameterUnit::DriveMode => "tape / hard_clip / fold (or index)",
+            ParameterUnit::CompressionRatio => "ratio (e.g. 4, 8:1)",
+            ParameterUnit::Octaves => "octaves (e.g. +2.5, -1.5, off)",
+            ParameterUnit::FilterPattern => "groove ID 0–127 or groove name",
+            ParameterUnit::QFactor => "Q factor (e.g. 0.7, 2.5, 6.0)",
+        }
+    }
+
+    pub fn nudge_native(self, current: f32, direction: i8, coarse: bool) -> f32 {
+        self.nudge_native_inner(
+            current,
+            direction,
+            coarse,
+            FilterGrooveCatalog::step_slot_id,
+        )
+    }
+
+    pub fn nudge_native_with(
+        self,
+        current: f32,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> f32 {
+        self.nudge_native_inner(current, direction, coarse, |cur, step| {
+            grooves.step_id(cur, step)
+        })
+    }
+
+    fn nudge_native_inner(
+        self,
+        current: f32,
+        direction: i8,
+        coarse: bool,
+        step_groove: impl FnOnce(u8, isize) -> u8,
+    ) -> f32 {
+        let (min, max) = self.range();
+        let next = match self.unit() {
+            ParameterUnit::Ratio | ParameterUnit::BipolarRatio => {
+                nudge_quantized(current, direction, 100.0, 1.0, 5.0, coarse)
+            }
+            ParameterUnit::SixteenthSteps => {
+                nudge_quantized(current, direction, 4.0, 1.0, 4.0, coarse)
+            }
+            ParameterUnit::Seconds | ParameterUnit::Octaves => {
+                nudge_quantized(current, direction, 10.0, 1.0, 5.0, coarse)
+            }
+            ParameterUnit::Milliseconds => {
+                if self == Self::EnvDecay {
+                    nudge_log(current, direction, 1.12, 1.4, coarse).round()
+                } else if self.is_logarithmic() {
+                    let raw = nudge_log(current, direction, 1.12, 1.4, coarse);
+                    if raw < 10.0 {
+                        (raw * 10.0).round() / 10.0
+                    } else {
+                        raw.round()
+                    }
+                } else {
+                    nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
+                }
+            }
+            ParameterUnit::Hertz => nudge_log(current, direction, 1.08, 1.35, coarse),
+            ParameterUnit::Decibels => {
+                if self == Self::Ceiling {
+                    nudge_quantized(current, direction, 10.0, 1.0, 10.0, coarse)
+                } else {
+                    nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
+                }
+            }
+            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
+                current.round() + f32::from(direction)
+            }
+            ParameterUnit::CompressionRatio => {
+                nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
+            }
+            ParameterUnit::FilterPattern => {
+                let step = isize::from(direction) * if coarse { 5 } else { 1 };
+                let cur = current
+                    .round()
+                    .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
+                    as u8;
+                f32::from(step_groove(cur, step))
+            }
+            ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
+        };
+        next.clamp(min, max)
+    }
+
+    pub fn format_compact_dial_with(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
+        match self.unit() {
+            ParameterUnit::SixteenthSteps => format_compact_steps(v),
+            ParameterUnit::Ratio => format!("{:.0}%", v * 100.0),
+            ParameterUnit::BipolarRatio => {
+                if v.abs() < 0.005 {
+                    "0%".into()
+                } else {
+                    format!("{:+.0}%", v * 100.0)
+                }
+            }
+            ParameterUnit::Seconds => format_compact_seconds(v),
+            ParameterUnit::Milliseconds => format_compact_ms(v),
+            ParameterUnit::Hertz => format_compact_hz(v),
+            ParameterUnit::Decibels => format_compact_db(v),
+            ParameterUnit::FilterMode => format_choice_index::<FilterMode>(v).into(),
+            ParameterUnit::DelayMode => format_choice_index::<DelayMode>(v).into(),
+            ParameterUnit::DriveMode => format_choice_index::<DriveMode>(v).into(),
+            ParameterUnit::CompressionRatio => format_compact_ratio(v),
+            ParameterUnit::Octaves => {
+                if v.abs() < 0.02 {
+                    "Off".into()
+                } else {
+                    format_compact_octaves(v)
+                }
+            }
+            ParameterUnit::FilterPattern => {
+                let idx = if v.is_finite() {
+                    v.round().clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8
+                } else {
+                    0
+                };
+                grooves.preset(idx).name
+            }
+            ParameterUnit::QFactor => format!("{v:.2}"),
+        }
+    }
+
     pub fn normalize(self, value: f32) -> f32 {
+        if !value.is_finite() {
+            return 0.0;
+        }
         let s = self.spec();
         if s.log {
             log_to_norm(value, s.min, s.max)
@@ -237,11 +399,21 @@ impl EffectParam {
     }
 
     pub fn denormalize(self, value: f32) -> f32 {
+        let n = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let s = self.spec();
         if s.log {
-            norm_to_log(value, s.min, s.max)
+            norm_to_log(n, s.min, s.max)
         } else {
-            s.min + value.clamp(0.0, 1.0) * (s.max - s.min)
+            let raw = s.min + n * (s.max - s.min);
+            if self.is_discrete() {
+                raw.round().clamp(s.min, s.max)
+            } else {
+                raw.clamp(s.min, s.max)
+            }
         }
     }
 
@@ -258,7 +430,19 @@ impl EffectParam {
         self.format_native(self.denormalize(n))
     }
 
+    pub fn format_normalized_with(self, n: f32, grooves: &FilterGrooveCatalog) -> String {
+        self.format_native_with(self.denormalize(n), grooves)
+    }
+
     pub fn format_native(self, v: f32) -> String {
+        self.format_native_inner(v, |idx| FilterEnvPreset::neutral(idx).name)
+    }
+
+    pub fn format_native_with(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
+        self.format_native_inner(v, |idx| grooves.preset(idx).name)
+    }
+
+    fn format_native_inner(self, v: f32, lookup_groove_name: impl FnOnce(u8) -> String) -> String {
         match self.unit() {
             ParameterUnit::SixteenthSteps => format!("{v:.2} steps"),
             ParameterUnit::Ratio => format!("{:.0}%", v * 100.0),
@@ -285,14 +469,34 @@ impl EffectParam {
                 }
             }
             ParameterUnit::FilterPattern => {
-                let idx = v.round().clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8;
-                filter_env_preset_name(idx)
+                let idx = if v.is_finite() {
+                    v.round().clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8
+                } else {
+                    0
+                };
+                lookup_groove_name(idx)
             }
             ParameterUnit::QFactor => format!("{v:.2}"),
         }
     }
 
     pub fn parse_value_native(self, input: &str) -> Result<f32> {
+        self.parse_value_native_inner(input, |_| None)
+    }
+
+    pub fn parse_value_native_with(
+        self,
+        input: &str,
+        grooves: &FilterGrooveCatalog,
+    ) -> Result<f32> {
+        self.parse_value_native_inner(input, |query| grooves.find_by_name(query))
+    }
+
+    fn parse_value_native_inner(
+        self,
+        input: &str,
+        find_groove: impl FnOnce(&str) -> Option<u8>,
+    ) -> Result<f32> {
         let raw = input.trim().to_ascii_lowercase();
         let value = match self.unit() {
             ParameterUnit::SixteenthSteps => {
@@ -367,7 +571,7 @@ impl EffectParam {
             ParameterUnit::FilterPattern => {
                 if let Ok(n) = raw.parse::<u8>() {
                     f32::from(n)
-                } else if let Some(id) = find_filter_groove_index(&raw) {
+                } else if let Some(id) = find_groove(&raw) {
                     f32::from(id)
                 } else {
                     bail!(
@@ -397,19 +601,16 @@ impl EffectParam {
     pub fn parse_value(self, input: &str) -> Result<f32> {
         Ok(self.normalize(self.parse_value_native(input)?))
     }
+
+    pub fn parse_value_with(self, input: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
+        Ok(self.normalize(self.parse_value_native_with(input, grooves)?))
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EffectParamDescriptor {
     pub param: EffectParam,
-    pub name: &'static str,
-    pub unit: ParameterUnit,
-    pub native_min: f32,
-    pub native_max: f32,
-    pub native_default: f32,
     pub native_value: f32,
     pub normalized: f32,
     pub formatted: String,
-    pub automatable: bool,
-    pub per_note_automation: bool,
 }

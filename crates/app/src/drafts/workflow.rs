@@ -3,53 +3,54 @@
 //! Existing objects are referenced by ID. New objects remain semantic specs until
 //! the application accepts the whole plan as one validated transaction. This layer
 //! allocates no authored IDs and never mutates the Project.
+pub use super::form::parse_position_in;
 use super::form::{
     format_duration_in, format_start_in, is_name, is_picker, parse_section_time_signature,
-    unique_name, DraftCandidate, DraftField,
+    unique_name, DraftCandidate, DraftField, FormInputState,
 };
-pub use super::form::{parse_duration_in, parse_position_in};
 pub use super::plan::{
-    ChannelChoice, InstrumentChoice, InstrumentSpec, LaneChoice, LaneSpec, ModNodeChoice,
-    NodeChoice, PlacementSpec, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome,
-    WorkflowPlan,
+    LaneChoice, LaneSpec, ModNodeChoice, NodeChoice, PlacementSpec, RackChoice, RackSpec,
+    ReturnChoice, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome, WorkflowPlan,
 };
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
-use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit};
-use cadence_core::mixer::{ChannelKind, ChannelRef};
+use cadence_core::macros::MAX_PROJECT_MACROS;
+use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit, MAX_NAME_LEN};
+use cadence_core::mixer::{EffectKindTag, RackRef, RackRole, MAX_MIXER_NAME_LEN};
 use cadence_core::music::{note_name, scale_label, scale_spec};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::RackTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModTargetNode {
-    Instrument(Id),
+    Rack(RackRef),
     Effect(Id),
-    Channel(ChannelRef),
     Macro(u8),
     Node(Id),
     Lane(Id),
+    Placement(Id),
     Song,
     Section(Id),
 }
 
 impl ModTargetNode {
-    pub(super) fn from_address(target: ParamAddress) -> Self {
+    pub(super) fn from_address(target: ParamRef) -> Self {
         match target {
-            ParamAddress::Rack { instrument, .. }
-            | ParamAddress::Zone { instrument, .. }
-            | ParamAddress::Module { instrument, .. }
-            | ParamAddress::Cable { instrument, .. } => Self::Instrument(instrument),
-            ParamAddress::Effect { device, .. } => Self::Effect(device),
-            ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
-                Self::Channel(channel)
-            }
-            ParamAddress::Macro { index } => Self::Macro(index),
-            ParamAddress::Node { node, .. } => Self::Node(node),
-            ParamAddress::Lane { lane, .. } => Self::Lane(lane),
-            ParamAddress::Song { .. } => Self::Song,
-            ParamAddress::Section { section, .. } => Self::Section(section),
+            ParamRef::Rack { rack, .. }
+            | ParamRef::Zone { rack, .. }
+            | ParamRef::Module { rack, .. }
+            | ParamRef::Cable { rack, .. } => Self::Rack(RackRef::Rack(rack)),
+            ParamRef::Effect { device, .. } => Self::Effect(device),
+            ParamRef::Out { rack, .. }
+            | ParamRef::Send { rack, .. }
+            | ParamRef::RackMod { rack, .. }
+            | ParamRef::RackModLink { rack, .. } => Self::Rack(rack),
+            ParamRef::Macro { index } => Self::Macro(index),
+            ParamRef::Node { node, .. } => Self::Node(node),
+            ParamRef::Lane { lane, .. } => Self::Lane(lane),
+            ParamRef::Placement { placement, .. } => Self::Placement(placement),
+            ParamRef::Song { .. } => Self::Song,
+            ParamRef::Section { section, .. } => Self::Section(section),
         }
     }
 }
@@ -71,6 +72,7 @@ pub(super) enum SamplerSourceChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KitSourceChoice {
     Blank,
+    BlankSynth,
     Preset(String),
     Folder,
 }
@@ -95,6 +97,32 @@ pub(super) enum RecordActionChoice {
     EditArrange,
 }
 
+impl BounceActionChoice {
+    fn edit_field(self) -> Option<DraftField> {
+        Some(match self {
+            Self::BounceNow => return None,
+            Self::EditScope => DraftField::BounceScope,
+            Self::EditRange => DraftField::BounceRange,
+            Self::EditTarget => DraftField::BounceTarget,
+            Self::EditName => DraftField::Name,
+            Self::EditCreateLane => DraftField::BounceCreateLane,
+        })
+    }
+}
+
+impl RecordActionChoice {
+    fn edit_field(self) -> Option<DraftField> {
+        Some(match self {
+            Self::RecordNow => return None,
+            Self::EditMode => DraftField::RecordMode,
+            Self::EditBars => DraftField::RecordBars,
+            Self::EditTarget => DraftField::BounceTarget,
+            Self::EditName => DraftField::Name,
+            Self::EditArrange => DraftField::BounceCreateLane,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BounceScopeKind {
     Lane,
@@ -109,30 +137,10 @@ pub(super) enum BounceTargetKind {
     NewZoneMidi,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Choice {
-    Reference(RefChoice),
-    Template(RackTemplate),
-    Preset(Option<String>),
-    SamplerSource(SamplerSourceChoice),
-    KitSource(KitSourceChoice),
-    Phase(PhaseMode),
-    ChannelKind(ChannelKind),
-    ChannelRef(ChannelRef),
-    EffectKind(&'static str),
-    ExistingId(Id),
-    OptionalId(Option<Id>),
-    ModTargetNode(ModTargetNode),
-    ModTarget(ParamAddress),
-    PresetCategory(&'static str),
-    BounceAction(BounceActionChoice),
-    BounceScopeKind(BounceScopeKind),
-    BounceTargetKind(BounceTargetKind),
-    BounceZoneIndex(usize),
-    RecordAction(RecordActionChoice),
-    RecordMode(crate::recording::RecordingMode),
-    Bool(bool),
-}
+mod choices;
+#[cfg(test)]
+mod selection_tests;
+use choices::{Candidate, Choice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PresetChoiceItem {
@@ -142,112 +150,204 @@ pub(super) struct PresetChoiceItem {
     pub(super) is_kit: bool,
 }
 
-pub(super) struct Candidate {
-    pub(super) view: DraftCandidate,
-    pub(super) choice: Choice,
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SoundForm {
+    pub(super) rack: Option<RefChoice>,
+    pub(super) rack_name: String,
+    pub(super) output: RackRef,
+    pub(super) rack_template: RackTemplate,
+    pub(super) preset: Option<String>,
+    pub(super) sampler_source: SamplerSourceChoice,
+    pub(super) kit_source: KitSourceChoice,
+    pub(super) rack_presets: Vec<PresetChoiceItem>,
+    pub(super) sample: Option<(String, String)>,
+    pub(super) sample_folder: String,
+    pub(super) preset_category: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PlacementForm {
+    pub(super) node: Option<RefChoice>,
+    pub(super) node_length: String,
+    pub(super) lane: Option<RefChoice>,
+    pub(super) lane_name: String,
+    pub(super) voice_transpose: String,
+    pub(super) voice_dynamics: String,
+    pub(super) start: String,
+    pub(super) duration: String,
+    pub(super) phase: PhaseMode,
+    pub(super) offset: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SectionForm {
+    /// Capture the visit once. A moved or removed visit cannot redirect the edit.
+    pub(super) instance: Option<Id>,
+    pub(super) start: String,
+    pub(super) duration: String,
+    pub(super) key: String,
+    pub(super) key_custom_scale: Option<Vec<i8>>,
+    pub(super) harmony: Option<Id>,
+    pub(super) tempo: String,
+    pub(super) feel: String,
+    pub(super) time_signature: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MixerForm {
+    pub(super) rack_role: RackRole,
+    pub(super) rack_output: RackRef,
+    pub(super) effect_kind: EffectKindTag,
+    pub(super) effect_rack: RackRef,
+    pub(super) send_source: Option<Id>,
+    pub(super) send_target: Option<RefChoice>,
+    pub(super) return_name: String,
+    pub(super) send_amount: String,
+    pub(super) duck_source: Option<Id>,
+    pub(super) duck_target: RackRef,
+    pub(super) duck_depth: String,
+    pub(super) duck_recovery: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ModulationForm {
+    pub(super) node: Option<RefChoice>,
+    pub(super) target_node: Option<ModTargetNode>,
+    pub(super) target: Option<ParamRef>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BounceRecordForm {
+    pub(super) bounce_action: BounceActionChoice,
+    pub(super) scope_kind: BounceScopeKind,
+    pub(super) lane: Option<Id>,
+    pub(super) node: Option<Id>,
+    pub(super) range: String,
+    pub(super) target_kind: BounceTargetKind,
+    pub(super) zone_rack: Option<Id>,
+    pub(super) zone_id: Option<u16>,
+    pub(super) zone_midi: String,
+    pub(super) create_lane: bool,
+    pub(super) record_action: RecordActionChoice,
+    pub(super) record_mode: crate::recording::RecordingMode,
+    pub(super) record_bars: String,
+}
+
+/// Exclusive domain sub-form owned by a [`WorkflowDraft`], making cross-workflow
+/// form state unrepresentable by construction.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum WorkflowForm {
+    Sound(Box<SoundForm>),
+    PlacementOnly(PlacementForm),
+    PlacedSound {
+        placement: PlacementForm,
+        sound: Box<SoundForm>,
+    },
+    Section(SectionForm),
+    Mixer(MixerForm),
+    Modulation(ModulationForm),
+    Capture(BounceRecordForm),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkflowDraft {
     pub(super) kind: WorkflowKind,
     pub(super) field: DraftField,
-    pub(super) context: WorkflowContext,
     pub(super) name: String,
-    pub(super) instrument_name: String,
-    pub(super) channel_name: String,
-    pub(super) lane_name: String,
-    pub(super) node_length: String,
-    pub(super) voice_transpose: String,
-    pub(super) voice_dynamics: String,
-    pub(super) start: String,
-    pub(super) duration: String,
-    pub(super) section_key: String,
-    pub(super) section_key_custom_scale: Option<Vec<i8>>,
-    pub(super) section_harmony: Option<Id>,
-    pub(super) section_tempo: String,
-    pub(super) section_feel: String,
-    pub(super) section_time_signature: String,
-    pub(super) offset: String,
-    pub(super) node: Option<RefChoice>,
-    pub(super) instrument: Option<RefChoice>,
-    pub(super) channel: Option<RefChoice>,
-    pub(super) lane: Option<RefChoice>,
-    pub(super) rack_template: RackTemplate,
-    pub(super) preset: Option<String>,
-    pub(super) sampler_source: SamplerSourceChoice,
-    pub(super) kit_source: KitSourceChoice,
-    pub(super) rack_presets: Vec<PresetChoiceItem>,
-    pub(super) sample_folder: String,
-    pub(super) phase: PhaseMode,
-    pub(super) sample: Option<(String, String)>,
-    pub(super) channel_kind: ChannelKind,
-    pub(super) channel_output: ChannelRef,
-    pub(super) effect_kind: &'static str,
-    pub(super) effect_channel: ChannelRef,
-    pub(super) effect_slot: String,
-    pub(super) send_source: Option<Id>,
-    pub(super) send_target: Option<RefChoice>,
-    pub(super) send_amount: String,
-    pub(super) duck_source: Option<Id>,
-    pub(super) duck_target: ChannelRef,
-    pub(super) duck_depth: String,
-    pub(super) duck_recovery: String,
-    pub(super) mod_node: Option<RefChoice>,
-    pub(super) mod_target_node: Option<ModTargetNode>,
-    pub(super) mod_target: Option<ParamAddress>,
-    pub(super) preset_category: &'static str,
-    pub(super) bounce_action: BounceActionChoice,
-    pub(super) bounce_scope_kind: BounceScopeKind,
-    pub(super) bounce_lane: Option<Id>,
-    pub(super) bounce_node: Option<Id>,
-    pub(super) bounce_range: String,
-    pub(super) bounce_target_kind: BounceTargetKind,
-    pub(super) bounce_zone_instrument: Option<Id>,
-    pub(super) bounce_zone_index: usize,
-    pub(super) bounce_zone_midi: String,
-    pub(super) bounce_create_lane: bool,
-    pub(super) record_action: RecordActionChoice,
-    pub(super) record_mode: crate::recording::RecordingMode,
-    pub(super) record_bars: String,
-    pub(super) query: String,
-    pub(super) searching: bool,
-    pub(super) replace_on_type: bool,
-    pub(super) name_edited: bool,
-    pub(super) duration_edited: bool,
-    pub(super) slot_edited: bool,
-    pub(super) error: Option<String>,
+    pub(super) form: WorkflowForm,
+    pub(super) input: FormInputState,
 }
 
-/// True when `lane_id`'s instrument routes into `target` directly or through a Group bus chain.
-fn lane_routes_to_channel(project: &Project, lane_id: Id, target: ChannelRef) -> bool {
-    let ChannelRef::Channel(target_id) = target else {
+impl WorkflowForm {
+    fn output_mut(&mut self) -> Option<&mut RackRef> {
+        match self {
+            Self::Mixer(mixer) => Some(&mut mixer.rack_output),
+            Self::Sound(sound) | Self::PlacedSound { sound, .. } => Some(&mut sound.output),
+            _ => None,
+        }
+    }
+
+    fn sound_mut(&mut self) -> Option<&mut SoundForm> {
+        match self {
+            Self::Sound(s) | Self::PlacedSound { sound: s, .. } => Some(s),
+            _ => None,
+        }
+    }
+
+    fn placement_mut(&mut self) -> Option<&mut PlacementForm> {
+        match self {
+            Self::PlacementOnly(p) | Self::PlacedSound { placement: p, .. } => Some(p),
+            _ => None,
+        }
+    }
+
+    fn section_mut(&mut self) -> Option<&mut SectionForm> {
+        match self {
+            Self::Section(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn mixer_mut(&mut self) -> Option<&mut MixerForm> {
+        match self {
+            Self::Mixer(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn modulation_mut(&mut self) -> Option<&mut ModulationForm> {
+        match self {
+            Self::Modulation(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn capture_mut(&mut self) -> Option<&mut BounceRecordForm> {
+        match self {
+            Self::Capture(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+/// True when `lane_id`'s Sound Rack routes into `target` directly or through a Bus chain.
+fn lane_routes_to_rack(project: &Project, lane_id: Id, target: RackRef) -> bool {
+    let RackRef::Rack(target_id) = target else {
         return false;
     };
-    let Some(mut ch_id) = project
-        .lane(lane_id)
-        .and_then(|l| project.instrument(l.instrument))
-        .map(|i| i.channel)
-    else {
+    let Some(mut rack_id) = project.lane(lane_id).map(|l| l.rack) else {
         return false;
     };
-    for _ in 0..=project.mixer.channels.len() {
-        if ch_id == target_id {
+    for _ in 0..=project.racks.len() {
+        if rack_id == target_id {
             return true;
         }
-        match project.channel(ch_id).map(|c| c.output) {
-            Some(ChannelRef::Channel(next)) => ch_id = next,
+        match project.rack(rack_id).map(|r| r.out.output) {
+            Some(RackRef::Rack(next)) => rack_id = next,
             _ => break,
         }
     }
     false
 }
 
-fn format_tempo_input(bpm: f64) -> String {
-    if (bpm - bpm.round()).abs() < 0.05 {
-        format!("{:.0}", bpm.round())
+/// Preserve exact floating-point input when scaling to percent would round.
+fn percent_input(value: f32) -> String {
+    let percent = format!("{}%", value * 100.0);
+    if crate::param_ops::parse_percent(&percent).is_ok_and(|parsed| parsed == value) {
+        percent
     } else {
-        format!("{bpm:.1}")
+        value.to_string()
     }
+}
+
+fn send_amount_input(project: &Project, source: Option<Id>, target: Option<RefChoice>) -> String {
+    let existing = match (source, target) {
+        (Some(source), Some(RefChoice::Existing(target))) => project
+            .rack(source)
+            .and_then(|r| r.out.sends.iter().find(|send| send.target == target)),
+        _ => None,
+    };
+    existing.map_or_else(|| "30%".into(), |send| percent_input(send.amount))
 }
 
 impl WorkflowDraft {
@@ -259,28 +359,27 @@ impl WorkflowDraft {
     ) -> Self {
         let horizon = project.arrangement_steps().max(1) as u32;
         let start = context.arrange_step.min(horizon - 1);
-        let default_mixer_ch = context
-            .mixer_channel
-            .filter(|ch| match ch {
-                ChannelRef::Master => true,
-                ChannelRef::Channel(id) => project.channel(*id).is_some(),
-            })
-            .or_else(|| context.channel.map(ChannelRef::Channel))
-            .unwrap_or(ChannelRef::Master);
+        let default_rack_ref = context
+            .rack
+            .filter(|r| project.rack_ref(*r).is_some())
+            .unwrap_or(RackRef::Master);
+        let default_voice_rack = context
+            .rack
+            .and_then(RackRef::id)
+            .filter(|&id| project.voice_rack(id).is_some());
 
         let name = match kind {
-            WorkflowKind::Instrument => unique_name(
-                "Instrument",
-                project.instruments.iter().map(|i| i.name.as_str()),
-                120,
+            WorkflowKind::Rack => unique_name(
+                "Rack",
+                project.racks.iter().map(|r| r.name.as_str()),
+                MAX_MIXER_NAME_LEN,
             ),
-            WorkflowKind::Lane | WorkflowKind::PlacedLane | WorkflowKind::Place => {
-                unique_name("Lane", project.lanes.iter().map(|l| l.name.as_str()), 120)
-            }
-            WorkflowKind::RenameLane(id) => project
-                .lane(id)
-                .map_or_else(|| "Lane".into(), |l| l.name.clone()),
-            WorkflowKind::AddLaunchable(_) | WorkflowKind::EditLaunchable { .. } => String::new(),
+            WorkflowKind::Lane | WorkflowKind::PlacedLane | WorkflowKind::Place => unique_name(
+                "Lane",
+                project.lanes.iter().map(|l| l.name.as_str()),
+                MAX_NAME_LEN,
+            ),
+            WorkflowKind::EditLaunchable { .. } => String::new(),
             WorkflowKind::FreezeNode(id) => {
                 let base = project
                     .node(id)
@@ -288,42 +387,30 @@ impl WorkflowDraft {
                 unique_name(
                     &format!("{base} frozen"),
                     project.nodes.iter().filter_map(|n| n.name_str()),
-                    120,
+                    MAX_NAME_LEN,
                 )
             }
             WorkflowKind::Section => unique_name(
                 "Section",
                 project.sections.iter().map(|s| s.name.as_str()),
-                120,
+                MAX_NAME_LEN,
             ),
             WorkflowKind::EditSection(id) => project
                 .sections
                 .iter()
                 .find(|s| s.id == id)
                 .map_or_else(|| "Section".into(), |s| s.name.clone()),
-            WorkflowKind::Channel => unique_name(
-                "Audio",
-                project.mixer.channels.iter().map(|c| c.name.as_str()),
-                80,
+            WorkflowKind::BusRack => unique_name(
+                "Bus",
+                project.racks.iter().map(|r| r.name.as_str()),
+                MAX_MIXER_NAME_LEN,
             ),
-            WorkflowKind::RenameInstrument(id) => project
-                .instrument(id)
-                .map_or_else(|| "Instrument".into(), |i| i.name.clone()),
-            WorkflowKind::RenameChannel(id) => project
-                .channel(id)
-                .map_or_else(|| "Channel".into(), |c| c.name.clone()),
-            WorkflowKind::RenameEffect(id) => project
-                .device(id)
-                .map_or_else(|| "Effect".into(), |(_, d)| d.name.clone()),
-            WorkflowKind::RenameMacro(index) => project
-                .macro_control(index)
-                .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone()),
-            WorkflowKind::Effect | WorkflowKind::MoveEffect(_) | WorkflowKind::Send => {
-                String::new()
-            }
-            WorkflowKind::Duck => {
-                unique_name("Duck", project.ducks.iter().map(|d| d.name.as_str()), 80)
-            }
+            WorkflowKind::Effect | WorkflowKind::Send => String::new(),
+            WorkflowKind::Duck => unique_name(
+                "Duck",
+                project.ducks.iter().map(|d| d.name.as_str()),
+                MAX_MIXER_NAME_LEN,
+            ),
             WorkflowKind::EditDuck(id) => project
                 .ducks
                 .iter()
@@ -332,7 +419,7 @@ impl WorkflowDraft {
             WorkflowKind::Modulation => unique_name(
                 "Mod",
                 project.modulations.iter().map(|m| m.name.as_str()),
-                120,
+                MAX_NAME_LEN,
             ),
             WorkflowKind::EditModulation(id) => project
                 .modulations
@@ -343,13 +430,27 @@ impl WorkflowDraft {
                 String::new()
             }
             WorkflowKind::SavePreset(id) => project
-                .instrument(id)
-                .map_or_else(|| "Preset".into(), |i| i.name.clone()),
+                .rack(id)
+                .map_or_else(|| "Preset".into(), |r| r.name.clone()),
         };
 
         let bar_map = project.bar_map();
         let snap_bar = |step: u32| (bar_map.snap_bar_down(u64::from(step)) as u32).min(horizon - 1);
         let bar_len_at = |step: u32| bar_map.bar_at_step(u64::from(step)).length_steps;
+        let selected_visit = match kind {
+            WorkflowKind::EditSection(id) => project
+                .instance_at(u64::from(start))
+                .filter(|(_, section)| section.id == id)
+                .map(|(instance, _)| instance)
+                .or_else(|| {
+                    project
+                        .instances
+                        .iter()
+                        .filter(|instance| instance.section == id)
+                        .min_by_key(|instance| instance.start_step)
+                }),
+            _ => None,
+        };
         let (init_start, init_duration) = match kind {
             WorkflowKind::EditSection(id) => {
                 let fallback_bar = bar_len_at(start);
@@ -357,8 +458,7 @@ impl WorkflowDraft {
                     .section(id)
                     .map_or((start, fallback_bar.min(horizon - start)), |section| {
                         (
-                            super::plan::edited_instance(project, id, start)
-                                .map_or(start, |instance| instance.start_step),
+                            selected_visit.map_or(start, |instance| instance.start_step),
                             section.length_steps,
                         )
                     })
@@ -413,13 +513,9 @@ impl WorkflowDraft {
                     let tempo_str = s
                         .conductor
                         .tempo
-                        .map(format_tempo_input)
+                        .map(|bpm| bpm.to_string())
                         .unwrap_or_default();
-                    let feel_str = s
-                        .conductor
-                        .feel
-                        .map(|f| format!("{:.0}%", f * 100.0))
-                        .unwrap_or_default();
+                    let feel_str = s.conductor.feel.map(percent_input).unwrap_or_default();
                     let meter_str = s
                         .conductor
                         .time_signature
@@ -445,66 +541,31 @@ impl WorkflowDraft {
             ),
         };
 
-        let (init_fx_ch, init_fx_slot) = match kind {
-            WorkflowKind::MoveEffect(dev_id) => {
-                if let Some((owner, _)) = project.device(dev_id) {
-                    let inserts = match owner {
-                        ChannelRef::Master => &project.mixer.master.inserts,
-                        ChannelRef::Channel(id) => project
-                            .channel(id)
-                            .map_or(&[][..], |c| c.inserts.as_slice()),
-                    };
-                    let slot = inserts
-                        .iter()
-                        .position(|d| d.id == dev_id)
-                        .map_or(1, |i| i + 1);
-                    (owner, slot.to_string())
-                } else {
-                    (default_mixer_ch, "1".into())
-                }
-            }
-            _ => (default_mixer_ch, "1".into()),
-        };
-
-        let init_send_source = match default_mixer_ch {
-            ChannelRef::Channel(id)
-                if project
-                    .channel(id)
-                    .is_some_and(|c| c.kind != ChannelKind::Return) =>
-            {
-                Some(id)
-            }
+        let init_send_source = match default_rack_ref {
+            RackRef::Rack(id) if project.rack(id).is_some_and(|r| r.role().can_send()) => Some(id),
             _ => project
-                .mixer
-                .channels
+                .racks
                 .iter()
-                .find(|c| c.kind != ChannelKind::Return)
-                .map(|c| c.id),
+                .find(|r| r.role().can_send())
+                .map(|r| r.id),
         };
         let init_send_target = context
             .send_target
             .filter(|&id| {
                 project
-                    .channel(id)
-                    .is_some_and(|c| c.kind == ChannelKind::Return)
+                    .rack(id)
+                    .is_some_and(|r| r.role() == RackRole::Return)
             })
             .map(RefChoice::Existing)
             .or_else(|| {
                 project
-                    .mixer
-                    .channels
+                    .racks
                     .iter()
-                    .find(|c| c.kind == ChannelKind::Return)
-                    .map(|c| RefChoice::Existing(c.id))
+                    .find(|r| r.role() == RackRole::Return)
+                    .map(|r| RefChoice::Existing(r.id))
             })
             .or(Some(RefChoice::New));
-        let init_send_amount = match (init_send_source, init_send_target) {
-            (Some(src), Some(RefChoice::Existing(ret))) => project
-                .channel(src)
-                .and_then(|c| c.sends.iter().find(|s| s.target == ret))
-                .map_or_else(|| "30%".into(), |s| format!("{:.0}%", s.amount * 100.0)),
-            _ => "30%".into(),
-        };
+        let init_send_amount = send_amount_input(project, init_send_source, init_send_target);
 
         let (init_mod_node_ref, init_mod_target_node, init_mod_target) = match kind {
             WorkflowKind::EditModulation(id) => project
@@ -551,18 +612,9 @@ impl WorkflowDraft {
                         })
                         .or_else(|| {
                             context
-                                .mixer_channel
-                                .filter(|ch| match ch {
-                                    ChannelRef::Master => true,
-                                    ChannelRef::Channel(id) => project.channel(*id).is_some(),
-                                })
-                                .map(ModTargetNode::Channel)
-                        })
-                        .or_else(|| {
-                            context
-                                .instrument
-                                .filter(|&id| project.instrument(id).is_some())
-                                .map(ModTargetNode::Instrument)
+                                .rack
+                                .filter(|r| project.rack_ref(*r).is_some())
+                                .map(ModTargetNode::Rack)
                         })
                         .or_else(|| {
                             context
@@ -582,13 +634,13 @@ impl WorkflowDraft {
                         })
                         .or_else(|| {
                             project
-                                .instruments
+                                .racks
                                 .first()
-                                .map(|i| ModTargetNode::Instrument(i.id))
+                                .map(|r| ModTargetNode::Rack(r.rack_ref()))
                         })
-                        .or(Some(ModTargetNode::Channel(ChannelRef::Master)));
+                        .or(Some(ModTargetNode::Rack(RackRef::Master)));
                     let target = match node {
-                        Some(ModTargetNode::Macro(index)) => Some(ParamAddress::Macro { index }),
+                        Some(ModTargetNode::Macro(index)) => Some(ParamRef::Macro { index }),
                         _ => None,
                     };
                     (node, target)
@@ -602,7 +654,7 @@ impl WorkflowDraft {
                 || {
                     (
                         context.lane.or_else(|| project.lanes.first().map(|l| l.id)),
-                        default_mixer_ch,
+                        default_rack_ref,
                         "50%".into(),
                         "160ms".into(),
                     )
@@ -611,23 +663,23 @@ impl WorkflowDraft {
                     (
                         Some(d.source_lane),
                         d.target,
-                        format!("{:.0}%", d.depth * 100.0),
-                        format!("{:.0}ms", d.recovery_ms),
+                        percent_input(d.depth),
+                        format!("{}ms", d.recovery_ms),
                     )
                 },
             ),
             _ => {
-                let target = default_mixer_ch;
+                let target = default_rack_ref;
                 let source = context
                     .lane
                     .filter(|&id| {
-                        project.lane(id).is_some() && !lane_routes_to_channel(project, id, target)
+                        project.lane(id).is_some() && !lane_routes_to_rack(project, id, target)
                     })
                     .or_else(|| {
                         project
                             .lanes
                             .iter()
-                            .find(|l| !lane_routes_to_channel(project, l.id, target))
+                            .find(|l| !lane_routes_to_rack(project, l.id, target))
                             .map(|l| l.id)
                     })
                     .or_else(|| context.lane.filter(|&id| project.lane(id).is_some()))
@@ -637,11 +689,10 @@ impl WorkflowDraft {
         };
 
         let initial_field = match kind {
-            WorkflowKind::Place | WorkflowKind::AddLaunchable(_) => DraftField::Node,
+            WorkflowKind::Place => DraftField::Node,
             WorkflowKind::EditLaunchable { .. } => DraftField::Phase,
-            WorkflowKind::Channel => DraftField::ChannelKind,
+            WorkflowKind::BusRack => DraftField::RackRole,
             WorkflowKind::Effect => DraftField::EffectKind,
-            WorkflowKind::MoveEffect(_) => DraftField::EffectChannel,
             WorkflowKind::Send => DraftField::SendSource,
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => DraftField::ModNode,
             WorkflowKind::ZoneImportFolder(_) => DraftField::SampleFolder,
@@ -651,8 +702,9 @@ impl WorkflowDraft {
         };
         let init_preset_category = match kind {
             WorkflowKind::SavePreset(id) => project
-                .instrument(id)
-                .map(|i| crate::App::default_preset_category(&i.rack))
+                .voice_rack(id)
+                .and_then(|r| r.voice_patch())
+                .map(crate::App::default_preset_category)
                 .unwrap_or("Synth"),
             _ => "Synth",
         };
@@ -670,10 +722,8 @@ impl WorkflowDraft {
                     .find(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
                     .map(|n| n.id)
             });
-        let default_bounce_inst = context
-            .instrument
-            .filter(|&id| project.instrument(id).is_some())
-            .or_else(|| project.instruments.first().map(|i| i.id));
+        let default_bounce_rack =
+            default_voice_rack.or_else(|| project.voice_racks().next().map(|r| r.id));
 
         let (init_phase, init_offset) = match kind {
             WorkflowKind::EditLaunchable { lane, node } => project
@@ -705,68 +755,18 @@ impl WorkflowDraft {
             WorkflowKind::FreezeNode(_) => format_start_in(0, &bar_map),
             _ => format_start_in(init_start, &bar_map),
         };
+        let init_duration_str = format_duration_in(init_duration, init_meter);
 
-        let mut draft = Self {
-            kind,
-            field: initial_field,
-            context,
-            name,
-            instrument_name: String::new(),
-            channel_name: String::new(),
-            lane_name: String::new(),
-            node_length: init_node_length,
-            voice_transpose: "0".into(),
-            voice_dynamics: "100%".into(),
-            start: init_start_str,
-            duration: format_duration_in(init_duration, init_meter),
-            section_key: init_section_key,
-            section_key_custom_scale: init_section_key_custom,
-            section_harmony: init_section_harmony,
-            section_tempo: init_section_tempo,
-            section_feel: init_section_feel,
-            section_time_signature: init_section_time_signature,
-            offset: init_offset,
-            node: if matches!(
-                kind,
-                WorkflowKind::PlacedLane | WorkflowKind::AddLaunchable(_)
-            ) {
+        let build_sound_form = || SoundForm {
+            rack: if kind == WorkflowKind::PlacedLane {
                 Some(RefChoice::New)
             } else {
-                context
-                    .node
-                    .filter(|&id| project.node_type(id).ok() == Some(NodeType::Notes))
-                    .map(RefChoice::Existing)
-            },
-            instrument: if kind == WorkflowKind::PlacedLane {
-                Some(RefChoice::New)
-            } else {
-                context
-                    .instrument
-                    .filter(|&id| project.instrument(id).is_some())
+                default_voice_rack
                     .map(RefChoice::Existing)
                     .or(Some(RefChoice::New))
             },
-            channel: if kind == WorkflowKind::PlacedLane {
-                Some(RefChoice::New)
-            } else {
-                context
-                    .channel
-                    .filter(|&id| {
-                        project
-                            .channel(id)
-                            .is_some_and(|c| c.kind == ChannelKind::Audio)
-                    })
-                    .map(RefChoice::Existing)
-                    .or(Some(RefChoice::New))
-            },
-            lane: if kind == WorkflowKind::PlacedLane {
-                Some(RefChoice::New)
-            } else {
-                context
-                    .lane
-                    .filter(|&id| project.lane(id).is_some())
-                    .map(RefChoice::Existing)
-            },
+            rack_name: String::new(),
+            output: RackRef::Master,
             rack_template: RackTemplate::Synth,
             preset: None,
             sampler_source: SamplerSourceChoice::Blank,
@@ -781,101 +781,258 @@ impl WorkflowDraft {
                     is_kit: e.is_kit(),
                 })
                 .collect(),
-            sample_folder: String::new(),
-            phase: init_phase,
             sample: None,
-            channel_kind: ChannelKind::Audio,
-            channel_output: ChannelRef::Master,
-            effect_kind: "eq",
-            effect_channel: init_fx_ch,
-            effect_slot: init_fx_slot,
-            send_source: init_send_source,
-            send_target: init_send_target,
-            send_amount: init_send_amount,
-            duck_source: init_duck_src,
-            duck_target: init_duck_target,
-            duck_depth: init_duck_depth,
-            duck_recovery: init_duck_rec,
-            mod_node: init_mod_node_ref,
-            mod_target_node: init_mod_target_node,
-            mod_target: init_mod_target,
+            sample_folder: String::new(),
             preset_category: init_preset_category,
-            bounce_action: BounceActionChoice::BounceNow,
-            bounce_scope_kind: if default_bounce_lane.is_some() {
-                BounceScopeKind::Lane
-            } else if default_bounce_node.is_some() {
-                BounceScopeKind::Node
+        };
+        let build_placement_form = |start_str: String, dur_str: String| PlacementForm {
+            node: if kind == WorkflowKind::PlacedLane {
+                Some(RefChoice::New)
             } else {
-                BounceScopeKind::Range
+                context
+                    .node
+                    .filter(|&id| project.node_type(id).ok() == Some(NodeType::Notes))
+                    .map(RefChoice::Existing)
             },
-            bounce_lane: default_bounce_lane,
-            bounce_node: default_bounce_node,
-            bounce_range: format!("1..{}", project.bars.max(1)),
-            bounce_target_kind: BounceTargetKind::NewSampler,
-            bounce_zone_instrument: default_bounce_inst,
-            bounce_zone_index: 0,
-            bounce_zone_midi: "C4".into(),
-            bounce_create_lane: false,
-            record_action: RecordActionChoice::RecordNow,
-            record_mode: crate::recording::RecordingMode::Quantized,
-            record_bars: String::new(),
-            query: String::new(),
-            searching: false,
-            replace_on_type: true,
-            name_edited: matches!(
-                kind,
-                WorkflowKind::RenameInstrument(_)
-                    | WorkflowKind::RenameLane(_)
-                    | WorkflowKind::RenameChannel(_)
-                    | WorkflowKind::RenameEffect(_)
-                    | WorkflowKind::RenameMacro(_)
-                    | WorkflowKind::EditSection(_)
-                    | WorkflowKind::EditDuck(_)
-                    | WorkflowKind::EditModulation(_)
-                    | WorkflowKind::FreezeNode(_)
-            ),
-            duration_edited: matches!(kind, WorkflowKind::EditSection(_)),
-            slot_edited: false,
-            error: None,
+            node_length: init_node_length.clone(),
+            lane: if kind == WorkflowKind::PlacedLane {
+                Some(RefChoice::New)
+            } else {
+                context
+                    .lane
+                    .filter(|&id| project.lane(id).is_some())
+                    .map(RefChoice::Existing)
+            },
+            lane_name: String::new(),
+            voice_transpose: "0".into(),
+            voice_dynamics: "100%".into(),
+            start: start_str,
+            duration: dur_str,
+            phase: init_phase,
+            offset: init_offset.clone(),
+        };
+
+        let form = match kind {
+            WorkflowKind::Rack
+            | WorkflowKind::ZoneImportFolder(_)
+            | WorkflowKind::SavePreset(_) => WorkflowForm::Sound(Box::new(build_sound_form())),
+            WorkflowKind::EditLaunchable { .. } | WorkflowKind::FreezeNode(_) => {
+                WorkflowForm::PlacementOnly(build_placement_form(init_start_str, init_duration_str))
+            }
+            WorkflowKind::Lane | WorkflowKind::Place | WorkflowKind::PlacedLane => {
+                WorkflowForm::PlacedSound {
+                    placement: build_placement_form(init_start_str, init_duration_str),
+                    sound: Box::new(build_sound_form()),
+                }
+            }
+            WorkflowKind::Section | WorkflowKind::EditSection(_) => {
+                WorkflowForm::Section(SectionForm {
+                    instance: selected_visit.map(|visit| visit.id),
+                    start: init_start_str,
+                    duration: init_duration_str,
+                    key: init_section_key,
+                    key_custom_scale: init_section_key_custom,
+                    harmony: init_section_harmony,
+                    tempo: init_section_tempo,
+                    feel: init_section_feel,
+                    time_signature: init_section_time_signature,
+                })
+            }
+            WorkflowKind::BusRack
+            | WorkflowKind::Effect
+            | WorkflowKind::Send
+            | WorkflowKind::Duck
+            | WorkflowKind::EditDuck(_) => WorkflowForm::Mixer(MixerForm {
+                rack_role: RackRole::Bus,
+                rack_output: RackRef::Master,
+                effect_kind: EffectKindTag::Eq,
+                effect_rack: default_rack_ref,
+                send_source: init_send_source,
+                send_target: init_send_target,
+                return_name: String::new(),
+                send_amount: init_send_amount,
+                duck_source: init_duck_src,
+                duck_target: init_duck_target,
+                duck_depth: init_duck_depth,
+                duck_recovery: init_duck_rec,
+            }),
+            WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
+                WorkflowForm::Modulation(ModulationForm {
+                    node: init_mod_node_ref,
+                    target_node: init_mod_target_node,
+                    target: init_mod_target,
+                })
+            }
+            WorkflowKind::Bounce | WorkflowKind::Record => {
+                WorkflowForm::Capture(BounceRecordForm {
+                    bounce_action: BounceActionChoice::BounceNow,
+                    scope_kind: if default_bounce_lane.is_some() {
+                        BounceScopeKind::Lane
+                    } else if default_bounce_node.is_some() {
+                        BounceScopeKind::Node
+                    } else {
+                        BounceScopeKind::Range
+                    },
+                    lane: default_bounce_lane,
+                    node: default_bounce_node,
+                    range: format!("1..{}", project.bars.get()),
+                    target_kind: BounceTargetKind::NewSampler,
+                    zone_rack: default_bounce_rack,
+                    zone_id: None,
+                    zone_midi: "C4".into(),
+                    create_lane: false,
+                    record_action: RecordActionChoice::RecordNow,
+                    record_mode: crate::recording::RecordingMode::Quantized,
+                    record_bars: String::new(),
+                })
+            }
+        };
+
+        let mut draft = Self {
+            kind,
+            field: initial_field,
+            name,
+            form,
+            input: FormInputState {
+                query: String::new(),
+                searching: false,
+                replace_on_type: true,
+                name_edited: matches!(
+                    kind,
+                    WorkflowKind::EditSection(_)
+                        | WorkflowKind::EditDuck(_)
+                        | WorkflowKind::EditModulation(_)
+                        | WorkflowKind::FreezeNode(_)
+                ),
+                duration_edited: matches!(kind, WorkflowKind::EditSection(_)),
+                error: None,
+            },
         };
         // A complete empty-workspace journey must not require leaving a picker.
-        draft.ensure_reference(project, DraftField::Node);
-        draft.ensure_reference(project, DraftField::Instrument);
-        draft.ensure_reference(project, DraftField::Lane);
-        draft.ensure_reference(project, DraftField::ChannelOutput);
-        draft.ensure_reference(project, DraftField::EffectChannel);
-        draft.ensure_reference(project, DraftField::SendSource);
-        draft.ensure_reference(project, DraftField::SendTarget);
-        draft.ensure_reference(project, DraftField::DuckSource);
-        draft.ensure_reference(project, DraftField::DuckTarget);
-        draft.ensure_reference(project, DraftField::ModNode);
-        draft.ensure_reference(project, DraftField::ModTarget);
-        draft.ensure_reference(project, DraftField::ModParam);
-        draft.ensure_reference(project, DraftField::SectionHarmony);
-        if kind == WorkflowKind::Modulation && !draft.name_edited {
+        draft.ensure_initial_references(project);
+        if kind == WorkflowKind::Modulation && !draft.input.name_edited {
             draft.name = draft.default_modulation_name(project);
         }
         draft.enter(project, draft.field);
         draft
     }
 
-    pub fn instrument_with_sample(
+    fn ensure_initial_references(&mut self, project: &Project) {
+        let initial_fields: &[DraftField] = match &self.form {
+            WorkflowForm::Sound(_) => &[DraftField::Rack, DraftField::RackOutput],
+            WorkflowForm::PlacementOnly(_) => &[DraftField::Node],
+            WorkflowForm::PlacedSound { .. } => {
+                &[DraftField::Node, DraftField::Rack, DraftField::Lane]
+            }
+            WorkflowForm::Section(_) => &[DraftField::SectionHarmony],
+            WorkflowForm::Mixer(_) => &[
+                DraftField::RackOutput,
+                DraftField::EffectRack,
+                DraftField::SendSource,
+                DraftField::SendTarget,
+                DraftField::DuckSource,
+                DraftField::DuckTarget,
+            ],
+            WorkflowForm::Modulation(_) => &[
+                DraftField::ModNode,
+                DraftField::ModTarget,
+                DraftField::ModParam,
+            ],
+            WorkflowForm::Capture(_) => &[
+                DraftField::BounceLane,
+                DraftField::BounceNode,
+                DraftField::BounceZoneRack,
+                DraftField::BounceZone,
+            ],
+        };
+        for &field in initial_fields {
+            self.initialize_selection(project, field);
+        }
+    }
+
+    pub(super) fn sound(&self) -> Option<&SoundForm> {
+        match &self.form {
+            WorkflowForm::Sound(s) | WorkflowForm::PlacedSound { sound: s, .. } => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(super) fn placement(&self) -> Option<&PlacementForm> {
+        match &self.form {
+            WorkflowForm::PlacementOnly(p) | WorkflowForm::PlacedSound { placement: p, .. } => {
+                Some(p)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn section(&self) -> Option<&SectionForm> {
+        match &self.form {
+            WorkflowForm::Section(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(super) fn mixer(&self) -> Option<&MixerForm> {
+        match &self.form {
+            WorkflowForm::Mixer(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(super) fn modulation(&self) -> Option<&ModulationForm> {
+        match &self.form {
+            WorkflowForm::Modulation(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(super) fn capture(&self) -> Option<&BounceRecordForm> {
+        match &self.form {
+            WorkflowForm::Capture(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub(super) fn start_text(&self) -> Option<&str> {
+        match &self.form {
+            WorkflowForm::PlacementOnly(p) | WorkflowForm::PlacedSound { placement: p, .. } => {
+                Some(&p.start)
+            }
+            WorkflowForm::Section(s) => Some(&s.start),
+            _ => None,
+        }
+    }
+
+    pub(super) fn duration_text(&self) -> Option<&str> {
+        match &self.form {
+            WorkflowForm::PlacementOnly(p) | WorkflowForm::PlacedSound { placement: p, .. } => {
+                Some(&p.duration)
+            }
+            WorkflowForm::Section(s) => Some(&s.duration),
+            _ => None,
+        }
+    }
+
+    pub fn rack_with_sample(
         project: &Project,
         context: WorkflowContext,
         path: String,
         label: String,
         presets: &PresetCatalog,
     ) -> Self {
-        let mut draft = Self::new(WorkflowKind::Instrument, project, context, presets);
-        draft.rack_template = RackTemplate::Sampler;
-        draft.sampler_source = SamplerSourceChoice::SelectedSample;
+        let mut draft = Self::new(WorkflowKind::Rack, project, context, presets);
+        if let Some(sound) = draft.form.sound_mut() {
+            sound.rack_template = RackTemplate::Sampler;
+            sound.sampler_source = SamplerSourceChoice::SelectedSample;
+            sound.sample = Some((path, label.clone()));
+        }
         draft.name = unique_name(
             &label,
-            project.instruments.iter().map(|i| i.name.as_str()),
-            120,
+            project.racks.iter().map(|r| r.name.as_str()),
+            MAX_MIXER_NAME_LEN,
         );
-        draft.sample = Some((path, label));
-        draft.replace_on_type = true;
+        draft.input.replace_on_type = true;
         draft
     }
 
@@ -887,22 +1044,24 @@ impl WorkflowDraft {
         presets: &PresetCatalog,
     ) -> Self {
         let mut draft = Self::new(WorkflowKind::Bounce, project, context, presets);
-        match scope {
-            crate::bounce::BounceScope::Lane(id) => {
-                draft.bounce_scope_kind = BounceScopeKind::Lane;
-                draft.bounce_lane = Some(id);
+        if let Some(capture) = draft.form.capture_mut() {
+            match scope {
+                crate::bounce::BounceScope::Lane(id) => {
+                    capture.scope_kind = BounceScopeKind::Lane;
+                    capture.lane = Some(id);
+                }
+                crate::bounce::BounceScope::Node(id) => {
+                    capture.scope_kind = BounceScopeKind::Node;
+                    capture.node = Some(id);
+                }
+                crate::bounce::BounceScope::Range { start_bar, end_bar } => {
+                    capture.scope_kind = BounceScopeKind::Range;
+                    capture.range = format!("{start_bar}..{end_bar}");
+                }
             }
-            crate::bounce::BounceScope::Node(id) => {
-                draft.bounce_scope_kind = BounceScopeKind::Node;
-                draft.bounce_node = Some(id);
-            }
-            crate::bounce::BounceScope::Range { start_bar, end_bar } => {
-                draft.bounce_scope_kind = BounceScopeKind::Range;
-                draft.bounce_range = format!("{start_bar}..{end_bar}");
-            }
+            capture.bounce_action = BounceActionChoice::BounceNow;
         }
         draft.apply_bounce_target(target);
-        draft.bounce_action = BounceActionChoice::BounceNow;
         draft.enter(project, DraftField::BounceAction);
         draft
     }
@@ -916,41 +1075,51 @@ impl WorkflowDraft {
         presets: &PresetCatalog,
     ) -> Self {
         let mut draft = Self::new(WorkflowKind::Record, project, context, presets);
-        draft.record_mode = mode;
-        draft.record_bars = bars.map_or_else(String::new, |b| b.to_string());
-        draft.bounce_create_lane = matches!(target, crate::bounce::BounceTarget::NewSampler)
-            && mode != crate::recording::RecordingMode::Free;
+        if let Some(capture) = draft.form.capture_mut() {
+            capture.record_mode = mode;
+            capture.record_bars = bars.map_or_else(String::new, |b| b.to_string());
+            capture.create_lane = matches!(target, crate::bounce::BounceTarget::NewSampler)
+                && mode != crate::recording::RecordingMode::Free;
+            capture.record_action = RecordActionChoice::RecordNow;
+        }
         draft.apply_bounce_target(target);
-        draft.record_action = RecordActionChoice::RecordNow;
         draft.enter(project, DraftField::RecordAction);
         draft
     }
 
     fn apply_bounce_target(&mut self, target: crate::bounce::BounceTarget) {
-        match target {
-            crate::bounce::BounceTarget::NewSampler => {
-                self.bounce_target_kind = BounceTargetKind::NewSampler;
+        use crate::bounce::BounceTarget;
+        let Some(capture) = self.form.capture_mut() else {
+            return;
+        };
+        let name = match target {
+            BounceTarget::NewSampler => {
+                capture.target_kind = BounceTargetKind::NewSampler;
+                None
             }
-            crate::bounce::BounceTarget::RackZone {
-                instrument,
-                zone_index,
+            BounceTarget::ReplaceZone {
+                rack,
+                zone_id,
+                zone_name,
+            } => {
+                capture.zone_rack = Some(rack);
+                capture.zone_id = Some(zone_id);
+                capture.target_kind = BounceTargetKind::ReplaceZone;
+                zone_name
+            }
+            BounceTarget::NewZone {
+                rack,
                 midi,
                 zone_name,
             } => {
-                self.bounce_zone_instrument = Some(instrument);
-                if let Some(zi) = zone_index {
-                    self.bounce_target_kind = BounceTargetKind::ReplaceZone;
-                    self.bounce_zone_index = zi;
-                } else {
-                    self.bounce_target_kind = BounceTargetKind::NewZoneMidi;
-                    if let Some(m) = midi {
-                        self.bounce_zone_midi = note_name(m);
-                    }
-                }
-                if let Some(zn) = zone_name {
-                    self.name = zn;
-                }
+                capture.zone_rack = Some(rack);
+                capture.zone_midi = note_name(midi);
+                capture.target_kind = BounceTargetKind::NewZoneMidi;
+                zone_name
             }
+        };
+        if let Some(name) = name {
+            self.name = name;
         }
     }
 
@@ -963,23 +1132,26 @@ impl WorkflowDraft {
     }
 
     pub fn set_sample_folder(&mut self, folder: String) {
-        self.sample_folder = folder;
-        self.replace_on_type = false;
-        self.error = None;
+        if let Some(sound) = self.form.sound_mut() {
+            sound.sample_folder = folder;
+        }
+        self.input.replace_on_type = false;
+        self.input.error = None;
     }
 
     pub fn set_error(&mut self, error: String) {
-        self.error = Some(error);
+        self.input.error = Some(error);
     }
 
     pub fn selected_sample(&self) -> Option<(&str, &str)> {
-        self.sample
+        self.sound()?
+            .sample
             .as_ref()
             .map(|(path, label)| (path.as_str(), label.as_str()))
     }
 
     pub fn sample_target_label(&self, project: &Project) -> String {
-        format!("{} · staged Sampler", self.instrument_name(project))
+        format!("{} · staged Sampler", self.rack_name(project))
     }
 
     pub fn set_sample(
@@ -989,18 +1161,20 @@ impl WorkflowDraft {
         label: String,
     ) -> WorkflowOutcome {
         if path.trim().is_empty() {
-            self.error = Some("Choose a sample file".into());
+            self.input.error = Some("Choose a sample file".into());
             return WorkflowOutcome::Continue;
         }
-        self.sample = Some((path, label.clone()));
-        self.rack_template = RackTemplate::Sampler;
-        self.sampler_source = SamplerSourceChoice::SelectedSample;
-        self.error = None;
-        if self.kind == WorkflowKind::Instrument && !self.name_edited {
+        if let Some(sound) = self.form.sound_mut() {
+            sound.sample = Some((path, label.clone()));
+            sound.rack_template = RackTemplate::Sampler;
+            sound.sampler_source = SamplerSourceChoice::SelectedSample;
+        }
+        self.input.error = None;
+        if self.kind == WorkflowKind::Rack && !self.input.name_edited {
             self.name = unique_name(
                 &label,
-                project.instruments.iter().map(|i| i.name.as_str()),
-                120,
+                project.racks.iter().map(|r| r.name.as_str()),
+                MAX_MIXER_NAME_LEN,
             );
         }
         if self.field == DraftField::Sample {
@@ -1014,41 +1188,40 @@ impl WorkflowDraft {
         if key.kind == KeyEventKind::Release {
             return WorkflowOutcome::Continue;
         }
-        if key.code == KeyCode::Esc {
-            if self.searching || (is_picker(self.field) && !self.query.is_empty()) {
-                self.searching = false;
-                self.query.clear();
-                self.error = None;
+        if key.code == crate::commands::dialog::CANCEL {
+            if self.input.searching || (is_picker(self.field) && !self.input.query.is_empty()) {
+                self.input.clear_search();
                 self.ensure_reference(project, self.field);
                 return WorkflowOutcome::Continue;
             }
             return WorkflowOutcome::Cancel;
         }
-        if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Enter | KeyCode::BackTab)
+        if key.kind == KeyEventKind::Repeat
+            && matches!(
+                key.code,
+                crate::commands::dialog::ACCEPT | crate::commands::dialog::BACK
+            )
         {
             return WorkflowOutcome::Continue;
         }
-        if key.code == KeyCode::BackTab {
+        if key.code == crate::commands::dialog::BACK {
             self.previous(project);
             return WorkflowOutcome::Continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('c') => return WorkflowOutcome::Cancel,
-                KeyCode::Enter => return self.commit_defaults(project),
+                crate::commands::COMMIT_ENTRY => return self.commit_defaults(project),
                 KeyCode::Char('f') if self.field == DraftField::SampleFolder => {
                     return WorkflowOutcome::BrowseFolder;
                 }
-                KeyCode::Char('u') => {
-                    if is_picker(self.field) {
-                        self.query.clear();
-                        self.searching = true;
-                        self.ensure_reference(project, self.field);
-                    } else if let Some(text) = self.text_mut() {
-                        text.clear();
-                        self.replace_on_type = false;
+                crate::commands::CLEAR_TEXT => {
+                    let field = self.field;
+                    if is_picker(field) {
+                        self.input.begin_search();
+                        self.ensure_reference(project, field);
+                    } else if let Some((text, input)) = self.text_and_input_mut() {
+                        input.clear_text(text, is_name(field));
                     }
-                    self.error = None;
                 }
                 _ => {}
             }
@@ -1058,60 +1231,56 @@ impl WorkflowDraft {
             return WorkflowOutcome::Continue;
         }
         if is_picker(self.field) {
-            if self.searching {
+            if self.input.searching {
                 match key.code {
-                    KeyCode::Enter | KeyCode::Tab => {
-                        self.searching = false;
+                    crate::commands::dialog::ACCEPT | crate::commands::dialog::ADVANCE => {
+                        self.input.searching = false;
                         return WorkflowOutcome::Continue;
                     }
-                    KeyCode::Char(c) if !c.is_control() && self.query.chars().count() < 120 => {
-                        self.query.push(c)
-                    }
+                    KeyCode::Char(c) if !c.is_control() => self.input.push_query_char(c),
                     KeyCode::Backspace => {
-                        self.query.pop();
+                        self.input.query.pop();
                     }
-                    KeyCode::Up => {
+                    crate::commands::dialog::PREVIOUS => {
                         self.move_choice(project, -1);
                         return WorkflowOutcome::Continue;
                     }
-                    KeyCode::Down => {
+                    crate::commands::dialog::NEXT => {
                         self.move_choice(project, 1);
                         return WorkflowOutcome::Continue;
                     }
                     _ => return WorkflowOutcome::Continue,
                 }
                 self.ensure_reference(project, self.field);
-                self.error = None;
+                self.input.error = None;
                 return WorkflowOutcome::Continue;
             }
             match key.code {
-                KeyCode::Char('/') => {
-                    self.query.clear();
-                    self.searching = true;
-                    self.error = None;
+                crate::commands::dialog::FILTER => {
+                    self.input.begin_search();
                 }
-                KeyCode::Char('j') | KeyCode::Down => self.move_choice(project, 1),
-                KeyCode::Char('k') | KeyCode::Up => self.move_choice(project, -1),
+                crate::commands::dialog::NEXT => self.move_choice(project, 1),
+                crate::commands::dialog::PREVIOUS => self.move_choice(project, -1),
                 KeyCode::Char('A') if self.field == DraftField::Preset => {
-                    return WorkflowOutcome::AuditionPreset(self.preset.clone())
+                    if let Err(error) = self.validate_field(project, self.field) {
+                        self.input.error = Some(error.to_string());
+                        return WorkflowOutcome::Continue;
+                    }
+                    return WorkflowOutcome::AuditionPreset(
+                        self.sound().and_then(|s| s.preset.clone()),
+                    );
                 }
-                KeyCode::Enter => return self.advance(project),
+                crate::commands::dialog::ACCEPT => return self.advance(project),
                 KeyCode::Backspace => self.previous(project),
                 KeyCode::Char(c) if key.kind != KeyEventKind::Repeat => {
-                    let choices = self.choices(project, self.field);
-                    if let Some(choice) = choices
-                        .iter()
+                    if let Some(candidate) = self
+                        .choices(project, self.field)
+                        .into_iter()
                         .find(|p| p.view.key == Some(c.to_ascii_lowercase()))
                     {
-                        self.set_choice(project, self.field, choice.choice.clone());
-                        self.error = None;
-                        if matches!(
-                            choice.choice,
-                            Choice::SamplerSource(SamplerSourceChoice::Browse)
-                        ) {
-                            return WorkflowOutcome::ChooseSample;
+                        if self.set_choice(project, candidate.choice) {
+                            return self.advance(project);
                         }
-                        return self.advance(project);
                     }
                 }
                 _ => {}
@@ -1119,57 +1288,32 @@ impl WorkflowDraft {
             return WorkflowOutcome::Continue;
         }
         match key.code {
-            KeyCode::Char('F')
-                if self.field == DraftField::SampleFolder
-                    && self.sample_folder.is_empty()
-                    && key.kind != KeyEventKind::Repeat =>
-            {
-                WorkflowOutcome::BrowseFolder
-            }
-            KeyCode::Enter => self.advance(project),
+            crate::commands::dialog::ACCEPT => self.advance(project),
             KeyCode::Backspace => {
-                let replace = self.replace_on_type;
-                if let Some(text) = self.text_mut() {
-                    if replace {
-                        text.clear();
-                    } else {
-                        text.pop();
-                    }
+                let field = self.field;
+                if let Some((text, input)) = self.text_and_input_mut() {
+                    input.backspace_text(text, is_name(field));
                 }
-                self.replace_on_type = false;
-                self.error = None;
                 WorkflowOutcome::Continue
             }
             KeyCode::Char(c) if !c.is_control() => {
-                let replace = self.replace_on_type;
-                let max = if self.field == DraftField::SampleFolder {
-                    512
-                } else if is_name(self.field) {
-                    120
-                } else {
-                    48
+                let field = self.field;
+                const MAX_FOLDER_CHARS: usize = 512;
+                const MAX_VALUE_CHARS: usize = 48;
+                let max = match field {
+                    DraftField::SampleFolder => MAX_FOLDER_CHARS,
+                    f if is_name(f) => self.name_limit(f),
+                    _ => MAX_VALUE_CHARS,
                 };
-                if let Some(text) = self.text_mut() {
-                    if replace {
-                        text.clear();
+                if let Some((text, input)) = self.text_and_input_mut() {
+                    input.push_text_char(text, c, max);
+                    if field == DraftField::Name {
+                        input.name_edited = true;
                     }
-                    if text.chars().count() < max {
-                        text.push(c);
-                        self.error = None;
-                    } else {
-                        self.error = Some(format!("Input is limited to {max} characters"));
+                    if field == DraftField::Duration {
+                        input.duration_edited = true;
                     }
                 }
-                if self.field == DraftField::Name {
-                    self.name_edited = true;
-                }
-                if self.field == DraftField::Duration {
-                    self.duration_edited = true;
-                }
-                if self.field == DraftField::EffectSlot {
-                    self.slot_edited = true;
-                }
-                self.replace_on_type = false;
                 WorkflowOutcome::Continue
             }
             _ => WorkflowOutcome::Continue,
@@ -1180,42 +1324,36 @@ impl WorkflowDraft {
         use DraftField::*;
         let mut fields = Vec::new();
         match self.kind {
-            WorkflowKind::Instrument => {
+            WorkflowKind::Rack => {
                 fields.push(Name);
-                self.instrument_fields(&mut fields);
+                self.rack_fields(&mut fields);
+                fields.push(RackOutput);
             }
             WorkflowKind::Lane => {
                 fields.push(Name);
-                self.lane_voice_and_instrument_fields(&mut fields);
-            }
-            WorkflowKind::AddLaunchable(_) => {
-                fields.push(Node);
-                if self.node == Some(RefChoice::New) {
-                    fields.push(NodeLength);
-                }
-                fields.extend([Phase, Offset]);
+                self.lane_voice_and_rack_fields(&mut fields);
             }
             WorkflowKind::EditLaunchable { .. } => fields.extend([Phase, Offset]),
             WorkflowKind::FreezeNode(_) => fields.extend([Name, Start, NodeLength]),
             WorkflowKind::Place => {
                 fields.push(Node);
-                if self.node == Some(RefChoice::New) {
+                if self.placement().and_then(|p| p.node) == Some(RefChoice::New) {
                     fields.push(NodeLength);
                 }
                 fields.push(Lane);
-                if self.lane == Some(RefChoice::New) {
+                if self.placement().and_then(|p| p.lane) == Some(RefChoice::New) {
                     fields.push(LaneName);
-                    self.lane_voice_and_instrument_fields(&mut fields);
+                    self.lane_voice_and_rack_fields(&mut fields);
                 }
                 fields.extend([Start, Duration, Phase, Offset]);
             }
             WorkflowKind::PlacedLane => {
                 fields.push(Name);
                 fields.push(Node);
-                if self.node == Some(RefChoice::New) {
+                if self.placement().and_then(|p| p.node) == Some(RefChoice::New) {
                     fields.push(NodeLength);
                 }
-                self.lane_voice_and_instrument_fields(&mut fields);
+                self.lane_voice_and_rack_fields(&mut fields);
                 fields.extend([Start, Duration, Phase, Offset]);
             }
             WorkflowKind::Section | WorkflowKind::EditSection(_) => {
@@ -1230,29 +1368,20 @@ impl WorkflowDraft {
                     SectionTimeSignature,
                 ]);
             }
-            WorkflowKind::Channel => {
-                fields.extend([ChannelKind, Name]);
-                if self.channel_kind != cadence_core::mixer::ChannelKind::Return {
-                    fields.push(ChannelOutput);
+            WorkflowKind::BusRack => {
+                fields.extend([RackRole, Name]);
+                if self.mixer().map(|m| m.rack_role) != Some(cadence_core::mixer::RackRole::Return)
+                {
+                    fields.push(RackOutput);
                 }
             }
-            WorkflowKind::RenameInstrument(_)
-            | WorkflowKind::RenameChannel(_)
-            | WorkflowKind::RenameEffect(_)
-            | WorkflowKind::RenameLane(_)
-            | WorkflowKind::RenameMacro(_) => {
-                fields.push(Name);
-            }
             WorkflowKind::Effect => {
-                fields.extend([EffectKind, EffectChannel]);
-            }
-            WorkflowKind::MoveEffect(_) => {
-                fields.extend([EffectChannel, EffectSlot]);
+                fields.extend([EffectKind, EffectRack]);
             }
             WorkflowKind::Send => {
                 fields.extend([SendSource, SendTarget]);
-                if self.send_target == Some(RefChoice::New) {
-                    fields.push(ChannelName);
+                if self.mixer().and_then(|m| m.send_target) == Some(RefChoice::New) {
+                    fields.push(ReturnName);
                 }
                 fields.push(SendAmount);
             }
@@ -1262,7 +1391,10 @@ impl WorkflowDraft {
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
                 fields.push(ModNode);
                 fields.push(ModTarget);
-                if !matches!(self.mod_target_node, Some(ModTargetNode::Macro(_))) {
+                if !matches!(
+                    self.modulation().and_then(|m| m.target_node),
+                    Some(ModTargetNode::Macro(_))
+                ) {
                     fields.push(ModParam);
                 }
                 fields.push(Name);
@@ -1273,93 +1405,85 @@ impl WorkflowDraft {
             WorkflowKind::SavePreset(_) => {
                 fields.extend([Name, PresetCategory]);
             }
-            WorkflowKind::Bounce => {
-                fields.push(BounceAction);
-                fields.push(BounceScope);
-                match self.bounce_scope_kind {
-                    BounceScopeKind::Lane => fields.push(BounceLane),
-                    BounceScopeKind::Node => fields.push(BounceNode),
-                    BounceScopeKind::Range => fields.push(BounceRange),
-                }
-                fields.push(BounceTarget);
-                match self.bounce_target_kind {
-                    BounceTargetKind::NewSampler => {}
-                    BounceTargetKind::ReplaceZone => {
-                        fields.extend([BounceZoneInstrument, BounceZone]);
+            WorkflowKind::Bounce | WorkflowKind::Record => {
+                if let Some(capture) = self.capture() {
+                    if self.kind == WorkflowKind::Bounce {
+                        fields.extend([
+                            BounceAction,
+                            BounceScope,
+                            match capture.scope_kind {
+                                BounceScopeKind::Lane => BounceLane,
+                                BounceScopeKind::Node => BounceNode,
+                                BounceScopeKind::Range => BounceRange,
+                            },
+                        ]);
+                    } else {
+                        fields.extend([RecordAction, RecordMode]);
+                        if capture.record_mode != crate::recording::RecordingMode::Free {
+                            fields.push(RecordBars);
+                        }
                     }
-                    BounceTargetKind::NewZoneMidi => {
-                        fields.extend([BounceZoneInstrument, BounceZoneMidi]);
+                    fields.push(BounceTarget);
+                    match capture.target_kind {
+                        BounceTargetKind::NewSampler => {}
+                        BounceTargetKind::ReplaceZone => {
+                            fields.extend([BounceZoneRack, BounceZone])
+                        }
+                        BounceTargetKind::NewZoneMidi => {
+                            fields.extend([BounceZoneRack, BounceZoneMidi])
+                        }
                     }
+                    fields.extend([Name, BounceCreateLane]);
                 }
-                fields.extend([Name, BounceCreateLane]);
-            }
-            WorkflowKind::Record => {
-                fields.push(RecordAction);
-                fields.push(RecordMode);
-                if self.record_mode != crate::recording::RecordingMode::Free {
-                    fields.push(RecordBars);
-                }
-                fields.push(BounceTarget);
-                match self.bounce_target_kind {
-                    BounceTargetKind::NewSampler => {}
-                    BounceTargetKind::ReplaceZone => {
-                        fields.extend([BounceZoneInstrument, BounceZone]);
-                    }
-                    BounceTargetKind::NewZoneMidi => {
-                        fields.extend([BounceZoneInstrument, BounceZoneMidi]);
-                    }
-                }
-                fields.extend([Name, BounceCreateLane]);
             }
         }
         fields
     }
 
-    fn lane_voice_and_instrument_fields(&self, fields: &mut Vec<DraftField>) {
+    fn lane_voice_and_rack_fields(&self, fields: &mut Vec<DraftField>) {
         use DraftField::*;
-        fields.push(Instrument);
-        if self.instrument == Some(RefChoice::New) {
-            fields.push(InstrumentName);
-            self.instrument_fields(fields);
+        fields.push(Rack);
+        if self.sound().and_then(|s| s.rack) == Some(RefChoice::New) {
+            fields.push(RackName);
+            self.rack_fields(fields);
         }
         fields.extend([VoiceTranspose, VoiceDynamics]);
     }
 
-    fn instrument_fields(&self, fields: &mut Vec<DraftField>) {
+    fn rack_fields(&self, fields: &mut Vec<DraftField>) {
         use DraftField::*;
-        fields.push(InstrumentKind);
-        match self.rack_template {
-            RackTemplate::Synth | RackTemplate::Modular => fields.push(Preset),
-            RackTemplate::Sampler => fields.push(Sample),
-            RackTemplate::Kit => {
+        let Some(sound) = self.sound() else {
+            return;
+        };
+        fields.push(RackTemplate);
+        match sound.rack_template {
+            cadence_core::rack::RackTemplate::Synth | cadence_core::rack::RackTemplate::Modular => {
+                fields.push(Preset)
+            }
+            cadence_core::rack::RackTemplate::Sampler => fields.push(Sample),
+            cadence_core::rack::RackTemplate::Kit | cadence_core::rack::RackTemplate::SynthKit => {
                 fields.push(KitSource);
-                if self.kit_source == KitSourceChoice::Folder {
+                if sound.kit_source == KitSourceChoice::Folder {
                     fields.push(SampleFolder);
                 }
             }
         }
-        fields.push(Channel);
-        if self.channel == Some(RefChoice::New) {
-            fields.push(ChannelName);
-        }
     }
 
-    fn enter(&mut self, project: &Project, field: DraftField) {
+    pub(super) fn enter(&mut self, project: &Project, field: DraftField) {
         self.field = field;
-        self.query.clear();
-        self.searching = false;
-        self.error = None;
-        self.ensure_reference(project, field);
+        self.input.clear_search();
+        self.initialize_selection(project, field);
         if is_name(field)
             && !matches!(self.kind, WorkflowKind::Bounce | WorkflowKind::Record)
             && self.text().is_some_and(str::is_empty)
         {
             let name = self.name_default(project, field);
-            if let Some(text) = self.text_mut() {
+            if let Some((text, _)) = self.text_and_input_mut() {
                 *text = name;
             }
         }
-        self.replace_on_type = self.text().is_some_and(|s| !s.is_empty());
+        self.input.replace_on_type = self.text().is_some_and(|s| !s.is_empty());
     }
 
     fn previous(&mut self, project: &Project) {
@@ -1374,115 +1498,87 @@ impl WorkflowDraft {
     }
 
     fn commit_defaults(&mut self, project: &Project) -> WorkflowOutcome {
-        if is_picker(self.field) && self.searching {
-            self.searching = false;
+        if is_picker(self.field) && self.input.searching {
+            self.input.searching = false;
         }
-        for _ in 0..64 {
-            let prev_field = self.field;
-            let outcome = self.advance(project);
-            if !matches!(outcome, WorkflowOutcome::Continue) {
-                return outcome;
-            }
-            if self.error.is_some() || self.field == prev_field {
-                return WorkflowOutcome::Continue;
+        // Advancing can reveal new fields, so track actual visits instead of a fixed form length.
+        let mut visited = std::collections::HashSet::new();
+        while visited.insert(self.field) {
+            match self.advance(project) {
+                WorkflowOutcome::Continue if self.input.error.is_none() => {}
+                outcome => return outcome,
             }
         }
+        self.input.error = Some(format!("Could not advance past {}", self.field.label()));
         WorkflowOutcome::Continue
     }
 
+    fn submit_plan(&mut self, project: &Project) -> WorkflowOutcome {
+        match self.plan(project) {
+            Ok(plan) => WorkflowOutcome::Submit(Box::new(plan)),
+            Err(e) => {
+                self.input.error = Some(e.to_string());
+                WorkflowOutcome::Continue
+            }
+        }
+    }
+
     fn advance(&mut self, project: &Project) -> WorkflowOutcome {
-        if self.field == DraftField::BounceAction {
-            match self.bounce_action {
-                BounceActionChoice::BounceNow => {
-                    return match self.plan(project) {
-                        Ok(plan) => WorkflowOutcome::Submit(Box::new(plan)),
-                        Err(e) => {
-                            self.error = Some(e.to_string());
-                            WorkflowOutcome::Continue
-                        }
-                    };
-                }
-                BounceActionChoice::EditScope => {
-                    self.enter(project, DraftField::BounceScope);
-                    return WorkflowOutcome::Continue;
-                }
-                BounceActionChoice::EditRange => {
-                    self.bounce_scope_kind = BounceScopeKind::Range;
-                    self.enter(project, DraftField::BounceRange);
-                    return WorkflowOutcome::Continue;
-                }
-                BounceActionChoice::EditTarget => {
-                    self.enter(project, DraftField::BounceTarget);
-                    return WorkflowOutcome::Continue;
-                }
-                BounceActionChoice::EditName => {
-                    self.enter(project, DraftField::Name);
-                    return WorkflowOutcome::Continue;
-                }
-                BounceActionChoice::EditCreateLane => {
-                    self.enter(project, DraftField::BounceCreateLane);
-                    return WorkflowOutcome::Continue;
-                }
-            }
-        }
-        if self.field == DraftField::RecordAction {
-            match self.record_action {
-                RecordActionChoice::RecordNow => {
-                    return match self.plan(project) {
-                        Ok(plan) => WorkflowOutcome::Submit(Box::new(plan)),
-                        Err(e) => {
-                            self.error = Some(e.to_string());
-                            WorkflowOutcome::Continue
-                        }
-                    };
-                }
-                RecordActionChoice::EditMode => {
-                    self.enter(project, DraftField::RecordMode);
-                    return WorkflowOutcome::Continue;
-                }
-                RecordActionChoice::EditBars => {
-                    if self.record_mode == crate::recording::RecordingMode::Free {
-                        self.record_mode = crate::recording::RecordingMode::Quantized;
-                    }
-                    self.enter(project, DraftField::RecordBars);
-                    return WorkflowOutcome::Continue;
-                }
-                RecordActionChoice::EditTarget => {
-                    self.enter(project, DraftField::BounceTarget);
-                    return WorkflowOutcome::Continue;
-                }
-                RecordActionChoice::EditName => {
-                    self.enter(project, DraftField::Name);
-                    return WorkflowOutcome::Continue;
-                }
-                RecordActionChoice::EditArrange => {
-                    self.enter(project, DraftField::BounceCreateLane);
-                    return WorkflowOutcome::Continue;
-                }
-            }
-        }
-        if self.field == DraftField::Sample && self.sampler_source == SamplerSourceChoice::Browse {
-            return WorkflowOutcome::ChooseSample;
-        }
+        // A filtered-out action must not open another field or the sample browser.
         if let Err(e) = self.validate_field(project, self.field) {
-            self.error = Some(e.to_string());
+            self.input.error = Some(e.to_string());
             return WorkflowOutcome::Continue;
         }
-        if is_name(self.field) {
-            if let Some(text) = self.text_mut() {
-                *text = text.trim().into();
-            }
-            if self.field == DraftField::Name {
-                self.name_edited = true;
+        if matches!(
+            self.field,
+            DraftField::BounceAction | DraftField::RecordAction
+        ) {
+            let field = self.field;
+            if let Some(capture) = self.form.capture_mut() {
+                let edit = match field {
+                    DraftField::BounceAction => capture.bounce_action.edit_field(),
+                    DraftField::RecordAction => capture.record_action.edit_field(),
+                    _ => None,
+                };
+                let Some(next) = edit else {
+                    return self.submit_plan(project);
+                };
+                if next == DraftField::BounceRange {
+                    capture.scope_kind = BounceScopeKind::Range;
+                }
+                if next == DraftField::RecordBars
+                    && capture.record_mode == crate::recording::RecordingMode::Free
+                {
+                    capture.record_mode = crate::recording::RecordingMode::Quantized;
+                }
+                self.enter(project, next);
+                return WorkflowOutcome::Continue;
             }
         }
-        if self.field == DraftField::Start && !self.duration_edited {
+        if self.field == DraftField::Sample
+            && self.sound().map(|s| &s.sampler_source) == Some(&SamplerSourceChoice::Browse)
+        {
+            return WorkflowOutcome::ChooseSample;
+        }
+        if is_name(self.field) {
+            let field = self.field;
+            if let Some((text, input)) = self.text_and_input_mut() {
+                *text = text.trim().into();
+                if field == DraftField::Name {
+                    input.name_edited = true;
+                }
+            }
+        }
+        if self.field == DraftField::Start && !self.input.duration_edited {
             let bar_map = project.bar_map();
-            if let Ok(start) = parse_position_in(&self.start, &bar_map) {
+            if let Some(start) = self
+                .start_text()
+                .and_then(|raw| parse_position_in(raw, &bar_map).ok())
+            {
                 let remaining = (project.arrangement_steps() as u32).saturating_sub(start);
                 let meter = self.effective_meter(project, start);
                 let one_bar = meter.steps_per_bar() as u32;
-                self.duration = format_duration_in(
+                let new_dur = format_duration_in(
                     if self.kind == WorkflowKind::PlacedLane {
                         remaining
                     } else if self.kind == WorkflowKind::Section {
@@ -1495,37 +1591,17 @@ impl WorkflowDraft {
                     },
                     meter,
                 );
-            }
-        }
-        if self.field == DraftField::EffectChannel && !self.slot_edited {
-            if let WorkflowKind::MoveEffect(dev_id) = self.kind {
-                let owner = project.device(dev_id).map(|(c, _)| c);
-                let count = match self.effect_channel {
-                    ChannelRef::Master => project.mixer.master.inserts.len(),
-                    ChannelRef::Channel(id) => project.channel(id).map_or(0, |c| c.inserts.len()),
-                };
-                if owner != Some(self.effect_channel) {
-                    self.effect_slot = (count + 1).to_string();
-                }
-            }
-        }
-        if matches!(self.field, DraftField::SendSource | DraftField::SendTarget)
-            && self.kind == WorkflowKind::Send
-        {
-            if let (Some(src), Some(RefChoice::Existing(ret))) =
-                (self.send_source, self.send_target)
-            {
-                if let Some(existing) = project
-                    .channel(src)
-                    .and_then(|c| c.sends.iter().find(|s| s.target == ret))
-                {
-                    self.send_amount = format!("{:.0}%", existing.amount * 100.0);
+                match &mut self.form {
+                    WorkflowForm::PlacementOnly(p)
+                    | WorkflowForm::PlacedSound { placement: p, .. } => p.duration = new_dur,
+                    WorkflowForm::Section(s) => s.duration = new_dur,
+                    _ => {}
                 }
             }
         }
         if matches!(self.field, DraftField::ModTarget | DraftField::ModParam)
             && self.kind == WorkflowKind::Modulation
-            && !self.name_edited
+            && !self.input.name_edited
         {
             self.name = self.default_modulation_name(project);
         }
@@ -1535,13 +1611,7 @@ impl WorkflowDraft {
             self.enter(project, next);
             WorkflowOutcome::Continue
         } else {
-            match self.plan(project) {
-                Ok(plan) => WorkflowOutcome::Submit(Box::new(plan)),
-                Err(e) => {
-                    self.error = Some(e.to_string());
-                    WorkflowOutcome::Continue
-                }
-            }
+            self.submit_plan(project)
         }
     }
 
@@ -1550,11 +1620,8 @@ impl WorkflowDraft {
         project: &Project,
         start_step: u32,
     ) -> cadence_core::music::TimeSignature {
-        if matches!(
-            self.kind,
-            WorkflowKind::Section | WorkflowKind::EditSection(_)
-        ) {
-            if let Ok(Some(ts)) = parse_section_time_signature(&self.section_time_signature) {
+        if let Some(section) = self.section() {
+            if let Ok(Some(ts)) = parse_section_time_signature(&section.time_signature) {
                 return ts;
             }
         }
@@ -1562,185 +1629,176 @@ impl WorkflowDraft {
     }
 
     pub(super) fn text(&self) -> Option<&str> {
-        Some(match self.field {
-            DraftField::Name => &self.name,
-            DraftField::InstrumentName => &self.instrument_name,
-            DraftField::ChannelName => &self.channel_name,
-            DraftField::LaneName => &self.lane_name,
-            DraftField::NodeLength => &self.node_length,
-            DraftField::VoiceTranspose => &self.voice_transpose,
-            DraftField::VoiceDynamics => &self.voice_dynamics,
-            DraftField::Start => &self.start,
-            DraftField::Duration => &self.duration,
-            DraftField::SectionKey => &self.section_key,
-            DraftField::SectionTempo => &self.section_tempo,
-            DraftField::SectionFeel => &self.section_feel,
-            DraftField::SectionTimeSignature => &self.section_time_signature,
-            DraftField::Offset => &self.offset,
-            DraftField::SampleFolder => &self.sample_folder,
-            DraftField::EffectSlot => &self.effect_slot,
-            DraftField::SendAmount => &self.send_amount,
-            DraftField::DuckDepth => &self.duck_depth,
-            DraftField::DuckRecovery => &self.duck_recovery,
-            DraftField::BounceRange => &self.bounce_range,
-            DraftField::BounceZoneMidi => &self.bounce_zone_midi,
-            DraftField::RecordBars => &self.record_bars,
-            _ => return None,
-        })
-    }
-
-    fn text_mut(&mut self) -> Option<&mut String> {
-        Some(match self.field {
-            DraftField::Name => &mut self.name,
-            DraftField::InstrumentName => &mut self.instrument_name,
-            DraftField::ChannelName => &mut self.channel_name,
-            DraftField::LaneName => &mut self.lane_name,
-            DraftField::NodeLength => &mut self.node_length,
-            DraftField::VoiceTranspose => &mut self.voice_transpose,
-            DraftField::VoiceDynamics => &mut self.voice_dynamics,
-            DraftField::Start => &mut self.start,
-            DraftField::Duration => &mut self.duration,
-            DraftField::SectionKey => &mut self.section_key,
-            DraftField::SectionTempo => &mut self.section_tempo,
-            DraftField::SectionFeel => &mut self.section_feel,
-            DraftField::SectionTimeSignature => &mut self.section_time_signature,
-            DraftField::Offset => &mut self.offset,
-            DraftField::SampleFolder => &mut self.sample_folder,
-            DraftField::EffectSlot => &mut self.effect_slot,
-            DraftField::SendAmount => &mut self.send_amount,
-            DraftField::DuckDepth => &mut self.duck_depth,
-            DraftField::DuckRecovery => &mut self.duck_recovery,
-            DraftField::BounceRange => &mut self.bounce_range,
-            DraftField::BounceZoneMidi => &mut self.bounce_zone_midi,
-            DraftField::RecordBars => &mut self.record_bars,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn reference(&self, field: DraftField) -> Option<RefChoice> {
-        match field {
-            DraftField::Node => self.node,
-            DraftField::Instrument => self.instrument,
-            DraftField::Channel => self.channel,
-            DraftField::Lane => self.lane,
-            DraftField::SendTarget => self.send_target,
-            DraftField::ModNode => self.mod_node,
+        match self.field {
+            DraftField::Name => Some(&self.name),
+            DraftField::RackName => self.sound().map(|s| s.rack_name.as_str()),
+            DraftField::ReturnName => self.mixer().map(|m| m.return_name.as_str()),
+            DraftField::LaneName => self.placement().map(|p| p.lane_name.as_str()),
+            DraftField::NodeLength => self.placement().map(|p| p.node_length.as_str()),
+            DraftField::VoiceTranspose => self.placement().map(|p| p.voice_transpose.as_str()),
+            DraftField::VoiceDynamics => self.placement().map(|p| p.voice_dynamics.as_str()),
+            DraftField::Start => self.start_text(),
+            DraftField::Duration => self.duration_text(),
+            DraftField::SectionKey => self.section().map(|s| s.key.as_str()),
+            DraftField::SectionTempo => self.section().map(|s| s.tempo.as_str()),
+            DraftField::SectionFeel => self.section().map(|s| s.feel.as_str()),
+            DraftField::SectionTimeSignature => self.section().map(|s| s.time_signature.as_str()),
+            DraftField::Offset => self.placement().map(|p| p.offset.as_str()),
+            DraftField::SampleFolder => self.sound().map(|s| s.sample_folder.as_str()),
+            DraftField::SendAmount => self.mixer().map(|m| m.send_amount.as_str()),
+            DraftField::DuckDepth => self.mixer().map(|m| m.duck_depth.as_str()),
+            DraftField::DuckRecovery => self.mixer().map(|m| m.duck_recovery.as_str()),
+            DraftField::BounceRange => self.capture().map(|c| c.range.as_str()),
+            DraftField::BounceZoneMidi => self.capture().map(|c| c.zone_midi.as_str()),
+            DraftField::RecordBars => self.capture().map(|c| c.record_bars.as_str()),
             _ => None,
         }
     }
 
-    pub(super) fn selected_choice(&self, field: DraftField) -> Option<Choice> {
-        match field {
-            DraftField::InstrumentKind => Some(Choice::Template(self.rack_template)),
-            DraftField::Preset => Some(Choice::Preset(self.preset.clone())),
-            DraftField::Sample => Some(Choice::SamplerSource(self.sampler_source.clone())),
-            DraftField::KitSource => Some(Choice::KitSource(self.kit_source.clone())),
-            DraftField::SectionHarmony => Some(Choice::OptionalId(self.section_harmony)),
-            DraftField::Phase => Some(Choice::Phase(self.phase)),
-            DraftField::ChannelKind => Some(Choice::ChannelKind(self.channel_kind)),
-            DraftField::ChannelOutput => Some(Choice::ChannelRef(self.channel_output)),
-            DraftField::EffectKind => Some(Choice::EffectKind(self.effect_kind)),
-            DraftField::EffectChannel => Some(Choice::ChannelRef(self.effect_channel)),
-            DraftField::SendSource => self.send_source.map(Choice::ExistingId),
-            DraftField::DuckSource => self.duck_source.map(Choice::ExistingId),
-            DraftField::DuckTarget => Some(Choice::ChannelRef(self.duck_target)),
-            DraftField::ModTarget => self.mod_target_node.map(Choice::ModTargetNode),
-            DraftField::ModParam => self.mod_target.map(Choice::ModTarget),
-            DraftField::PresetCategory => Some(Choice::PresetCategory(self.preset_category)),
-            DraftField::BounceAction => Some(Choice::BounceAction(self.bounce_action)),
-            DraftField::BounceScope => Some(Choice::BounceScopeKind(self.bounce_scope_kind)),
-            DraftField::BounceLane => self.bounce_lane.map(Choice::ExistingId),
-            DraftField::BounceNode => self.bounce_node.map(Choice::ExistingId),
-            DraftField::BounceTarget => Some(Choice::BounceTargetKind(self.bounce_target_kind)),
-            DraftField::BounceZoneInstrument => self.bounce_zone_instrument.map(Choice::ExistingId),
-            DraftField::BounceZone => Some(Choice::BounceZoneIndex(self.bounce_zone_index)),
-            DraftField::BounceCreateLane => Some(Choice::Bool(self.bounce_create_lane)),
-            DraftField::RecordAction => Some(Choice::RecordAction(self.record_action)),
-            DraftField::RecordMode => Some(Choice::RecordMode(self.record_mode)),
-            _ => self.reference(field).map(Choice::Reference),
+    fn text_and_input_mut(&mut self) -> Option<(&mut String, &mut FormInputState)> {
+        let field = self.field;
+        let name = &mut self.name;
+        let form = &mut self.form;
+        let input = &mut self.input;
+        let text =
+            match field {
+                DraftField::Name => name,
+                DraftField::RackName => &mut form.sound_mut()?.rack_name,
+                DraftField::ReturnName => &mut form.mixer_mut()?.return_name,
+                DraftField::LaneName => &mut form.placement_mut()?.lane_name,
+                DraftField::NodeLength => &mut form.placement_mut()?.node_length,
+                DraftField::VoiceTranspose => &mut form.placement_mut()?.voice_transpose,
+                DraftField::VoiceDynamics => &mut form.placement_mut()?.voice_dynamics,
+                DraftField::Start => match form {
+                    WorkflowForm::PlacementOnly(p)
+                    | WorkflowForm::PlacedSound { placement: p, .. } => &mut p.start,
+                    WorkflowForm::Section(s) => &mut s.start,
+                    _ => return None,
+                },
+                DraftField::Duration => match form {
+                    WorkflowForm::PlacementOnly(p)
+                    | WorkflowForm::PlacedSound { placement: p, .. } => &mut p.duration,
+                    WorkflowForm::Section(s) => &mut s.duration,
+                    _ => return None,
+                },
+                DraftField::SectionKey => &mut form.section_mut()?.key,
+                DraftField::SectionTempo => &mut form.section_mut()?.tempo,
+                DraftField::SectionFeel => &mut form.section_mut()?.feel,
+                DraftField::SectionTimeSignature => &mut form.section_mut()?.time_signature,
+                DraftField::Offset => &mut form.placement_mut()?.offset,
+                DraftField::SampleFolder => &mut form.sound_mut()?.sample_folder,
+                DraftField::SendAmount => &mut form.mixer_mut()?.send_amount,
+                DraftField::DuckDepth => &mut form.mixer_mut()?.duck_depth,
+                DraftField::DuckRecovery => &mut form.mixer_mut()?.duck_recovery,
+                DraftField::BounceRange => &mut form.capture_mut()?.range,
+                DraftField::BounceZoneMidi => &mut form.capture_mut()?.zone_midi,
+                DraftField::RecordBars => &mut form.capture_mut()?.record_bars,
+                _ => return None,
+            };
+        Some((text, input))
+    }
+
+    pub(super) fn reference(&self, field: DraftField) -> Option<RefChoice> {
+        match self.selected_choice(field)? {
+            Choice::Node(reference)
+            | Choice::Rack(reference)
+            | Choice::Lane(reference)
+            | Choice::SendTarget(reference)
+            | Choice::ModNode(reference) => Some(reference),
+            _ => None,
         }
     }
 
-    fn set_choice(&mut self, project: &Project, field: DraftField, choice: Choice) {
-        match (field, choice) {
-            (DraftField::Node, Choice::Reference(value)) => self.node = Some(value),
-            (DraftField::Instrument, Choice::Reference(value)) => self.instrument = Some(value),
-            (DraftField::Channel, Choice::Reference(value)) => self.channel = Some(value),
-            (DraftField::Lane, Choice::Reference(value)) => self.lane = Some(value),
-            (DraftField::SendTarget, Choice::Reference(value)) => self.send_target = Some(value),
-            (DraftField::ModNode, Choice::Reference(value)) => self.mod_node = Some(value),
-            (DraftField::ModTarget, Choice::ModTargetNode(node)) => {
-                self.mod_target_node = Some(node);
-                if let ModTargetNode::Macro(index) = node {
-                    self.mod_target = Some(ParamAddress::Macro { index });
-                } else if self
-                    .mod_target
-                    .is_some_and(|t| ModTargetNode::from_address(t) != node)
-                {
-                    self.mod_target = None;
-                }
+    pub(super) fn field_label(&self, field: DraftField) -> &'static str {
+        match (self.kind, field) {
+            (WorkflowKind::Record, DraftField::BounceCreateLane) => "Place in Arrange",
+            (WorkflowKind::Record, DraftField::BounceTarget) => "Record target",
+            _ => field.label(),
+        }
+    }
+
+    /// Resolve against the actual filtered choices, so navigation, validation and
+    /// the visible cursor all agree when the query hides the previous selection.
+    pub(super) fn selected_index(
+        &self,
+        field: DraftField,
+        candidates: &[Candidate],
+    ) -> Option<usize> {
+        let selected = self.selected_choice(field)?;
+        candidates
+            .iter()
+            .position(|candidate| candidate.choice == selected)
+    }
+
+    /// Store the typed selection before refreshing fields whose choices depend on it.
+    fn set_choice(&mut self, project: &Project, choice: Choice) -> bool {
+        let Some((field, changed)) = self.store(choice) else {
+            self.input.error = Some("This field is no longer available".into());
+            return false;
+        };
+        self.input.error = None;
+        if !changed {
+            return true;
+        }
+        match field {
+            DraftField::ModTarget => {
+                self.clear_selection(DraftField::ModParam);
                 self.ensure_reference(project, DraftField::ModParam);
             }
-            (DraftField::ModParam, Choice::ModTarget(target)) => self.mod_target = Some(target),
-            (DraftField::InstrumentKind, Choice::Template(value)) => self.rack_template = value,
-            (DraftField::Preset, Choice::Preset(value)) => self.preset = value,
-            (DraftField::Sample, Choice::SamplerSource(value)) => {
-                if matches!(
-                    value,
-                    SamplerSourceChoice::Blank | SamplerSourceChoice::Preset(_)
-                ) {
-                    self.sample = None;
+            DraftField::Sample => {
+                if let Some(sound) = self.form.sound_mut() {
+                    if matches!(
+                        sound.sampler_source,
+                        SamplerSourceChoice::Blank | SamplerSourceChoice::Preset(_)
+                    ) {
+                        sound.sample = None;
+                    }
                 }
-                self.sampler_source = value;
             }
-            (DraftField::KitSource, Choice::KitSource(value)) => self.kit_source = value,
-            (DraftField::SectionHarmony, Choice::OptionalId(value)) => self.section_harmony = value,
-            (DraftField::Phase, Choice::Phase(value)) => self.phase = value,
-            (DraftField::ChannelKind, Choice::ChannelKind(value)) => {
-                self.channel_kind = value;
-                if !self.name_edited && self.kind == WorkflowKind::Channel {
+            DraftField::RackRole
+                if !self.input.name_edited && self.kind == WorkflowKind::BusRack =>
+            {
+                if let Some(mixer) = self.mixer() {
                     self.name = unique_name(
-                        value.label(),
-                        project.mixer.channels.iter().map(|c| c.name.as_str()),
-                        80,
+                        mixer.rack_role.label(),
+                        project.racks.iter().map(|r| r.name.as_str()),
+                        MAX_MIXER_NAME_LEN,
                     );
                 }
             }
-            (DraftField::ChannelOutput, Choice::ChannelRef(value)) => self.channel_output = value,
-            (DraftField::EffectKind, Choice::EffectKind(value)) => self.effect_kind = value,
-            (DraftField::EffectChannel, Choice::ChannelRef(value)) => self.effect_channel = value,
-            (DraftField::SendSource, Choice::ExistingId(value)) => self.send_source = Some(value),
-            (DraftField::DuckSource, Choice::ExistingId(value)) => self.duck_source = Some(value),
-            (DraftField::DuckTarget, Choice::ChannelRef(value)) => self.duck_target = value,
-            (DraftField::PresetCategory, Choice::PresetCategory(cat)) => self.preset_category = cat,
-            (DraftField::BounceAction, Choice::BounceAction(act)) => self.bounce_action = act,
-            (DraftField::BounceScope, Choice::BounceScopeKind(kind)) => {
-                self.bounce_scope_kind = kind
-            }
-            (DraftField::BounceLane, Choice::ExistingId(id)) => self.bounce_lane = Some(id),
-            (DraftField::BounceNode, Choice::ExistingId(id)) => self.bounce_node = Some(id),
-            (DraftField::BounceTarget, Choice::BounceTargetKind(kind)) => {
-                self.bounce_target_kind = kind
-            }
-            (DraftField::BounceZoneInstrument, Choice::ExistingId(id)) => {
-                self.bounce_zone_instrument = Some(id);
-                if let Some(inst) = project.instrument(id) {
-                    self.bounce_zone_index = inst.rack.clamp_zone_index(self.bounce_zone_index);
+            DraftField::SendSource | DraftField::SendTarget => {
+                if let Some(mixer) = self.form.mixer_mut() {
+                    mixer.send_amount =
+                        send_amount_input(project, mixer.send_source, mixer.send_target);
                 }
             }
-            (DraftField::BounceZone, Choice::BounceZoneIndex(idx)) => self.bounce_zone_index = idx,
-            (DraftField::BounceCreateLane, Choice::Bool(b)) => self.bounce_create_lane = b,
-            (DraftField::RecordAction, Choice::RecordAction(act)) => self.record_action = act,
-            (DraftField::RecordMode, Choice::RecordMode(mode)) => {
-                self.record_mode = mode;
-                if mode == crate::recording::RecordingMode::Free {
-                    self.bounce_create_lane = false;
-                } else if self.bounce_target_kind == BounceTargetKind::NewSampler {
-                    self.bounce_create_lane = true;
+            DraftField::BounceZoneRack => {
+                self.clear_selection(DraftField::BounceZone);
+                self.ensure_reference(project, DraftField::BounceZone);
+            }
+            DraftField::RecordMode => {
+                if let Some(c) = self.form.capture_mut() {
+                    if c.record_mode == crate::recording::RecordingMode::Free {
+                        c.create_lane = false;
+                    } else if c.target_kind == BounceTargetKind::NewSampler {
+                        c.create_lane = true;
+                    }
                 }
             }
             _ => {}
         }
+        true
+    }
+
+    pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
+        if !is_picker(self.field) {
+            return false;
+        }
+        let Some(candidate) = self.choices(project, self.field).into_iter().nth(row) else {
+            return false;
+        };
+        self.input.searching = false;
+        self.set_choice(project, candidate.choice)
     }
 
     fn move_choice(&mut self, project: &Project, delta: isize) {
@@ -1748,14 +1806,18 @@ impl WorkflowDraft {
         if choices.is_empty() {
             return;
         }
-        let current = self.selected_choice(self.field);
-        let at = choices
-            .iter()
-            .position(|c| Some(&c.choice) == current.as_ref())
-            .unwrap_or(0);
-        let next = (at as isize + delta).clamp(0, choices.len() as isize - 1) as usize;
-        self.set_choice(project, self.field, choices[next].choice.clone());
-        self.error = None;
+        let next = self.selected_index(self.field, &choices).map_or(0, |at| {
+            (at as isize + delta).clamp(0, choices.len() as isize - 1) as usize
+        });
+        self.set_choice(project, choices[next].choice.clone());
+    }
+
+    /// Advancing to a picker must keep a selected identity even if it disappeared
+    /// while the sheet was open. Acceptance will then ask for an explicit choice.
+    fn initialize_selection(&mut self, project: &Project, field: DraftField) {
+        if self.selected_choice(field).is_none() {
+            self.ensure_reference(project, field);
+        }
     }
 
     fn ensure_reference(&mut self, project: &Project, field: DraftField) {
@@ -1763,27 +1825,11 @@ impl WorkflowDraft {
             return;
         }
         let choices = self.choices(project, field);
-        let selected = self.selected_choice(field);
-        if !choices.iter().any(|c| Some(&c.choice) == selected.as_ref()) {
-            if let Some(first) = choices.first() {
-                self.set_choice(project, field, first.choice.clone());
+        if self.selected_index(field, &choices).is_none() {
+            if let Some(first) = choices.into_iter().next() {
+                self.set_choice(project, first.choice);
             } else {
-                match field {
-                    DraftField::Node => self.node = None,
-                    DraftField::Instrument => self.instrument = None,
-                    DraftField::Channel => self.channel = None,
-                    DraftField::Lane => self.lane = None,
-                    DraftField::SendSource => self.send_source = None,
-                    DraftField::SendTarget => self.send_target = None,
-                    DraftField::DuckSource => self.duck_source = None,
-                    DraftField::ModNode => self.mod_node = None,
-                    DraftField::ModTarget => self.mod_target_node = None,
-                    DraftField::ModParam => self.mod_target = None,
-                    DraftField::BounceLane => self.bounce_lane = None,
-                    DraftField::BounceNode => self.bounce_node = None,
-                    DraftField::BounceZoneInstrument => self.bounce_zone_instrument = None,
-                    _ => {}
-                }
+                self.clear_selection(field);
             }
         }
     }
@@ -1840,7 +1886,7 @@ mod tests {
             assert_eq!(send.active_field(), DraftField::SendAmount);
             let WorkflowOutcome::Submit(plan) = send_keys(&mut send, &project, &format!("{raw}\n"))
             else {
-                panic!("SendAmount '{raw}' did not submit: {:?}", send.error);
+                panic!("SendAmount '{raw}' did not submit: {:?}", send.input.error);
             };
             let WorkflowPlan::Send { amount, .. } = *plan else {
                 panic!("expected Send plan");
@@ -1863,10 +1909,10 @@ mod tests {
                 duck.active_field(),
                 DraftField::DuckRecovery,
                 "DuckDepth '{raw}' failed: {:?}",
-                duck.error
+                duck.input.error
             );
             let WorkflowOutcome::Submit(plan) = ctrl_enter(&mut duck, &project) else {
-                panic!("Duck did not submit for '{raw}': {:?}", duck.error);
+                panic!("Duck did not submit for '{raw}': {:?}", duck.input.error);
             };
             let WorkflowPlan::Duck { depth, .. } = *plan else {
                 panic!("expected Duck plan");
@@ -1876,12 +1922,12 @@ mod tests {
                 "DuckDepth({raw:?}) = {depth}, expected {expected}"
             );
 
-            let first_inst = project.instruments[0].id;
+            let first_rack = project.voice_racks().next().unwrap().id;
             let mut lane = WorkflowDraft::new(
                 WorkflowKind::Lane,
                 &project,
                 WorkflowContext {
-                    instrument: Some(first_inst),
+                    rack: Some(RackRef::Rack(first_rack)),
                     ..Default::default()
                 },
                 &presets,
@@ -1890,7 +1936,10 @@ mod tests {
             assert_eq!(lane.active_field(), DraftField::VoiceDynamics);
             let WorkflowOutcome::Submit(plan) = send_keys(&mut lane, &project, &format!("{raw}\n"))
             else {
-                panic!("VoiceDynamics '{raw}' did not submit: {:?}", lane.error);
+                panic!(
+                    "VoiceDynamics '{raw}' did not submit: {:?}",
+                    lane.input.error
+                );
             };
             let WorkflowPlan::Lane(spec) = *plan else {
                 panic!("expected Lane plan");
@@ -1929,11 +1978,12 @@ mod tests {
             );
             assert_eq!(send.active_field(), DraftField::SendAmount);
             assert!(
-                send.error
+                send.input
+                    .error
                     .as_deref()
                     .is_some_and(|e| e.contains("0%..100%")),
                 "expected range error for SendAmount '{invalid}', got {:?}",
-                send.error
+                send.input.error
             );
 
             let mut duck = WorkflowDraft::new(
@@ -1949,11 +1999,12 @@ mod tests {
             );
             assert_eq!(duck.active_field(), DraftField::DuckDepth);
             assert!(
-                duck.error
+                duck.input
+                    .error
                     .as_deref()
                     .is_some_and(|e| e.contains("0%..100%")),
                 "expected range error for DuckDepth '{invalid}', got {:?}",
-                duck.error
+                duck.input.error
             );
         }
     }
@@ -1979,14 +2030,18 @@ mod tests {
                 },
                 &presets,
             );
-            assert_eq!(draft.start, expected_start_str);
-            assert_eq!(draft.duration, expected_dur_str);
+            assert_eq!(draft.start_text(), Some(expected_start_str));
+            assert_eq!(draft.duration_text(), Some(expected_dur_str));
 
             let plan = loop {
                 match send_keys(&mut draft, &project, "\n") {
                     WorkflowOutcome::Submit(plan) => break *plan,
                     WorkflowOutcome::Continue => {
-                        assert!(draft.error.is_none(), "unexpected error: {:?}", draft.error);
+                        assert!(
+                            draft.input.error.is_none(),
+                            "unexpected error: {:?}",
+                            draft.input.error
+                        );
                     }
                     other => panic!("unexpected outcome: {other:?}"),
                 }
@@ -2023,8 +2078,8 @@ mod tests {
             },
             &presets,
         );
-        assert_eq!(draft.start, "8");
-        assert_eq!(draft.duration, "4");
+        assert_eq!(draft.start_text(), Some("8"));
+        assert_eq!(draft.duration_text(), Some("4"));
         // Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel -> SectionTimeSignature
         send_keys(&mut draft, &project, "Chorus\n\n\n");
         assert_eq!(draft.active_field(), DraftField::SectionKey);
@@ -2039,7 +2094,7 @@ mod tests {
         let WorkflowOutcome::Submit(plan) = send_keys(&mut draft, &project, "7/8\n") else {
             panic!(
                 "Section with ConductorSlots did not submit: {:?}",
-                draft.error
+                draft.input.error
             );
         };
         let WorkflowPlan::Section {
@@ -2062,7 +2117,9 @@ mod tests {
         );
 
         let summary = draft.view(&project).summary;
-        assert!(summary.contains("jump with Alt+1–0"));
+        assert!(summary.contains(&crate::commands::performance::sections(
+            crate::KeyModifiers::ALT
+        )));
         assert!(summary.contains("128 BPM"));
         assert!(summary.contains("straight"));
         assert!(summary.contains("7/8"));
@@ -2073,7 +2130,7 @@ mod tests {
         let project = Project::demo();
         let presets = PresetCatalog::empty();
         let lane_id = project.lanes[0].id;
-        let lane_target = ParamAddress::Lane {
+        let lane_target = ParamRef::Lane {
             lane: lane_id,
             slot: VoiceSlotParam::Dynamics,
         };
@@ -2087,14 +2144,14 @@ mod tests {
             &presets,
         );
         let WorkflowOutcome::Submit(plan) = ctrl_enter(&mut draft, &project) else {
-            panic!("Lane Score modulation failed: {:?}", draft.error);
+            panic!("Lane Score modulation failed: {:?}", draft.input.error);
         };
         assert!(matches!(
             *plan,
             WorkflowPlan::Modulation { target, .. } if target == lane_target
         ));
 
-        let song_target = ParamAddress::Song {
+        let song_target = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
         let mut song_mod = WorkflowDraft::new(
@@ -2107,12 +2164,64 @@ mod tests {
             &presets,
         );
         let WorkflowOutcome::Submit(song_plan) = ctrl_enter(&mut song_mod, &project) else {
-            panic!("Song Score modulation failed: {:?}", song_mod.error);
+            panic!("Song Score modulation failed: {:?}", song_mod.input.error);
         };
         assert!(matches!(
             *song_plan,
             WorkflowPlan::Modulation { target, .. } if target == song_target
         ));
+    }
+
+    #[test]
+    fn rack_modulator_and_link_targets_survive_accepting_the_sheet() {
+        use cadence_core::mixer::{OutParam, RackModLink, RackModTarget, RackModulator};
+        let mut project = Project::demo();
+        let lfo = RackModulator::lfo(1, "Pulse");
+        let rate = lfo.kind.params()[0];
+        project.master.modulators = vec![lfo];
+        project.master.mod_links = vec![RackModLink::new(
+            2,
+            1,
+            RackModTarget::Out {
+                param: OutParam::Pan,
+            },
+            0.25,
+        )];
+        for address in [
+            ParamRef::RackMod {
+                rack: RackRef::Master,
+                modulator: 1,
+                param: rate,
+            },
+            ParamRef::RackModLink {
+                rack: RackRef::Master,
+                link: 2,
+            },
+        ] {
+            let mut draft = WorkflowDraft::new(
+                WorkflowKind::Modulation,
+                &project,
+                WorkflowContext {
+                    mod_target: Some(address),
+                    ..Default::default()
+                },
+                &PresetCatalog::empty(),
+            );
+            let mut missing = draft.clone();
+            let WorkflowOutcome::Submit(plan) = ctrl_enter(&mut draft, &project) else {
+                panic!("could not author modulation: {:?}", draft.input.error)
+            };
+            assert!(matches!(*plan, WorkflowPlan::Modulation { target, .. } if target == address));
+            let mut changed = project.clone();
+            changed.master.mod_links.clear();
+            changed.master.modulators.clear();
+            assert!(matches!(
+                ctrl_enter(&mut missing, &changed),
+                WorkflowOutcome::Continue
+            ));
+            assert_eq!(missing.field, DraftField::ModParam);
+            assert!(missing.input.error.is_some());
+        }
     }
 
     #[test]
@@ -2129,11 +2238,12 @@ mod tests {
         );
         let root_view = draft.view(&project);
         assert!(
-            root_view
-                .candidates
-                .iter()
-                .all(|c| !c.label.contains("--part") && !c.detail.contains("--part")),
-            "BounceAction candidates must not leak --part: {:?}",
+            !root_view.candidates.is_empty()
+                && root_view
+                    .candidates
+                    .iter()
+                    .all(|c| !c.label.is_empty() && !c.detail.is_empty()),
+            "BounceAction candidates must expose non-empty labels and details: {:?}",
             root_view.candidates
         );
 
@@ -2141,11 +2251,8 @@ mod tests {
         assert_eq!(draft.active_field(), DraftField::BounceCreateLane);
         let create_view = draft.view(&project);
         assert!(
-            create_view
-                .candidates
-                .iter()
-                .any(|c| c.label == "Yes" && !c.label.contains("--part")),
-            "BounceCreateLane choices must use clean 'Yes', got: {:?}",
+            create_view.candidates.iter().any(|c| c.label == "Yes"),
+            "BounceCreateLane choices must include 'Yes', got: {:?}",
             create_view.candidates
         );
         send_keys(&mut draft, &project, "y");
@@ -2154,9 +2261,323 @@ mod tests {
             after_view
                 .fields
                 .iter()
-                .all(|f| !f.label.contains("--part") && !f.value.contains("--part")),
-            "Bounce fields must not leak --part: {:?}",
+                .any(|f| f.label.contains("Trigger") || f.value == "Yes"),
+            "Bounce fields must surface the enabled trigger lane setting: {:?}",
             after_view.fields
         );
+    }
+
+    #[test]
+    fn displayed_workflow_candidates_select_the_payload_validated_for_the_plan() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+        let rack = project.voice_racks().next().unwrap().id;
+        let context = WorkflowContext::default();
+        let mut forms = vec![
+            WorkflowKind::Lane,
+            WorkflowKind::Place,
+            WorkflowKind::PlacedLane,
+            WorkflowKind::Rack,
+            WorkflowKind::Section,
+            WorkflowKind::BusRack,
+            WorkflowKind::Effect,
+            WorkflowKind::Send,
+            WorkflowKind::Duck,
+            WorkflowKind::Modulation,
+            WorkflowKind::SavePreset(rack),
+            WorkflowKind::Bounce,
+            WorkflowKind::Record,
+        ]
+        .into_iter()
+        .map(|kind| WorkflowDraft::new(kind, &project, context, &presets))
+        .collect::<Vec<_>>();
+        for template in [
+            RackTemplate::Sampler,
+            RackTemplate::Kit,
+            RackTemplate::Modular,
+        ] {
+            let mut form = WorkflowDraft::new(WorkflowKind::Rack, &project, context, &presets);
+            form.set_choice(&project, Choice::RackTemplate(template));
+            forms.push(form);
+        }
+        for scope in [BounceScopeKind::Lane, BounceScopeKind::Node] {
+            let mut form = WorkflowDraft::new(WorkflowKind::Bounce, &project, context, &presets);
+            form.set_choice(&project, Choice::BounceScope(scope));
+            form.set_choice(
+                &project,
+                Choice::BounceTarget(BounceTargetKind::ReplaceZone),
+            );
+            forms.push(form);
+        }
+        let mut reordered = project.clone();
+        reordered.racks.reverse();
+        reordered.lanes.reverse();
+        reordered.nodes.reverse();
+        reordered.sections.reverse();
+        let mut exercised = std::collections::HashSet::new();
+        for mut draft in forms {
+            for field in draft.fields().into_iter().filter(|field| is_picker(*field)) {
+                draft.enter(&project, field);
+                let visible = draft.choices(&project, field);
+                let projected = draft.view(&project);
+                assert_eq!(projected.candidates.len(), visible.len());
+                assert_eq!(
+                    projected.field_label,
+                    projected
+                        .fields
+                        .iter()
+                        .find(|row| row.active)
+                        .unwrap()
+                        .label
+                );
+                for (row, candidate) in visible.iter().enumerate() {
+                    exercised.insert(field);
+                    assert_eq!(projected.candidates[row], candidate.view);
+                    let mut picked = draft.clone();
+                    assert!(picked.select_candidate_row(&project, row));
+                    assert_eq!(
+                        picked.selected_choice(field).as_ref(),
+                        Some(&candidate.choice),
+                        "{:?} {field:?} row {row}",
+                        draft.kind
+                    );
+                    let after = picked.view(&project);
+                    let selected = after.selected.expect("selected candidate remains visible");
+                    assert_eq!(
+                        &after.candidates[selected].label, &candidate.view.label,
+                        "{field:?} selected label changed"
+                    );
+                    picked
+                        .validate_field(&project, field)
+                        .unwrap_or_else(|error| {
+                            panic!("{field:?}: {:?} - {error}", candidate.choice)
+                        });
+                    let rows = picked.choices(&reordered, field);
+                    let index = picked.selected_index(field, &rows).unwrap();
+                    assert_eq!(rows[index].choice, candidate.choice);
+                    picked.input.query = "no matching candidate".into();
+                    assert!(picked.view(&reordered).selected.is_none());
+                    assert!(matches!(
+                        ctrl_enter(&mut picked, &reordered),
+                        WorkflowOutcome::Continue
+                    ));
+                    assert_eq!(picked.field, field);
+                    assert!(picked.input.error.is_some());
+                }
+                let before = draft.clone();
+                assert!(!draft.select_candidate_row(&project, visible.len()));
+                assert_eq!(draft, before);
+            }
+        }
+        assert_eq!(
+            exercised,
+            DraftField::ALL
+                .into_iter()
+                .filter(|field| field.picker_input().is_some())
+                .collect()
+        );
+    }
+
+    #[test]
+    fn replace_zone_tracks_its_identity_when_the_patch_is_reordered() {
+        use crate::bounce::{BounceScope, BounceTarget};
+        let mut project = Project::demo();
+        let rack = project.voice_racks().next().unwrap().id;
+        let patch = project
+            .voice_rack_mut(rack)
+            .unwrap()
+            .voice_patch_mut()
+            .unwrap();
+        let zone_id = patch.zones[0].id;
+        let mut other = patch.zones[0].clone();
+        other.id = patch.zones.iter().map(|z| z.id).max().unwrap() + 1;
+        other.name = "Other".into();
+        patch.zones.insert(1, other);
+        let mut draft = WorkflowDraft::bounce(
+            &project,
+            WorkflowContext::default(),
+            BounceScope::Range {
+                start_bar: 1,
+                end_bar: 1,
+            },
+            BounceTarget::ReplaceZone {
+                rack,
+                zone_id,
+                zone_name: None,
+            },
+            &PresetCatalog::empty(),
+        );
+        let patch = project
+            .voice_rack_mut(rack)
+            .unwrap()
+            .voice_patch_mut()
+            .unwrap();
+        patch.zones.swap(0, 1);
+        assert!(matches!(
+            draft.plan(&project).unwrap(),
+            WorkflowPlan::Bounce {
+                target: BounceTarget::ReplaceZone {
+                    zone_id:id,
+                    ..
+                },
+                ..
+            } if id==zone_id
+        ));
+        project
+            .voice_rack_mut(rack)
+            .unwrap()
+            .voice_patch_mut()
+            .unwrap()
+            .zones
+            .remove(1);
+        assert!(draft.plan(&project).is_err());
+        assert!(matches!(
+            ctrl_enter(&mut draft, &project),
+            WorkflowOutcome::Continue
+        ));
+        assert!(draft.input.error.is_some());
+    }
+
+    #[test]
+    fn rack_name_limit_is_checked_before_publishing_a_workflow_plan() {
+        let project = Project::demo();
+        let mut draft = WorkflowDraft::new(
+            WorkflowKind::Rack,
+            &project,
+            WorkflowContext::default(),
+            &PresetCatalog::empty(),
+        );
+        draft.name = "é".repeat(MAX_MIXER_NAME_LEN);
+        assert!(draft.plan(&project).is_ok());
+        draft.name.push('x');
+        assert!(draft.validate_field(&project, DraftField::Name).is_err());
+        assert!(draft.plan(&project).is_err());
+    }
+
+    #[test]
+    fn filtered_out_record_action_cannot_redirect_the_sheet_on_commit() {
+        let project = Project::demo();
+        let mut draft = WorkflowDraft::new(
+            WorkflowKind::Record,
+            &project,
+            WorkflowContext::default(),
+            &PresetCatalog::empty(),
+        );
+        draft.set_choice(&project, Choice::RecordAction(RecordActionChoice::EditName));
+        draft.input.searching = true;
+        draft.input.query = "no matching source".into();
+        assert!(draft.view(&project).candidates.is_empty());
+        assert!(matches!(
+            ctrl_enter(&mut draft, &project),
+            WorkflowOutcome::Continue
+        ));
+        assert_eq!(draft.field, DraftField::RecordAction);
+        assert!(draft.input.error.is_some());
+    }
+
+    #[test]
+    fn browsing_requires_a_sample_or_an_explicit_blank_sampler() {
+        let project = Project::demo();
+        let mut draft = WorkflowDraft::new(
+            WorkflowKind::Rack,
+            &project,
+            WorkflowContext::default(),
+            &PresetCatalog::empty(),
+        );
+        draft.set_choice(&project, Choice::RackTemplate(RackTemplate::Sampler));
+        draft.enter(&project, DraftField::Sample);
+        let select_source = |draft: &mut WorkflowDraft, source| {
+            let target = Choice::Sample(source);
+            let index = draft
+                .choices(&project, DraftField::Sample)
+                .iter()
+                .position(|candidate| candidate.choice == target)
+                .unwrap();
+            assert!(draft.select_candidate_row(&project, index));
+        };
+        select_source(&mut draft, SamplerSourceChoice::Browse);
+        assert!(matches!(
+            draft.advance(&project),
+            WorkflowOutcome::ChooseSample
+        ));
+        assert!(draft.plan(&project).is_err());
+        select_source(&mut draft, SamplerSourceChoice::Blank);
+        assert!(matches!(
+            draft.plan(&project).unwrap(),
+            WorkflowPlan::Rack(RackSpec {
+                sound: SoundChoice::Template(RackTemplate::Sampler),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn free_recording_ignores_hidden_length_and_restores_it_when_quantized() {
+        use crate::recording::RecordingMode;
+        let project = Project::demo();
+        let mut draft = WorkflowDraft::new(
+            WorkflowKind::Record,
+            &project,
+            WorkflowContext::default(),
+            &PresetCatalog::empty(),
+        );
+        draft.form.capture_mut().unwrap().record_bars = "4 bars".into();
+        draft.set_choice(&project, Choice::RecordMode(RecordingMode::Free));
+        assert!(!draft.fields().contains(&DraftField::RecordBars));
+        assert!(matches!(
+            draft.plan(&project).unwrap(),
+            WorkflowPlan::Record {
+                mode: RecordingMode::Free,
+                bars: None,
+                ..
+            }
+        ));
+        draft.set_choice(&project, Choice::RecordMode(RecordingMode::Quantized));
+        assert!(draft.fields().contains(&DraftField::RecordBars));
+        assert!(matches!(
+            draft.plan(&project).unwrap(),
+            WorkflowPlan::Record { bars: Some(4), .. }
+        ));
+        draft.form.capture_mut().unwrap().record_bars = "65 bars".into();
+        assert!(draft
+            .validate_field(&project, DraftField::RecordBars)
+            .is_err());
+        assert!(draft.plan(&project).is_err());
+    }
+
+    #[test]
+    fn workflow_draft_owns_exclusive_form_variant_per_workflow_kind() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+        let ctx = WorkflowContext::default();
+        let node_id = project.nodes[0].id;
+
+        let sound = WorkflowDraft::new(WorkflowKind::Rack, &project, ctx, &presets);
+        assert!(matches!(sound.form, WorkflowForm::Sound(_)));
+        assert!(sound.sound().is_some() && sound.mixer().is_none() && sound.section().is_none());
+
+        let freeze = WorkflowDraft::new(WorkflowKind::FreezeNode(node_id), &project, ctx, &presets);
+        assert!(matches!(freeze.form, WorkflowForm::PlacementOnly(_)));
+        assert!(freeze.placement().is_some() && freeze.sound().is_none());
+
+        let placed = WorkflowDraft::new(WorkflowKind::PlacedLane, &project, ctx, &presets);
+        assert!(matches!(placed.form, WorkflowForm::PlacedSound { .. }));
+        assert!(placed.placement().is_some() && placed.sound().is_some());
+
+        let section = WorkflowDraft::new(WorkflowKind::Section, &project, ctx, &presets);
+        assert!(matches!(section.form, WorkflowForm::Section(_)));
+        assert!(section.section().is_some() && section.placement().is_none());
+
+        let mixer = WorkflowDraft::new(WorkflowKind::Send, &project, ctx, &presets);
+        assert!(matches!(mixer.form, WorkflowForm::Mixer(_)));
+        assert!(mixer.mixer().is_some() && mixer.sound().is_none());
+
+        let modulation = WorkflowDraft::new(WorkflowKind::Modulation, &project, ctx, &presets);
+        assert!(matches!(modulation.form, WorkflowForm::Modulation(_)));
+        assert!(modulation.modulation().is_some() && modulation.mixer().is_none());
+
+        let capture = WorkflowDraft::new(WorkflowKind::Bounce, &project, ctx, &presets);
+        assert!(matches!(capture.form, WorkflowForm::Capture(_)));
+        assert!(capture.capture().is_some() && capture.sound().is_none());
     }
 }

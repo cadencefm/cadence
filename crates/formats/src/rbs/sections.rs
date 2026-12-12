@@ -7,29 +7,29 @@ use cadence_core::material::{
     eval_value_points, Id, Item, Lane, Modulation, Node, NodeBody, PhaseMode, Placement, Section,
     SectionInstance, TransformOp, VoiceSlots, MAX_PLACEMENTS,
 };
-use cadence_core::mixer::{Channel, ChannelParam, ChannelRef};
+use cadence_core::mixer::{OutParam, Rack, RackRef};
 use cadence_core::music::StepChange;
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use std::collections::HashMap;
 
-/// Whether `channel` is audible during bar `bar_idx` after accounting for both static
-/// `strip.gain` and any Song-Mode `ChannelParam::Gain` fade-to-0 / silence curve.
-fn bar_channel_audible(
-    channel: &Channel,
+/// Whether `rack` is audible during bar `bar_idx` after accounting for both static
+/// `out.gain` and any Song-Mode `OutParam::Gain` fade-to-0 / silence curve.
+fn bar_rack_audible(
+    rack: &Rack,
     bar_idx: usize,
     modulations: &[Modulation],
     nodes: &[Node],
 ) -> bool {
     const AUDIBLE_GAIN_THRESHOLD: f32 = 0.015;
-    if channel.strip.gain <= AUDIBLE_GAIN_THRESHOLD {
+    if rack.out.gain <= AUDIBLE_GAIN_THRESHOLD {
         return false;
     }
-    let cref = ChannelRef::Channel(channel.id);
+    let rref = RackRef::Rack(rack.id);
     let Some(gain_mod) = modulations.iter().rev().find(|m| {
         m.target
-            == ParamAddress::Channel {
-                channel: cref,
-                param: ChannelParam::Gain,
+            == ParamRef::Out {
+                rack: rref,
+                param: OutParam::Gain,
             }
     }) else {
         return true;
@@ -49,8 +49,7 @@ fn bar_channel_audible(
     let start = (bar_idx * STEPS_PER_BAR) as u32;
     let end = start + STEPS_PER_BAR as u32;
     (start..end).any(|step| {
-        channel.strip.gain
-            * eval_value_points(*period, *mode, points, f64::from(step)).unwrap_or(1.0)
+        rack.out.gain * eval_value_points(*period, *mode, points, f64::from(step)).unwrap_or(1.0)
             > AUDIBLE_GAIN_THRESHOLD
     })
 }
@@ -181,7 +180,7 @@ fn slice_lane_placements(
 
 impl RbsSong {
     /// Detect musical form sections from `loop_start_bar..loop_end_bar` and real bar-by-bar
-    /// arrangement transitions (active device mask changes — including `ChannelParam::Gain`
+    /// arrangement transitions (active device mask changes — including `OutParam::Gain`
     /// fade-to-0 / silence curves — & multi-device pattern switches), lift section-varying
     /// placements into relative `Item::Play` / `Item::Silence` section items (leaving full-song
     /// and dominant-bed lanes on the Song sheet), and deduplicate identical spans into reusable
@@ -193,7 +192,7 @@ impl RbsSong {
         dev_count: usize,
         bar_states: &[Vec<Option<(usize, u8)>>; 4],
         pat_non_empty: &[Vec<bool>; 4],
-        channels: &[Channel],
+        racks: &[Rack],
         modulations: &[Modulation],
         nodes: &[Node],
         lanes: &mut [Lane],
@@ -208,8 +207,8 @@ impl RbsSong {
         for b in 0..bars {
             let mut mask = 0u8;
             for d in 0..dev_count {
-                if let Some(ch) = channels.get(d) {
-                    if !bar_channel_audible(ch, b, modulations, nodes) {
+                if let Some(rack) = racks.get(d) {
+                    if !bar_rack_audible(rack, b, modulations, nodes) {
                         continue;
                     }
                 } else if !self.mixer.channels[d].enabled {

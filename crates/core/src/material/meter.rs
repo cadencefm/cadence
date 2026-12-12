@@ -357,7 +357,7 @@ mod tests {
     fn variable_bar_map_handles_mixed_meter_sections_and_boundaries() {
         let mut p = Project::empty();
         p.time_signature = TimeSignature::COMMON; // 4/4 (16 steps)
-        p.bars = 16;
+        p.bars = Default::default();
 
         // Verse: bars 1..4 in 4/4 (64 steps)
         // Bridge: 4 bars of 7/8 (4 * 14 = 56 steps) at step 64..120

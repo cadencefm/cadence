@@ -7,6 +7,7 @@ use super::{
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     mix_seed, smooth_step_f32, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
+    NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
 
@@ -171,12 +172,12 @@ impl VoiceModule for NoiseNode {
     fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let noise = self.current;
         let colored = self.gen.next_sample(noise.color);
-        let hp = if noise.highpass_hz > 20.5 {
+        let hp = if f64::from(noise.highpass_hz) > NOISE_HPF_BYPASS_HZ {
             self.hpf.process_mono(colored)
         } else {
             colored
         };
-        let lp = if noise.lowpass_hz < 19_900.0 {
+        let lp = if f64::from(noise.lowpass_hz) < NOISE_LPF_BYPASS_HZ {
             self.lpf.process_mono(hp)
         } else {
             hp

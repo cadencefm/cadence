@@ -1,0 +1,1361 @@
+//! Static Action Palette commands and their operations.
+use crate::drafts::WorkflowKind;
+use crate::layout::DeckKind;
+use crate::TransportCommand;
+use crate::{DevicesTab, FileHubTab, SampleEditOp};
+use cadence_core::config::ThemeId;
+
+/// Copyable static Action Palette operation declared directly on [`CommandSpec`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StaticPaletteOp {
+    Transport(TransportCommand),
+    ToggleForm,
+    QuickAddLane,
+    MidiLearn,
+    ToggleMidiRecord,
+    ReloadPresets,
+    ReloadSamples,
+    BrowseSamples,
+    SampleAutoSlice,
+    SampleGridSlice,
+    SampleSliceToKit,
+    SampleWriteRiffMeta,
+    SampleProcess(SampleEditOp),
+    Workflow(WorkflowKind),
+    DiscardTake,
+    ToggleLoop,
+    CreateNode,
+    DeriveNode,
+    WrapTransform,
+    AddControlTransform,
+    AddVelocityTransform,
+    ToggleTransformBypass,
+    VaryNode,
+    DetachNode,
+    RenameNode,
+    RenameLane,
+    RenameEffect,
+    ForkFilterGroove,
+    SaveFilterGroove,
+    LoadFilterGrooveBank,
+    GoDeck(DeckKind),
+    GoDevices(DevicesTab),
+    AudioPanic,
+    RestartAudio,
+    RescanAudio,
+    ToggleOutputMonitor,
+    LayoutPreset(u8),
+    ToggleZoom,
+    ZoomViewIn,
+    ZoomViewOut,
+    ZoomViewReset,
+    NewProject,
+    OpenFileHub(FileHubTab),
+    SaveMidiProfileHub,
+    LoadMidiProfileHub,
+    KeepFocusedOverride,
+    KeepAllOverrides,
+    ReleaseFocusedLane,
+    ReleaseAllLanes,
+    ForkNode,
+    FreezeNode,
+    DeleteNode,
+    OpenInspect,
+    OpenSettings,
+    SetTheme(ThemeId),
+    OpenHelp,
+    OpenAssets,
+    Quit,
+    Undo,
+    Redo,
+}
+
+/// One declarative command specification in the authoritative [`COMMANDS`] catalog.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CommandSpec {
+    pub id: &'static str,
+    pub category: &'static str,
+    label: &'static str,
+    pub detail: &'static str,
+    pub keywords: &'static str,
+    pub priority: i32,
+    pub op: StaticPaletteOp,
+}
+
+const fn cmd(
+    id: &'static str,
+    category: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    keywords: &'static str,
+    op: StaticPaletteOp,
+) -> CommandSpec {
+    CommandSpec {
+        id,
+        category,
+        label,
+        detail,
+        keywords,
+        priority: 0,
+        op,
+    }
+}
+
+const fn lens(
+    id: &'static str,
+    kind: DeckKind,
+    detail: &'static str,
+    keywords: &'static str,
+) -> CommandSpec {
+    cmd(
+        id,
+        "LENS",
+        kind.lens_name(),
+        detail,
+        keywords,
+        StaticPaletteOp::GoDeck(kind),
+    )
+}
+
+impl CommandSpec {
+    pub(crate) fn title(&self) -> String {
+        match self.op {
+            StaticPaletteOp::GoDeck(_) => format!("Open {}", self.label),
+            _ => self.label.into(),
+        }
+    }
+}
+
+/// Static commands available to the Action Palette.
+pub(crate) const COMMANDS: &[CommandSpec] = &[
+    // Sound & Sample Processing
+    cmd(
+        "sound.reload_presets",
+        "SOUND",
+        "Reload External Presets",
+        "Rescan configured preset directories and filter groove banks",
+        "reload rescan refresh external presets catalog grooves",
+        StaticPaletteOp::ReloadPresets,
+    ),
+    cmd(
+        "sound.reload_samples",
+        "SOUND",
+        "Reload Project Samples",
+        "Invalidate sample cache and reload all project audio files from disk",
+        "reload rescan refresh project samples wav audio assets",
+        StaticPaletteOp::ReloadSamples,
+    ),
+    cmd(
+        "sound.browse_samples",
+        "SOUND",
+        "Browse Sample Library",
+        "Audition and assign audio samples",
+        "samples browser audio wav kit",
+        StaticPaletteOp::BrowseSamples,
+    ),
+    cmd(
+        "sample.auto_slice",
+        "SOUND",
+        "Auto-Slice Sample Transients",
+        "Detect percussive onsets and place slice markers in Sample deck",
+        "slice auto transient onset detect chop drum break beat",
+        StaticPaletteOp::SampleAutoSlice,
+    ),
+    cmd(
+        "sample.grid_slice",
+        "SOUND",
+        "Grid-Slice Sample Regions",
+        "Divide cropped sample into equal zero-crossing-snapped slices",
+        "slice grid equal divisions chop loop sample",
+        StaticPaletteOp::SampleGridSlice,
+    ),
+    cmd(
+        "sample.slice_to_kit",
+        "SOUND",
+        "Slice Sample to Rack Kit",
+        "Convert slice markers into a chromatic multi-zone Rack Kit (+ optional Pattern)",
+        "slice kit zones drum pads chop convert pattern",
+        StaticPaletteOp::SampleSliceToKit,
+    ),
+    cmd(
+        "sample.write_riff_meta",
+        "SOUND",
+        "Write Sample RIFF Cue/Loop Metadata",
+        "Losslessly save slice cues and loop bounds into source WAV file",
+        "sample riff cue labl smpl inst write save metadata wav",
+        StaticPaletteOp::SampleWriteRiffMeta,
+    ),
+    cmd(
+        "sample.trim",
+        "SOUND",
+        "Trim Sample Crop to New WAV",
+        "Write cropped sample region into a new portable WAV in samples/ (undoable)",
+        "sample trim crop cut export wav offline edit",
+        StaticPaletteOp::SampleProcess(SampleEditOp::Trim),
+    ),
+    cmd(
+        "sample.normalize",
+        "SOUND",
+        "Normalize Sample Peak (-0.5 dBFS)",
+        "Stereo-linked peak normalization into a new portable WAV in samples/",
+        "sample normalize norm gain loud peak wav offline edit",
+        StaticPaletteOp::SampleProcess(SampleEditOp::Normalize {
+            target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
+        }),
+    ),
+    cmd(
+        "sample.reverse",
+        "SOUND",
+        "Reverse Sample Audio & Slices",
+        "Reverse audio frames, crop bounds, loop points, and slices into a new WAV",
+        "sample reverse rev backwards flip wav offline edit",
+        StaticPaletteOp::SampleProcess(SampleEditOp::Reverse),
+    ),
+    cmd(
+        "sample.fade_in",
+        "SOUND",
+        "Fade In Sample",
+        "Apply raised-cosine (Hann) fade-in to active crop into a new portable WAV",
+        "sample fade in ramp attack smooth wav offline edit",
+        StaticPaletteOp::SampleProcess(SampleEditOp::FadeIn { duration_ms: None }),
+    ),
+    cmd(
+        "sample.fade_out",
+        "SOUND",
+        "Fade Out Sample",
+        "Apply raised-cosine (Hann) fade-out to active crop into a new portable WAV",
+        "sample fade out tail decay smooth wav offline edit",
+        StaticPaletteOp::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
+    ),
+    cmd(
+        "workflow.rack",
+        "SOUND",
+        "New Voice Rack",
+        "Create unified Sound Rack (Synth, Sampler, Kit, or Modular)",
+        "new create rack instrument synth sampler kit modular",
+        StaticPaletteOp::Workflow(WorkflowKind::Rack),
+    ),
+    // Transport & Recording
+    cmd(
+        "transport.stop",
+        "TRANSPORT",
+        "Stop & Return to Start",
+        "Stop transport and reset playhead to bar 1",
+        "stop reset home rewind",
+        StaticPaletteOp::Transport(TransportCommand::Stop),
+    ),
+    cmd(
+        "transport.discard_take",
+        "TRANSPORT",
+        "Discard Active Take",
+        "Clear current unsaved performance take",
+        "discard take delete clear",
+        StaticPaletteOp::DiscardTake,
+    ),
+    cmd(
+        "transport.toggle_loop",
+        "TRANSPORT",
+        "Toggle Loop Region",
+        "Enable or disable song loop",
+        "loop cycle repeat",
+        StaticPaletteOp::ToggleLoop,
+    ),
+    cmd(
+        "transport.toggle_follow",
+        "TRANSPORT",
+        "Toggle Follow Playhead",
+        "Auto-scroll workspace with playback",
+        "follow playhead scroll",
+        StaticPaletteOp::Transport(TransportCommand::ToggleFollow),
+    ),
+    cmd(
+        "transport.bounce",
+        "TRANSPORT",
+        "Bounce Selection to Audio Sample",
+        "Render selection offline into a Sampler instrument",
+        "bounce resample wav freeze audio",
+        StaticPaletteOp::Transport(TransportCommand::OpenBounceDialog),
+    ),
+    cmd(
+        "transport.record_toggle",
+        "TRANSPORT",
+        "Record Audio Input (Toggle Arm / Stop)",
+        "Arm quantized audio input capture or stop & save 24-bit WAV",
+        "record rec audio mic input sample capture",
+        StaticPaletteOp::Transport(TransportCommand::ToggleAudioRecord),
+    ),
+    cmd(
+        "transport.record_dialog",
+        "TRANSPORT",
+        "Record Audio Input Dialog",
+        "Configure mode (quantized/count-in/free), bars, target, and name",
+        "record rec audio dialog zone bars countin free",
+        StaticPaletteOp::Transport(TransportCommand::OpenRecordDialog),
+    ),
+    cmd(
+        "transport.input_monitor",
+        "TRANSPORT",
+        "Cycle Audio Input Monitor (Off / Auto / On)",
+        "Toggle live software input monitoring in the audio engine",
+        "monitor input mic audio live listen",
+        StaticPaletteOp::Transport(TransportCommand::CycleInputMonitor),
+    ),
+    cmd(
+        "transport.cue_bar",
+        "TRANSPORT",
+        "Cue Playback to Bar…",
+        "Jump or cue transport playback directly to a 1-based bar number",
+        "cue bar jump goto playhead transport",
+        StaticPaletteOp::Transport(TransportCommand::CueBar),
+    ),
+    // Authoring & Material Algebra
+    cmd(
+        "author.new_node",
+        "AUTHOR",
+        "New Node",
+        "Create Notes, Rhythm, Values, or Euclidean material node",
+        "new create node pattern notes rhythm values euclid",
+        StaticPaletteOp::CreateNode,
+    ),
+    cmd(
+        "author.derive_node",
+        "AUTHOR",
+        "Derive Node",
+        "Create derived node from existing material",
+        "derive transform node pattern transpose mask arp swing velocity control",
+        StaticPaletteOp::DeriveNode,
+    ),
+    cmd(
+        "author.wrap_transform",
+        "AUTHOR",
+        "Wrap / Add Transform",
+        "Insert a non-destructive transform onto the active Arrange, Bank, Lane, or Pattern chain",
+        "wrap add transform chain derive transpose shift swing mask arp chance rangefold velocity control arrange bank pattern",
+        StaticPaletteOp::WrapTransform,
+    ),
+    cmd(
+        "author.add_control_transform",
+        "AUTHOR",
+        "Add Control Transform",
+        "Attach a per-note normalized curve (TransformOp::Control) onto the active chain",
+        "add control transform curve per-note parameter automation wrap chain",
+        StaticPaletteOp::AddControlTransform,
+    ),
+    cmd(
+        "author.add_velocity_transform",
+        "AUTHOR",
+        "Add Velocity Transform",
+        "Wrap the active chain with a Velocity dynamics stage (TransformOp::Velocity)",
+        "add velocity transform dynamics scale wrap chain",
+        StaticPaletteOp::AddVelocityTransform,
+    ),
+    cmd(
+        "author.toggle_transform_bypass",
+        "AUTHOR",
+        "Toggle Transform Bypass",
+        "Bypass or re-enable the focused transform stage without removing it from the chain",
+        "toggle transform bypass mute disable enable chain stage",
+        StaticPaletteOp::ToggleTransformBypass,
+    ),
+    cmd(
+        "author.vary_node",
+        "AUTHOR",
+        "Vary Node",
+        "Create a Variation following the base node (untouched steps keep following base)",
+        "vary variation node derive sparse override follow base",
+        StaticPaletteOp::VaryNode,
+    ),
+    cmd(
+        "author.detach_node",
+        "AUTHOR",
+        "Detach Node",
+        "Materialize a Variation or derived node into an independent literal copy",
+        "detach node materialize decouple literal independent",
+        StaticPaletteOp::DetachNode,
+    ),
+    cmd(
+        "score.new_lane",
+        "AUTHOR",
+        "New Lane",
+        "Add a lane and a playable synth in one edit",
+        "new lane track instrument",
+        StaticPaletteOp::QuickAddLane,
+    ),
+    cmd(
+        "workflow.place",
+        "AUTHOR",
+        "Place Material on Score",
+        "Schedule a node onto a lane",
+        "place node pattern arrangement clip",
+        StaticPaletteOp::Workflow(WorkflowKind::Place),
+    ),
+    cmd(
+        "workflow.placed_lane",
+        "AUTHOR",
+        "New Placed Lane",
+        "Create Node, Instrument, Lane, and Score placement in one workflow",
+        "new placed lane quick create track clip arrangement",
+        StaticPaletteOp::Workflow(WorkflowKind::PlacedLane),
+    ),
+    cmd(
+        "author.rename_node",
+        "AUTHOR",
+        "Rename Node",
+        "Edit the selected node's name and metadata",
+        "rename edit node pattern material",
+        StaticPaletteOp::RenameNode,
+    ),
+    cmd(
+        "author.rename_lane",
+        "AUTHOR",
+        "Rename Lane",
+        "Rename the selected arrangement lane",
+        "rename lane track",
+        StaticPaletteOp::RenameLane,
+    ),
+    cmd(
+        "workflow.section",
+        "AUTHOR",
+        "New Section",
+        "Define a named musical section",
+        "new section marker verse chorus drop",
+        StaticPaletteOp::Workflow(WorkflowKind::Section),
+    ),
+    cmd(
+        "create.fork_node",
+        "CREATE",
+        "Fork Selected Node",
+        "Duplicate the selected node into an independent copy keeping its upstream inputs",
+        "fork node pattern clone duplicate material",
+        StaticPaletteOp::ForkNode,
+    ),
+    cmd(
+        "create.freeze_node",
+        "CREATE",
+        "Freeze Node to Literal…",
+        "Bake a derived, Variation, Euclidean, or Seeded node into editable steps",
+        "freeze bake flatten literal node pattern",
+        StaticPaletteOp::FreezeNode,
+    ),
+    cmd(
+        "create.delete_node",
+        "CREATE",
+        "Delete Selected Node…",
+        "Remove the selected node with dependency confirmation",
+        "delete remove node pattern material",
+        StaticPaletteOp::DeleteNode,
+    ),
+    // Mixer, Routing & Filter Grooves
+    cmd(
+        "mixer.rename_effect",
+        "MIXER",
+        "Rename Effect",
+        "Rename the focused or active insert effect device",
+        "rename effect fx insert",
+        StaticPaletteOp::RenameEffect,
+    ),
+    cmd(
+        "workflow.bus_rack",
+        "MIXER",
+        "New Bus / Return Rack",
+        "Add a Bus or Return Sound Rack",
+        "new rack channel bus group return",
+        StaticPaletteOp::Workflow(WorkflowKind::BusRack),
+    ),
+    cmd(
+        "fx.fork_groove",
+        "FX",
+        "Fork Filter Groove to Pattern",
+        "Extract active Filter groove into an editable project Pattern",
+        "fork filter groove pattern extract edit values",
+        StaticPaletteOp::ForkFilterGroove,
+    ),
+    cmd(
+        "fx.save_groove",
+        "FX",
+        "Save Filter Groove to Bank",
+        "Export active Filter groove into presets/filter_grooves.json",
+        "save export filter groove bank json custom share",
+        StaticPaletteOp::SaveFilterGroove,
+    ),
+    cmd(
+        "fx.load_groove_bank",
+        "FX",
+        "Load Filter Groove Bank",
+        "Pick any filter_grooves.json or *.grooves.json bank file (File Hub / Finder)",
+        "load import open filter groove bank json file picker custom",
+        StaticPaletteOp::LoadFilterGrooveBank,
+    ),
+    cmd(
+        "workflow.send",
+        "MIXER",
+        "Add Channel Send",
+        "Route an audio/group channel to a Return bus",
+        "send return aux reverb delay bus",
+        StaticPaletteOp::Workflow(WorkflowKind::Send),
+    ),
+    cmd(
+        "workflow.duck",
+        "MIXER",
+        "Add Sidechain Duck",
+        "Configure lane-triggered sidechain ducking",
+        "duck sidechain pump kick lane",
+        StaticPaletteOp::Workflow(WorkflowKind::Duck),
+    ),
+    cmd(
+        "workflow.modulation",
+        "MIXER",
+        "Add Global Modulation",
+        "Automate any Rack, FX, mixer, macro, or score parameter",
+        "mod modulation automation curve node lane section song",
+        StaticPaletteOp::Workflow(WorkflowKind::Modulation),
+    ),
+    cmd(
+        "mixer.clear_meters",
+        "MIXER",
+        "Clear Clipped Meters",
+        "Clear peak and clip holds across all channels and Master",
+        "clear clips meters peak hold hot reset mixer output",
+        StaticPaletteOp::Transport(TransportCommand::ClearMeters),
+    ),
+    // Score and lens navigation
+    cmd("score.form", "VIEW", "Toggle § Form Rail", "Show or hide section order above the Score",
+        "form section overview arrange timeline", StaticPaletteOp::ToggleForm),
+    lens("deck.rack", DeckKind::Rack, "Inspect the selected voice or mix destination", "instrument channel rack patchbay effects"),
+    lens("deck.orbit", DeckKind::Orbit, "Compare phases in the selected section", "orbit phase section cycles"),
+    lens("deck.arrange", DeckKind::Arrange, "Arrange placements and inspect events", "arrange timeline song"),
+    lens("deck.bank", DeckKind::Bank, "Launch parts and browse material", "bank clips launchpad material"),
+    lens("deck.pattern", DeckKind::Pattern, "Edit the phrase and its contributing stages", "pattern piano roll notes values"),
+    lens("deck.sample", DeckKind::Sample, "Inspect the waveform, crop and slices", "sample waveform slice chop cue riff loop crop"),
+    lens("deck.mixer", DeckKind::Mixer, "Balance levels and trace routing", "mixer console faders strips"),
+    lens("deck.take", DeckKind::Take, "Review a recorded performance", "take performance recording"),
+    lens("deck.graph", DeckKind::Graph, "Trace signal and composition paths", "graph routing cables modular signal composition"),
+    lens("deck.macros", DeckKind::Macros, "Perform with macros and edit bindings", "macros dials m1 m8"),
+    cmd(
+        "deck.devices_audio",
+        "LENS",
+        "Devices · Audio",
+        "Configure audio output, input, sample rate, buffer size & engine health",
+        "deck devices audio interface output input cue sample rate buffer latency health cpu xruns",
+        StaticPaletteOp::GoDevices(DevicesTab::Audio),
+    ),
+    cmd(
+        "deck.devices_midi",
+        "LENS",
+        "Devices · MIDI",
+        "Choose ports and configure a controller",
+        "deck devices midi controller learn cc ports profile",
+        StaticPaletteOp::GoDevices(DevicesTab::Midi),
+    ),
+    cmd(
+        "midi.learn",
+        "MIDI",
+        "MIDI Learn",
+        "Assign the next hardware control to the focused parameter, macro or mapping",
+        "midi controller learn mapping knob button cc",
+        StaticPaletteOp::MidiLearn,
+    ),
+    cmd(
+        "midi.record",
+        "MIDI",
+        "Toggle MIDI Note + CC Recording",
+        "Write notes while stopped or capture notes and controller changes during playback",
+        "midi record step entry overdub controller cc automation",
+        StaticPaletteOp::ToggleMidiRecord,
+    ),
+    cmd(
+        "audio.panic",
+        "AUDIO",
+        "Audio Panic (Silence All)",
+        "Immediately silence ringing voices & FX tails and clear overload latch",
+        "audio panic silence all notes off reset overload stop tails",
+        StaticPaletteOp::AudioPanic,
+    ),
+    cmd(
+        "audio.restart",
+        "AUDIO",
+        "Restart Audio Engine",
+        "Reopen the active hardware audio stream with current device settings",
+        "audio restart engine stream recover device interface",
+        StaticPaletteOp::RestartAudio,
+    ),
+    cmd(
+        "audio.rescan",
+        "AUDIO",
+        "Rescan Audio & MIDI Devices",
+        "Re-enumerate hot-plugged OS audio interfaces and MIDI ports",
+        "audio midi rescan devices ports refresh hotplug",
+        StaticPaletteOp::RescanAudio,
+    ),
+    cmd(
+        "deck.output_monitor",
+        "LENS",
+        "Toggle Output Monitor Scope",
+        "Show or hide final output waveform & peak meters",
+        "output monitor scope meter",
+        StaticPaletteOp::ToggleOutputMonitor,
+    ),
+    cmd(
+        "layout.preset_1",
+        "LAYOUT",
+        "Layout: Compose",
+        "Score + Material Rack",
+        "layout workspace preset Layout: Compose",
+        StaticPaletteOp::LayoutPreset(1),
+    ),
+    cmd(
+        "layout.preset_2",
+        "LAYOUT",
+        "Layout: Sound Design",
+        "Material Rack + Sound Rack",
+        "layout workspace preset Layout: Sound Design",
+        StaticPaletteOp::LayoutPreset(2),
+    ),
+    cmd(
+        "layout.preset_3",
+        "LAYOUT",
+        "Layout: Mix",
+        "Score + Mixer Console",
+        "layout workspace preset Layout: Mix",
+        StaticPaletteOp::LayoutPreset(3),
+    ),
+    cmd(
+        "layout.preset_4",
+        "LAYOUT",
+        "Layout: Song Map",
+        "Song Graph + Score + Material Rack",
+        "layout workspace preset Layout: Song Map",
+        StaticPaletteOp::LayoutPreset(4),
+    ),
+    cmd(
+        "layout.zoom_deck",
+        "LAYOUT",
+        "Toggle Zoom Focused Deck",
+        "Expand or restore active deck full-screen",
+        "zoom fullscreen maximize deck",
+        StaticPaletteOp::ToggleZoom,
+    ),
+    cmd(
+        "layout.zoom_in",
+        "LAYOUT",
+        "Zoom Timeline In",
+        "Zoom in horizontal bars/steps in Score or Material Rack",
+        "zoom in timeline bars steps arrange pattern overview roll",
+        StaticPaletteOp::ZoomViewIn,
+    ),
+    cmd(
+        "layout.zoom_out",
+        "LAYOUT",
+        "Zoom Timeline Out",
+        "Zoom out horizontal bars/steps in Score or Material Rack",
+        "zoom out timeline bars steps arrange pattern overview roll",
+        StaticPaletteOp::ZoomViewOut,
+    ),
+    cmd(
+        "layout.zoom_reset",
+        "LAYOUT",
+        "Reset Timeline Zoom (100%)",
+        "Reset Score or Material Rack horizontal zoom back to 100%",
+        "zoom reset default 100 timeline arrange pattern",
+        StaticPaletteOp::ZoomViewReset,
+    ),
+    // Files, Live Overrides, Themes & App
+    cmd(
+        "file.new_project",
+        "FILE",
+        "New Blank Project",
+        "Create an empty Cadence project using Settings defaults",
+        "new blank empty project start fresh",
+        StaticPaletteOp::NewProject,
+    ),
+    cmd(
+        "file.hub_quick",
+        "FILE",
+        "Open File Hub (Quick Open / Recent)",
+        "Start a blank project or open recent projects, examples, and takes",
+        "file hub open project load recent examples quick takes",
+        StaticPaletteOp::OpenFileHub(FileHubTab::Quick),
+    ),
+    cmd(
+        "file.hub_browse",
+        "FILE",
+        "Browse Files & Folders",
+        "Navigate directories, portable bundles, projects, and external songs on disk",
+        "browse files folders directory filesystem open bundle",
+        StaticPaletteOp::OpenFileHub(FileHubTab::Browse),
+    ),
+    cmd(
+        "file.hub_import",
+        "FILE",
+        "Import… (Song / Preset / MIDI / Take)",
+        "Open File Hub Import tab for external songs, Instrument Presets, Groove Banks, MIDI Profiles, or Takes",
+        "import song rbs preset midi profile take file hub",
+        StaticPaletteOp::OpenFileHub(FileHubTab::Import),
+    ),
+    cmd(
+        "file.hub_save",
+        "FILE",
+        "Save Project / Save As / Bundle",
+        "Save project, portable bundle, preset, or MIDI profile",
+        "save as bundle write project",
+        StaticPaletteOp::OpenFileHub(FileHubTab::Save),
+    ),
+    cmd(
+        "file.save_midi_profile",
+        "FILE",
+        "Save Active MIDI Profile",
+        "Export active controller profile and user MIDI Learn mappings to .midi.json",
+        "save export midi profile custom controller json",
+        StaticPaletteOp::SaveMidiProfileHub,
+    ),
+    cmd(
+        "file.load_midi_profile",
+        "FILE",
+        "Load Custom MIDI Profile",
+        "Import a custom .midi.json controller profile via File Hub",
+        "load import midi profile custom controller json",
+        StaticPaletteOp::LoadMidiProfileHub,
+    ),
+    cmd(
+        "file.hub_export",
+        "FILE",
+        "Export WAV / Stems",
+        "Render 16-bit PCM master WAV and per-channel stems",
+        "export wav stems render audio mixdown 16-bit pcm",
+        StaticPaletteOp::OpenFileHub(FileHubTab::Export),
+    ),
+    cmd(
+        "live.keep_focused",
+        "LIVE",
+        "Keep Focused Live Override",
+        "Commit the focused lane's live override (or Take selection) into the arrangement",
+        "keep commit override focused lane live",
+        StaticPaletteOp::KeepFocusedOverride,
+    ),
+    cmd(
+        "live.keep_all",
+        "LIVE",
+        "Keep All Live Overrides",
+        "Atomically commit all active live lane overrides into the arrangement",
+        "keep all commit overrides live arrangement",
+        StaticPaletteOp::KeepAllOverrides,
+    ),
+    cmd(
+        "live.release_focused",
+        "LIVE",
+        "Release Focused Lane Override",
+        "Release the focused lane back to the authored arrangement",
+        "release focused lane override live",
+        StaticPaletteOp::ReleaseFocusedLane,
+    ),
+    cmd(
+        "live.release_all",
+        "LIVE",
+        "Release All Lane Overrides",
+        "Release every live lane override back to the authored arrangement",
+        "release all lanes overrides live",
+        StaticPaletteOp::ReleaseAllLanes,
+    ),
+    cmd(
+        "live.cancel_pending",
+        "LIVE",
+        "Cancel All Pending Live Changes",
+        "Cancel every queued lane launch, release, flag, or section jump",
+        "cancel pending live queue clear all",
+        StaticPaletteOp::Transport(TransportCommand::CancelAllPending),
+    ),
+    cmd(
+        "app.inspect",
+        "APP",
+        "Inspect Node Dependencies",
+        "View full node dependency graph, consumers, and provenance",
+        "inspect dependencies consumers material graph node pattern",
+        StaticPaletteOp::OpenInspect,
+    ),
+    cmd(
+        "app.settings",
+        "APP",
+        "Settings & Live Timing",
+        "Configure theme, scale, library locations and recording preferences",
+        "settings preferences config directories",
+        StaticPaletteOp::OpenSettings,
+    ),
+    cmd(
+        "theme.cadence_dark",
+        "THEME",
+        "Theme: Cadence Dark",
+        "Switch UI color theme immediately",
+        "theme appearance color dark light neon Cadence Dark",
+        StaticPaletteOp::SetTheme(ThemeId::CadenceDark),
+    ),
+    cmd(
+        "theme.midnight_neon",
+        "THEME",
+        "Theme: Midnight Neon",
+        "Switch UI color theme immediately",
+        "theme appearance color dark light neon Midnight Neon",
+        StaticPaletteOp::SetTheme(ThemeId::MidnightNeon),
+    ),
+    cmd(
+        "theme.studio_light",
+        "THEME",
+        "Theme: Studio Light",
+        "Switch UI color theme immediately",
+        "theme appearance color dark light neon Studio Light",
+        StaticPaletteOp::SetTheme(ThemeId::StudioLight),
+    ),
+    cmd(
+        "app.help",
+        "APP",
+        "Keyboard Help & Cheatsheet",
+        "Searchable reference of all decks, keys, mouse gestures, and commands",
+        "help cheatsheet keys bindings mouse wheel pinch manual",
+        StaticPaletteOp::OpenHelp,
+    ),
+    cmd(
+        "app.assets",
+        "APP",
+        "Inspect Sample Assets & Readiness",
+        "Audit sample paths and missing audio files",
+        "assets samples readiness check missing",
+        StaticPaletteOp::OpenAssets,
+    ),
+    cmd(
+        "app.quit",
+        "APP",
+        "Quit Cadence",
+        "Exit Cadence (prompts if unsaved changes exist)",
+        "quit exit close leave bye q",
+        StaticPaletteOp::Quit,
+    ),
+    cmd(
+        "edit.undo",
+        "EDIT",
+        "Undo Last Change",
+        "Step backward in undo history",
+        "undo revert",
+        StaticPaletteOp::Undo,
+    ),
+    cmd(
+        "edit.redo",
+        "EDIT",
+        "Redo Change",
+        "Step forward in redo history",
+        "redo",
+        StaticPaletteOp::Redo,
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{
+        resolve_normal_binding, BindingScope, ChordContext, NormalScope, NormalVerb,
+        OverlaySubMode, CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS,
+        FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS,
+        PROPERTY_BINDINGS, SETTINGS_BINDINGS,
+    };
+    use crate::input::parse_key_stroke;
+    use crate::radial::RadialLeader;
+    use crate::{App, KeyCode, KeyEvent, KeyModifiers};
+    use cadence_core::material::Project;
+    use std::collections::HashSet;
+
+    #[test]
+    fn normal_bindings_have_zero_same_specificity_collisions_and_stay_modeless() {
+        for &scope in NormalScope::ALL {
+            let mut seen_normal: Vec<(KeyCode, u8, NormalVerb)> = Vec::new();
+            for b in NORMAL_BINDINGS {
+                if !b.scope.scope.matches(scope) {
+                    continue;
+                }
+                let spec = b.scope.specificity();
+                if let Some(&(_, _, prev_verb)) = seen_normal
+                    .iter()
+                    .find(|&&(k, s, _)| k == b.key && s == spec)
+                {
+                    panic!(
+                        "Duplicate Normal binding in scope {scope:?} at specificity {spec} for {:?}: {prev_verb:?} vs {:?}",
+                        b.key, b.verb
+                    );
+                }
+                seen_normal.push((b.key, spec, b.verb));
+            }
+
+            // Studio workspace navigation is direct pointer + leader driven, leaving
+            // cursor-motion keys unbound across all Normal scopes.
+            for unbound in [
+                KeyCode::Char('h'),
+                KeyCode::Char('j'),
+                KeyCode::Char('k'),
+                KeyCode::Char('l'),
+                KeyCode::Char(';'),
+                KeyCode::Left,
+                KeyCode::Right,
+                KeyCode::Up,
+                KeyCode::Down,
+            ] {
+                assert!(
+                    resolve_normal_binding(scope, KeyEvent::new(unbound, KeyModifiers::NONE))
+                        .is_none(),
+                    "Cursor-motion key {unbound:?} must stay unbound in workspace scope {scope:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chord_overlay_and_radial_trees_have_zero_collisions_and_unique_command_ids() {
+        for &ctx in ChordContext::ALL {
+            for shifted in [false, true] {
+                let mut seen: Vec<(KeyCode, u8)> = Vec::new();
+                for b in CHORD_BINDINGS {
+                    if !b.scope.matches((ctx, shifted)) {
+                        continue;
+                    }
+                    let spec = b.scope.specificity();
+                    assert!(
+                        !seen.contains(&(b.key, spec)),
+                        "Duplicate Chord binding in ({ctx:?}, shifted={shifted}) for {:?}",
+                        b.key
+                    );
+                    seen.push((b.key, spec));
+                }
+            }
+        }
+
+        for &sub in OverlaySubMode::ALL {
+            for (label, keys) in [
+                (
+                    "SETTINGS",
+                    SETTINGS_BINDINGS
+                        .iter()
+                        .filter(|b| b.scope.matches(sub))
+                        .map(|b| (b.key, b.scope.specificity()))
+                        .chain(
+                            PROPERTY_BINDINGS
+                                .iter()
+                                .filter(|b| b.scope.matches(sub))
+                                .map(|b| (b.key, b.scope.specificity())),
+                        )
+                        .collect::<Vec<_>>(),
+                ),
+                (
+                    "SONG_PROPS",
+                    PROPERTY_BINDINGS
+                        .iter()
+                        .filter(|b| b.scope.matches(sub))
+                        .map(|b| (b.key, b.scope.specificity()))
+                        .collect::<Vec<_>>(),
+                ),
+                (
+                    "FILE_HUB_EXPORT",
+                    FILE_HUB_EXPORT_BINDINGS
+                        .iter()
+                        .filter(|b| b.scope.matches(sub))
+                        .map(|b| (b.key, b.scope.specificity()))
+                        .collect::<Vec<_>>(),
+                ),
+            ] {
+                let mut set = HashSet::new();
+                for pair in keys {
+                    assert!(
+                        set.insert(pair),
+                        "Duplicate {label} binding in {sub:?}: {pair:?}"
+                    );
+                }
+            }
+        }
+
+        for (label, keys) in [
+            (
+                "HELP",
+                HELP_BINDINGS.iter().map(|b| b.key).collect::<Vec<_>>(),
+            ),
+            (
+                "CONFIRM",
+                CONFIRM_BINDINGS.iter().map(|b| b.key).collect::<Vec<_>>(),
+            ),
+            (
+                "INSPECT",
+                INSPECT_BINDINGS.iter().map(|b| b.key).collect::<Vec<_>>(),
+            ),
+            (
+                "FILE_HUB_SAVE",
+                FILE_HUB_SAVE_BINDINGS
+                    .iter()
+                    .map(|b| b.key)
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            let mut set = HashSet::new();
+            for k in keys {
+                assert!(set.insert(k), "Duplicate {label} key {k:?}");
+            }
+        }
+
+        let app = App::new_in_memory(Project::demo(), "leader-spot.json".into()).unwrap();
+        for leader in [
+            RadialLeader::Go,
+            RadialLeader::Transport,
+            RadialLeader::Window,
+            RadialLeader::Lens,
+            RadialLeader::Stage,
+            RadialLeader::Interpolation,
+        ] {
+            let ring = app.build_leader_radial_ring(leader);
+            let mut root_tags = HashSet::new();
+            for p in &ring.petals {
+                if let Some(t) = p.tag {
+                    assert!(
+                        root_tags.insert(t),
+                        "Duplicate tag {t:?} in {leader:?} root radial ring"
+                    );
+                }
+            }
+        }
+
+        let mut ids = HashSet::new();
+        for spec in COMMANDS {
+            assert!(
+                ids.insert(spec.id),
+                "Duplicate CommandSpec id {:?}",
+                spec.id
+            );
+            assert!(!spec.label.is_empty());
+        }
+    }
+
+    #[test]
+    fn studio_actions_resolve_across_lenses() {
+        for &scope in NormalScope::ALL {
+            for (stroke, expected) in [
+                ("`", NormalVerb::OpenPalette),
+                ("q", NormalVerb::OpenTargetPie),
+                ("g", NormalVerb::OpenLeader(crate::RadialLeader::Go)),
+                ("t", NormalVerb::OpenLeader(crate::RadialLeader::Transport)),
+                ("z", NormalVerb::OpenLeader(crate::RadialLeader::Window)),
+                ("v", NormalVerb::OpenLeader(crate::RadialLeader::Lens)),
+                ("e", NormalVerb::ExactValueEntry),
+                ("0", NormalVerb::ResetDefault),
+                ("d", NormalVerb::DuplicateOrDerive),
+                ("Shift+d", NormalVerb::DeriveTransform),
+                ("x", NormalVerb::DeleteOrClear),
+                ("X", NormalVerb::DeleteContainer),
+                ("Space", NormalVerb::TogglePlay),
+                ("Shift+Space", NormalVerb::PlayFromTarget),
+            ] {
+                let key = parse_key_stroke(stroke).unwrap();
+                assert_eq!(
+                    resolve_normal_binding(scope, key).map(|b| b.verb),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_radial_leader_and_target_ring_enforces_max_8_petals_and_left_hand_safe_tags() {
+        use crate::layout::DeckKind;
+        use crate::radial::{
+            is_safe_radial_tag, RadialLeader, RadialPetalKind, RadialRing, RadialTarget,
+            MAX_RADIAL_PETALS,
+        };
+        use crate::{Action, DevicesTab, GraphMode};
+        use cadence_core::mixer::{OutParam, RackRef, RackRole};
+        use cadence_core::params::ParamRef;
+        use cadence_core::rack::RackTemplate;
+
+        fn assert_ring_invariants(title: &str, petals: &[crate::radial::RadialPetal], path: &str) {
+            assert!(
+                petals.len() <= MAX_RADIAL_PETALS,
+                "Radial ring '{path}' ({title}) has {} petals > MAX_RADIAL_PETALS ({})",
+                petals.len(),
+                MAX_RADIAL_PETALS
+            );
+            let mut seen_tags = HashSet::new();
+            for petal in petals {
+                if let Some(tag) = petal.tag {
+                    assert!(
+                        is_safe_radial_tag(tag),
+                        "Radial petal '{}' in '{path}' has non-left-hand tag {tag:?}",
+                        petal.label
+                    );
+                    assert!(
+                        seen_tags.insert(tag),
+                        "Radial ring '{path}' ({title}) has duplicate petal tag {tag:?}",
+                    );
+                }
+                if let RadialPetalKind::SubRing {
+                    title: sub_title,
+                    petals: sub_petals,
+                } = &petal.kind
+                {
+                    assert_ring_invariants(
+                        sub_title,
+                        sub_petals,
+                        &format!("{path} → {}", petal.label),
+                    );
+                }
+            }
+        }
+
+        let assert_ring = |ring: &RadialRing, path: &str| {
+            assert_ring_invariants(&ring.title, &ring.petals, path);
+        };
+
+        let mut app = App::new_in_memory(Project::demo(), "radial-invariants.json".into()).unwrap();
+        app.apply(Action::CreateRack {
+            name: "KitForRadial".into(),
+            role: RackRole::Voice,
+            sound: Some(crate::workflow::SoundChoice::Template(RackTemplate::Kit)),
+        })
+        .unwrap();
+        app.apply(Action::AddEffect {
+            rack: RackRef::Master,
+            kind: "filter".into(),
+        })
+        .unwrap();
+        app.apply(Action::AddEffect {
+            rack: RackRef::Master,
+            kind: "reverb".into(),
+        })
+        .unwrap();
+
+        for leader in [
+            RadialLeader::Go,
+            RadialLeader::Transport,
+            RadialLeader::Window,
+            RadialLeader::Lens,
+            RadialLeader::Stage,
+            RadialLeader::Interpolation,
+        ] {
+            let ring = app.build_radial_ring(RadialTarget::Leader(leader));
+            assert_ring(&ring, &format!("Leader::{leader:?}"));
+        }
+
+        // Verify Lens Pie across every deck mode.
+        for deck in [
+            DeckKind::Arrange,
+            DeckKind::Pattern,
+            DeckKind::Rack,
+            DeckKind::Bank,
+            DeckKind::Sample,
+            DeckKind::Graph,
+            DeckKind::Midi,
+            DeckKind::Mixer,
+        ] {
+            let _ = app.open_deck(deck);
+            let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
+            assert_ring(&ring, &format!("Lens::{deck:?}"));
+        }
+        app.set_graph_mode(GraphMode::Composition);
+        assert_ring(
+            &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
+            "Lens::GraphComposition",
+        );
+        app.open_devices_tab(DevicesTab::Midi);
+        assert_ring(
+            &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
+            "Lens::DevicesMidi",
+        );
+
+        let lane_id = app.project().lanes[0].id;
+        let placement_id = app.project().lanes[0].placements[0].id;
+        let instance_id = app.project().instances[0].id;
+        let synth_id = app.project().racks[0].id;
+        let kit_id = app
+            .project()
+            .racks
+            .iter()
+            .find(|r| r.name == "KitForRadial")
+            .unwrap()
+            .id;
+        let cable_id = app.project().racks[0].voice_patch().unwrap().zones[0].cables[0].id;
+        let filter_fx = app.project().master.chain[0].id;
+        let reverb_fx = app.project().master.chain[1].id;
+        let rack0 = RackRef::Rack(synth_id);
+
+        let mut targets = vec![
+            RadialTarget::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step: 0,
+            },
+            RadialTarget::ArrangeLane { lane_id },
+            RadialTarget::ArrangeSection { instance_id },
+            RadialTarget::RackModule {
+                rack_id: synth_id,
+                zone_id: 1,
+                module_id: 1,
+            },
+            RadialTarget::RackCable {
+                rack_id: synth_id,
+                zone_id: 1,
+                cable_id,
+            },
+            RadialTarget::RackZone {
+                rack_id: kit_id,
+                zone_id: 1,
+            },
+            RadialTarget::Effect {
+                rack: RackRef::Master,
+                device_id: filter_fx,
+            },
+            RadialTarget::Effect {
+                rack: RackRef::Master,
+                device_id: reverb_fx,
+            },
+            RadialTarget::MixerRack { rack: rack0 },
+            RadialTarget::MixerRack {
+                rack: RackRef::Master,
+            },
+            RadialTarget::Sample {
+                rack_id: kit_id,
+                zone_id: 1,
+                module_id: 1,
+                slice_index: None,
+            },
+            RadialTarget::Sample {
+                rack_id: kit_id,
+                zone_id: 1,
+                module_id: 1,
+                slice_index: Some(0),
+            },
+            RadialTarget::Bank {
+                lane_idx: 0,
+                slot_idx: Some(0),
+            },
+            RadialTarget::Bank {
+                lane_idx: 0,
+                slot_idx: None,
+            },
+            RadialTarget::GraphNode {
+                is_composition: false,
+                col: 0,
+                row: 0,
+            },
+            RadialTarget::GraphNode {
+                is_composition: true,
+                col: 0,
+                row: 0,
+            },
+            RadialTarget::MacroSlot { index: 0 },
+            RadialTarget::FocusedParam {
+                address: ParamRef::Out {
+                    rack: rack0,
+                    param: OutParam::Gain,
+                },
+            },
+        ];
+        for node in &app.project().nodes {
+            targets.push(RadialTarget::PatternStep {
+                node_id: node.id,
+                step: 0,
+            });
+            targets.push(RadialTarget::PatternStep {
+                node_id: node.id,
+                step: 1,
+            });
+        }
+        for deck in [
+            DeckKind::Arrange,
+            DeckKind::Pattern,
+            DeckKind::Rack,
+            DeckKind::Effect,
+            DeckKind::Mixer,
+            DeckKind::Sample,
+            DeckKind::Bank,
+            DeckKind::Macros,
+            DeckKind::Graph,
+            DeckKind::Take,
+            DeckKind::Midi,
+            DeckKind::Output,
+        ] {
+            targets.push(RadialTarget::DeckGeneric { deck });
+        }
+
+        for target in targets {
+            let ring = app.build_radial_ring(target);
+            assert_ring(&ring, &format!("{target:?}"));
+        }
+    }
+
+    #[test]
+    fn command_catalog_leader_radial_paths_match_authoritative_pie_trees() {
+        use crate::radial::{RadialLeader, RadialPetalKind};
+        use crate::App;
+        use cadence_core::material::Project;
+        use std::path::PathBuf;
+
+        let app =
+            App::new_in_memory(Project::demo(), PathBuf::from("catalog_pie_paths.json")).unwrap();
+        let shortcuts = app.palette_shortcuts();
+        for spec in COMMANDS {
+            let shortcut = shortcuts.label(spec.op);
+            for clause in shortcut.split(" · ") {
+                for alt in clause.split(" / ") {
+                    let parts: Vec<&str> = alt.split(" → ").map(str::trim).collect();
+                    if parts.len() < 2 {
+                        continue;
+                    }
+                    let leader = match parts[0] {
+                        "G" => RadialLeader::Go,
+                        "T" => RadialLeader::Transport,
+                        "Z" => RadialLeader::Window,
+                        _ => continue,
+                    };
+                    let root = app.build_leader_radial_ring(leader);
+                    let mut cur_title = root.title;
+                    let mut cur_petals = root.petals;
+                    for (depth, step_str) in parts[1..].iter().enumerate() {
+                        assert_eq!(
+                            step_str.chars().count(),
+                            1,
+                            "command `{}` radial step `{step_str}` in `{}` must be a 1-char SafeTag",
+                            spec.id,
+                            shortcut
+                        );
+                        let tag = step_str.chars().next().unwrap().to_ascii_lowercase();
+                        let petal = cur_petals
+                            .iter()
+                            .find(|p| p.tag == Some(tag))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "command `{}` shortcut `{}` missing tag `{tag}` in ring `{}`",
+                                    spec.id, shortcut, cur_title
+                                )
+                            })
+                            .clone();
+                        let is_last = depth + 2 == parts.len();
+                        match petal.kind {
+                            RadialPetalKind::SubRing {
+                                title: sub_title,
+                                petals: sub_petals,
+                            } => {
+                                assert!(
+                                    !is_last,
+                                    "command `{}` shortcut `{}` stopped on SubRing `{}` instead of an Action",
+                                    spec.id, shortcut, sub_title
+                                );
+                                cur_title = sub_title;
+                                cur_petals = sub_petals;
+                            }
+                            RadialPetalKind::Action { .. } => {
+                                assert!(
+                                    is_last,
+                                    "command `{}` shortcut `{}` traversed past Action petal `{}`",
+                                    spec.id, shortcut, petal.label
+                                );
+                            }
+                            other => panic!(
+                                "command `{}` shortcut `{}` hit non-action petal `{other:?}`",
+                                spec.id, shortcut
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

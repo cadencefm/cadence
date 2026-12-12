@@ -17,22 +17,23 @@ use super::controls::{
     PCF_CTRL_ENABLE, TR808_SELECTOR_SPECS, TR909_CTRL_FLAM, TRACK_808, TRACK_909, TRACK_COMP,
     TRACK_DELAY, TRACK_DIST, TRACK_MIXER, TRACK_PCF,
 };
-use super::model::RbsSong;
+use super::model::{DrumPattern, RbsSong, Tb303Pattern, RBS_PATTERN_COUNT};
 use super::patterns::{
     drum_pattern_has_accent, drum_pattern_non_empty, drum_pattern_to_notes,
     tb303_pattern_non_empty, tb303_pattern_to_notes, tb303_step_to_event, NodeCatalog,
     Tb303NextStep,
 };
-use super::{clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR};
+use super::{
+    bundled_preset_catalog, clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR,
+};
 use anyhow::{Context, Result};
-use cadence_core::config::UserConfig;
 use cadence_core::material::{
-    InstrumentInstance, Lane, Launchable, MixerGraph, Node, PhaseMode, Placement, Project,
-    MAX_GLOBAL_MODULATIONS, MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
+    Lane, Launchable, Node, PhaseMode, Placement, Project, MAX_GLOBAL_MODULATIONS,
+    MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, CompressorPatch, DelayMode,
-    DelayPatch, DriveMode, DrivePatch, EffectDevice, EffectKind, FilterPatch, MasterChannel,
+    CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectDevice, EffectKind,
+    FilterPatch, Rack, RackRef, RackSend,
 };
 use cadence_core::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use cadence_core::presets::PresetCatalog;
@@ -105,11 +106,26 @@ fn pattern_time_at(phase: PhaseMode, start_step: u32, offset_steps: i32, song_st
 }
 
 impl RbsSong {
+    #[inline]
+    fn tb303_pattern(&self, dev: usize, p_idx: usize) -> &Tb303Pattern {
+        &self.tb303[dev.min(1)].patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
+    #[inline]
+    fn tr808_pattern(&self, p_idx: usize) -> &DrumPattern {
+        &self.tr808.patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
+    #[inline]
+    fn tr909_pattern(&self, p_idx: usize) -> &DrumPattern {
+        &self.tr909.patterns[p_idx.min(RBS_PATTERN_COUNT - 1)]
+    }
+
     fn device_pattern_len(&self, dev: usize, p_idx: usize) -> usize {
         match dev {
-            0 | 1 => usize::from(self.tb303[dev].patterns[p_idx].length.clamp(1, 16)),
-            2 => usize::from(self.tr808.patterns[p_idx].length.clamp(1, 16)),
-            _ => usize::from(self.tr909.patterns[p_idx].length.clamp(1, 16)),
+            0 | 1 => usize::from(self.tb303_pattern(dev, p_idx).length.clamp(1, 16)),
+            2 => usize::from(self.tr808_pattern(p_idx).length.clamp(1, 16)),
+            _ => usize::from(self.tr909_pattern(p_idx).length.clamp(1, 16)),
         }
     }
 
@@ -121,7 +137,7 @@ impl RbsSong {
     ) -> DevicePatternBuild {
         match dev {
             0 | 1 => {
-                let pat = &self.tb303[dev].patterns[state.p_idx];
+                let pat = self.tb303_pattern(dev, state.p_idx);
                 let (length_steps, events) = tb303_pattern_to_notes(pat);
                 DevicePatternBuild {
                     length_steps,
@@ -130,7 +146,7 @@ impl RbsSong {
                 }
             }
             2 => {
-                let pat = &self.tr808.patterns[state.p_idx];
+                let pat = self.tr808_pattern(state.p_idx);
                 let (length_steps, events) =
                     drum_pattern_to_notes(pat, false, state.sel_mask, state.accent, 0, song_bpm);
                 DevicePatternBuild {
@@ -140,7 +156,7 @@ impl RbsSong {
                 }
             }
             _ => {
-                let pat = &self.tr909.patterns[state.p_idx];
+                let pat = self.tr909_pattern(state.p_idx);
                 let (length_steps, events) =
                     drum_pattern_to_notes(pat, true, 0, state.accent, state.flam_iv, song_bpm);
                 DevicePatternBuild {
@@ -153,9 +169,10 @@ impl RbsSong {
     }
 
     /// Convert this parsed ReBirth song into a validated native Cadence `Project`
-    /// using the default discovered external [`PresetCatalog`].
+    /// using local/bundled preset roots (use [`Self::to_cadence_project_with_presets`]
+    /// to supply a caller-managed [`PresetCatalog`]).
     pub fn to_cadence_project(&self, fallback_title: &str) -> Result<Project> {
-        let catalog = PresetCatalog::discover(&[], None, &UserConfig::load_default());
+        let catalog = bundled_preset_catalog(None);
         Ok(self
             .to_cadence_project_with_presets(fallback_title, &catalog)?
             .0)
@@ -426,38 +443,25 @@ impl RbsSong {
         let init_comp_target = *init_comp_target;
         let init_pcf_target = *init_pcf_target;
 
-        // Build Mixer: 3 or 4 Audio Channels -> 2 Unity Group Busses (Synths, Drums) + 1 Echo Return -> Master.
-        let ch_names = ["TB-303 A", "TB-303 B", "TR-808", "TR-909"];
-        let ch_ids: Vec<u64> = (0..dev_count).map(|_| fresh()).collect();
-        let synths_group_id = fresh();
-        let drums_group_id = fresh();
+        // Build unified Sound Racks: 3 or 4 Voice Racks -> 2 Unity Bus Racks (Synths, Drums) +
+        // 1 Echo Return Rack -> Master Rack.
+        let rack_names = ["TB-303 A", "TB-303 B", "TR-808", "TR-909"];
+        let rack_ids: Vec<u64> = (0..dev_count).map(|_| fresh()).collect();
+        let synths_bus_id = fresh();
+        let drums_bus_id = fresh();
         let echo_id = fresh();
         let delay_dev_id = fresh();
 
-        let mut synths_ch = Channel::new(synths_group_id, ChannelKind::Group, "Synths");
-        synths_ch.strip = ChannelStrip {
-            gain: 1.0,
-            pan: 0.0,
-        };
-        synths_ch.output = ChannelRef::Master;
+        let synths_bus = Rack::bus(synths_bus_id, "Synths");
+        let drums_bus = Rack::bus(drums_bus_id, "Drums");
 
-        let mut drums_ch = Channel::new(drums_group_id, ChannelKind::Group, "Drums");
-        drums_ch.strip = ChannelStrip {
-            gain: 1.0,
-            pan: 0.0,
+        let mut echo_rack = Rack::return_rack(echo_id, "Echo");
+        echo_rack.out.gain = if init_delay[0] != 0 {
+            RBS_ECHO_RETURN_GAIN
+        } else {
+            0.0
         };
-        drums_ch.output = ChannelRef::Master;
-
-        let mut echo_ch = Channel::new(echo_id, ChannelKind::Return, "Echo");
-        echo_ch.strip = ChannelStrip {
-            gain: if init_delay[0] != 0 {
-                RBS_ECHO_RETURN_GAIN
-            } else {
-                0.0
-            },
-            pan: rbs_pan(init_delay[4]),
-        };
-        echo_ch.output = ChannelRef::Master;
+        echo_rack.out.pan = rbs_pan(init_delay[4]);
         let mut delay_dev = EffectDevice::delay(delay_dev_id);
         delay_dev.kind = EffectKind::Delay(DelayPatch {
             mode: DelayMode::Stereo,
@@ -465,7 +469,7 @@ impl RbsSong {
             feedback: rbs_delay_feedback(init_delay[3]),
             mix: 1.0,
         });
-        echo_ch.inserts.push(delay_dev);
+        echo_rack.chain.push(delay_dev);
 
         let build_comp_device = |cid: u64,
                                  first_s: u32,
@@ -494,26 +498,26 @@ impl RbsSong {
         let mut drive_dev_ids: [Option<u64>; 4] = [None; 4];
         let mut pcf_dev_ids: [Option<u64>; 4] = [None; 4];
         let mut comp_dev_ids: [Option<u64>; 4] = [None; 4];
-        let mut channels = Vec::with_capacity(dev_count + 3);
+        let mut racks = Vec::with_capacity(dev_count + 3);
 
         for c in 0..dev_count {
-            let mut ch = Channel::new(ch_ids[c], ChannelKind::Audio, ch_names[c]);
-            ch.output = ChannelRef::Channel(if c < 2 {
-                synths_group_id
-            } else {
-                drums_group_id
-            });
-            ch.strip = ChannelStrip {
-                gain: if ch_init_en[c] != 0 {
-                    (rbs_level(ch_init_lvl[c]) * rbs_channel_gain_scale(c)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                },
-                pan: rbs_pan(ch_init_pan[c]),
+            let voice_patch = match c {
+                0 => rack_patch_for_303(&init_303[0], self.vintage, presets, &mut notices),
+                1 => rack_patch_for_303(&init_303[1], self.vintage, presets, &mut notices),
+                2 => tr808_kit_from_params(init_808, sel_modes_808, presets, &mut notices)?,
+                _ => tr909_kit_from_params(init_909, presets, &mut notices),
             };
+            let mut rack = Rack::voice(rack_ids[c], rack_names[c], voice_patch);
+            rack.out.output = RackRef::Rack(if c < 2 { synths_bus_id } else { drums_bus_id });
+            rack.out.gain = if ch_init_en[c] != 0 {
+                (rbs_level(ch_init_lvl[c]) * rbs_channel_gain_scale(c)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            rack.out.pan = rbs_pan(ch_init_pan[c]);
             let send_amt = rbs_level(ch_init_send_u8[c]) * RBS_ECHO_SEND_SCALE;
             if send_amt > 0.0 || (self.song_mode && series_varies(&ch_send_series[c])) {
-                ch.sends.push(ChannelSend {
+                rack.out.sends.push(RackSend {
                     target: echo_id,
                     amount: send_amt,
                 });
@@ -535,7 +539,7 @@ impl RbsSong {
                     output_db: rbs_dist_output_db(drive0),
                     mix: if active_at_0 { 1.0 } else { 0.0 },
                 });
-                ch.inserts.push(drv);
+                rack.chain.push(drv);
                 drive_dev_ids[c] = Some(did);
             }
 
@@ -555,72 +559,37 @@ impl RbsSong {
                     let raw = series_val(&pcf_params[i], first_s, init_pcf[usize::from(spec.ctrl)]);
                     let _ = flt.write_native(spec.param, (spec.to_native)(raw));
                 }
-                ch.inserts.push(flt);
+                rack.chain.push(flt);
                 pcf_dev_ids[c] = Some(pid);
             }
 
             if let Some(first_s) = fx.first_active_comp((c + 2) as u8) {
                 let cid = fresh();
                 let active_at_0 = init_comp[0] != 0 && init_comp_target == (c + 2) as u8;
-                ch.inserts
+                rack.chain
                     .push(build_comp_device(cid, first_s, active_at_0, 1.2, 90.0));
                 comp_dev_ids[c] = Some(cid);
             }
 
-            channels.push(ch);
+            racks.push(rack);
         }
-        channels.push(synths_ch);
-        channels.push(drums_ch);
-        let echo_vec_idx = channels.len();
-        channels.push(echo_ch);
+        racks.push(synths_bus);
+        racks.push(drums_bus);
+        let echo_vec_idx = racks.len();
+        racks.push(echo_rack);
 
         // Calibrate Master headroom cleanly for unity-gain Master summing (no hidden tanh clamp)
         // so full mixes stay below 0 dBFS while Master = 0 remains truly silent.
-        let mut master = MasterChannel {
-            strip: ChannelStrip {
-                gain: rbs_master_gain(init_master_lvl),
-                pan: 0.0,
-            },
-            inserts: Vec::new(),
-        };
+        let mut master = Rack::master();
+        master.out.gain = rbs_master_gain(init_master_lvl);
         let mut master_comp_id: Option<u64> = None;
         if let Some(first_s) = fx.first_active_comp(1) {
             let cid = fresh();
             let active_at_0 = init_comp[0] != 0 && init_comp_target == 1;
             master
-                .inserts
+                .chain
                 .push(build_comp_device(cid, first_s, active_at_0, 8.0, 95.0));
             master_comp_id = Some(cid);
-        }
-
-        // Build 3 Instruments (ReBirth 1.x) or 4 Instruments (ReBirth 2.0).
-        let inst_ids: Vec<u64> = (0..dev_count).map(|_| fresh()).collect();
-        let mut instruments = Vec::with_capacity(dev_count);
-        instruments.push(InstrumentInstance {
-            id: inst_ids[0],
-            name: "TB-303 A".into(),
-            rack: rack_patch_for_303(&init_303[0], self.vintage, presets, &mut notices),
-            channel: ch_ids[0],
-        });
-        instruments.push(InstrumentInstance {
-            id: inst_ids[1],
-            name: "TB-303 B".into(),
-            rack: rack_patch_for_303(&init_303[1], self.vintage, presets, &mut notices),
-            channel: ch_ids[1],
-        });
-        instruments.push(InstrumentInstance {
-            id: inst_ids[2],
-            name: "TR-808".into(),
-            rack: tr808_kit_from_params(init_808, sel_modes_808, presets, &mut notices),
-            channel: ch_ids[2],
-        });
-        if has_909 {
-            instruments.push(InstrumentInstance {
-                id: inst_ids[3],
-                name: "TR-909".into(),
-                rack: tr909_kit_from_params(init_909, presets, &mut notices),
-                channel: ch_ids[3],
-            });
         }
 
         // Build Nodes, Lanes, and Event-Driven Sub-Bar Coalesced Placements.
@@ -660,7 +629,7 @@ impl RbsSong {
                     flam_iv: 0,
                 },
                 2 => {
-                    let pat = &self.tr808.patterns[p_idx];
+                    let pat = self.tr808_pattern(p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let mut mask = 0u8;
                     for (i, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
@@ -686,7 +655,7 @@ impl RbsSong {
                     }
                 }
                 _ => {
-                    let pat = &self.tr909.patterns[p_idx];
+                    let pat = self.tr909_pattern(p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let has_flam = pat.steps[..pat_len]
                         .iter()
@@ -747,7 +716,7 @@ impl RbsSong {
         // Pass 1: Materialize Song-Mode (or Pattern-Mode) placed segments first so they own
         // canonical base nodes, node budget priority, and leading `lane.launch` slots.
         for dev in 0..dev_count {
-            let mut lane = Lane::new(fresh(), ch_names[dev], inst_ids[dev]);
+            let mut lane = Lane::new(fresh(), rack_names[dev], rack_ids[dev]);
             let mut state_node_map: HashMap<SegmentState, u64> = HashMap::new();
             let mut slot_variant_counts: HashMap<usize, usize> = HashMap::new();
 
@@ -829,7 +798,7 @@ impl RbsSong {
                             flam_iv: 0,
                         },
                         2 => {
-                            let pat = &self.tr808.patterns[p_idx];
+                            let pat = self.tr808_pattern(p_idx);
                             let pat_len = usize::from(pat.length.clamp(1, 16));
                             let mut mask = 0u8;
                             for (i, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
@@ -860,7 +829,7 @@ impl RbsSong {
                             }
                         }
                         _ => {
-                            let pat = &self.tr909.patterns[p_idx];
+                            let pat = self.tr909_pattern(p_idx);
                             let pat_len = usize::from(pat.length.clamp(1, 16));
                             let has_flam = pat.steps[..pat_len]
                                 .iter()
@@ -982,7 +951,7 @@ impl RbsSong {
                 // `NoteEvent.offset` without splitting the placement or cloning the node).
                 let mut slide_boundary_fix: Option<NoteEvent> = None;
                 if dev < 2 && seg_len > 0 {
-                    let pat = &self.tb303[dev].patterns[state.p_idx];
+                    let pat = self.tb303_pattern(dev, state.p_idx);
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let last_song_step = seg.end_step - 1;
                     let last_pat_time = pattern_time_at(
@@ -1003,7 +972,7 @@ impl RbsSong {
                             let next_seg = resolved[seg_idx + 1];
                             match next_seg.state {
                                 Some(ns) => {
-                                    let npat = &self.tb303[dev].patterns[ns.p_idx];
+                                    let npat = self.tb303_pattern(dev, ns.p_idx);
                                     let nlen = usize::from(npat.length.clamp(1, 16));
                                     let ntime = pattern_time_at(
                                         next_seg.phase,
@@ -1022,7 +991,7 @@ impl RbsSong {
                         } else if !self.song_mode || self.loop_on {
                             match resolved.first().and_then(|s0| s0.state.map(|st| (s0, st))) {
                                 Some((s0, st0)) => {
-                                    let pat0 = &self.tb303[dev].patterns[st0.p_idx];
+                                    let pat0 = self.tb303_pattern(dev, st0.p_idx);
                                     let len0 = usize::from(pat0.length.clamp(1, 16));
                                     let t0 = pattern_time_at(s0.phase, 0, s0.offset_steps, 0);
                                     if pat0.steps[t0.rem_euclid(len0 as i64) as usize].rest {
@@ -1093,14 +1062,7 @@ impl RbsSong {
         // live launchpad (`lane.launch`, up to `MAX_LANE_LAUNCHABLES = 32`) via the exact same
         // shared materializer, without ever touching Song-Mode placements or rendered audio.
         for dev in 0..dev_count {
-            let bank_len = match dev {
-                0 => self.tb303[0].patterns.len(),
-                1 => self.tb303[1].patterns.len(),
-                2 => self.tr808.patterns.len(),
-                _ => self.tr909.patterns.len(),
-            }
-            .min(32);
-            for p_idx in 0..bank_len {
+            for p_idx in 0..RBS_PATTERN_COUNT {
                 if lanes[dev].launch.len() >= MAX_LANE_LAUNCHABLES {
                     break;
                 }
@@ -1126,8 +1088,7 @@ impl RbsSong {
             has_909,
             dev_count,
             prefixes,
-            ch_ids: &ch_ids,
-            inst_ids: &inst_ids,
+            rack_ids: &rack_ids,
             echo_id,
             echo_vec_idx,
             delay_dev_id,
@@ -1140,8 +1101,7 @@ impl RbsSong {
             &fx,
             &routing,
             &mut master,
-            &mut channels,
-            &mut instruments,
+            &mut racks,
             &mut nodes,
             &mut used_names,
             &mut fresh,
@@ -1175,7 +1135,7 @@ impl RbsSong {
             dev_count,
             &all_bar_states,
             &pat_non_empty,
-            &channels,
+            &racks,
             &modulations,
             &nodes,
             &mut lanes,
@@ -1184,20 +1144,23 @@ impl RbsSong {
 
         let project = Project {
             version: VERSION,
-            title: sanitize_title(&self.title, fallback_title),
-            bpm: song_bpm,
+            title: cadence_core::domain::SongName::parse(sanitize_title(
+                &self.title,
+                fallback_title,
+            ))?,
+            bpm: cadence_core::domain::Bpm::new(song_bpm)?,
             time_signature: TimeSignature::COMMON,
             root_midi: drum_midi::BD, // C2 (36)
             scale: (0..12).collect(), // Chromatic scale for exact 303 notes (drums use fixed MIDI)
-            bars,
+            bars: bars.try_into()?,
             harmony: None,
             feel: None,
             nodes,
-            instruments,
+            racks,
+            master,
             lanes,
             sections,
             instances,
-            mixer: MixerGraph { master, channels },
             ducks: Vec::new(),
             modulations,
             // Leave Macros unbound on `.rbs` import so direct knob edits to 303A/B Cutoff/Res,

@@ -1,13 +1,13 @@
 //! Projection, miniature dependency-graph preview, control-target diagnostics, and shortcut tests for `Draft`.
 use super::form::{
-    DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
+    DraftCandidate, DraftField, DraftFieldView, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
 };
-use super::pattern::{Draft, NewKind, Operation};
+use super::pattern::Draft;
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Node, NodeBody, NodeType, NodeValue, Project, MAX_NODES};
 use cadence_core::music::note_name;
-use cadence_core::params::{resolve_control_for_rack, ControlResolveError, ValueMode};
+use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::{HashSet, VecDeque};
 
 impl Draft {
@@ -24,23 +24,22 @@ impl Draft {
         let candidates = if self.field.is_reference() {
             self.references(project, self.field)
         } else {
-            self.choices()
+            self.field
+                .material_options()
                 .iter()
-                .map(|&(key, label, detail)| DraftCandidate {
+                .map(|option| DraftCandidate {
                     id: None,
-                    key: Some(key),
-                    label: label.into(),
-                    detail: detail.into(),
+                    key: Some(option.key),
+                    label: option.label.into(),
+                    detail: option.detail.into(),
                 })
                 .collect()
         };
         let selected = if self.field.is_reference() {
             let current = self.reference(self.field);
             candidates.iter().position(|c| c.id == current)
-        } else if self.field.is_choice() {
-            Some(self.choice_index())
         } else {
-            None
+            self.selected_option(self.field).map(|(index, _)| index)
         };
         let (mut summary, mut preview) =
             match self
@@ -81,7 +80,7 @@ impl Draft {
                 ),
             };
         if self.field == DraftField::Name && self.requires_bank_name(project) {
-            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · Enter / Ctrl+Enter accepts default".into();
+            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · accept the suggested name or type a new one".into();
         } else if self.field == DraftField::Name && self.allows_unnamed(project) {
             summary = "Leave blank to keep inline (unnamed) or enter a name to show in Bank".into();
         } else if self.field == DraftField::ControlTarget {
@@ -95,98 +94,15 @@ impl Draft {
             }
         }
         if self.field.is_reference() && candidates.is_empty() {
-            summary = if self.query.is_empty() {
+            summary = if self.input.query.is_empty() {
                 format!(
-                    "No compatible {}. Esc returns to create material first.",
+                    "No compatible {}. Create compatible material first.",
                     self.field.label().to_lowercase()
                 )
             } else {
-                "No matching sources. Esc clears the filter; choose only a visible result.".into()
+                "No matching sources. Clear the filter to see more choices.".into()
             };
         }
-        let esc_label = if self.searching || !self.query.is_empty() {
-            "clear filter"
-        } else {
-            "cancel"
-        };
-        let hints = if self.field.is_reference() && self.searching {
-            vec![
-                ("type", "filter"),
-                ("↑/↓", "select"),
-                ("Enter/Tab", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Shift+Tab", "back"),
-                ("Esc", "clear filter"),
-            ]
-        } else if self.field == DraftField::ExtraNodes {
-            vec![
-                ("j/k", "select"),
-                ("/", "filter"),
-                ("Enter", "add / done"),
-                ("Ctrl+Enter", "commit"),
-                ("x", "pop extra"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field.is_reference() {
-            vec![
-                ("j/k", "select"),
-                ("/", "filter"),
-                ("Enter", "choose"),
-                ("Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", esc_label),
-            ]
-        } else if self.field.is_choice() {
-            vec![
-                (
-                    match self.field {
-                        DraftField::Kind => "n/r/d/v/s/g/e",
-                        DraftField::Operation => "shortcut",
-                        DraftField::ArpMode => "u/d/p/r",
-                        DraftField::ValueUnit => "n/d",
-                        _ => "h/r",
-                    },
-                    "choose",
-                ),
-                ("j/k", "select"),
-                ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel"),
-            ]
-        } else {
-            vec![
-                (
-                    "type",
-                    if self.replace_on_type {
-                        "replace selected text"
-                    } else {
-                        "edit text"
-                    },
-                ),
-                (
-                    "Enter",
-                    if self.field == DraftField::Name
-                        && self.name.trim().is_empty()
-                        && self.names_itself()
-                    {
-                        "name automatically"
-                    } else if self.field == DraftField::Name
-                        && self.name.trim().is_empty()
-                        && self.allows_unnamed(project)
-                    {
-                        "keep inline"
-                    } else {
-                        "accept"
-                    },
-                ),
-                ("Ctrl+Enter", "commit"),
-                ("Ctrl+u", "clear"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel"),
-            ]
-        };
         DraftView {
             title: if let Some((_, input, reader)) = &self.wrap {
                 format!(
@@ -210,38 +126,22 @@ impl Draft {
             fields,
             field: self.field,
             field_label: self.field.label().into(),
-            input: if self.field.is_reference() {
-                DraftInput::Reference
-            } else if self.field.is_choice() {
-                DraftInput::Choice
-            } else if matches!(
-                self.field,
-                DraftField::Name
-                    | DraftField::ControlTarget
-                    | DraftField::LowMidi
-                    | DraftField::HighMidi
-            ) {
-                DraftInput::Text
-            } else {
-                DraftInput::Number
-            },
+            input: self.field.pattern_input_kind(),
             text: self.text().unwrap_or("").into(),
-            replace_on_type: self.replace_on_type,
-            query: self.query.clone(),
-            searching: self.searching,
+            replace_on_type: self.input.replace_on_type,
+            query: self.input.query.clone(),
+            searching: self.input.searching,
             candidates,
             selected,
+            scroll_offset: None,
             summary,
             preview,
-            error: self.error.clone(),
-            hints,
+            error: self.input.error.clone(),
+            can_commit: true,
         }
     }
 
-    fn wrap_instrument<'a>(
-        &self,
-        project: &'a Project,
-    ) -> Option<&'a cadence_core::material::InstrumentInstance> {
+    fn wrap_rack<'a>(&self, project: &'a Project) -> Option<&'a cadence_core::mixer::Rack> {
         let (site, ..) = self.wrap.as_ref()?;
         let lane_id = match *site {
             ChainSite::Placement(pid) => project.block(pid, None).map(|b| b.lane),
@@ -249,43 +149,44 @@ impl Draft {
             ChainSite::Node(_) => None,
         }?;
         let lane = project.lane(lane_id)?;
-        project.instrument(lane.instrument)
+        project.voice_rack(lane.rack)
     }
 
     fn control_target_diagnostic(&self, project: &Project) -> Option<String> {
-        let inst = self.wrap_instrument(project)?;
-        let raw = self.control_target.trim();
+        let rack_obj = self.wrap_rack(project)?;
+        let patch = rack_obj.voice_patch()?;
+        let raw = self.transform.control_target.trim();
         if raw.is_empty() {
             return Some(format!(
                 "Enter a pin or parameter name on {} (e.g. cutoff, resonance, Module.param)",
-                inst.name
+                rack_obj.name
             ));
         }
-        match resolve_control_for_rack(raw, &inst.rack) {
-            Ok(ip) => Some(format!(
+        match resolve_control_for_rack(raw, patch) {
+            Ok(vp) => Some(format!(
                 "Resolves on {} → {}",
-                inst.name,
-                crate::links_ui::format_instrument_param_short(project, inst.id, ip)
+                rack_obj.name,
+                crate::links_ui::format_voice_param_short(project, rack_obj.id, vp)
             )),
             Err(ControlResolveError::Ambiguous(matches)) => Some(format!(
                 "Ambiguous on {} ({}) — qualify as Module.param",
-                inst.name,
+                rack_obj.name,
                 matches.join(", ")
             )),
             Err(ControlResolveError::NotFound) => Some(format!(
                 "No match for '{raw}' on {} (ignored unless another lane's Rack matches)",
-                inst.name
+                rack_obj.name
             )),
         }
     }
 
     fn control_target_pins_hint(&self, project: &Project) -> Option<String> {
-        let inst = self.wrap_instrument(project)?;
-        let mut names: Vec<String> = inst
-            .rack
+        let rack_obj = self.wrap_rack(project)?;
+        let patch = rack_obj.voice_patch()?;
+        let mut names: Vec<String> = patch
             .panel_pins
             .iter()
-            .filter(|pin| inst.rack.supports_automatable_param(pin.target))
+            .filter(|pin| patch.supports_automatable_param(pin.target))
             .map(|pin| pin.display_label().to_string())
             .take(6)
             .collect();
@@ -296,86 +197,26 @@ impl Draft {
                     .map(|p| p.name().to_string()),
             );
         }
-        (!names.is_empty()).then(|| format!("{} pins: {}", inst.name, names.join(", ")))
+        (!names.is_empty()).then(|| format!("{} pins: {}", rack_obj.name, names.join(", ")))
     }
 
     fn field_value(&self, project: &Project, field: DraftField) -> String {
+        if let Some((_, selected)) = self.selected_option(field) {
+            return selected.label.into();
+        }
+        if let Some(text) = self.text_for_field(field) {
+            if field == DraftField::Name && text.trim().is_empty() {
+                if self.names_itself() {
+                    return "automatic".into();
+                }
+                if self.allows_unnamed(project) {
+                    return "inline (unnamed)".into();
+                }
+            }
+            return text.into();
+        }
         match field {
-            DraftField::Kind => match self.kind {
-                NewKind::Notes => "Notes",
-                NewKind::Rhythm => "Rhythm",
-                NewKind::Degrees => "Degrees / Hold",
-                NewKind::Values => "Normalized values",
-                NewKind::Seed => "Seeded normalized values",
-                NewKind::SeedDegrees => "Seeded degree values",
-                NewKind::Euclidean => "Euclidean rhythm",
-            }
-            .into(),
-            DraftField::Operation => match self.operation {
-                Operation::Follow => "Follow",
-                Operation::Mask => "Mask",
-                Operation::Transpose => "Transpose",
-                Operation::Velocity => "Velocity",
-                Operation::Shape => "Shape",
-                Operation::Control => "Control",
-                Operation::From => "Notes from values",
-                Operation::TimeScale => "Time scale",
-                Operation::Swing => "Swing",
-                Operation::Ratchet => "Ratchet",
-                Operation::Shift => "Shift",
-                Operation::Reverse => "Reverse",
-                Operation::Chance => "Chance",
-                Operation::Every => "Every",
-                Operation::Arp => "Arp",
-                Operation::RangeFold => "Range fold",
-                Operation::Concat => "Concat",
-                Operation::Stack => "Stack",
-                Operation::Variation => "Variation",
-            }
-            .into(),
-            DraftField::Interpolation => if self.interpolation == ValueMode::Hold {
-                "Hold"
-            } else {
-                "Ramp"
-            }
-            .into(),
-            DraftField::ValueUnit => if self.kind == NewKind::SeedDegrees {
-                "Degrees"
-            } else {
-                "Normalized"
-            }
-            .into(),
-            DraftField::ArpMode => self.arp_mode.label().into(),
-            DraftField::Name if self.name.trim().is_empty() && self.names_itself() => {
-                "automatic".into()
-            }
-            DraftField::Name if self.name.trim().is_empty() && self.allows_unnamed(project) => {
-                "inline (unnamed)".into()
-            }
-            DraftField::Name => self.name.clone(),
-            DraftField::Period => self.period.clone(),
-            DraftField::Pulses => self.pulses.clone(),
-            DraftField::Rotation => self.rotation.clone(),
-            DraftField::Seed => self.seed.clone(),
-            DraftField::Minimum => self.minimum.clone(),
-            DraftField::Maximum => self.maximum.clone(),
-            DraftField::Semitones => self.semitones.clone(),
-            DraftField::VelocityScale => self.velocity_scale.clone(),
-            DraftField::ControlTarget => self.control_target.clone(),
-            DraftField::DegreeOffset => self.degree_offset.clone(),
-            DraftField::Velocity => self.velocity.clone(),
-            DraftField::Gate => self.gate.clone(),
-            DraftField::TimeNum => self.time_num.clone(),
-            DraftField::TimeDen => self.time_den.clone(),
-            DraftField::SwingAmount => self.swing_amount.clone(),
-            DraftField::RatchetCount => self.ratchet_count.clone(),
-            DraftField::ShiftSteps => self.shift_steps.clone(),
-            DraftField::Probability => self.probability.clone(),
-            DraftField::EveryInterval => self.every_interval.clone(),
-            DraftField::ArpRate => self.arp_rate.clone(),
-            DraftField::LowMidi => self.low_midi.clone(),
-            DraftField::HighMidi => self.high_midi.clone(),
-            DraftField::GateSource => self.gate_source.map_or_else(
+            DraftField::GateSource => self.links.gate_source.map_or_else(
                 || "None (keep source)".into(),
                 |id| {
                     project
@@ -384,10 +225,11 @@ impl Draft {
                 },
             ),
             DraftField::ExtraNodes => {
-                if self.extra_nodes.is_empty() {
+                if self.links.extra_nodes.is_empty() {
                     "None (2 nodes)".into()
                 } else {
-                    self.extra_nodes
+                    self.links
+                        .extra_nodes
                         .iter()
                         .map(|&id| {
                             project
@@ -505,13 +347,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_material_option_round_trips_from_row_and_shortcut_to_the_selected_payload() {
+        use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
+        let project = Project::demo();
+        for field in DraftField::ALL {
+            let options = field.material_options();
+            if options.is_empty() {
+                continue;
+            }
+            let mut draft = Draft::new_node();
+            draft.field = field;
+            for (index, option) in options.iter().enumerate() {
+                assert!(draft.select_candidate_row(&project, index));
+                let projection = draft.view(&project);
+                assert_eq!(
+                    projection.selected,
+                    Some(index),
+                    "{field:?}: {}",
+                    option.label
+                );
+                assert_eq!(
+                    projection.candidates[index].label,
+                    draft.field_value(&project, field)
+                );
+                assert!(option.value.selected_in(&draft));
+                let mut shortcut = Draft::new_node();
+                shortcut.field = field;
+                shortcut.handle_key(
+                    &project,
+                    KeyEvent::new(KeyCode::Char(option.key), KeyModifiers::NONE),
+                );
+                assert!(
+                    option.value.selected_in(&shortcut),
+                    "{field:?}: {}",
+                    option.label
+                );
+            }
+            let before = draft.clone();
+            assert!(!draft.select_candidate_row(&project, options.len()));
+            assert_eq!(draft, before);
+        }
+    }
+
+    #[test]
     fn node_draft_choice_shortcuts_never_collide_with_navigation_or_each_other() {
         // Reserved choice navigation keys matched before shortcut lookup in `Draft::handle_key`.
         const RESERVED: [char; 3] = ['j', 'k', '/'];
         let mut total_shortcuts = 0usize;
         for field in DraftField::ALL {
             let mut seen = HashSet::new();
-            for &(key, label, _) in Draft::choices_for_field(field) {
+            for option in field.material_options() {
+                let key = option.key;
+                let label = option.label;
                 let lower = key.to_ascii_lowercase();
                 assert_eq!(
                     key, lower,

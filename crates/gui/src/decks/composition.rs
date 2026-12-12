@@ -5,11 +5,12 @@
 //!
 //! Layout, node cards, offscreen stubs and cable rendering come from the shared
 //! [`crate::decks::cable_graph`] module.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use super::graph::GraphHeader;
 use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
 };
 use crate::display::{DisplayList, Rect};
+use crate::hit::{GraphHit, HitTarget};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{
     CompositionDeckView, CompositionEdgeKind, CompositionNode, CompositionTarget, UiModeKind,
@@ -17,7 +18,9 @@ use cadence_app::view::{
 
 fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> Color {
     match kind {
-        CompositionEdgeKind::Main => theme.track_color(color_index).mix(theme.accent.focus, 0.35),
+        CompositionEdgeKind::Main => {
+            theme.blend(theme.track_color(color_index), theme.accent.focus, 0.35)
+        }
         CompositionEdgeKind::Side => theme.accent.audition,
         CompositionEdgeKind::Control => theme.accent.modulation,
         CompositionEdgeKind::Placed => theme.accent.playhead,
@@ -27,28 +30,18 @@ fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> C
 
 fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
     match node.target {
-        CompositionTarget::Instrument(_) => theme
-            .accent
-            .routing
-            .mix(theme.track_color(node.color_index), 0.5),
+        CompositionTarget::Rack(_) => theme.blend(
+            theme.accent.routing,
+            theme.track_color(node.color_index),
+            0.5,
+        ),
         CompositionTarget::Node(_) | CompositionTarget::Lane(_) => {
             theme.track_color(node.color_index)
         }
     }
 }
 
-/// Flatten `CompositionNode::inline_chain` into individual compact pill labels (preserving order).
-fn collect_inline_pills(inline_chain: &[String]) -> Vec<String> {
-    let mut pills = Vec::new();
-    for entry in inline_chain {
-        for step in entry.split(" |> ").map(str::trim).filter(|s| !s.is_empty()) {
-            pills.push(step.to_owned());
-        }
-    }
-    pills
-}
-
-pub fn draw_composition(
+pub(crate) fn draw_composition(
     dl: &mut DisplayList,
     area: Rect,
     view: &CompositionDeckView,
@@ -56,107 +49,96 @@ pub fn draw_composition(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let inner = draw_deck_frame(
-        dl,
-        area,
-        &DeckFrameSpec {
-            title: "COMPOSITION GRAPH",
-            right_badge: Some(&view.selected_summary),
-            accent: theme.accent.focus,
-            focused,
-            mode,
-        },
-        theme,
-    );
+    let viewport = view.viewport;
+    let (zh, zv) = (viewport.horizontal, viewport.vertical);
+    let inner = GraphHeader {
+        active: cadence_app::GraphMode::Composition,
+        summary: &view.selected_summary,
+        viewport,
+    }
+    .draw(dl, area, focused, mode, theme);
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let (legend_row, canvas) = inner.split_top(theme.scale_px(22.0));
+        draw_cable_legend(
+            dl,
+            legend_row,
+            &[
+                ("MAIN INPUT", theme.accent.focus),
+                ("SIDE (DASH)", theme.accent.audition),
+                ("CTRL (DASH)", theme.accent.modulation),
+                ("ON LANE", theme.accent.playhead),
+                ("SOUND", theme.accent.routing),
+                ("INLINE", theme.badges.inline_chain),
+            ],
+            None,
+            theme,
+        );
 
-    let (legend_row, canvas) = inner.split_top(22.0);
-    draw_cable_legend(
-        dl,
-        legend_row,
-        &[
-            ("MAIN INPUT", theme.accent.focus),
-            ("SIDE (DASH)", theme.accent.audition),
-            ("CTRL (DASH)", theme.accent.modulation),
-            ("ON LANE", theme.accent.playhead),
-            ("SOUND", theme.accent.routing),
-            ("INLINE", theme.badges.inline_chain),
-        ],
-        None,
-        theme,
-    );
+        let columns: Vec<CableColumn<'_>> = view
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(col_idx, column)| {
+                let nodes = column
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(row_idx, node)| {
+                        let mut card = CableNode::new(
+                            &node.name,
+                            &node.badge,
+                            node.detail.as_str(),
+                            node_accent(node, theme),
+                        );
+                        card.activity = if node.sounding && !node.bypassed {
+                            0.85
+                        } else {
+                            0.0
+                        };
+                        card.bypassed = node.bypassed;
+                        card.dimmed = node.unused;
+                        card.inline_pills = node.inline_pills.as_slice();
+                        card.selected = node.selected;
+                        card.in_path = node.in_path;
+                        card.hit = Some(HitTarget::Graph(GraphHit::CompNode {
+                            col: col_idx,
+                            row: row_idx,
+                        }));
+                        card
+                    })
+                    .collect();
+                CableColumn::new(&column.title, nodes)
+            })
+            .collect();
 
-    let card_pills: Vec<Vec<Vec<String>>> = view
-        .columns
-        .iter()
-        .map(|column| {
-            column
-                .nodes
-                .iter()
-                .map(|node| collect_inline_pills(&node.inline_chain))
-                .collect()
-        })
-        .collect();
+        let edges: Vec<CableEdge<'_>> = view
+            .edges
+            .iter()
+            .map(|edge| {
+                CableEdge::new(
+                    edge.from_col,
+                    edge.from_row,
+                    edge.to_col,
+                    edge.to_row,
+                    edge_color(edge.kind, edge.color_index, theme),
+                    edge.highlighted,
+                )
+                .with_dashed(matches!(
+                    edge.kind,
+                    CompositionEdgeKind::Side | CompositionEdgeKind::Control
+                ))
+            })
+            .collect();
 
-    let columns: Vec<CableColumn<'_>> = view
-        .columns
-        .iter()
-        .zip(&card_pills)
-        .map(|(column, col_pills)| {
-            let nodes = column
-                .nodes
-                .iter()
-                .zip(col_pills)
-                .map(|(node, pills)| {
-                    let mut card = CableNode::new(
-                        &node.name,
-                        &node.badge,
-                        node.detail.as_str(),
-                        node_accent(node, theme),
-                    );
-                    card.activity = if node.sounding && !node.bypassed {
-                        0.85
-                    } else {
-                        0.0
-                    };
-                    card.bypassed = node.bypassed;
-                    card.dimmed = node.unused;
-                    card.inline_pills = pills.as_slice();
-                    card.selected = node.selected;
-                    card.in_path = node.in_path;
-                    card
-                })
-                .collect();
-            CableColumn::new(&column.title, nodes)
-        })
-        .collect();
-
-    let edges: Vec<CableEdge<'_>> = view
-        .edges
-        .iter()
-        .map(|edge| {
-            CableEdge::new(
-                edge.from_col,
-                edge.from_row,
-                edge.to_col,
-                edge.to_row,
-                edge_color(edge.kind, edge.color_index, theme),
-                edge.highlighted,
-            )
-            .with_dashed(matches!(
-                edge.kind,
-                CompositionEdgeKind::Side | CompositionEdgeKind::Control
-            ))
-        })
-        .collect();
-
-    let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
-    draw_cable_graph(dl, canvas, &graph, theme);
-
-    dl.pop_clip();
+        let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
+            .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
+            .with_zoom(zh, zv)
+            .with_scroll(viewport.column, viewport.row);
+        draw_cable_graph(dl, canvas, &graph, theme);
+    });
 }
 
 #[cfg(test)]
@@ -168,6 +150,7 @@ mod tests {
     fn composition_graph_draws_inline_pills_bypassed_stages_and_dashed_wires() {
         let theme = Theme::cadence_dark();
         let view = CompositionDeckView {
+            viewport: Default::default(),
             columns: vec![
                 CompositionColumn {
                     title: "SOURCES".into(),
@@ -178,6 +161,7 @@ mod tests {
                             badge: "VALUES".into(),
                             detail: "128 steps · Chorus harmony".into(),
                             inline_chain: Vec::new(),
+                            inline_pills: Vec::new(),
                             color_index: 1,
                             sounding: true,
                             unused: false,
@@ -191,6 +175,7 @@ mod tests {
                             badge: "NOTES".into(),
                             detail: "16 steps".into(),
                             inline_chain: Vec::new(),
+                            inline_pills: Vec::new(),
                             color_index: 0,
                             sounding: true,
                             unused: false,
@@ -208,6 +193,7 @@ mod tests {
                         badge: "TRANSPOSE · BYP".into(),
                         detail: "-12 st · bypassed".into(),
                         inline_chain: Vec::new(),
+                        inline_pills: Vec::new(),
                         color_index: 0,
                         sounding: false,
                         unused: false,
@@ -224,6 +210,16 @@ mod tests {
                         badge: "LANE".into(),
                         detail: "1 placed · 1 launch".into(),
                         inline_chain: vec!["Transpose +5 st |> Control cutoff".into()],
+                        inline_pills: vec![
+                            cadence_app::view::InlineChainPill {
+                                label: "Transpose +5 st".into(),
+                                bypassed: false,
+                            },
+                            cadence_app::view::InlineChainPill {
+                                label: "Control cutoff".into(),
+                                bypassed: false,
+                            },
+                        ],
                         color_index: 0,
                         sounding: true,
                         unused: false,
@@ -233,13 +229,14 @@ mod tests {
                     }],
                 },
                 CompositionColumn {
-                    title: "INSTRUMENTS".into(),
+                    title: "RACKS".into(),
                     nodes: vec![CompositionNode {
-                        target: CompositionTarget::Instrument(5),
+                        target: CompositionTarget::Rack(5),
                         name: "Pulse Lead".into(),
                         badge: "RACK".into(),
                         detail: "1 lane".into(),
                         inline_chain: Vec::new(),
+                        inline_pills: Vec::new(),
                         color_index: 0,
                         sounding: true,
                         unused: false,

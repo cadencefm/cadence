@@ -2,43 +2,47 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence::host::{
     self,
     ctl::{parse_listen_bars, resolve_ctl_socket, send_ctl_request},
-    protocol::{HostRequest, ListenRequest, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE},
+    protocol::{
+        HostRequest, ListenRequest, PointerAction, PointerButton, PointerRequest,
+        ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
+    },
 };
-use cadence_app::{load_document, Action, App, CoreHostIo, KeySequence, KeyStep};
+use cadence_app::{Action, App, KeySequence, KeyStep};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
-    fs::File,
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::Arc,
 };
+
+/// Maximum JSONL `--script` file size (16 MiB) to bound memory before replay.
+const MAX_SCRIPT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "cadence",
     version,
-    about = "A GPU-accelerated, keyboard-driven modal musical instrument",
-    long_about = "A modal musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
+    about = "A GPU-accelerated, bimanual modeless musical instrument",
+    long_about = "A modeless musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
 )]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Open a retained-material project (or ReBirth .rbs song); otherwise start with the built-in demo.
-    #[arg(short, long, conflicts_with_all = ["import_rbs", "empty", "write_demo", "render_kit", "list_midi"])]
+    /// Open a retained-material project (or supported external song); otherwise start with the built-in demo.
+    #[arg(short, long, conflicts_with_all = ["import", "empty", "write_demo", "render_kit", "list_midi"])]
     project: Option<PathBuf>,
-    /// Import a ReBirth RB-338 .rbs song (v1.x or v2.0 / 4.0–4.2) directly into Cadence.
-    #[arg(long = "import-rbs", conflicts_with_all = ["project", "empty", "write_demo", "render_kit", "list_midi"])]
-    import_rbs: Option<PathBuf>,
+    /// Import a supported external song file directly into Cadence.
+    #[arg(long = "import", conflicts_with_all = ["project", "empty", "write_demo", "render_kit", "list_midi"])]
+    import: Option<PathBuf>,
     /// Start a genuinely empty authoring workspace.
-    #[arg(long, conflicts_with_all = ["project", "import_rbs", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "write_demo", "render_kit", "list_midi"])]
     empty: bool,
     /// Additional sample root directory for Sampler lookup (repeatable).
     #[arg(long = "sample-dir")]
     sample_dir: Vec<PathBuf>,
-    /// Additional external preset root directory for InstrumentPreset & filter_grooves lookup (repeatable).
+    /// Additional external preset root directory for RackPreset & filter_grooves lookup (repeatable).
     #[arg(long = "preset-dir")]
     preset_dir: Vec<PathBuf>,
     /// Browse only explicit --sample-dir roots; project-relative loading still works.
@@ -47,16 +51,16 @@ struct Args {
     /// Export each Audio channel of SOURCE_PROJECT into baked WAVs/kit preset, live synth kit preset, and/or individual voice presets and exit.
     #[arg(
         long = "render-kit",
-        conflicts_with_all = ["project", "import_rbs", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["project", "import", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     render_kit: Option<PathBuf>,
     /// Output directory for baked kit WAV samples (with --render-kit; pair with --out-preset).
     #[arg(long = "out-samples", requires = "render_kit")]
     out_samples: Option<PathBuf>,
-    /// Output path for generated baked sample-kit InstrumentPreset JSON (with --render-kit; pair with --out-samples).
+    /// Output path for generated baked sample-kit RackPreset JSON (with --render-kit; pair with --out-samples).
     #[arg(long = "out-preset", requires = "render_kit")]
     out_preset: Option<PathBuf>,
-    /// Output path for generated live multi-zone modular synth kit InstrumentPreset JSON (with --render-kit).
+    /// Output path for generated live multi-zone modular synth kit RackPreset JSON (with --render-kit).
     #[arg(long = "out-synth-preset", requires = "render_kit")]
     out_synth_preset: Option<PathBuf>,
     /// Output directory for individual 1-zone modular synth drum voice presets (with --render-kit).
@@ -106,7 +110,7 @@ struct Args {
     /// Write the built-in demo as a reusable JSON project and exit.
     #[arg(
         long,
-        conflicts_with_all = ["project", "import_rbs", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["project", "import", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     write_demo: Option<PathBuf>,
     /// Apply JSONL musical operations before rendering/saving; no window is opened.
@@ -121,7 +125,7 @@ struct Args {
         conflicts_with_all = ["render", "stems", "write_demo", "render_kit", "check", "output", "script", "key_script", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     stdio: bool,
-    /// Save the resulting score after a batch script, validation, render, or .rbs import.
+    /// Save the resulting score after a batch script, validation, render, or external song import.
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     output: Option<PathBuf>,
     /// Validate score and sample readiness; print a summary and fail if required audio is unavailable.
@@ -149,7 +153,7 @@ struct Args {
     #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "write_demo", "render_kit", "list_midi"])]
     midi_out: Option<String>,
     /// List MIDI input and output ports and exit.
-    #[arg(long, conflicts_with_all = ["project", "import_rbs", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
     list_midi: bool,
 }
 
@@ -183,6 +187,57 @@ struct CtlArgs {
     op: CtlCommand,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum CliPointerAction {
+    Move,
+    Click,
+    #[value(alias = "double-click")]
+    DoubleClick,
+    #[value(alias = "right-click")]
+    RightClick,
+    Drag,
+    Wheel,
+    Pinch,
+}
+
+impl From<CliPointerAction> for PointerAction {
+    fn from(action: CliPointerAction) -> Self {
+        match action {
+            CliPointerAction::Move => Self::Move,
+            CliPointerAction::Click => Self::Click,
+            CliPointerAction::DoubleClick => Self::DoubleClick,
+            CliPointerAction::RightClick => Self::RightClick,
+            CliPointerAction::Drag => Self::Drag,
+            CliPointerAction::Wheel => Self::Wheel,
+            CliPointerAction::Pinch => Self::Pinch,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum CliPointerButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+impl From<CliPointerButton> for PointerButton {
+    fn from(button: CliPointerButton) -> Self {
+        match button {
+            CliPointerButton::Left => Self::Left,
+            CliPointerButton::Right => Self::Right,
+            CliPointerButton::Middle => Self::Middle,
+            CliPointerButton::Back => Self::Back,
+            CliPointerButton::Forward => Self::Forward,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum CtlCommand {
     /// Fetch the live session state (omit full project JSON with `--compact`).
@@ -210,6 +265,73 @@ enum CtlCommand {
         /// Literal text typed verbatim before any trailing strokes (e.g. `--text "Shared Ground" Enter`).
         #[arg(long)]
         text: Option<String>,
+        /// Fail with a revision conflict if the live GUI revision does not match.
+        #[arg(long = "expected-revision")]
+        expected_revision: Option<u64>,
+        /// Return the full project JSON dump instead of compact UI state.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Dispatch a synthetic mouse or trackpad pointer gesture against the live GUI session.
+    Pointer {
+        /// Gesture kind (`move`, `click`, `double_click`, `right_click`, `drag`, `wheel`, `pinch`).
+        #[arg(value_enum)]
+        action: CliPointerAction,
+        /// Logical X coordinate (or drag start X).
+        #[arg(allow_hyphen_values = true)]
+        x: f32,
+        /// Logical Y coordinate (or drag start Y).
+        #[arg(allow_hyphen_values = true)]
+        y: f32,
+        /// Drag destination logical X coordinate (required for `drag`).
+        #[arg(long = "to-x", allow_hyphen_values = true)]
+        to_x: Option<f32>,
+        /// Drag destination logical Y coordinate (required for `drag`).
+        #[arg(long = "to-y", allow_hyphen_values = true)]
+        to_y: Option<f32>,
+        /// Mouse button (`left`, `right`, `middle`, `back`, `forward`).
+        #[arg(long, value_enum, default_value_t = CliPointerButton::Left)]
+        button: CliPointerButton,
+        /// Horizontal scroll delta in wheel lines (for `wheel`).
+        #[arg(
+            long = "dx",
+            alias = "delta-x",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        dx: f32,
+        /// Vertical scroll delta in wheel lines (for `wheel`).
+        #[arg(
+            long = "dy",
+            alias = "delta-y",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        dy: f32,
+        /// Pinch zoom delta (for `pinch`; zoom factor = 1 + delta).
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        delta: f32,
+        /// Optional drag interpolation step count (`1..=64`).
+        #[arg(long)]
+        steps: Option<u8>,
+        /// Hold Shift modifier.
+        #[arg(long)]
+        shift: bool,
+        /// Hold Ctrl modifier.
+        #[arg(long)]
+        ctrl: bool,
+        /// Hold Alt/Option modifier.
+        #[arg(long)]
+        alt: bool,
+        /// Hold Meta/Command modifier.
+        #[arg(long)]
+        meta: bool,
+        /// Optional logical viewport width override (`64..=7680`).
+        #[arg(long)]
+        width: Option<u32>,
+        /// Optional logical viewport height override (`64..=4320`).
+        #[arg(long)]
+        height: Option<u32>,
         /// Fail with a revision conflict if the live GUI revision does not match.
         #[arg(long = "expected-revision")]
         expected_revision: Option<u64>,
@@ -261,9 +383,9 @@ fn write_render_report(
     report_path: &Path,
     report: &cadence_engine::audio::RenderReport,
 ) -> Result<()> {
+    let dto = host::RenderReportDto::from(report);
     cadence_core::store::write_atomic(report_path, MAX_RENDER_REPORT_BYTES, |buf| {
-        serde_json::to_writer_pretty(&mut *buf, report)
-            .context("Serializing render report JSON")?;
+        serde_json::to_writer_pretty(&mut *buf, &dto).context("Serializing render report JSON")?;
         buf.push(b'\n');
         Ok(())
     })
@@ -271,19 +393,27 @@ fn write_render_report(
 
 fn has_top_level_session_flags(args: &Args) -> bool {
     args.project.is_some()
-        || args.import_rbs.is_some()
+        || args.import.is_some()
         || args.empty
         || !args.sample_dir.is_empty()
         || !args.preset_dir.is_empty()
         || args.sample_roots_only
         || args.render_kit.is_some()
+        || args.out_samples.is_some()
+        || args.out_preset.is_some()
+        || args.out_synth_preset.is_some()
+        || args.out_voices_dir.is_some()
+        || args.kit_name.is_some()
         || args.silent
         || args.audio_device.is_some()
         || args.buffer_size.is_some()
         || args.render.is_some()
         || args.stems.is_some()
+        || args.render_report.is_some()
         || args.bars.is_some()
         || args.take.is_some()
+        || args.take_tail_bars != 2
+        || args.sample_rate != 48_000
         || args.write_demo.is_some()
         || args.script.is_some()
         || args.key_script.is_some()
@@ -315,7 +445,7 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
             expected_revision,
             compact,
         } => {
-            let action: Action = serde_json::from_str(&json)
+            let action = cadence::host::protocol::wire::parse_action_json(&json)
                 .with_context(|| format!("Parsing Action JSON '{json}'"))?;
             HostRequest {
                 expected_revision,
@@ -346,6 +476,52 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
                 expected_revision,
                 compact: !full,
                 keys: Some(keys),
+                ..HostRequest::default()
+            }
+        }
+        CtlCommand::Pointer {
+            action,
+            x,
+            y,
+            to_x,
+            to_y,
+            button,
+            dx,
+            dy,
+            delta,
+            steps,
+            shift,
+            ctrl,
+            alt,
+            meta,
+            width,
+            height,
+            expected_revision,
+            full,
+        } => {
+            let pointer = PointerRequest {
+                action: action.into(),
+                x,
+                y,
+                to_x,
+                to_y,
+                button: button.into(),
+                delta_x: dx,
+                delta_y: dy,
+                delta,
+                steps,
+                shift,
+                ctrl,
+                alt,
+                meta,
+                width,
+                height,
+            };
+            pointer.validate()?;
+            HostRequest {
+                expected_revision,
+                compact: !full,
+                pointer: Some(pointer),
                 ..HostRequest::default()
             }
         }
@@ -431,8 +607,15 @@ fn run() -> Result<()> {
         }
     }
 
-    if args.bars.is_some() && args.render.is_none() && args.stems.is_none() {
-        bail!("--bars requires --render or --stems");
+    if let Some(bars) = args.bars {
+        if args.render.is_none() && args.stems.is_none() {
+            bail!("--bars requires --render or --stems");
+        }
+        ensure!(
+            (1..=cadence_core::material::MAX_BARS as u32).contains(&bars),
+            "--bars must be between 1 and {}",
+            cadence_core::material::MAX_BARS
+        );
     }
     if let Some(frames) = args.buffer_size {
         ensure!(
@@ -454,11 +637,11 @@ fn run() -> Result<()> {
         || args.render.is_some()
         || args.stems.is_some()
         || args.check
-        || args.import_rbs.is_some()
+        || args.import.is_some()
         || project_is_import;
     if args.output.is_some() && !has_output_producer {
         bail!(
-            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import-rbs, or --project <file.rbs>); use --write-demo to export the built-in demo"
+            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import, or --project <external-song>); use --write-demo to export the built-in demo"
         );
     }
 
@@ -493,7 +676,7 @@ fn run() -> Result<()> {
             LiveFlags::default(),
             path.clone(),
             library,
-            Arc::new(CoreHostIo),
+            host::FormatsHostIo::default_os(),
         )?
         .save_project(path)?;
         println!("Wrote demo project to {}", path.display());
@@ -509,6 +692,7 @@ fn run() -> Result<()> {
             kit_name_override: args.kit_name.as_deref(),
             sample_rate: args.sample_rate,
             extra_sample_dirs: &args.sample_dir,
+            sample_roots_only: args.sample_roots_only,
         })?;
         if let Some(preset_path) = &summary.preset_path {
             println!(
@@ -564,22 +748,22 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    let config_load = cadence_core::config::UserConfig::load_default_diagnostic();
+    let config_load = cadence_formats::config::load_user_config_default_diagnostic();
     if let Some(warning) = &config_load.warning {
         eprintln!("cadence: warning: {warning}");
     }
     let user_config = config_load.config;
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
     let mut startup_warning = config_load.warning;
-    let rbs_presets = |rbs_path: &Path| {
-        cadence_core::presets::PresetCatalog::discover(
+    let import_presets = |import_path: &Path| {
+        cadence_formats::presets::discover_presets(
             &args.preset_dir,
-            Some(rbs_path),
+            Some(import_path),
             &user_config,
         )
     };
-    let (project, flags, save_path, import_status) = if let Some(path) = &args.import_rbs {
-        let catalog = rbs_presets(path);
+    let (project, flags, save_path, import_status) = if let Some(path) = &args.import {
+        let catalog = import_presets(path);
         let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
         (
             imported.project,
@@ -591,7 +775,7 @@ fn run() -> Result<()> {
         if cadence_formats::find_import_format_for_path(path).is_some()
             || cadence_formats::is_known_import_path(path)
         {
-            let catalog = rbs_presets(path);
+            let catalog = import_presets(path);
             let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
             (
                 imported.project,
@@ -600,7 +784,7 @@ fn run() -> Result<()> {
                 Some(imported.status_line),
             )
         } else {
-            let (project, flags) = load_document(path)?;
+            let (project, flags) = cadence_formats::project::load_document(path)?;
             (project, flags, path.clone(), None)
         }
     } else if args.empty {
@@ -621,40 +805,42 @@ fn run() -> Result<()> {
     let library = if args.sample_roots_only {
         SampleLibrary::from_roots_only(&args.sample_dir, Some(&save_path))
     } else {
-        SampleLibrary::discover_with_config(&args.sample_dir, Some(&save_path), &user_config)
+        cadence_formats::samples::discover_samples_with_config(
+            &args.sample_dir,
+            Some(&save_path),
+            &user_config,
+        )
     };
     let custom_presets = (!args.preset_dir.is_empty()).then(|| {
-        let catalog = cadence_core::presets::PresetCatalog::discover(
+        let catalog = cadence_formats::presets::discover_presets(
             &args.preset_dir,
             Some(&save_path),
             &user_config,
         );
         let grooves =
-            cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(catalog.roots());
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(catalog.roots());
         (catalog, grooves)
     });
     let process_grooves = match &custom_presets {
         Some((_, grooves)) => grooves.clone(),
-        None => cadence_core::filter_patterns::FilterGrooveCatalog::discover(
-            Some(&save_path),
-            &user_config,
-        ),
+        None => {
+            cadence_formats::filter_grooves::discover_filter_grooves(Some(&save_path), &user_config)
+        }
     };
-    cadence_core::filter_patterns::set_filter_grooves(process_grooves);
     let mut app = App::with_host_io(
         project,
         flags,
         save_path.clone(),
         library,
-        Arc::new(CoreHostIo),
+        host::FormatsHostIo::default_os(),
     )?;
-    if let Some((catalog, grooves)) = custom_presets {
-        app.set_filter_grooves(grooves);
+    app.set_filter_grooves(process_grooves);
+    if let Some((catalog, _)) = custom_presets {
         app.set_preset_catalog(catalog);
     }
     let mut has_custom_status = false;
     if let Some(status) = import_status {
-        app.status = status;
+        app.set_status(status);
         has_custom_status = true;
     }
     let batch_mode = args.script.is_some()
@@ -674,19 +860,16 @@ fn run() -> Result<()> {
         stream_request.buffer_frames = Some(frames);
     }
     let interactive = !batch_mode && !args.stdio;
-    if interactive {
-        app.apply_config(user_config);
+    if !batch_mode {
+        app.apply_config(user_config)?;
         app.set_config_persist_on_change(!config_corrupt_on_disk);
-        if let Some(opened) = args.project.as_ref().or(args.import_rbs.as_ref()) {
-            app.config.record_recent_project(opened);
-            if !config_corrupt_on_disk {
-                if let Err(err) = app.config.save_default() {
-                    let msg = format!("Could not save recent project to config: {err:#}");
-                    eprintln!("cadence: warning: {msg}");
-                    if startup_warning.is_none() {
-                        startup_warning = Some(msg);
-                    }
-                }
+    }
+    if interactive {
+        if let Some(opened) = args.project.as_ref().or(args.import.as_ref()) {
+            if let Err(err) = app.record_recent_project(opened) {
+                let msg = format!("{err:#}");
+                eprintln!("cadence: warning: {msg}");
+                startup_warning.get_or_insert(msg);
             }
         }
     }
@@ -700,29 +883,29 @@ fn run() -> Result<()> {
         session_lock = Some(dir.acquire_lock()?);
         app.set_session_takes_dir(dir.takes_dir());
         if args.recover {
-            let (rec_project, rec_flags) = dir
-                .load_recovery()?
-                .context("No crash-recovery snapshot found for this project")?;
+            let (rec_project, rec_flags) =
+                cadence_formats::project::load_session_recovery(&dir)?
+                    .context("No crash-recovery snapshot found for this project")?;
             app.restore_recovered_snapshot(rec_project, rec_flags)?;
         } else if dir.has_recovery() {
-            app.status = "Crash-recovery snapshot found · restart with --recover to restore".into();
+            app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
             has_custom_status = true;
         }
         session_dir = Some(dir);
     }
     if let Some(warning) = startup_warning.take() {
         if has_custom_status {
-            app.status = format!("{warning} · {}", app.status);
+            app.set_status(format!("{warning} · {}", app.status()));
         } else {
-            app.status = warning;
+            app.set_status(warning);
             has_custom_status = true;
         }
     }
     let _session_lock = session_lock;
     if let Some(path) = &args.script {
-        let reader = BufReader::new(
-            File::open(path).with_context(|| format!("opening script {}", path.display()))?,
-        );
+        let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_BYTES)
+            .with_context(|| format!("reading script {}", path.display()))?;
+        let reader = BufReader::new(io::Cursor::new(bytes));
         host::process_requests(&mut app, reader, io::stdout().lock(), None)?;
     }
     if let Some(path) = &args.key_script {
@@ -740,17 +923,25 @@ fn run() -> Result<()> {
             serde_json::json!({
                 "valid": true,
                 "ready": app.ready(),
-                "sample_issues": app.sample_issues(),
-                "control_warnings": control_warnings,
-                "title": app.project().title,
-                "bpm": app.project().bpm,
+                "sample_issues": app
+                    .sample_issues()
+                    .iter()
+                    .map(cadence_formats::dto::inspect::SampleIssueDto::from)
+                    .collect::<Vec<_>>(),
+                "control_warnings": control_warnings
+                    .iter()
+                    .map(cadence_formats::dto::inspect::ControlWarningDto::from)
+                    .collect::<Vec<_>>(),
+                "title": app.project().title.as_str(),
+                "bpm": app.project().bpm.as_f64(),
                 "time_signature": app.project().time_signature.label(),
                 "nodes": app.project().nodes.len(),
-                "instruments": app.project().instruments.len(),
+                "racks": app.project().racks.len(),
+                "voice_racks": app.project().voice_rack_count(),
                 "lanes": app.project().lanes.len(),
                 "sections": app.project().sections.len(),
                 "instances": app.project().instances.len(),
-                "bars": app.project().bars,
+                "bars": app.project().bars.get(),
                 "arrangement_steps": app.project().arrangement_steps(),
                 "revision": app.revision(),
             })
@@ -761,20 +952,17 @@ fn run() -> Result<()> {
         app.save_project(path)?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
-        let take = cadence_core::take::Take::load(take_path)?;
-        let scores = take.compile(args.take_tail_bars)?;
-        let bank = host::load_take_samples(&scores, &mut app.assets.library)?;
+        let take = cadence_formats::take::load_take(take_path)?;
+        let grooves = app.filter_grooves().compiled_bank();
+        let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
+        let segment_banks = app.prepare_take_samples(&scores)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(take.steps_per_bar());
-        let steps = take
-            .steps()
-            .checked_add(tail_steps)
-            .context("Take render length overflowed")?;
-        let report = audio::render_schedule_report(
+        let (start_step, steps) = take.render_step_span(args.take_tail_bars)?;
+        let report = audio::render_schedule_segments_report(
             &schedule,
-            take.header.start_step,
+            segment_banks,
+            start_step,
             steps,
-            bank,
             path,
             args.sample_rate,
         )?;
@@ -782,15 +970,14 @@ fn run() -> Result<()> {
             write_render_report(report_path, &report)?;
         }
         eprintln!(
-            "Rendered take of {} bars ({} changes) at {} Hz to {}",
-            steps.div_ceil(take.steps_per_bar()),
-            take.events.len(),
+            "Rendered take ({} frames including tail) at {} Hz to {}",
+            report.frames,
             args.sample_rate,
             path.display()
         );
     } else if let Some(path) = &args.render {
         app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
         let report = audio::render_wav_with_samples_report(
             app.compiled_project(),
             app.sample_bank(),
@@ -810,11 +997,13 @@ fn run() -> Result<()> {
     }
     if let Some(stems_dir) = &args.stems {
         app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
         let stem_steps = app.project().bar_map().bar_start(bars as usize);
-        let stems = audio::render_stems_with_samples_report(
+        let grooves = app.filter_grooves().compiled_bank();
+        let stems = audio::render_stems_with_grooves_and_samples_report(
             app.project(),
             app.flags(),
+            &grooves,
             app.sample_bank(),
             stems_dir,
             0,
@@ -834,7 +1023,7 @@ fn run() -> Result<()> {
     }
 
     if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
+        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (` / Cmd+K) to inspect or repair.", app.sample_issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
     app.set_audio_inventory(engine.enumerate_inventory());
@@ -854,9 +1043,9 @@ fn run() -> Result<()> {
     }
     if let Some(warning) = warning {
         if has_custom_status {
-            app.status = format!("{warning} · {}", app.status);
+            app.set_status(format!("{warning} · {}", app.status()));
         } else {
-            app.status = warning;
+            app.set_status(warning);
         }
     }
     #[cfg(feature = "gui")]
@@ -1004,7 +1193,7 @@ mod cli_tests {
                 "ignored.wav",
             ],
             vec!["cadence", "--empty", "--project", "foo.json"],
-            vec!["cadence", "--empty", "--import-rbs", "foo.rbs"],
+            vec!["cadence", "--empty", "--import", "foo.rbs"],
             vec!["cadence", "--stdio", "--stems", "stems_dir"],
             vec!["cadence", "--stdio", "--ctl"],
             vec!["cadence", "--write-demo", "a.json", "--stems", "stems_dir"],
@@ -1019,5 +1208,96 @@ mod cli_tests {
                 "expected clap conflict exit code 2 for {bad_args:?}, got {err}"
             );
         }
+    }
+
+    #[test]
+    fn ctl_pointer_flags_and_negative_deltas_parse_cleanly() {
+        let wheel = Args::try_parse_from([
+            "cadence", "ctl", "pointer", "wheel", "420.5", "310", "--dx", "-1.5", "--dy", "-2.0",
+            "--ctrl", "--shift", "--alt", "--meta", "--width", "1280", "--height", "800",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(ctl)) = wheel.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer {
+            action,
+            x,
+            y,
+            dx,
+            dy,
+            shift,
+            ctrl,
+            alt,
+            meta,
+            width,
+            height,
+            ..
+        } = ctl.op
+        else {
+            panic!("expected pointer subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Wheel);
+        assert_eq!(x, 420.5);
+        assert_eq!(y, 310.0);
+        assert_eq!(dx, -1.5);
+        assert_eq!(dy, -2.0);
+        assert!(shift && ctrl && alt && meta);
+        assert_eq!(width, Some(1280));
+        assert_eq!(height, Some(800));
+
+        let drag = Args::try_parse_from([
+            "cadence",
+            "ctl",
+            "pointer",
+            "drag",
+            "100",
+            "200",
+            "--to-x",
+            "150",
+            "--to-y",
+            "120",
+            "--button",
+            "middle",
+            "--steps",
+            "12",
+            "--expected-revision",
+            "4",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(drag_ctl)) = drag.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer {
+            action,
+            to_x,
+            to_y,
+            button,
+            steps,
+            expected_revision,
+            ..
+        } = drag_ctl.op
+        else {
+            panic!("expected pointer drag subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Drag);
+        assert_eq!(to_x, Some(150.0));
+        assert_eq!(to_y, Some(120.0));
+        assert_eq!(button, CliPointerButton::Middle);
+        assert_eq!(steps, Some(12));
+        assert_eq!(expected_revision, Some(4));
+
+        let pinch = Args::try_parse_from([
+            "cadence", "ctl", "pointer", "pinch", "500", "400", "--delta", "-0.25",
+        ])
+        .unwrap();
+        let Some(Command::Ctl(pinch_ctl)) = pinch.command else {
+            panic!("expected ctl command");
+        };
+        let CtlCommand::Pointer { action, delta, .. } = pinch_ctl.op else {
+            panic!("expected pointer pinch subcommand");
+        };
+        assert_eq!(action, CliPointerAction::Pinch);
+        assert_eq!(delta, -0.25);
     }
 }

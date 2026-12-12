@@ -1,105 +1,518 @@
-//! Cohesive state sub-structs and exclusive modal payload enum owned by [`App`].
+//! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
+mod assets;
+pub use assets::AssetCatalogs;
+pub(crate) use assets::{CatalogRefresh, SampleIntent, SampleRequest, ZoneSamples};
+mod overlay_identity;
+use crate::generation::Generation;
+pub use overlay_identity::OverlayStamp;
+mod help;
+mod settings;
+pub(crate) use help::HelpAction;
+pub use help::HelpUiState;
+pub use settings::SettingsUiState;
+pub(crate) use settings::{SettingsAction, SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
+
 use crate::{
-    arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
-    preset_browser, song_props, value_editor, ArrangeView, BankMode, Draft, MixerSlot, Navigation,
-    RackTab, SettingsDirKind, WorkflowDraft,
+    browser, file_hub, groove_browser, overrides, palette, picker, preset_browser, radial,
+    song_props, value_editor, ConfirmAction, Navigation, PropertySheet, WorkflowDraft,
 };
-use cadence_core::arrangement_view::EventKey;
-use cadence_core::assets::SampleIssue;
-use cadence_core::filter_patterns::FilterGrooveCatalog;
-use cadence_core::material::Id;
-use cadence_core::mixer::ChannelRef;
-use cadence_core::presets::PresetCatalog;
-use cadence_core::sampler::{SampleData, SampleLibrary};
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
 
-/// Creation workflow suspended while the Sample Browser picks an audio file.
-pub(crate) struct SuspendedWorkflow {
-    pub draft: WorkflowDraft,
-    pub origin: Option<Navigation>,
+/// Minimum and maximum vertical row-height zoom for the Arrange deck.
+pub const ARRANGE_V_ZOOM_MIN: f32 = 0.5;
+pub const ARRANGE_V_ZOOM_MAX: f32 = 2.5;
+/// Minimum and maximum vertical pitch-lane zoom for the Pattern deck.
+pub const PATTERN_V_ZOOM_MIN: f32 = 0.5;
+pub const PATTERN_V_ZOOM_MAX: f32 = 2.5;
+/// Minimum and maximum vertical waveform amplitude magnification for the Sample deck.
+pub const SAMPLE_V_ZOOM_MIN: f32 = 0.5;
+pub const SAMPLE_V_ZOOM_MAX: f32 = 4.0;
+/// Minimum and maximum horizontal and vertical zoom for the Graph and Patchbay decks.
+pub const GRAPH_ZOOM_MIN: f32 = 0.65;
+pub const GRAPH_ZOOM_MAX: f32 = 1.75;
+pub const GRAPH_V_ZOOM_MIN: f32 = 0.65;
+pub const GRAPH_V_ZOOM_MAX: f32 = 1.75;
+
+/// Sanitize and clamp a zoom scale factor, falling back to `1.0` on non-finite or non-positive inputs.
+pub fn sanitize_zoom(val: f32, min: f32, max: f32) -> f32 {
+    if val.is_finite() && val > 0.0 {
+        val.clamp(min, max)
+    } else {
+        1.0
+    }
 }
 
-/// Owned payload extracted when closing or committing [`ActiveModal::Browser`].
-pub(crate) struct TakenBrowser {
-    pub state: Box<browser::BrowserState>,
-    pub return_workflow: Option<Box<SuspendedWorkflow>>,
+pub(crate) fn scaled_zoom(current: f32, factor: f32, min: f32, max: f32) -> f32 {
+    let current = sanitize_zoom(current, min, max);
+    if !factor.is_finite() || factor <= 0.0 {
+        return current;
+    }
+    let value = (current * factor).clamp(min, max);
+    if (value - 1.0).abs() < 0.01 {
+        1.0
+    } else {
+        value
+    }
 }
 
-/// Mutually exclusive modal / overlay payload active on [`App`].
-/// Keeping every exclusive modal payload in one enum makes dual-modal state
-/// structurally unrepresentable while keeping `Mode` lightweight (`Clone + PartialEq`).
-#[derive(Default)]
-pub(crate) enum ActiveModal {
+/// Base workspace deck modality, strictly orthogonal to [`OverlayStack`].
+/// Pushing or popping transient overlays (`Radial`, `ValueInput`, `Palette`, `Help`, `Confirm`, etc.)
+/// never overwrites the underlying `WorkspaceMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WorkspaceMode {
+    /// Modeless studio workspace: all parameters, faders, knobs, handles, clips, and notes are always live.
     #[default]
-    None,
+    Normal,
+    /// Live performance Jam instrument mode (`G` Pie or `Cmd/Ctrl+J`).
+    Jam,
+}
+
+/// Read-only information surfaces share cursor and dismissal behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverlayCard {
+    Help,
+    Inspect,
+    Assets,
+}
+
+pub(crate) enum CardMove {
+    By(isize),
+    To(usize),
+    Top,
+    Bottom,
+}
+
+/// Single authoritative overlay / modal / radial frame pushed onto [`OverlayStack`].
+pub(crate) enum ActiveOverlay {
+    Confirm(ConfirmAction),
+    ValueInput(Box<value_editor::ValueInput>),
+    Radial(Box<radial::RadialMenuState>),
     Picker(Box<picker::Picker>),
-    Create {
-        cursor: usize,
-        origin: Option<Navigation>,
-    },
-    Authoring {
-        draft: Box<Draft>,
-        origin: Option<Navigation>,
-    },
-    Workflow {
-        draft: Box<WorkflowDraft>,
-        origin: Option<Navigation>,
-    },
-    Browser {
-        state: Box<browser::BrowserState>,
-        /// Suspended `Workflow` draft when Sample Browser was opened from a creation workflow.
-        return_workflow: Option<Box<SuspendedWorkflow>>,
-    },
-    ValueInput {
-        state: Box<value_editor::ValueInput>,
-        /// Suspended `SongProperties` modal when ValueInput was opened from Song Properties.
-        return_song_props: Option<song_props::SongPropertiesState>,
-    },
-    FileHub(Box<file_hub::FileHubState>),
+    Properties(PropertySheet),
+    Browser(Box<browser::BrowserState>),
     PresetBrowser(Box<preset_browser::PresetBrowserState>),
     GrooveBrowser(Box<groove_browser::GrooveBrowserState>),
     SongProperties(song_props::SongPropertiesState),
     Palette(Box<palette::PaletteState>),
+    FileHub(Box<file_hub::FileHubState>),
     Search {
-        origin: Option<Navigation>,
+        query: crate::input::MaterialQuery,
+        origin: Navigation,
     },
+    ArrangementInspect,
+    Card {
+        kind: OverlayCard,
+        scroll: usize,
+    },
+    Settings,
 }
 
-impl ActiveModal {
-    pub(crate) fn is_preview_browser(&self) -> bool {
+impl ActiveOverlay {
+    fn has_project_preview(&self) -> bool {
         matches!(self, Self::PresetBrowser(_) | Self::GrooveBrowser(_))
     }
+}
 
-    pub(crate) fn preview_original_dirty(&self) -> Option<bool> {
-        match self {
-            Self::PresetBrowser(pb) => Some(pb.original_dirty),
-            Self::GrooveBrowser(gb) => Some(gb.original_dirty),
+/// Hierarchical stack of open overlays (`Radial -> ValueInput`, `Workflow -> Browser`,
+/// `SongProperties -> Picker`, `FileHub -> Confirm`, `Tutorial -> Palette -> Inspect`, etc.).
+#[derive(Default)]
+pub(crate) struct OverlayStack {
+    stack: Vec<ActiveOverlay>,
+    rows: Generation,
+    keyboard_session: Generation,
+    pending_confirm: Option<ConfirmAction>,
+    settings: SettingsUiState,
+    help: HelpUiState,
+    inspection: crate::view::InspectionViewport,
+}
+
+/// Modal handlers may only borrow or consume their own topmost frame.
+/// Suspended sheets stay on the stack when a different handler is queried.
+macro_rules! boxed_overlay {
+    ($variant:ident, $state:ty, $get:ident, $get_mut:ident, $take:ident) => {
+        pub(crate) fn $get(&self) -> Option<&$state> {
+            match self.top()? {
+                ActiveOverlay::$variant(value) => Some(value),
+                _ => None,
+            }
+        }
+
+        pub(crate) fn $get_mut(&mut self) -> Option<&mut $state> {
+            if !matches!(self.top(), Some(ActiveOverlay::$variant(_))) {
+                return None;
+            }
+            match self.top_mut()? {
+                ActiveOverlay::$variant(value) => Some(value),
+                _ => None,
+            }
+        }
+
+        pub(crate) fn $take(&mut self) -> Option<Box<$state>> {
+            match self.pop_if(|top| matches!(top, ActiveOverlay::$variant(_)))? {
+                ActiveOverlay::$variant(value) => Some(value),
+                _ => None,
+            }
+        }
+    };
+}
+
+/// An overlay can finish locally or require a coordinated session operation.
+pub(crate) enum Dismissal {
+    Done,
+    CancelPreview,
+    CloseBrowser,
+    RestoreWorkflow,
+    RestoreSearch,
+    StopAudition,
+    RestorePrompt,
+    ReleaseNotes,
+}
+
+impl OverlayStack {
+    pub(crate) fn dismiss(&mut self) -> Dismissal {
+        use ActiveOverlay::*;
+        match self.top() {
+            None => return Dismissal::Done,
+            Some(PresetBrowser(_) | GrooveBrowser(_)) => return Dismissal::CancelPreview,
+            Some(Browser(_)) => return Dismissal::CloseBrowser,
+            Some(Properties(_)) => return Dismissal::RestoreWorkflow,
+            Some(Search { .. }) => return Dismissal::RestoreSearch,
+            Some(Picker(_)) => {
+                self.take_picker();
+                return Dismissal::StopAudition;
+            }
+            Some(Radial(_)) => {
+                self.close_radial();
+                return Dismissal::RestorePrompt;
+            }
+            Some(FileHub(_)) => self.clear_pending_confirm(),
+            Some(Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
+                self.help.clear_search();
+            }
+            Some(Settings) => {
+                self.settings.clear_editing();
+            }
+            Some(Confirm(_) | ArrangementInspect) => {
+                self.pop();
+                return Dismissal::ReleaseNotes;
+            }
+            Some(Card { .. } | SongProperties(_) | Palette(_) | ValueInput(_)) => {}
+        }
+        self.pop();
+        Dismissal::Done
+    }
+
+    pub(crate) fn follow_cursor(&mut self) {
+        match self.top_mut() {
+            Some(ActiveOverlay::Settings) => self.settings.follow_cursor(),
+            Some(ActiveOverlay::SongProperties(sheet)) => sheet.scroll_offset = None,
+            Some(ActiveOverlay::FileHub(hub)) => hub.scroll_offset = None,
+            Some(ActiveOverlay::Palette(palette)) => palette.list.scroll_offset = None,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn edit_search(&mut self, key: crate::KeyEvent) -> crate::input::SearchInput {
+        match self.top_mut() {
+            Some(ActiveOverlay::Search { query, .. }) => query.edit(key),
+            _ => crate::input::SearchInput::Ignore,
+        }
+    }
+
+    pub(crate) fn close_properties(&mut self) {
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::Properties(_)));
+    }
+
+    pub(crate) fn close_song_properties(&mut self) {
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::SongProperties(_)));
+    }
+
+    pub(crate) fn close_inspection(&mut self) {
+        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
+    }
+
+    pub(crate) fn close_file_hub(&mut self) {
+        if self.take_file_hub().is_some() {
+            self.clear_pending_confirm();
+        }
+    }
+
+    pub(crate) fn help(&self) -> &HelpUiState {
+        &self.help
+    }
+
+    boxed_overlay!(Picker, picker::Picker, picker, picker_mut, take_picker);
+    boxed_overlay!(
+        Browser,
+        browser::BrowserState,
+        browser,
+        browser_mut,
+        take_browser
+    );
+    boxed_overlay!(
+        FileHub,
+        file_hub::FileHubState,
+        file_hub,
+        file_hub_mut,
+        take_file_hub
+    );
+    boxed_overlay!(
+        ValueInput,
+        value_editor::ValueInput,
+        value_input,
+        value_input_mut,
+        take_value_input
+    );
+    boxed_overlay!(
+        PresetBrowser,
+        preset_browser::PresetBrowserState,
+        preset_browser,
+        preset_browser_mut,
+        take_preset_browser
+    );
+    boxed_overlay!(
+        GrooveBrowser,
+        groove_browser::GrooveBrowserState,
+        groove_browser,
+        groove_browser_mut,
+        take_groove_browser
+    );
+    boxed_overlay!(
+        Palette,
+        palette::PaletteState,
+        palette,
+        palette_mut,
+        take_palette
+    );
+
+    pub(crate) fn inspection_viewport(&self) -> crate::view::InspectionViewport {
+        self.inspection
+    }
+
+    pub(crate) fn set_inspection_viewport(
+        &mut self,
+        viewport: crate::view::InspectionViewport,
+        lines: &[String],
+    ) {
+        if let Some(ActiveOverlay::Card {
+            kind: OverlayCard::Inspect | OverlayCard::Assets,
+            scroll,
+        }) = self.top()
+        {
+            self.scroll_card_to(viewport.reflow(lines, self.inspection, *scroll));
+        }
+        self.inspection = viewport;
+    }
+
+    pub(crate) fn move_card(&mut self, motion: CardMove, last: usize) {
+        if let Some(scroll) = self.card_scroll() {
+            self.scroll_card_to(match motion {
+                CardMove::By(delta) => scroll.min(last).saturating_add_signed(delta).min(last),
+                CardMove::To(row) if row <= last => row,
+                CardMove::To(_) => return,
+                CardMove::Top => 0,
+                CardMove::Bottom => last,
+            });
+        }
+    }
+
+    pub(crate) fn card_scroll(&self) -> Option<usize> {
+        match self.top()? {
+            ActiveOverlay::Card { scroll, .. } => Some(*scroll),
             _ => None,
         }
     }
 
-    pub(crate) fn picker(&self) -> Option<&picker::Picker> {
-        match self {
-            Self::Picker(p) => Some(p),
+    fn scroll_card_to(&mut self, row: usize) {
+        if let Some(ActiveOverlay::Card { scroll, .. }) = self.top_mut() {
+            *scroll = row;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_pending_confirm(&mut self, action: ConfirmAction) {
+        self.pending_confirm = Some(action);
+    }
+
+    #[inline]
+    pub(crate) fn take_pending_confirm(&mut self) -> Option<ConfirmAction> {
+        self.pending_confirm.take()
+    }
+
+    #[inline]
+    pub(crate) fn clear_pending_confirm(&mut self) {
+        self.pending_confirm = None;
+    }
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn top(&self) -> Option<&ActiveOverlay> {
+        self.stack.last()
+    }
+
+    #[inline]
+    fn top_mut(&mut self) -> Option<&mut ActiveOverlay> {
+        self.rows.invalidate();
+        self.stack.last_mut()
+    }
+
+    #[inline]
+    fn push(&mut self, overlay: ActiveOverlay) {
+        self.rows.invalidate();
+        self.stack.push(overlay);
+    }
+
+    fn pop(&mut self) -> Option<ActiveOverlay> {
+        self.rows.invalidate();
+        self.stack.pop()
+    }
+
+    fn pop_if(&mut self, predicate: impl FnOnce(&ActiveOverlay) -> bool) -> Option<ActiveOverlay> {
+        if predicate(self.top()?) {
+            self.pop()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.rows.invalidate();
+        self.stack.clear();
+        self.clear_pending_confirm();
+        self.settings.clear_editing();
+        self.help.clear_search();
+    }
+
+    fn pop_transient_menus(&mut self) {
+        while matches!(
+            self.top(),
+            Some(ActiveOverlay::Radial(_) | ActiveOverlay::Palette(_))
+        ) {
+            self.pop();
+        }
+    }
+
+    /// Push a confirmation dialog on top of any active sheet (replacing an existing top `Confirm`).
+    pub(crate) fn open_confirm(&mut self, action: ConfirmAction) {
+        if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
+            self.pop();
+        }
+        if let Some(ActiveOverlay::Confirm(cur)) = self.top_mut() {
+            *cur = action;
+        } else {
+            self.push(ActiveOverlay::Confirm(action));
+        }
+    }
+
+    /// Push an exact `ValueInput` prompt on top of the active stack (preserving an open
+    /// `Radial`, `SongProperties`, or `Settings` sheet directly underneath!).
+    pub(crate) fn open_value_input(&mut self, state: Box<value_editor::ValueInput>) {
+        if let Some(ActiveOverlay::ValueInput(cur)) = self.top_mut() {
+            *cur = state;
+        } else {
+            self.push(ActiveOverlay::ValueInput(state));
+        }
+    }
+
+    /// Open or re-anchor a Capsule Radial (`;`, `Right-Click`, `g`, `t`, `z`, `v`, `Stage`, `Interpolation`).
+    pub(crate) fn open_radial(&mut self, radial_overlay: radial::RadialMenuState) {
+        if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
+            self.pop();
+        }
+        self.push(ActiveOverlay::Radial(Box::new(radial_overlay)));
+    }
+
+    pub(crate) fn close_radial(&mut self) {
+        if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
+            self.pop();
+        }
+    }
+
+    /// Open a `Picker` on top of any non-transient sheet (preserving `SongProperties` / `Tutorial` underneath).
+    pub(crate) fn open_picker(&mut self, p: Box<picker::Picker>) {
+        self.pop_transient_menus();
+        if let Some(ActiveOverlay::Picker(cur)) = self.top_mut() {
+            *cur = p;
+        } else {
+            self.push(ActiveOverlay::Picker(p));
+        }
+    }
+
+    /// Open the Sample Browser, nesting cleanly above `Workflow` when present.
+    pub(crate) fn open_browser(&mut self, state: Box<browser::BrowserState>) {
+        self.pop_transient_menus();
+        if self.workflow().is_some() {
+            self.push(ActiveOverlay::Browser(state));
+        } else {
+            self.open_sheet(ActiveOverlay::Browser(state));
+        }
+    }
+
+    pub(crate) fn open_palette(&mut self, state: Box<palette::PaletteState>) {
+        self.open_sheet(ActiveOverlay::Palette(state));
+    }
+
+    /// Retain any live project preview as a parent frame. Replacing its UI
+    /// without restoring its project would silently accept a temporary patch.
+    pub(crate) fn clear_sheets(&mut self) {
+        self.rows.invalidate();
+        self.stack.retain(ActiveOverlay::has_project_preview);
+    }
+
+    pub(crate) fn open_sheet(&mut self, sheet: ActiveOverlay) {
+        self.clear_sheets();
+        self.push(sheet);
+    }
+
+    pub(crate) fn is_preview_browser(&self) -> bool {
+        self.stack.iter().any(ActiveOverlay::has_project_preview)
+    }
+
+    pub(crate) fn take_preview(&mut self) -> Option<ActiveOverlay> {
+        let index = self
+            .stack
+            .iter()
+            .rposition(ActiveOverlay::has_project_preview)?;
+        self.rows.invalidate();
+        Some(self.stack.remove(index))
+    }
+
+    /// The committed document and sample paths remain the persistence source
+    /// while auditioning a replacement, even under a nested overlay.
+    pub(crate) fn preview_document(
+        &self,
+        doc: &crate::Document,
+    ) -> Option<&crate::preview_browser::PreviewDocument> {
+        self.stack.iter().rev().find_map(|overlay| match overlay {
+            ActiveOverlay::PresetBrowser(pb) => {
+                Some(&pb.session.checked_original(doc).ok()?.document)
+            }
+            ActiveOverlay::GrooveBrowser(gb) => {
+                Some(&gb.session.checked_original(doc).ok()?.document)
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn confirm(&self) -> Option<&ConfirmAction> {
+        match self.top() {
+            Some(ActiveOverlay::Confirm(c)) => Some(c),
             _ => None,
         }
     }
 
-    pub(crate) fn picker_mut(&mut self) -> Option<&mut picker::Picker> {
-        match self {
-            Self::Picker(p) => Some(p),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_picker(&mut self) -> Option<Box<picker::Picker>> {
-        if matches!(self, Self::Picker(_)) {
-            match std::mem::take(self) {
-                Self::Picker(p) => Some(p),
+    pub(crate) fn take_confirm(&mut self) -> Option<ConfirmAction> {
+        if matches!(self.top(), Some(ActiveOverlay::Confirm(_))) {
+            match self.pop() {
+                Some(ActiveOverlay::Confirm(c)) => Some(c),
                 _ => unreachable!(),
             }
         } else {
@@ -107,444 +520,389 @@ impl ActiveModal {
         }
     }
 
-    pub(crate) fn authoring(&self) -> Option<&Draft> {
-        match self {
-            Self::Authoring { draft, .. } => Some(draft),
+    /// Return the active `RadialMenuState` when `Radial` is on top OR directly beneath `ValueInput` (`=`).
+    pub(crate) fn radial(&self) -> Option<&radial::RadialMenuState> {
+        match self.stack.as_slice() {
+            [.., ActiveOverlay::Radial(r)] => Some(r),
+            [.., ActiveOverlay::Radial(r), ActiveOverlay::ValueInput(_)] => Some(r),
             _ => None,
         }
     }
 
-    pub(crate) fn take_authoring(&mut self) -> Option<(Box<Draft>, Option<Navigation>)> {
-        if matches!(self, Self::Authoring { .. }) {
-            match std::mem::take(self) {
-                Self::Authoring { draft, origin } => Some((draft, origin)),
-                _ => unreachable!(),
-            }
-        } else {
-            None
+    pub(crate) fn radial_mut(&mut self) -> Option<&mut radial::RadialMenuState> {
+        match self.stack.as_mut_slice() {
+            [.., ActiveOverlay::Radial(r)] => Some(r),
+            [.., ActiveOverlay::Radial(r), ActiveOverlay::ValueInput(_)] => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Return `(radial, Some(value_input))` when `ValueInput` is stacked directly on top of `Radial`.
+    pub(crate) fn radial_with_inline_value_input(
+        &self,
+    ) -> Option<(&radial::RadialMenuState, Option<&value_editor::ValueInput>)> {
+        match self.stack.as_slice() {
+            [.., ActiveOverlay::Radial(r)] => Some((r, None)),
+            [.., ActiveOverlay::Radial(r), ActiveOverlay::ValueInput(v)] => Some((r, Some(v))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn properties(&self) -> Option<&PropertySheet> {
+        match self.top() {
+            Some(ActiveOverlay::Properties(sheet)) => Some(sheet),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn properties_mut(&mut self) -> Option<&mut PropertySheet> {
+        match self.top_mut() {
+            Some(ActiveOverlay::Properties(sheet)) => Some(sheet),
+            _ => None,
         }
     }
 
     pub(crate) fn workflow(&self) -> Option<&WorkflowDraft> {
-        match self {
-            Self::Workflow { draft, .. } => Some(draft),
-            _ => None,
-        }
+        self.properties()?.workflow()
     }
 
     pub(crate) fn workflow_mut(&mut self) -> Option<&mut WorkflowDraft> {
-        match self {
-            Self::Workflow { draft, .. } => Some(draft),
+        self.properties_mut()?.workflow_mut()
+    }
+
+    pub(crate) fn take_top_origin(&mut self) -> Option<Navigation> {
+        match self.top_mut() {
+            Some(ActiveOverlay::Properties(sheet)) => sheet.origin.take(),
             _ => None,
         }
     }
 
-    pub(crate) fn take_workflow(&mut self) -> Option<(Box<WorkflowDraft>, Option<Navigation>)> {
-        if matches!(self, Self::Workflow { .. }) {
-            match std::mem::take(self) {
-                Self::Workflow { draft, origin } => Some((draft, origin)),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn create_cursor(&self) -> usize {
-        match self {
-            Self::Create { cursor, .. } => *cursor,
-            _ => 0,
-        }
-    }
-
-    pub(crate) fn create_cursor_mut(&mut self) -> Option<&mut usize> {
-        match self {
-            Self::Create { cursor, .. } => Some(cursor),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_origin(&mut self) -> Option<Navigation> {
-        match self {
-            Self::Create { origin, .. }
-            | Self::Authoring { origin, .. }
-            | Self::Workflow { origin, .. }
-            | Self::Search { origin } => origin.take(),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn browser(&self) -> Option<&browser::BrowserState> {
-        match self {
-            Self::Browser { state, .. } => Some(state),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn browser_mut(&mut self) -> Option<&mut browser::BrowserState> {
-        match self {
-            Self::Browser { state, .. } => Some(state),
-            _ => None,
-        }
-    }
-
+    /// Inspect a suspended `Workflow` directly underneath an open `Browser`, if any.
     pub(crate) fn browser_return_workflow(&self) -> Option<&WorkflowDraft> {
-        match self {
-            Self::Browser {
-                return_workflow: Some(wf),
-                ..
-            } => Some(&wf.draft),
+        match self.stack.as_slice() {
+            [.., ActiveOverlay::Properties(sheet), ActiveOverlay::Browser(_)] => sheet.workflow(),
             _ => None,
         }
     }
 
-    pub(crate) fn take_browser(&mut self) -> Option<TakenBrowser> {
-        if matches!(self, Self::Browser { .. }) {
-            match std::mem::take(self) {
-                Self::Browser {
-                    state,
-                    return_workflow,
-                } => Some(TakenBrowser {
-                    state,
-                    return_workflow,
-                }),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn value_input(&self) -> Option<&value_editor::ValueInput> {
-        match self {
-            Self::ValueInput { state, .. } => Some(state),
+    pub(crate) fn finish_file_hub(&mut self, dispatch: file_hub::FileHubDispatch) {
+        self.rows.invalidate();
+        dispatch.restore(self.stack.iter_mut().filter_map(|frame| match frame {
+            ActiveOverlay::FileHub(hub) => Some(hub.as_mut()),
             _ => None,
-        }
-    }
-
-    pub(crate) fn value_input_mut(&mut self) -> Option<&mut value_editor::ValueInput> {
-        match self {
-            Self::ValueInput { state, .. } => Some(state),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_value_input(
-        &mut self,
-    ) -> Option<(
-        Box<value_editor::ValueInput>,
-        Option<song_props::SongPropertiesState>,
-    )> {
-        if matches!(self, Self::ValueInput { .. }) {
-            match std::mem::take(self) {
-                Self::ValueInput {
-                    state,
-                    return_song_props,
-                } => Some((state, return_song_props)),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn file_hub(&self) -> Option<&file_hub::FileHubState> {
-        match self {
-            Self::FileHub(h) => Some(h),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn file_hub_mut(&mut self) -> Option<&mut file_hub::FileHubState> {
-        match self {
-            Self::FileHub(h) => Some(h),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_file_hub(&mut self) -> Option<Box<file_hub::FileHubState>> {
-        if matches!(self, Self::FileHub(_)) {
-            match std::mem::take(self) {
-                Self::FileHub(h) => Some(h),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn preset_browser(&self) -> Option<&preset_browser::PresetBrowserState> {
-        match self {
-            Self::PresetBrowser(pb) => Some(pb),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn preset_browser_mut(&mut self) -> Option<&mut preset_browser::PresetBrowserState> {
-        match self {
-            Self::PresetBrowser(pb) => Some(pb),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_preset_browser(
-        &mut self,
-    ) -> Option<Box<preset_browser::PresetBrowserState>> {
-        if matches!(self, Self::PresetBrowser(_)) {
-            match std::mem::take(self) {
-                Self::PresetBrowser(pb) => Some(pb),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn groove_browser(&self) -> Option<&groove_browser::GrooveBrowserState> {
-        match self {
-            Self::GrooveBrowser(gb) => Some(gb),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn groove_browser_mut(&mut self) -> Option<&mut groove_browser::GrooveBrowserState> {
-        match self {
-            Self::GrooveBrowser(gb) => Some(gb),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_groove_browser(
-        &mut self,
-    ) -> Option<Box<groove_browser::GrooveBrowserState>> {
-        if matches!(self, Self::GrooveBrowser(_)) {
-            match std::mem::take(self) {
-                Self::GrooveBrowser(gb) => Some(gb),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
+        }));
     }
 
     pub(crate) fn song_props(&self) -> Option<&song_props::SongPropertiesState> {
-        match self {
-            Self::SongProperties(sp) => Some(sp),
+        match self.top() {
+            Some(ActiveOverlay::SongProperties(sp)) => Some(sp),
             _ => None,
         }
     }
 
     pub(crate) fn song_props_mut(&mut self) -> Option<&mut song_props::SongPropertiesState> {
-        match self {
-            Self::SongProperties(sp) => Some(sp),
+        match self.top_mut() {
+            Some(ActiveOverlay::SongProperties(sp)) => Some(sp),
             _ => None,
         }
     }
 
-    pub(crate) fn take_song_props(&mut self) -> Option<song_props::SongPropertiesState> {
-        if matches!(self, Self::SongProperties(_)) {
-            match std::mem::take(self) {
-                Self::SongProperties(sp) => Some(sp),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn palette(&self) -> Option<&palette::PaletteState> {
-        match self {
-            Self::Palette(p) => Some(p),
+    pub(crate) fn search_query(&self) -> Option<&crate::input::MaterialQuery> {
+        match self.top()? {
+            ActiveOverlay::Search { query, .. } => Some(query),
             _ => None,
         }
     }
 
-    pub(crate) fn palette_mut(&mut self) -> Option<&mut palette::PaletteState> {
-        match self {
-            Self::Palette(p) => Some(p),
+    pub(crate) fn take_search(&mut self) -> Option<(crate::input::MaterialQuery, Navigation)> {
+        match self.pop_if(|top| matches!(top, ActiveOverlay::Search { .. }))? {
+            ActiveOverlay::Search { query, origin } => Some((query, origin)),
             _ => None,
-        }
-    }
-
-    pub(crate) fn take_palette(&mut self) -> Option<Box<palette::PaletteState>> {
-        if matches!(self, Self::Palette(_)) {
-            match std::mem::take(self) {
-                Self::Palette(p) => Some(p),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn has_search_origin(&self) -> bool {
-        matches!(self, Self::Search { origin: Some(_) })
-    }
-
-    pub(crate) fn take_search_origin(&mut self) -> Option<Navigation> {
-        if matches!(self, Self::Search { .. }) {
-            match std::mem::take(self) {
-                Self::Search { origin } => origin,
-                _ => unreachable!(),
-            }
-        } else {
-            None
         }
     }
 }
 
-/// Hardware MIDI ports, learn/record arms, live CC snapshots, tap-tempo, and feedback diff state.
-pub struct MidiState {
-    /// Connected MIDI input port, set by the frontend.
-    pub port: Option<String>,
-    /// Connected MIDI output port for LED/OLED feedback, set by the frontend.
-    pub out_port: Option<String>,
-    /// Discovered OS MIDI input port names (updated on startup & rescan).
-    pub in_ports: Vec<String>,
-    /// Discovered OS MIDI output port names (updated on startup & rescan).
-    pub out_ports: Vec<String>,
-    /// Custom loaded MIDI device profile (overrides built-in `config.midi_profile` when set).
-    pub custom_profile: Option<cadence_core::midi_map::MidiProfile>,
-    /// Armed 1-key MIDI Learn target (`M`).
-    pub learn: Option<cadence_core::midi_map::MidiTarget>,
-    /// Live MIDI note recording (`R`: step-entry when stopped, quantized overdub when playing).
-    pub record: bool,
-    pub(crate) last_rec_step: Option<u64>,
-    /// Selected mapping row in the MIDI Devices tab (`gd`).
-    pub cursor: usize,
-    /// Recent incoming MIDI activity monitor (newest first).
-    pub log: VecDeque<midi::MidiLogEntry>,
-    /// Live incoming CC value snapshot (`0..=127`) per CC number.
-    pub cc_live: [Option<u8>; 128],
-    pub(crate) pickup_latched: HashMap<u64, bool>,
-    pub(crate) tap_instants: VecDeque<Instant>,
-    pub(crate) feedback_cache: midi::MidiFeedbackCache,
-    /// Last MIDI message received, for display.
-    pub last: Option<String>,
+/// Cached per-bar take summary data (independent of `cursor_bar` and `mark_range`)
+/// so 60 Hz Take deck projections skip `Take::clone()` and `Take::states()` replays.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedTakeBar {
+    pub take_bar: usize,
+    pub song_bar: Option<usize>,
+    pub in_loop: bool,
+    pub overrides: Vec<(usize, String)>,
+    pub edited: bool,
+    pub muted_lanes: usize,
 }
 
-impl Default for MidiState {
-    fn default() -> Self {
-        Self {
-            port: None,
-            out_port: None,
-            in_ports: Vec::new(),
-            out_ports: Vec::new(),
-            custom_profile: None,
-            learn: None,
-            record: false,
-            last_rec_step: None,
-            cursor: 0,
-            log: midi::new_midi_log(),
-            cc_live: [None; 128],
-            pickup_latched: HashMap::new(),
-            tap_instants: VecDeque::new(),
-            feedback_cache: midi::MidiFeedbackCache::default(),
-            last: None,
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TakeSummaryCacheKey {
+    pub take_generation: u64,
+    pub event_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TakeSummaryCache {
+    pub key: TakeSummaryCacheKey,
+    pub valid_through: u64,
+    pub review_error: Option<String>,
+    pub title: String,
+    pub bars: Vec<CachedTakeBar>,
+    pub events: Vec<crate::view::TakeEventMarker>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TakeRetention {
+    /// A rolling capture or an automatically kept session journal.
+    Unkept,
+    Saved,
+    /// Persistence failed. Only a successful explicit save or discard releases this take.
+    NeedsRecovery,
 }
 
 /// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
 pub struct TakeSession {
     pub cursor_bar: usize,
+    /// Decoupled horizontal bar-card scroll offset (`None` follows `cursor_bar`).
+    pub bar_scroll_offset: Option<usize>,
     pub mark_start: Option<usize>,
     pub mark_end: Option<usize>,
-    /// Active Vim-style visual anchor bar in the Take deck (`v`).
+    /// The first bar of a Shift-selection stays fixed when the cursor crosses it.
     pub visual_anchor: Option<usize>,
     /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
     pub armed: bool,
-    pub(crate) saved: bool,
+    active_retention: TakeRetention,
+    last_retention: TakeRetention,
     pub(crate) active: Option<cadence_core::take::TakeJournal>,
     pub(crate) last: Option<cadence_core::take::Take>,
     pub(crate) last_sealed_path: Option<PathBuf>,
     pub(crate) session_dir: Option<PathBuf>,
-    pub(crate) growing_keeps: Vec<overrides::GrowingKeep>,
-    pub(crate) growing_keep_revision: Option<u64>,
+    pub(crate) growing_keeps: overrides::GrowingKeeps,
+    pub(crate) generation: u64,
+    pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
 }
 
 impl TakeSession {
     pub(crate) fn new(armed: bool) -> Self {
         Self {
             cursor_bar: 0,
+            bar_scroll_offset: None,
             mark_start: None,
             mark_end: None,
             visual_anchor: None,
             armed,
-            saved: false,
+            active_retention: TakeRetention::Unkept,
+            last_retention: TakeRetention::Unkept,
             active: None,
             last: None,
             last_sealed_path: None,
             session_dir: None,
-            growing_keeps: Vec::new(),
-            growing_keep_revision: None,
+            growing_keeps: Default::default(),
+            generation: 0,
+            summary_cache: RefCell::new(None),
         }
     }
-}
 
-/// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
-pub struct AssetCatalogs {
-    pub library: SampleLibrary,
-    pub(crate) presets: PresetCatalog,
-    pub(crate) filter_grooves: FilterGrooveCatalog,
-    pub(crate) custom_presets: bool,
-    pub(crate) samples: HashMap<Id, Arc<SampleData>>,
-    pub(crate) issues: Vec<SampleIssue>,
-    pub(crate) browser_loader: Option<browser::BrowserLoader>,
-    pub(crate) browser_generation: u64,
-}
+    pub(crate) fn clear_marks(&mut self) {
+        self.visual_anchor = None;
+        self.mark_start = None;
+        self.mark_end = None;
+    }
 
-impl AssetCatalogs {
-    pub(crate) fn new(
-        library: SampleLibrary,
-        presets: PresetCatalog,
-        filter_grooves: FilterGrooveCatalog,
-    ) -> Self {
-        Self {
-            library,
-            presets,
-            filter_grooves,
-            custom_presets: false,
-            samples: HashMap::new(),
-            issues: Vec::new(),
-            browser_loader: None,
-            browser_generation: 0,
+    pub(crate) fn move_cursor(&mut self, bar: usize) {
+        self.cursor_bar = bar;
+        if let Some(anchor) = self.visual_anchor {
+            self.mark_start = Some(anchor.min(bar));
+            self.mark_end = Some(anchor.max(bar));
         }
     }
-}
 
-/// Settings overlay cursor/editing flags and global config dirty/auto-persist state.
-#[derive(Clone, Debug, Default)]
-pub struct SettingsUiState {
-    pub cursor: usize,
-    pub(crate) editing: Option<(SettingsDirKind, String)>,
-    pub(crate) editing_values: bool,
-    pub config_dirty: bool,
-    pub(crate) persist_on_change: bool,
-}
-
-impl SettingsUiState {
-    pub(crate) fn clear_editing(&mut self) {
-        self.editing = None;
-        self.editing_values = false;
+    pub(crate) fn select_bar(&mut self, bar: usize, extend: bool, total: usize) {
+        let Some(last) = total.checked_sub(1) else {
+            return;
+        };
+        if extend {
+            let anchor = self
+                .visual_anchor
+                .or(self.mark_start)
+                .unwrap_or(self.cursor_bar);
+            self.visual_anchor = Some(anchor.min(last));
+        } else {
+            self.clear_marks();
+        }
+        self.move_cursor(bar.min(last));
     }
-}
 
-/// Help modal tab/search state, shared overlay scroll cursor, and tutorial step index.
-#[derive(Clone, Debug, Default)]
-pub struct HelpUiState {
-    pub tab: usize,
-    pub query: String,
-    pub searching: bool,
-    /// Scroll cursor for Help / Inspect / Assets overlays (isolated from deck `control_cursor`).
-    pub overlay_scroll: usize,
-    pub tutorial_step: usize,
-}
+    pub(crate) fn select_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        total: usize,
+    ) -> Option<(usize, usize)> {
+        let last = total.checked_sub(1)?;
+        let first = start.min(end).min(last);
+        let last = start.max(end).min(last);
+        self.visual_anchor = None;
+        self.mark_start = Some(first);
+        self.mark_end = Some(last);
+        self.cursor_bar = last;
+        Some((first, last))
+    }
 
-impl HelpUiState {
-    pub(crate) fn clear_search(&mut self) {
-        self.searching = false;
-        self.query.clear();
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.summary_cache.get_mut().take();
+    }
+
+    fn retention(&self) -> TakeRetention {
+        if self.active.is_some() {
+            self.active_retention
+        } else {
+            self.last_retention
+        }
+    }
+
+    pub(crate) fn recovery_notice(&self) -> Option<&'static str> {
+        (self.retention() == TakeRetention::NeedsRecovery)
+            .then_some("Take write failed · use Save Take to retry or discard the take")
+    }
+
+    /// A failed write must be resolved before leaving or recording over this performance.
+    pub fn require_saved_recovery(&self) -> anyhow::Result<()> {
+        if let Some(message) = self.recovery_notice() {
+            anyhow::bail!(message);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn event_count(&self) -> Option<usize> {
+        match &self.active {
+            Some(journal) => Some(journal.len()),
+            None => self.last.as_ref().map(|take| take.events.len()),
+        }
+    }
+
+    /// A failed write protects even a performance with no changes.
+    pub(crate) fn needs_confirmation(&self) -> bool {
+        match self.retention() {
+            TakeRetention::Saved => false,
+            TakeRetention::NeedsRecovery => true,
+            TakeRetention::Unkept => self.event_count().is_some_and(|count| count > 0),
+        }
+    }
+
+    pub(crate) fn record(&mut self, landed: &[cadence_core::live::Landed]) {
+        let Some(journal) = &mut self.active else {
+            return;
+        };
+        let before = journal.len();
+        journal.record(landed);
+        if journal.len() != before && self.active_retention == TakeRetention::Saved {
+            self.active_retention = TakeRetention::Unkept;
+        }
+    }
+
+    pub(crate) fn has_material(&self) -> bool {
+        self.active.is_some() || self.last.is_some()
+    }
+
+    pub(crate) fn snapshot(&self, next_step: u64) -> Option<cadence_core::take::Take> {
+        match &self.active {
+            Some(journal) => Some(journal.snapshot(next_step)),
+            None => self.last.clone(),
+        }
+    }
+
+    pub(crate) fn save(
+        &mut self,
+        io: &dyn crate::HostIo,
+        path: &std::path::Path,
+        next_step: u64,
+    ) -> anyhow::Result<cadence_core::take::Take> {
+        use anyhow::Context;
+        let take = self
+            .snapshot(next_step)
+            .context("No take has been recorded yet")?;
+        let retention = if self.active.is_some() {
+            &mut self.active_retention
+        } else {
+            &mut self.last_retention
+        };
+        if let Err(error) = io.save_take(path, &take) {
+            if *retention != TakeRetention::Saved {
+                *retention = TakeRetention::NeedsRecovery;
+            }
+            return Err(error.context("Could not save take · use Save Take to retry"));
+        }
+        *retention = TakeRetention::Saved;
+        Ok(take)
+    }
+
+    pub(crate) fn start_recording(&mut self, journal: cadence_core::take::TakeJournal) {
+        self.active = Some(journal);
+        self.active_retention = TakeRetention::Unkept;
+        self.bump_generation();
+    }
+
+    /// Return whether a journal was sealed. A failed sink still hands its complete
+    /// performance to the Take deck, without publishing the partial file as sealed.
+    pub(crate) fn finish_recording(&mut self, end_step: u64) -> anyhow::Result<bool> {
+        use cadence_core::take::TakeSealError;
+        let Some(journal) = self.active.take() else {
+            return Ok(false);
+        };
+        self.bump_generation();
+        let path = journal.path.clone();
+        match journal.seal(end_step) {
+            Ok(None) => Ok(false),
+            Ok(Some(take)) => {
+                self.last = Some(take);
+                self.last_sealed_path = path;
+                self.last_retention = self.active_retention;
+                Ok(true)
+            }
+            Err(TakeSealError::Write { source, take }) => {
+                self.last = Some(*take);
+                self.last_sealed_path = None;
+                self.last_retention = TakeRetention::NeedsRecovery;
+                Err(source.context("Take retained in memory · use Save Take to retry"))
+            }
+            Err(TakeSealError::Discard(error)) => Err(error.context("Discarding empty take")),
+        }
+    }
+
+    pub(crate) fn load(&mut self, take: cadence_core::take::Take, path: Option<PathBuf>) {
+        self.last = Some(take);
+        self.last_sealed_path = path;
+        self.last_retention = TakeRetention::Saved;
+        self.cursor_bar = 0;
+        self.clear_marks();
+        self.bump_generation();
+    }
+
+    pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> bool {
+        let had_active = self.active.is_some();
+        let had_last = self.last.is_some();
+        let active = self.active.take().and_then(|journal| journal.path);
+        let sealed = self
+            .last_sealed_path
+            .take()
+            .filter(|_| self.last_retention != TakeRetention::Saved);
+        if let Some(dir) = &self.session_dir {
+            for path in active.iter().chain(sealed.iter()) {
+                if path.starts_with(dir) {
+                    let _ = io.remove_file(path);
+                }
+            }
+        }
+        self.last = None;
+        self.last_retention = TakeRetention::Unkept;
+        self.cursor_bar = 0;
+        self.clear_marks();
+        if had_active && playing {
+            self.armed = false;
+        }
+        self.bump_generation();
+        had_active || had_last
     }
 }
 
@@ -588,163 +946,6 @@ impl SampleToolbarField {
             Self::GridDivisions => "GRID",
             Self::LoopXfade => "LOOP XFADE",
             Self::SnapZero => "SNAP",
-        }
-    }
-}
-
-/// Dedicated Sample / Waveform deck (`gw`) viewport, slicing analysis parameters, and edit cursor.
-#[derive(Clone, Debug)]
-pub struct SampleDeckUiState {
-    pub cursor_frame: usize,
-    /// Horizontal waveform zoom (`1.0` = full sample, up to `128.0` = fine sample inspection).
-    pub zoom: f32,
-    /// Leftmost visible frame index for smooth horizontal scrolloff.
-    pub view_start_frame: Cell<usize>,
-    /// Transient detector sensitivity (`0.05..=1.0`, higher detects softer hits).
-    pub sensitivity: f32,
-    /// Minimum refractory gap between transient slices in milliseconds (`10..=500`).
-    pub min_gap_ms: f32,
-    /// Equal-grid slice count (`2..=32`).
-    pub grid_divisions: usize,
-    /// Snap new/adjusted crop, loop, and slice boundaries to nearest zero-crossing.
-    pub snap_zero: bool,
-    /// Active bottom-toolbar control (`j`/`k` cycles).
-    pub toolbar_field: SampleToolbarField,
-    /// Last projected `(instrument, zone, module)` target so switching targets resets zoom/cursor cleanly.
-    pub last_target: Cell<Option<(Id, u16, u16)>>,
-}
-
-impl Default for SampleDeckUiState {
-    fn default() -> Self {
-        Self {
-            cursor_frame: 0,
-            zoom: 1.0,
-            view_start_frame: Cell::new(0),
-            sensitivity: 0.55,
-            min_gap_ms: 50.0,
-            grid_divisions: 8,
-            snap_zero: true,
-            toolbar_field: SampleToolbarField::Cursor,
-            last_target: Cell::new(None),
-        }
-    }
-}
-
-/// Instrument Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RackUiState {
-    pub tab: RackTab,
-    pub panel_slot: usize,
-    pub zone_cursor: usize,
-    pub patchbay_col: usize,
-    pub patchbay_row: usize,
-    pub patchbay_cable_id: Option<u16>,
-}
-
-/// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
-pub struct ArrangeUiState {
-    pub view: ArrangeView,
-    /// Optional explicit page stride override; when `None`, paging uses `arrange_page_steps()`.
-    pub page_steps: Option<usize>,
-    /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
-    pub zoom: f32,
-    pub step: u32,
-    /// Bar-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
-    pub(crate) viewport_start_step: std::cell::Cell<usize>,
-    pub event: Option<EventKey>,
-    /// Parked pitch-bank anchor; observed transport never changes it.
-    pub pitch_anchor: Option<u8>,
-    pub(crate) pitch_lane: Option<Id>,
-    pub(crate) source_cursor: usize,
-    /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
-    pub folded_instruments: BTreeSet<Id>,
-    pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
-}
-
-impl ArrangeUiState {
-    pub(crate) fn new(selected_lane: Option<Id>) -> Self {
-        Self {
-            view: ArrangeView::Placements,
-            page_steps: None,
-            zoom: 1.0,
-            step: 0,
-            viewport_start_step: std::cell::Cell::new(0),
-            event: None,
-            pitch_anchor: None,
-            pitch_lane: selected_lane,
-            source_cursor: 0,
-            folded_instruments: BTreeSet::new(),
-            inspection_cache: RefCell::new(None),
-        }
-    }
-}
-
-/// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
-#[derive(Clone, Debug)]
-pub struct ViewState {
-    /// Horizontal zoom factor for Pattern (`1.0` = `length.clamp(1, 16)` steps, bounded by `4..=64` steps).
-    pub pattern_zoom: f32,
-    /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
-    pub mixer_slot: MixerSlot,
-    /// Number of scrollable bank channel strips visible in the current Mixer viewport, supplied by the frontend.
-    pub mixer_page_size: usize,
-    /// Number of visible detail rows in the Mixer's fixed-height inspector stack, supplied by the frontend.
-    pub mixer_detail_rows: usize,
-    /// Leftmost visible bank channel strip index for smooth horizontal Mixer scrolling.
-    pub mixer_scroll: Cell<usize>,
-    /// Top visible detail row index for smooth vertical scrolling inside the Mixer detail stack.
-    pub mixer_detail_scroll: Cell<usize>,
-    /// Last channel whose Mixer detail stack was projected, so switching channels resets detail scroll cleanly.
-    pub mixer_detail_channel: Cell<Option<ChannelRef>>,
-    pub bank_mode: BankMode,
-    pub bank_lane_idx: usize,
-    pub bank_launch_idx: usize,
-    /// Which graph the Graph deck (`gG`) shows; `v` switches.
-    pub graph_mode: crate::GraphMode,
-    /// Selected column (`0..5`) and row in the Signal Graph.
-    pub graph_col: usize,
-    pub graph_row: usize,
-    /// Selected column and row in the Composition Graph.
-    pub composition_col: usize,
-    pub composition_row: usize,
-    /// Selected macro slot (`0..8`) in the Project Macros Deck (`gk`).
-    pub macro_cursor: usize,
-    /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
-    pub macro_binding_cursor: Option<usize>,
-    pub zoomed: bool,
-    pub deck_visible: bool,
-    pub deck_pinned: bool,
-    pub deck_zoomed: bool,
-    pub tips: bool,
-    pub monitor_visible: bool,
-}
-
-impl Default for ViewState {
-    fn default() -> Self {
-        Self {
-            pattern_zoom: 1.0,
-            mixer_slot: MixerSlot::Fader,
-            mixer_page_size: 4,
-            mixer_detail_rows: 3,
-            mixer_scroll: Cell::new(0),
-            mixer_detail_scroll: Cell::new(0),
-            mixer_detail_channel: Cell::new(None),
-            bank_mode: BankMode::Material,
-            bank_lane_idx: 0,
-            bank_launch_idx: 0,
-            graph_mode: crate::GraphMode::Signal,
-            graph_col: 0,
-            graph_row: 0,
-            composition_col: 0,
-            composition_row: 0,
-            macro_cursor: 0,
-            macro_binding_cursor: None,
-            zoomed: false,
-            deck_visible: false,
-            deck_pinned: false,
-            deck_zoomed: false,
-            tips: true,
-            monitor_visible: true,
         }
     }
 }

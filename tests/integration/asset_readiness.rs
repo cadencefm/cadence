@@ -1,23 +1,19 @@
 use crate::common;
 
-use cadence_app::{load_project, workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
     material::{PhaseMode, Project, VoiceSlots},
-    mixer::{ChannelParam, ChannelRef},
+    mixer::{OutParam, RackRef, RackRole},
     music::{NoteEvent, Pitch},
-    params::{ParamAddress, RackParam},
+    params::{ParamRef, RackParam},
     rack::{module_sample_key, RackTemplate},
     sampler::SampleLibrary,
 };
+use cadence_formats::project::load_project;
 use std::{fs, path::Path, process::Command};
 
 fn sampled_project(path: &str) -> Project {
-    let mut app = App::new_with_library(
-        Project::empty(),
-        "unused.json".into(),
-        SampleLibrary::from_roots_only(&[], None),
-    )
-    .unwrap();
+    let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
     app.apply(Action::PlacedLane {
         name: "Tone".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
@@ -29,20 +25,21 @@ fn sampled_project(path: &str) -> Project {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let id = app.project().instruments[0].id;
-    let mut rack = app.project().instruments[0].rack.clone();
-    for (_, _, smp) in rack.sampler_modules_mut() {
+    let id = app.project().racks[0].id;
+    let mut patch = app.project().voice_patch(id).unwrap().clone();
+    for (_, _, smp) in patch.sampler_modules_mut() {
         smp.path = Some(path.into());
     }
-    app.apply(Action::SetRack {
-        instrument: id,
-        rack,
-    })
-    .unwrap();
+    app.apply(Action::SetRackPatch { rack: id, patch }).unwrap();
     app.project().clone()
 }
 fn save(project: &Project, path: &Path) {
-    fs::write(path, serde_json::to_vec_pretty(project).unwrap()).unwrap();
+    cadence_formats::project::save_document(
+        path,
+        project,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
 }
 fn tone(path: &Path) {
     common::write_sine_wav(path, 1, 8_000, 800, 220.0, 0.61);
@@ -69,7 +66,8 @@ fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     assert_eq!(summary["valid"], true);
     assert_eq!(summary["ready"], false);
     assert_eq!(summary["nodes"], 1);
-    assert_eq!(summary["instruments"], 1);
+    assert_eq!(summary["racks"], 1);
+    assert_eq!(summary["voice_racks"], 1);
     assert_eq!(summary["lanes"], 1);
     assert!(summary.get("patterns").is_none());
     assert!(summary.get("parts").is_none());
@@ -121,13 +119,12 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
         save(&sampled_project("./tone.wav"), &dir.join("project.json"));
     }
     let library = SampleLibrary::from_roots(&[], Some(&first.join("project.json")));
-    let mut app = App::new_with_library(
+    let mut app = common::app_with_os_io(
         sampled_project("./tone.wav"),
         first.join("project.json"),
         library,
-    )
-    .unwrap();
-    let id = app.project().instruments[0].id;
+    );
+    let id = app.project().racks[0].id;
     let sample_key = module_sample_key(id, 1, 1);
     app.ensure_samples_ready().unwrap();
     app.apply(Action::Load {
@@ -135,7 +132,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     })
     .unwrap();
     assert_eq!(
-        app.instrument_sample(sample_key)
+        app.rack_sample(sample_key)
             .unwrap()
             .resolved_path
             .canonicalize()
@@ -145,7 +142,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     assert_eq!(app.revision(), 1);
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.instrument_sample(sample_key)
+        app.rack_sample(sample_key)
             .unwrap()
             .resolved_path
             .canonicalize()
@@ -155,7 +152,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     assert!(app.dirty());
     app.apply(Action::Redo).unwrap();
     assert_eq!(
-        app.instrument_sample(sample_key)
+        app.rack_sample(sample_key)
             .unwrap()
             .resolved_path
             .canonicalize()
@@ -182,7 +179,7 @@ fn unused_missing_instruments_do_not_block_render_but_scheduling_them_does() {
     let placement = project.lanes[0].placements.remove(0);
     let proj_path = folder.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
-    let mut app = App::new_with_library(project, proj_path, lib).unwrap();
+    let mut app = common::app_with_os_io(project, proj_path, lib);
     assert_eq!(app.sample_issues().len(), 1);
     assert!(app.ready());
     let lane = app.project().lanes[0].id;
@@ -204,7 +201,7 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
     save(&project, &path);
     tone(&sample);
     let lib = SampleLibrary::from_roots_only(&[], Some(&path));
-    let mut app = App::new_with_library(project, path.clone(), lib).unwrap();
+    let mut app = common::app_with_os_io(project, path.clone(), lib);
     app.ensure_samples_ready().unwrap();
     fs::write(&sample, b"corrupt replacement").unwrap();
     app.apply(Action::Load { path: path.clone() }).unwrap();
@@ -212,16 +209,12 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
     tone(&sample);
     app.apply(Action::Load { path }).unwrap();
     assert!(app.ready());
-    let id = app.project().instruments[0].id;
-    let mut rack = app.project().instruments[0].rack.clone();
-    for (_, _, smp) in rack.sampler_modules_mut() {
+    let id = app.project().racks[0].id;
+    let mut patch = app.project().voice_patch(id).unwrap().clone();
+    for (_, _, smp) in patch.sampler_modules_mut() {
         smp.path = Some("./missing.wav".into());
     }
-    app.apply(Action::SetRack {
-        instrument: id,
-        rack,
-    })
-    .unwrap();
+    app.apply(Action::SetRackPatch { rack: id, patch }).unwrap();
     assert!(!app.ready());
     app.apply(Action::Undo).unwrap();
     assert!(app.ready());
@@ -229,37 +222,36 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
 
 #[test]
 fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone_paths() {
-    // 1. Hot-path synth parameter & mixer fader edits do not trigger SampleBank resync.
+    // 1. Hot-path synth parameter & Out fader edits do not trigger SampleBank resync.
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
     let synth_id = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| !i.rack.has_samplers())
+        .voice_racks()
+        .find(|r| !r.voice_patch().unwrap().has_samplers())
         .unwrap()
         .id;
     let out_synth = app
         .apply(Action::SetParam {
-            address: ParamAddress::Rack {
-                instrument: synth_id,
+            address: ParamRef::Rack {
+                rack: synth_id,
                 param: RackParam::Cutoff,
             },
             value: 1_200.0,
         })
         .unwrap();
-    assert!(out_synth.changed, "Instrument param edit must mutate state");
+    assert!(out_synth.changed, "Rack param edit must mutate state");
     assert!(!out_synth.samples_changed);
 
     let out_fader = app
         .apply(Action::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Gain,
+            address: ParamRef::Out {
+                rack: RackRef::Master,
+                param: OutParam::Gain,
             },
             value: 0.65,
         })
         .unwrap();
-    assert!(out_fader.changed, "Mixer fader edit must mutate gain");
+    assert!(out_fader.changed, "Out fader edit must mutate gain");
     assert!(!out_fader.samples_changed);
 
     // 2. Save As across directories re-relativizes Rack zone Sampler paths cleanly.
@@ -274,24 +266,23 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
 
     let orig_path = sub_a.join("orig.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&orig_path));
-    let mut save_app = App::new_with_library(Project::demo(), orig_path, lib).unwrap();
+    let mut save_app = common::app_with_os_io(Project::demo(), orig_path, lib);
     save_app
-        .apply(Action::CreateInstrument {
+        .apply(Action::CreateRack {
             name: "KitRel".into(),
-            sound: SoundChoice::Template(RackTemplate::Kit),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Template(RackTemplate::Kit)),
         })
         .unwrap();
     let kit_id = save_app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "KitRel")
+        .voice_racks()
+        .find(|r| r.name == "KitRel")
         .unwrap()
         .id;
     save_app
         .apply(Action::ZoneAdd {
-            instrument: Some(kit_id),
+            rack: Some(kit_id),
             name: Some("Snare".into()),
             midi: Some(38),
             sample_path: None,
@@ -299,7 +290,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         .unwrap();
     save_app
         .apply(Action::ZoneSetSample {
-            instrument: Some(kit_id),
+            rack: Some(kit_id),
             path: "../samples/snare.wav".into(),
         })
         .unwrap();

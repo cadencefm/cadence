@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 
@@ -18,18 +18,23 @@ anyhow = "1.0"
 bytemuck = { version = "1.22", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
 cpal = "0.16"
-glyphon = "0.12"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 midir = "0.11"
+block2 = "0.5.1"
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSResponder", "NSTouch", "NSView", "block2"] }
+objc2-foundation = { version = "0.2.2", default-features = false, features = ["NSData", "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSSet"] }
 pollster = "0.4"
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+skrifa = "0.50"
 symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "pcm", "wav", "aiff", "ogg", "vorbis", "flac", "mp3"] }
 tempfile = "3.20"
 wavicle = { version = "0.1", default-features = false, features = ["decode"] }
 wgpu = "30"
-winit = "0.30"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 
 cadence-core = { path = "crates/core" }
 cadence-formats = { path = "crates/formats", default-features = false }
@@ -39,6 +44,7 @@ cadence-gui = { path = "crates/gui" }
 
 [package]
 name = "cadence"
+default-run = "cadence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -47,6 +53,11 @@ description = "A keyboard-driven live music workstation"
 [[bin]]
 name = "cadence"
 path = "src/main.rs"
+
+[[bin]]
+name = "cadence-midi"
+path = "src/bin/cadence-midi.rs"
+required-features = ["midi"]
 
 [[example]]
 name = "build-demo"
@@ -68,9 +79,9 @@ required-features = ["gui"]
 [features]
 default = ["audio", "midi", "gui", "rbs"]
 audio = ["cadence-engine/audio"]
-midi = ["cadence-engine/midi", "dep:midir"]
+midi = ["cadence-engine/midi"]
 gui = ["dep:cadence-gui", "dep:rfd"]
-rbs = ["cadence-formats/rbs", "cadence-app/rbs"]
+rbs = ["cadence-formats/rbs"]
 
 [dependencies]
 anyhow.workspace = true
@@ -80,8 +91,7 @@ cadence-engine.workspace = true
 cadence-formats.workspace = true
 cadence-gui = { workspace = true, optional = true }
 clap.workspace = true
-midir = { workspace = true, optional = true }
-rfd = { version = "0.15", optional = true }
+rfd = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

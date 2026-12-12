@@ -1,71 +1,86 @@
 //! Project structural validation, node type/period signature checks, and dependency queries.
 
 use super::{
-    ArpMode, ConductorSlots, ContextMode, Id, InstrumentInstance, Item, Lane, LiveFlags, NodeBody,
+    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
     NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
-    MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS,
-    MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_DEPTH, MAX_DERIVED_OFFSET,
+    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS,
+    MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
-use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
+use crate::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::music::{self, StepChange, StepCondition};
-use crate::params::{InstrumentParam, ParamAddress, ValueMode};
+use crate::params::{ParamRef, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
-const MAX_COMBINE_INPUTS: usize = 16;
-const MAX_NAME_LEN: usize = 120;
-
 impl Project {
     /// Validate that `address` names an existing entity and an automatable parameter
-    /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`),
+    /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Out`, `Send`, `Effect`),
     /// Score (`Node`, `Lane`, `Song`, `Section`), and `Macro` addresses.
-    pub fn validate_address(&self, address: ParamAddress) -> Result<()> {
-        if let Some((instrument, param)) = address.as_instrument() {
-            let inst = self
-                .instrument(instrument)
-                .context("Target instrument is missing")?;
-            return valid_instrument_parameter(inst, param);
+    pub fn validate_address(&self, address: ParamRef) -> Result<()> {
+        if let Some((rack_id, param)) = address.as_voice() {
+            let rack = self
+                .voice_rack(rack_id)
+                .context("Target voice rack is missing")?;
+            return rack.validate_voice_param(param);
         }
         match address {
-            ParamAddress::Channel { channel, .. } => {
-                ensure!(
-                    matches!(channel, ChannelRef::Master)
-                        || matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some()),
-                    "Target channel is missing"
-                );
+            ParamRef::Out { rack, .. } => {
+                ensure!(self.rack_ref(rack).is_some(), "Target rack is missing");
             }
-            ParamAddress::Send { channel, target } => {
+            ParamRef::Send { rack, target } => {
                 ensure!(
                     matches!(
-                        channel,
-                        ChannelRef::Channel(id)
-                            if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
+                        rack,
+                        RackRef::Rack(id)
+                            if self.rack(id).is_some_and(|r| r.role().can_send())
                     ),
-                    "Send source channel must be an existing Audio or Group channel"
+                    "Send source rack must be an existing Voice or Bus Rack"
                 );
                 ensure!(
-                    self.channel(target)
-                        .is_some_and(|c| c.kind == ChannelKind::Return),
-                    "Send target must be an existing Return channel"
+                    self.rack(target)
+                        .is_some_and(|r| r.role() == RackRole::Return),
+                    "Send target must be an existing Return Rack"
                 );
             }
-            ParamAddress::Effect { device, param } => {
+            ParamRef::Effect { device, param } => {
                 ensure!(
                     self.device(device)
                         .is_some_and(|(_, d)| d.read_normalized(param).is_some()),
                     "Target effect device or parameter is missing"
                 );
             }
-            ParamAddress::Macro { index } => {
+            ParamRef::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let m = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Target rack modulator is missing")?;
+                ensure!(
+                    m.kind.supports_param(param),
+                    "Rack modulator '{}' does not support parameter {}",
+                    m.name,
+                    param.label()
+                );
+            }
+            ParamRef::RackModLink { rack, link } => {
+                ensure!(
+                    self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some(),
+                    "Target rack mod link is missing"
+                );
+            }
+            ParamRef::Macro { index } => {
                 ensure!(
                     usize::from(index) < MAX_PROJECT_MACROS && self.macro_control(index).is_some(),
                     "Target Macro {} does not exist",
                     usize::from(index) + 1
                 );
             }
-            ParamAddress::Node { node, param } => {
+            ParamRef::Node { node, param } => {
                 let target = self
                     .node(node)
                     .with_context(|| format!("Target node {node} is missing"))?;
@@ -76,108 +91,35 @@ impl Project {
                     param.label()
                 );
             }
-            ParamAddress::Lane { lane, .. } => {
+            ParamRef::Lane { lane, .. } => {
                 ensure!(self.lane(lane).is_some(), "Target lane {lane} is missing");
             }
-            ParamAddress::Song { .. } => {}
-            ParamAddress::Section { section, .. } => {
+            ParamRef::Placement { placement, .. } => {
+                ensure!(
+                    self.any_placement(placement).is_some(),
+                    "Target placement {placement} is missing"
+                );
+            }
+            ParamRef::Song { .. } => {}
+            ParamRef::Section { section, .. } => {
                 ensure!(
                     self.section(section).is_some(),
                     "Target section {section} is missing"
                 );
             }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. } => unreachable!(),
         }
         Ok(())
     }
 
     /// Validate that `value` is finite and within the native domain of `address`.
-    pub(super) fn validate_param_native_value(
-        &self,
-        address: ParamAddress,
-        value: f32,
-    ) -> Result<()> {
-        match address {
-            ParamAddress::Rack { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Rack {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::Zone { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Zone {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::Module { param, .. } => param.validate_native(value)?,
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let inst = self
-                    .instrument(instrument)
-                    .context("Cable instrument is missing")?;
-                let z = inst
-                    .rack
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let c = z
-                    .cable(cable)
-                    .with_context(|| format!("Cable c{cable} does not exist"))?;
-                let to_kind = z
-                    .module(c.to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                let (lo, hi) = crate::rack::modules::cable_amount_range(to_kind, c.to_port);
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Cable c{cable} amount must be finite and within {lo}..={hi}"
-                );
-            }
-            ParamAddress::Channel { param, .. } => match param {
-                ChannelParam::Gain => ensure!(
-                    value.is_finite() && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                    "Channel gain must be finite and within 0..={}",
-                    crate::dsp::MAX_CHANNEL_GAIN
-                ),
-                ChannelParam::Pan => ensure!(
-                    value.is_finite() && (-1.0..=1.0).contains(&value),
-                    "Channel pan must be finite and within -1..=1"
-                ),
-            },
-            ParamAddress::Send { .. } => ensure!(
-                value.is_finite() && (0.0..=1.0).contains(&value),
-                "Send amount must be finite and within 0..=1"
-            ),
-            ParamAddress::Effect { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Effect {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::Macro { .. } => ensure!(
-                value.is_finite() && (0.0..=1.0).contains(&value),
-                "Macro value must be finite and within 0..=1"
-            ),
-            ParamAddress::Node { param, .. } => param.validate_native(value)?,
-            ParamAddress::Lane { slot, .. } => slot.validate_native(value)?,
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                slot.validate_native(value)?
-            }
-        }
-        Ok(())
+    pub(super) fn validate_param_native_value(&self, address: ParamRef, value: f32) -> Result<()> {
+        self.param_spec(address)
+            .context("Parameter address does not exist")?
+            .validate_native(value)
     }
 
     pub fn dependencies(&self, id: Id) -> Result<Vec<Id>> {
@@ -291,14 +233,14 @@ impl Project {
         (period > 0 && i64::try_from(period).is_ok()).then_some(period)
     }
 
-    /// True when `lane` names `instrument`.
-    pub fn lane_plays(&self, lane: &Lane, instrument: Id) -> bool {
-        lane.instrument == instrument
+    /// True when `lane` names `rack`.
+    pub fn lane_plays(&self, lane: &Lane, rack: Id) -> bool {
+        lane.rack == rack
     }
 
-    /// True when two lanes share the same instrument.
-    pub fn lanes_share_an_instrument(&self, a: &Lane, b: &Lane) -> bool {
-        a.instrument == b.instrument
+    /// True when two lanes share the same Voice Rack.
+    pub fn lanes_share_a_rack(&self, a: &Lane, b: &Lane) -> bool {
+        a.rack == b.rack
     }
 
     /// True when at least one entity points at `node_id`.
@@ -313,10 +255,10 @@ impl Project {
                 "Live flag references missing lane {id}"
             );
         }
-        for &id in flags.muted_channels.iter().chain(&flags.solo_channels) {
+        for &id in flags.muted_racks.iter().chain(&flags.solo_racks) {
             ensure!(
-                self.channel(id).is_some(),
-                "Live flag references missing channel {id}"
+                self.rack(id).is_some(),
+                "Live flag references missing rack {id}"
             );
         }
         Ok(())
@@ -325,15 +267,14 @@ impl Project {
     pub fn prune_flags(&self, flags: &mut LiveFlags) {
         flags.muted_lanes.retain(|id| self.lane(*id).is_some());
         flags.solo_lanes.retain(|id| self.lane(*id).is_some());
-        flags
-            .muted_channels
-            .retain(|id| self.channel(*id).is_some());
-        flags.solo_channels.retain(|id| self.channel(*id).is_some());
+        flags.muted_racks.retain(|id| self.rack(*id).is_some());
+        flags.solo_racks.retain(|id| self.rack(*id).is_some());
     }
 
-    pub(super) fn signature(
+    pub(super) fn signature_in(
         &self,
         id: Id,
+        scope: Option<NodeOverrideScope>,
         depth: usize,
         visiting: &mut HashSet<Id>,
         memo: &mut HashMap<(Id, usize), (NodeType, u64)>,
@@ -348,6 +289,17 @@ impl Project {
             return Ok(*result);
         }
         ensure!(visiting.insert(id), "Node dependency cycle at {id}");
+        if let Some((replacement, _)) = self.direct_node_override(scope, id) {
+            ensure!(
+                visiting.len() <= MAX_DEPTH,
+                "Node override chain exceeds {MAX_DEPTH}"
+            );
+            let result = self.signature_in(replacement, scope, depth, visiting, memo);
+            visiting.remove(&id);
+            let result = result?;
+            memo.insert((id, depth), result);
+            return Ok(result);
+        }
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
@@ -370,7 +322,8 @@ impl Project {
             }
             NodeBody::Euclidean { steps, .. } => (NodeType::Rhythm, u64::from(*steps)),
             NodeBody::Variation { base, changes } => {
-                let (kind, base_period) = self.signature(*base, depth + 1, visiting, memo)?;
+                let (kind, base_period) =
+                    self.signature_in(*base, scope, depth + 1, visiting, memo)?;
                 ensure!(
                     kind == NodeType::Notes,
                     "Variation base must be a Notes node"
@@ -397,7 +350,8 @@ impl Project {
                     "Transform '{}' cannot be bypassed",
                     op.label()
                 );
-                let (main_type, main_period) = self.signature(*main, depth + 1, visiting, memo)?;
+                let (main_type, main_period) =
+                    self.signature_in(*main, scope, depth + 1, visiting, memo)?;
                 match op {
                     TransformOp::Follow => {
                         ensure!(
@@ -405,7 +359,7 @@ impl Project {
                             "Follow requires exactly one degree curve side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Notes
                                 && side_type == NodeType::Values(ValueUnit::Degrees),
@@ -424,7 +378,7 @@ impl Project {
                             "Mask requires exactly one Rhythm or Notes side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Notes
                                 && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
@@ -456,14 +410,16 @@ impl Project {
                             "Shape requires 1 or 2 normalized Values side inputs"
                         );
                         ensure!(main_type == NodeType::Notes, "Shape requires Notes");
-                        let (kv, pv) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kv, pv) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             kv == NodeType::Values(ValueUnit::Normalized),
                             "Shape velocity input must be normalized Values"
                         );
                         let mut period = lcm(main_period, pv)?;
                         if let Some(&gate_id) = side.get(1) {
-                            let (kg, pg) = self.signature(gate_id, depth + 1, visiting, memo)?;
+                            let (kg, pg) =
+                                self.signature_in(gate_id, scope, depth + 1, visiting, memo)?;
                             ensure!(
                                 kg == NodeType::Values(ValueUnit::Normalized),
                                 "Shape gate input must be normalized Values"
@@ -479,7 +435,8 @@ impl Project {
                             "Control requires exactly one normalized Values side input"
                         );
                         ensure!(main_type == NodeType::Notes, "Control requires Notes");
-                        let (kc, pc) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kc, pc) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             kc == NodeType::Values(ValueUnit::Normalized),
                             "Control side input must be normalized Values"
@@ -497,7 +454,7 @@ impl Project {
                             "Notes from values requires one Rhythm or Notes side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Values(ValueUnit::Degrees)
                                 && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
@@ -539,7 +496,8 @@ impl Project {
                             side.len() == 1,
                             "Every requires exactly one alternative side input"
                         );
-                        let (kb, pb) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kb, pb) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == kb,
                             "Every requires main and alternative inputs of the same type"
@@ -556,7 +514,7 @@ impl Project {
                         );
                         let mut total = main_period;
                         for &s in side {
-                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            let (k, p) = self.signature_in(s, scope, depth + 1, visiting, memo)?;
                             ensure!(k == main_type, "Concat inputs must share the same type");
                             total = total.checked_add(p).context("Concat period overflow")?;
                         }
@@ -573,7 +531,7 @@ impl Project {
                         );
                         let mut period = main_period;
                         for &s in side {
-                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            let (k, p) = self.signature_in(s, scope, depth + 1, visiting, memo)?;
                             ensure!(k == main_type, "Stack inputs must share the same type");
                             period = lcm(period, p)?;
                         }
@@ -588,27 +546,21 @@ impl Project {
         Ok(result)
     }
 
+    /// Check the project identity independently of the payload's field layout.
+    pub fn validate_version(version: u32) -> Result<()> {
+        ensure!(
+            version == VERSION,
+            "Unsupported project version {version} (expected {VERSION})"
+        );
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.version == VERSION,
-            "Unsupported authoring project version {}; expected {VERSION}",
-            self.version
-        );
-        valid_name(&self.title)?;
-        ensure!(
-            self.bpm.is_finite() && TEMPO_BPM.contains(&self.bpm),
-            "Tempo must be finite and within {}..={} BPM",
-            *TEMPO_BPM.start(),
-            *TEMPO_BPM.end()
-        );
+        Self::validate_version(self.version)?;
         self.time_signature
             .validate()
             .context("Invalid song time signature")?;
         valid_key(self.root_midi, &self.scale)?;
-        ensure!(
-            (1..=MAX_BARS).contains(&self.bars),
-            "Arrangement must have 1..={MAX_BARS} bars"
-        );
         if let Some(harmony) = self.harmony {
             ensure!(
                 self.node(harmony).is_some(),
@@ -629,7 +581,7 @@ impl Project {
         }
         ensure!(
             self.nodes.len() <= MAX_NODES
-                && self.instruments.len() <= MAX_INSTRUMENTS
+                && self.racks.len() <= MAX_RACKS
                 && self.lanes.len() <= MAX_LANES
                 && self.sections.len() <= MAX_SECTIONS,
             "Authoring object count exceeds workspace bounds"
@@ -640,6 +592,7 @@ impl Project {
             let mut ids = HashSet::with_capacity(self.nodes.len());
             let mut names = HashSet::new();
             for node in &self.nodes {
+                ensure!(node.id > 0, "Node ID must be nonzero");
                 ensure!(ids.insert(node.id), "Duplicate node ID {}", node.id);
                 if let Some(name) = &node.name {
                     valid_name(name)?;
@@ -647,10 +600,7 @@ impl Project {
                 }
             }
         }
-        unique(
-            self.instruments.iter().map(|p| (p.id, p.name.as_str())),
-            "instrument",
-        )?;
+        unique(self.racks.iter().map(|r| (r.id, r.name.as_str())), "rack")?;
         unique(self.lanes.iter().map(|p| (p.id, p.name.as_str())), "lane")?;
         unique(
             self.sections.iter().map(|p| (p.id, p.name.as_str())),
@@ -662,7 +612,7 @@ impl Project {
         )?;
 
         // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
-        let max_value_period = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
+        let max_value_period = crate::material::MAX_SONG_STEPS as u32;
         for node in &self.nodes {
             match &node.body {
                 NodeBody::Notes {
@@ -765,28 +715,20 @@ impl Project {
                 .with_context(|| format!("Node '{}'", node.display_name()))?;
         }
 
-        // Validate instruments.
-        for instrument in &self.instruments {
-            instrument
-                .rack
-                .validate()
-                .with_context(|| format!("Instrument {}", instrument.name))?;
-            for (_, zone, _, smp) in instrument.rack.sampler_modules() {
-                if let Some(path) = &smp.path {
-                    ensure!(
-                        !std::path::Path::new(path).is_absolute(),
-                        "Instrument {} zone {} sample path must be project-relative or a catalog label, not absolute ({path})",
-                        instrument.name,
-                        zone.name
-                    );
+        // Validate Voice Rack sample paths (full Sound Rack topology validated below).
+        for rack in &self.racks {
+            if let Some(voice) = rack.voice_patch() {
+                for (_, zone, _, smp) in voice.sampler_modules() {
+                    if let Some(path) = &smp.path {
+                        ensure!(
+                            !std::path::Path::new(path).is_absolute(),
+                            "Rack {} zone {} sample path must be project-relative or a catalog label, not absolute ({path})",
+                            rack.name,
+                            zone.name
+                        );
+                    }
                 }
             }
-            ensure!(
-                self.channel(instrument.channel)
-                    .is_some_and(|c| c.kind == ChannelKind::Audio),
-                "Instrument {} must output to an existing Audio channel",
-                instrument.name
-            );
         }
 
         // Validate section instance spans & uniqueness first so placements can validate `ContextMode::Instance`.
@@ -797,6 +739,7 @@ impl Project {
         let mut instance_ids = HashSet::with_capacity(self.instances.len());
         let mut spans = Vec::with_capacity(self.instances.len());
         for instance in &self.instances {
+            ensure!(instance.id > 0, "Section instance ID must be nonzero");
             ensure!(
                 instance_ids.insert(instance.id),
                 "Duplicate section instance ID {}",
@@ -823,13 +766,14 @@ impl Project {
         let mut placement_ids = HashSet::new();
         for lane in &self.lanes {
             ensure!(
-                self.instrument(lane.instrument).is_some(),
-                "Lane '{}' references a missing instrument",
+                self.voice_rack(lane.rack).is_some(),
+                "Lane '{}' must target an existing Voice Rack",
                 lane.name
             );
             validate_voice_slots(&lane.voice).with_context(|| format!("Lane '{}'", lane.name))?;
             let mut ranges = Vec::with_capacity(lane.placements.len());
             for place in &lane.placements {
+                ensure!(place.id > 0, "Placement ID must be nonzero");
                 ensure!(
                     placement_ids.insert(place.id),
                     "Duplicate placement ID {}",
@@ -878,33 +822,33 @@ impl Project {
             )?;
         }
 
-        // Validate sections: length, conductor slots, pinned values, and sheet items.
+        // Validate sections: length, conductor slots, pinned values, node overrides, and sheet items.
         for section in &self.sections {
+            let owner = format!("section '{}'", section.name);
             ensure!(
                 section.length_steps > 0 && section.length_steps <= self.arrangement_steps() as u32,
                 "Section '{}' length must be 1..={} steps",
                 section.name,
                 self.arrangement_steps()
             );
-            self.validate_conductor_slots(
-                &section.conductor,
-                &format!("section '{}'", section.name),
-            )?;
-            self.validate_pinned_values(&section.values, &format!("section '{}'", section.name))?;
-            self.valid_sheet_items(
-                &section.items,
-                &format!("section '{}'", section.name),
-                &instance_ids,
-                &mut placement_ids,
-            )?;
+            self.validate_conductor_slots(&section.conductor, &owner)?;
+            self.validate_pinned_values(&section.values, &owner)?;
+            if !section.node_overrides.is_empty() {
+                self.validate_node_overrides(
+                    &section.node_overrides,
+                    NodeOverrideScope::Section(section.id),
+                    &owner,
+                )?;
+            }
+            self.valid_sheet_items(&section.items, &owner, &instance_ids, &mut placement_ids)?;
         }
 
-        // Validate section instances: conductor slots, pinned values, and item overrides.
+        // Validate section instances: conductor slots, pinned values, node overrides, and item overrides.
+        let bar_map = self.bar_map();
         for instance in &self.instances {
             let Some(section) = self.section(instance.section) else {
                 continue;
             };
-            let bar_map = self.bar_map();
             let owner = format!(
                 "the instance of '{}' at bar {}",
                 section.name,
@@ -912,6 +856,13 @@ impl Project {
             );
             self.validate_conductor_slots(&instance.conductor, &owner)?;
             self.validate_pinned_values(&instance.values, &owner)?;
+            if !instance.node_overrides.is_empty() {
+                self.validate_node_overrides(
+                    &instance.node_overrides,
+                    NodeOverrideScope::Instance(instance.id),
+                    &owner,
+                )?;
+            }
             self.valid_sheet_items(
                 &instance.overrides,
                 &owner,
@@ -954,11 +905,6 @@ impl Project {
                     mac.index + 1
                 );
                 for binding in &mac.bindings {
-                    ensure!(
-                        !matches!(binding.target, ParamAddress::Macro { .. }),
-                        "Macro {} cannot bind to another Macro",
-                        mac.index + 1
-                    );
                     self.validate_address(binding.target)
                         .with_context(|| format!("Macro {} binding", mac.index + 1))?;
                 }
@@ -974,8 +920,22 @@ impl Project {
             );
         }
 
+        // Validate Rack modulator trigger lanes across all Racks + Master.
+        for rack in self.racks.iter().chain(std::iter::once(&self.master)) {
+            for m in &rack.modulators {
+                if let Some(lane_id) = m.trigger_lane {
+                    ensure!(
+                        self.lane(lane_id).is_some(),
+                        "Rack '{}' modulator '{}' trigger lane {lane_id} is missing",
+                        rack.name,
+                        m.name
+                    );
+                }
+            }
+        }
+
         // Validate filter envelope trigger nodes.
-        for dev in self.all_inserts() {
+        for dev in self.all_effects() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node_id) = patch.env_node_id {
                     let ntype = self
@@ -990,8 +950,8 @@ impl Project {
         }
 
         self.validate_live_setup()?;
-        let mixer = self.performance_mixer(&LiveFlags::default());
-        mixer.validate(self.arrangement_steps() as u32)?;
+        let rack_refs: Vec<&Rack> = self.racks.iter().collect();
+        validate_rack_graph(&self.master, &rack_refs, &self.ducks)?;
         Ok(())
     }
 
@@ -1011,12 +971,7 @@ impl Project {
             );
         }
         if let Some(tempo) = conductor.tempo {
-            ensure!(
-                tempo.is_finite() && TEMPO_BPM.contains(&tempo),
-                "Tempo of {owner} must be finite and within {}..={} BPM",
-                *TEMPO_BPM.start(),
-                *TEMPO_BPM.end()
-            );
+            crate::domain::Bpm::new(tempo).with_context(|| format!("Invalid tempo of {owner}"))?;
         }
         if let Some(feel) = conductor.feel {
             ensure!(
@@ -1033,7 +988,55 @@ impl Project {
         Ok(())
     }
 
-    fn validate_pinned_values(&self, values: &[(ParamAddress, f32)], owner: &str) -> Result<()> {
+    fn validate_node_overrides(
+        &self,
+        overrides: &[(Id, Id)],
+        scope: NodeOverrideScope,
+        owner: &str,
+    ) -> Result<()> {
+        let mut seen_targets = HashSet::with_capacity(overrides.len());
+        for &(target, replacement) in overrides {
+            ensure!(
+                seen_targets.insert(target),
+                "Duplicate node override for node {target} on {owner}"
+            );
+            ensure!(
+                target != replacement,
+                "Node override on {owner} cannot replace node {target} with itself"
+            );
+            ensure!(
+                self.node(target).is_some(),
+                "Node override target {target} on {owner} does not exist"
+            );
+            ensure!(
+                self.node(replacement).is_some(),
+                "Node override replacement {replacement} on {owner} does not exist"
+            );
+            let target_type = self.node_type(target)?;
+            let rep_type = self.node_type(replacement)?;
+            ensure!(
+                target_type == rep_type,
+                "Node override on {owner} must match node types (target {target} is {target_type:?}, replacement {replacement} is {rep_type:?})"
+            );
+        }
+        // Verify the entire substituted graph in `scope` remains strictly acyclic, well-typed,
+        // within `MAX_DEPTH`, and free of period overflows.
+        let mut sig_memo = HashMap::with_capacity(self.nodes.len());
+        let mut visiting = HashSet::new();
+        for node in &self.nodes {
+            visiting.clear();
+            self.signature_in(node.id, Some(scope), 0, &mut visiting, &mut sig_memo)
+                .with_context(|| {
+                    format!(
+                        "Node override on {owner} makes node '{}' invalid",
+                        node.display_name()
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    fn validate_pinned_values(&self, values: &[(ParamRef, f32)], owner: &str) -> Result<()> {
         let mut seen = HashSet::with_capacity(values.len());
         for &(address, value) in values {
             ensure!(
@@ -1058,13 +1061,14 @@ impl Project {
         instance_ids: &HashSet<Id>,
         placement_ids: &mut HashSet<Id>,
     ) -> Result<()> {
-        let max_steps = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
+        let max_steps = crate::material::MAX_SONG_STEPS as u32;
         let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
         for item in items {
             let id = item.id();
             let lane = item.lane();
             let start = item.start_step();
             let length = item.length_steps();
+            ensure!(id > 0, "Placement ID must be nonzero");
             ensure!(placement_ids.insert(id), "Duplicate placement ID {id}");
             ensure!(
                 placement_ids.len() <= MAX_PLACEMENTS,
@@ -1128,33 +1132,14 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
             *VELOCITY_SCALE.end()
         ),
         TransformOp::Control { target } => {
-            ensure!(
-                !target.trim().is_empty()
-                    && target.chars().count() <= MAX_NAME_LEN
-                    && !target.chars().any(char::is_control),
-                "Control target name requires 1..={MAX_NAME_LEN} printable characters"
-            );
+            crate::params::validate_entity_name(target, MAX_NAME_LEN, "Control target")?;
         }
-        TransformOp::NotesFromValues {
-            degree_offset,
-            velocity,
-            gate,
-        } => {
+        TransformOp::NotesFromValues { degree_offset, .. } => {
             ensure!(
                 DEGREE_OFFSET.contains(degree_offset),
                 "Degree offset must be within {}..={}",
                 *DEGREE_OFFSET.start(),
                 *DEGREE_OFFSET.end()
-            );
-            ensure!(
-                velocity.is_finite() && (0.0..=1.0).contains(velocity),
-                "Notes from values velocity must be between 0 and 1"
-            );
-            ensure!(
-                gate.is_finite() && (music::MIN_GATE_STEPS..=music::MAX_GATE_STEPS).contains(gate),
-                "Notes from values gate must be between {} and {} steps",
-                music::MIN_GATE_STEPS,
-                music::MAX_GATE_STEPS
             );
         }
         TransformOp::TimeScale { num, den } => ensure!(
@@ -1202,10 +1187,7 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
         TransformOp::RangeFold {
             low_midi,
             high_midi,
-        } => ensure!(
-            *low_midi <= *high_midi && *high_midi <= 127 && (*high_midi - *low_midi) >= 11,
-            "Range fold requires at least one octave within 0..=127"
-        ),
+        } => TransformOp::validate_fold_range(*low_midi, *high_midi)?,
         TransformOp::Concat | TransformOp::Stack => ensure!(
             side_len < MAX_COMBINE_INPUTS,
             "{} accepts at most {MAX_COMBINE_INPUTS} inputs in total",
@@ -1255,19 +1237,14 @@ fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Re
 }
 
 fn valid_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.trim().is_empty()
-            && name.chars().count() <= MAX_NAME_LEN
-            && !name.chars().any(char::is_control),
-        "Names require 1..={MAX_NAME_LEN} printable characters"
-    );
-    Ok(())
+    crate::params::validate_entity_name(name, MAX_NAME_LEN, "Entity")
 }
 
 fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<()> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for (id, name) in items {
+        ensure!(id > 0, "{kind} ID must be nonzero");
         valid_name(name)?;
         ensure!(ids.insert(id), "Duplicate {kind} ID {id}");
         ensure!(names.insert(name), "Duplicate {kind} name {name}");
@@ -1292,23 +1269,6 @@ fn valid_value(unit: ValueUnit, value: f32) -> Result<()> {
         ),
     };
     Ok(())
-}
-
-impl InstrumentInstance {
-    /// Validate that `target` is supported and automatable on this instrument.
-    pub fn validate_parameter(&self, target: InstrumentParam) -> Result<()> {
-        valid_instrument_parameter(self, target)
-    }
-}
-
-fn valid_instrument_parameter(
-    instrument: &InstrumentInstance,
-    target: InstrumentParam,
-) -> Result<()> {
-    instrument
-        .rack
-        .validate_automatable_param(target)
-        .with_context(|| format!("Instrument {}", instrument.name))
 }
 
 /// Exceptions address single steps of the placement that carries them.

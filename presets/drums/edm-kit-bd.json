@@ -170,24 +170,10 @@
           },
           {
             "id": 11,
-            "name": "Sub Clean HP",
-            "kind": {
-              "type": "filter",
-              "mode": "high_pass",
-              "cutoff_hz": 30.0,
-              "resonance": 0.05,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 12,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 6.3757567,
+              "gain_db": 5.675757,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -272,14 +258,6 @@
             "from_port": "out",
             "to_module": 11,
             "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 11,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 12,
-            "to_port": "in",
             "amount": 0.92
           }
         ]
@@ -298,7 +276,7 @@
           "module": 1,
           "param": "fixed_hz"
         },
-        "label": "Sub Hz"
+        "label": "BD Sub Hz"
       },
       {
         "target": {
@@ -307,33 +285,7 @@
           "module": 4,
           "param": "decay"
         },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 2,
-          "param": "decay"
-        },
-        "label": "Punch Ms"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 9
-        },
-        "label": "Click"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 10,
-          "param": "drive"
-        },
-        "label": "Drive"
+        "label": "BD Decay"
       }
     ]
   }

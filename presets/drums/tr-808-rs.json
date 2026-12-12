@@ -31,7 +31,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 90.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 468.0,
@@ -49,7 +49,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 90.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 1715.0,
@@ -60,15 +60,15 @@
           },
           {
             "id": 3,
-            "name": "Lo Env",
+            "name": "Rim Env",
             "kind": {
               "type": "env",
               "mode": "adsr",
               "attack_ms": 0.1,
               "hold_ms": 0.0,
-              "decay_ms": 13.5,
+              "decay_ms": 16.0,
               "sustain": 0.0,
-              "release_ms": 4.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 0.0,
               "bursts": 1,
@@ -77,41 +77,15 @@
           },
           {
             "id": 4,
-            "name": "Hi Env",
+            "name": "Rim VCA",
             "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 11.0,
-              "sustain": 0.0,
-              "release_ms": 4.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
+              "type": "vca",
+              "gain": 1.0,
+              "bias": 0.0
             }
           },
           {
             "id": 5,
-            "name": "Lo VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 6,
-            "name": "Hi VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 7,
             "name": "Rim Click",
             "kind": {
               "type": "noise",
@@ -122,46 +96,20 @@
             }
           },
           {
-            "id": 8,
-            "name": "Click Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 2.8,
-              "sustain": 0.0,
-              "release_ms": 2.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 9,
-            "name": "Click VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 10,
+            "id": 6,
             "name": "Diode Clip",
             "kind": {
               "type": "drive",
               "mode": "hard_clip",
-              "drive": 0.62,
-              "asymmetry": -0.3,
+              "drive": 0.58,
+              "asymmetry": -0.28,
               "tone_hz": 13500.0,
               "output_db": 0.0,
               "mix": 1.0
             }
           },
           {
-            "id": 11,
+            "id": 7,
             "name": "Rim HPF",
             "kind": {
               "type": "filter",
@@ -175,11 +123,11 @@
             }
           },
           {
-            "id": 12,
+            "id": 8,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 2.8057566,
+              "gain_db": 1.9557568,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -190,87 +138,55 @@
             "id": 1,
             "from_module": 1,
             "from_port": "out",
-            "to_module": 5,
+            "to_module": 4,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 0.44
           },
           {
             "id": 2,
-            "from_module": 3,
+            "from_module": 2,
             "from_port": "out",
-            "to_module": 5,
-            "to_port": "cv",
-            "amount": 1.0
+            "to_module": 4,
+            "to_port": "in",
+            "amount": 1.12
           },
           {
             "id": 3,
-            "from_module": 2,
+            "from_module": 5,
             "from_port": "out",
-            "to_module": 6,
+            "to_module": 4,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 0.34
           },
           {
             "id": 4,
-            "from_module": 4,
+            "from_module": 3,
             "from_port": "out",
-            "to_module": 6,
+            "to_module": 4,
             "to_port": "cv",
             "amount": 1.0
           },
           {
             "id": 5,
-            "from_module": 7,
+            "from_module": 4,
             "from_port": "out",
-            "to_module": 9,
+            "to_module": 6,
             "to_port": "in",
             "amount": 1.0
           },
           {
             "id": 6,
-            "from_module": 8,
+            "from_module": 6,
             "from_port": "out",
-            "to_module": 9,
-            "to_port": "cv",
+            "to_module": 7,
+            "to_port": "in",
             "amount": 1.0
           },
           {
             "id": 7,
-            "from_module": 5,
+            "from_module": 7,
             "from_port": "out",
-            "to_module": 10,
-            "to_port": "in",
-            "amount": 0.42
-          },
-          {
-            "id": 8,
-            "from_module": 6,
-            "from_port": "out",
-            "to_module": 10,
-            "to_port": "in",
-            "amount": 1.18
-          },
-          {
-            "id": 9,
-            "from_module": 9,
-            "from_port": "out",
-            "to_module": 10,
-            "to_port": "in",
-            "amount": 0.58
-          },
-          {
-            "id": 10,
-            "from_module": 10,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 11,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 12,
+            "to_module": 8,
             "to_port": "in",
             "amount": 0.9
           }
@@ -287,53 +203,10 @@
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 1,
-          "param": "fixed_hz"
-        },
-        "label": "Lo Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
           "module": 2,
           "param": "fixed_hz"
         },
-        "label": "Hi Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 3,
-          "param": "decay"
-        },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 10,
-          "param": "drive"
-        },
-        "label": "Clip"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 7
-        },
-        "label": "Lo Mix"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 8
-        },
-        "label": "Hi Mix"
+        "label": "RS Tune"
       }
     ]
   }

@@ -1,53 +1,40 @@
 //! Reverb `-60 dB` RT60 stereo decay lobe and HF damping curve visualizer.
-use super::{
-    draw_card_header, draw_card_panel, draw_lp_response_card, split_side_card, LpResponseSpec,
-};
+use super::{draw_card_header, draw_lp_response_card, EffectPresentation, LpResponseSpec};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::EffectVisualView;
-use cadence_core::params::format_hz;
 
 pub(super) fn draw_reverb_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
     let EffectVisualView::Reverb {
-        freq_high_hz,
+        freq_axis,
         decay_curve,
         hf_decay_curve,
         damping_curve_db,
         predelay_norm,
         damping_norm,
         window_sec,
-        size,
-        damping_hz,
         width,
-        mix,
+        damping_summary,
         summary,
         ..
     } = visual
     else {
         return;
     };
-    let (freq_high_hz, predelay_norm, damping_norm, window_sec, size, damping_hz, width, mix) = (
-        *freq_high_hz,
-        *predelay_norm,
-        *damping_norm,
-        *window_sec,
-        *size,
-        *damping_hz,
-        *width,
-        *mix,
-    );
+    let (predelay_norm, damping_norm, window_sec, width) =
+        (*predelay_norm, *damping_norm, *window_sec, *width);
     let damp_w = (area.w * 0.38).clamp(170.0, 340.0);
-    let (left_card, right_card) = split_side_card(area, damp_w);
+    let (left_card, right_card) = presentation.split_side_card(area, damp_w);
 
     // Left: Predelay Gap + Exponential Stereo Decay Tail Envelope.
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let tail_col = if bypassed {
         theme.text.muted
     } else {
@@ -72,7 +59,7 @@ pub(super) fn draw_reverb_visual(
             let lower_alpha = 1.0 - 0.15 * w;
 
             // Time axis labels.
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             dl.text(
                 Rect::new(plot.x, x_axis.y, 38.0, x_axis.h),
                 "0.0s",
@@ -98,71 +85,34 @@ pub(super) fn draw_reverb_visual(
                 TextAlign::Right,
             );
 
-            dl.push_clip(plot);
-            dl.fill(Rect::new(plot.x, mid_y, plot.w, 1.0), theme.border.grid_bar);
+            dl.with_clip(plot, |dl| {
+                dl.fill(Rect::new(plot.x, mid_y, plot.w, 1.0), theme.grid_line(true));
 
-            // Predelay gap shading + onset marker.
-            let pre_x = plot.x + plot.w * predelay_norm.clamp(0.0, 0.35);
-            if pre_x > plot.x + 1.5 {
-                dl.fill(
-                    Rect::new(plot.x, plot.y, pre_x - plot.x, plot.h),
-                    theme
-                        .accent
-                        .warning_key
-                        .with_alpha(if bypassed { 0.04 } else { 0.14 }),
-                );
-                dl.fill(
-                    Rect::new(pre_x, plot.y, 1.2, plot.h),
-                    theme
-                        .accent
-                        .warning_key
-                        .with_alpha(if bypassed { 0.25 } else { 0.70 }),
-                );
-            }
+                // Predelay gap shading + onset marker.
+                let pre_x = plot.x + plot.w * predelay_norm.clamp(0.0, 0.35);
+                if pre_x > plot.x + 1.5 {
+                    dl.fill(
+                        Rect::new(plot.x, plot.y, pre_x - plot.x, plot.h),
+                        theme.translucent_tint(
+                            theme.accent.warning_key,
+                            if bypassed { 0.16 } else { 0.54 },
+                        ),
+                    );
+                    dl.fill(
+                        Rect::new(pre_x, plot.y, 1.2, plot.h),
+                        theme.dimmed(
+                            theme.accent.warning_key,
+                            if bypassed {
+                                theme.opacity.faint
+                            } else {
+                                theme.opacity.prominent
+                            },
+                        ),
+                    );
+                }
 
-            let n = decay_curve.len();
-            let upper_pts: Vec<(f32, f32)> = decay_curve
-                .iter()
-                .enumerate()
-                .map(|(i, &a)| {
-                    let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-                    (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
-                })
-                .collect();
-            let lower_pts: Vec<(f32, f32)> = decay_curve
-                .iter()
-                .enumerate()
-                .map(|(i, &a)| {
-                    let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-                    (x, mid_y + a.clamp(0.0, 1.0) * lobe_h)
-                })
-                .collect();
-            dl.polyline(
-                &upper_pts,
-                1.9,
-                tail_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.7
-                },
-                Some((mid_y, if bypassed { 0.04 } else { 0.16 })),
-            );
-            dl.polyline(
-                &lower_pts,
-                1.9,
-                tail_col.with_alpha(lower_alpha),
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * (0.7 - 0.1 * w)
-                },
-                Some((mid_y, if bypassed { 0.04 } else { 0.16 - 0.02 * w })),
-            );
-
-            // Inner HF-damped envelope overlay.
-            if hf_decay_curve.len() == n {
-                let hf_up: Vec<(f32, f32)> = hf_decay_curve
+                let n = decay_curve.len();
+                let upper_pts: Vec<(f32, f32)> = decay_curve
                     .iter()
                     .enumerate()
                     .map(|(i, &a)| {
@@ -170,7 +120,7 @@ pub(super) fn draw_reverb_visual(
                         (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
                     })
                     .collect();
-                let hf_dn: Vec<(f32, f32)> = hf_decay_curve
+                let lower_pts: Vec<(f32, f32)> = decay_curve
                     .iter()
                     .enumerate()
                     .map(|(i, &a)| {
@@ -179,43 +129,78 @@ pub(super) fn draw_reverb_visual(
                     })
                     .collect();
                 dl.polyline(
-                    &hf_up,
-                    1.4,
-                    hf_col,
-                    if bypassed { 0.0 } else { 0.35 },
-                    Some((mid_y, if bypassed { 0.02 } else { 0.10 })),
+                    &upper_pts,
+                    1.9,
+                    tail_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.7
+                    },
+                    Some((mid_y, if bypassed { 0.04 } else { 0.16 })),
                 );
                 dl.polyline(
-                    &hf_dn,
-                    1.4,
-                    hf_col.with_alpha(lower_alpha),
-                    if bypassed { 0.0 } else { 0.35 - 0.05 * w },
-                    Some((mid_y, if bypassed { 0.02 } else { 0.10 - 0.02 * w })),
+                    &lower_pts,
+                    1.9,
+                    theme.dimmed(tail_col, lower_alpha),
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * (0.7 - 0.1 * w)
+                    },
+                    Some((mid_y, if bypassed { 0.04 } else { 0.16 - 0.02 * w })),
                 );
-            }
-            dl.pop_clip();
+
+                // Inner HF-damped envelope overlay.
+                if hf_decay_curve.len() == n {
+                    let hf_up: Vec<(f32, f32)> = hf_decay_curve
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| {
+                            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
+                            (x, mid_y - a.clamp(0.0, 1.0) * lobe_h)
+                        })
+                        .collect();
+                    let hf_dn: Vec<(f32, f32)> = hf_decay_curve
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &a)| {
+                            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
+                            (x, mid_y + a.clamp(0.0, 1.0) * lobe_h)
+                        })
+                        .collect();
+                    dl.polyline(
+                        &hf_up,
+                        1.4,
+                        hf_col,
+                        if bypassed { 0.0 } else { 0.35 },
+                        Some((mid_y, if bypassed { 0.02 } else { 0.10 })),
+                    );
+                    dl.polyline(
+                        &hf_dn,
+                        1.4,
+                        theme.dimmed(hf_col, lower_alpha),
+                        if bypassed { 0.0 } else { 0.35 - 0.05 * w },
+                        Some((mid_y, if bypassed { 0.02 } else { 0.10 - 0.02 * w })),
+                    );
+                }
+            });
         }
     }
 
     // Right: High-Frequency Damping Curve (20 Hz..freq_high_hz).
     if let Some(rcard) = right_card {
-        let damp_summary = format!(
-            "{} · Sz {:.0}% · Mix {:.0}%",
-            format_hz(damping_hz),
-            size * 100.0,
-            mix * 100.0
-        );
         draw_lp_response_card(
             dl,
             rcard,
             &LpResponseSpec {
                 title: "HF DAMPING",
-                summary: &damp_summary,
-                freq_high_hz,
+                summary: damping_summary,
+                freq_axis,
                 curve_db: damping_curve_db,
                 cutoff_norm: damping_norm,
                 curve_col: hf_col,
-                marker_line_col: hf_col.with_alpha(0.65),
+                marker_line_col: theme.dimmed(hf_col, theme.opacity.subdued),
                 marker_dot_col: hf_col,
                 bypassed,
             },

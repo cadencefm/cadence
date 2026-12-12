@@ -1,38 +1,33 @@
-//! Top-level key routing: from a key event to the active mode, prefix, overlay, or Normal handler.
+//! Top-level keyboard event entry points routing into [`App::evaluate_responder_stack`].
 use super::*;
+use crate::state::{ActiveOverlay, WorkspaceMode};
 
 impl App {
     pub(crate) fn clear_entry_state(&mut self) {
         self.clear_browser();
-        self.modal = ActiveModal::None;
-        self.input.count = None;
+        self.overlays.clear_sheets();
+        self.input.enter_studio();
+        self.workspace.set_bloom_active(false);
     }
 
     pub fn release_held(&mut self) -> Outcome {
-        Outcome {
-            live_notes_off: self
-                .input
-                .held
-                .drain(..)
-                .map(|(_, instrument_id, midi)| InstrumentNoteOff {
-                    instrument_id,
-                    midi,
-                })
-                .collect(),
-            ..Outcome::default()
-        }
+        self.capture.release_jam_notes()
     }
 
     /// Handle an interactive keyboard event where `KeyEventKind::Release` follows `Press`,
     /// sustaining held Jam notes until key release.
     pub fn handle_key(&mut self, raw: KeyEvent) -> Result<Outcome> {
-        self.dispatch_key(raw, true)
+        let res = self.dispatch_key(raw, true);
+        self.sync_viewports();
+        res
     }
 
     /// Handle a scripted press-only keyboard event without `KeyEventKind::Release`,
     /// firing Jam notes as finite one-shots rather than holding them indefinitely.
     pub fn handle_script_key(&mut self, raw: KeyEvent) -> Result<Outcome> {
-        self.dispatch_key(raw, false)
+        let res = self.dispatch_key(raw, false);
+        self.sync_viewports();
+        res
     }
 
     fn dispatch_key(&mut self, raw: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
@@ -43,181 +38,56 @@ impl App {
         }
         if key.kind == KeyEventKind::Release {
             if let KeyCode::Char(c) = key.code {
-                let mut off = Vec::new();
-                self.input.held.retain(|&(key, id, midi)| {
-                    if key == c.to_ascii_lowercase() {
-                        off.push(InstrumentNoteOff {
-                            instrument_id: id,
-                            midi,
-                        });
-                        false
-                    } else {
-                        true
-                    }
-                });
-                return Ok(Outcome {
-                    live_notes_off: off,
-                    ..Outcome::default()
-                });
+                return Ok(self.capture.release_jam_key(c));
             }
             return Ok(Outcome::default());
         }
-        if key.code == KeyCode::Home {
-            self.input.count = None;
-            return if key.kind == KeyEventKind::Repeat {
-                Ok(Outcome::default())
-            } else {
-                self.apply(Action::Stop)
-            };
+        let before = self.capture_cursor_follow_snapshot();
+        self.reset_active_overlay_scroll_for_key(key);
+        let workspace_key = self.overlays.is_empty();
+        let res = self.evaluate_responder_stack(key, sustain_notes);
+        if workspace_key && !self.overlays.is_empty() {
+            self.overlays.begin_keyboard_session();
         }
-        // After a lane key, the next key chooses a part or toggles the lane, in
-        // every mode; any other key closes the layer and carries on.
-        if let Some(lane) = self.input.lane_layer.take() {
-            if let Some(result) = self.lane_layer_key(lane, key) {
-                return result;
-            }
-        }
-        // Alt is dedicated to the universal live-performance layer across every mode.
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            return self
-                .handle_alt(key)
-                .unwrap_or_else(|| Ok(Outcome::default()));
-        }
-        // Declarative global `Ctrl` / `Ctrl+Shift` chord dispatch.
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            let ctx = self.chord_context();
-            if let Some(binding) = crate::keymap::resolve_chord_binding(ctx, key) {
-                if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-                    return Ok(Outcome::default());
-                }
-                return self.execute_chord_verb(binding.verb);
-            }
-        }
-        match self.input.mode {
-            Mode::Create => return self.handle_create(key),
-            Mode::Workflow => return self.handle_workflow(key),
-            Mode::Browser => return self.handle_browser(key),
-            Mode::PresetBrowser => return self.handle_preset_browser(key),
-            Mode::GrooveBrowser => return self.handle_groove_browser(key),
-            Mode::SongProperties => return self.handle_song_properties(key),
-            Mode::Palette => return self.handle_palette(key),
-            Mode::FileHub => return self.handle_file_hub(key),
-            Mode::Pick => return self.handle_picker(key),
-            Mode::Authoring => return self.handle_authoring(key),
-            Mode::ValueInput => return self.handle_value_input(key),
-            Mode::Interpolation => return self.handle_value_mode(key),
-            Mode::ArrangeViews => return self.handle_arrange_views(key),
-            Mode::ArrangementInspect => return self.handle_arrangement_inspection(key),
-            _ => {}
-        }
-        // Unbound `Ctrl+<key>` chords are swallowed outside text-clear `Ctrl+u` fields
-        // so they never leak into bare Normal/Edit/overlay keys.
-        if key.modifiers.contains(KeyModifiers::CONTROL) && !self.is_ctrl_u_text_clear(key) {
-            return Ok(Outcome::default());
-        }
-        if self.input.mode == Mode::Jam {
-            return self.handle_jam(key, sustain_notes);
-        }
-        if self.input.mode == Mode::Stage {
-            return self.handle_stage_prefix(key);
-        }
-        if key.code == KeyCode::Esc {
-            return self.handle_escape();
-        }
-        if key.kind == KeyEventKind::Repeat
-            && matches!(self.input.mode, Mode::Go | Mode::Transport | Mode::Window)
-        {
-            return Ok(Outcome::default());
-        }
-        match self.input.mode.clone() {
-            Mode::Search(query) => self.handle_search_mode(query, key),
-            Mode::Transport => self.handle_transport_prefix(key),
-            Mode::Window => self.handle_window_prefix(key),
-            Mode::Go => self.handle_go_prefix(key),
-            Mode::Help => self.handle_help_overlay(key),
-            Mode::Settings => self.handle_settings_overlay(key),
-            Mode::Inspect | Mode::Assets => self.handle_inspect_overlay(key),
-            Mode::Tutorial => self.handle_tutorial_overlay(key),
-            Mode::Confirm(action) => self.handle_confirm_overlay(action, key),
-            Mode::Edit => self.handle_edit_key(key),
-            Mode::Insert => self.handle_insert(key),
-            Mode::Normal => self.handle_normal_key(key),
-            Mode::Create
-            | Mode::Workflow
-            | Mode::Browser
-            | Mode::PresetBrowser
-            | Mode::GrooveBrowser
-            | Mode::SongProperties
-            | Mode::Palette
-            | Mode::FileHub
-            | Mode::Pick
-            | Mode::Authoring
-            | Mode::ValueInput
-            | Mode::Interpolation
-            | Mode::ArrangeViews
-            | Mode::ArrangementInspect
-            | Mode::Jam
-            | Mode::Stage => {
-                unreachable!("non-normal modes handled above")
-            }
-        }
+        self.sync_follow_after_cursor_change(&before);
+        res
     }
 
-    fn chord_context(&self) -> crate::keymap::ChordContext {
-        use crate::keymap::ChordContext;
-        match self.input.mode {
-            Mode::Normal | Mode::Edit => ChordContext::Workspace,
-            Mode::Insert => ChordContext::Insert,
-            Mode::Jam => ChordContext::Jam,
-            Mode::Help => ChordContext::Help,
-            Mode::Settings => ChordContext::Settings,
-            Mode::PresetBrowser | Mode::GrooveBrowser => ChordContext::PreviewBrowser,
-            Mode::SongProperties
-                if self
-                    .modal
-                    .song_props()
-                    .is_some_and(|sp| sp.title_buf.is_none()) =>
-            {
+    pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
+        use crate::commands::ChordContext;
+        match self.overlays.top() {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => ChordContext::Help,
+            Some(ActiveOverlay::Settings) => ChordContext::Settings,
+            Some(ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_)) => {
+                ChordContext::PreviewBrowser
+            }
+            Some(ActiveOverlay::SongProperties(sp)) if sp.title_buf.is_none() => {
                 ChordContext::SongProperties
             }
-            _ => ChordContext::Other,
+            Some(_) => ChordContext::Other,
+            None => match self.input.mode() {
+                WorkspaceMode::Normal => ChordContext::Workspace,
+                WorkspaceMode::Jam => ChordContext::Jam,
+            },
         }
     }
 
-    fn is_ctrl_u_text_clear(&self, key: KeyEvent) -> bool {
-        let (norm, shifted) = crate::keymap::normalize_chord_key(key);
-        !shifted
-            && norm == KeyCode::Char('u')
-            && (matches!(self.input.mode, Mode::Search(_))
-                || (self.input.mode == Mode::Help && self.help_ui.searching)
-                || (self.input.mode == Mode::Settings && self.settings_ui.editing.is_some()))
-    }
-
-    fn execute_chord_verb(&mut self, verb: crate::keymap::ChordVerb) -> Result<Outcome> {
-        use crate::keymap::ChordVerb;
+    pub(crate) fn execute_chord_verb(
+        &mut self,
+        verb: crate::commands::ChordVerb,
+    ) -> Result<Outcome> {
+        use crate::commands::ChordVerb;
         match verb {
-            ChordVerb::CancelOrQuit => {
-                if self.input.mode == Mode::Normal {
-                    self.input.count = None;
-                    self.input.mode = Mode::Confirm(ConfirmAction::Quit);
-                    return Ok(self.release_held());
-                }
-                if self.has_preview_browser() {
-                    let mut out = self.cancel_active_preview_browser()?;
-                    out.merge(self.release_held());
-                    return Ok(out);
-                }
-                self.dismiss_transient_modals();
-                self.input.mode = Mode::Normal;
-                self.status = "Cancelled".into();
-                Ok(self.release_held())
-            }
+            ChordVerb::Quit => Ok(self.request_quit()),
             ChordVerb::ToggleJam => {
-                self.input.count = None;
                 let mut pre_out = Outcome::default();
                 if self.has_preview_browser() {
                     pre_out = self.cancel_active_preview_browser()?;
                 }
+                self.overlays.clear();
                 let mut out = if self.is_jam() {
                     self.leave_jam()
                 } else {
@@ -239,40 +109,35 @@ impl App {
                 Ok(Outcome::default())
             }
             ChordVerb::OpenPalette => {
-                let resume = match self.input.mode {
-                    Mode::Jam => Some(Mode::Jam),
-                    Mode::Edit => Some(Mode::Edit),
-                    _ => None,
-                };
-                self.open_palette(String::new(), resume);
+                self.open_palette(String::new());
                 Ok(Outcome::default())
             }
             ChordVerb::ToggleHelp => {
-                if self.input.mode == Mode::Help {
-                    self.help_ui.searching = false;
-                    self.help_ui.query.clear();
-                    self.input.mode = self.take_resume_mode();
+                if matches!(
+                    self.overlays.top(),
+                    Some(ActiveOverlay::Card {
+                        kind: OverlayCard::Help,
+                        ..
+                    })
+                ) {
+                    self.overlays.close_help();
                 } else {
-                    self.help_ui.searching = false;
-                    self.help_ui.query.clear();
-                    self.help_ui.overlay_scroll = 0;
-                    self.input.resume_mode = match self.input.mode {
-                        Mode::Jam => Some(Mode::Jam),
-                        Mode::Edit => Some(Mode::Edit),
-                        _ => None,
-                    };
-                    self.input.mode = Mode::Help;
+                    self.open_help_overlay();
                 }
                 Ok(Outcome::default())
             }
             ChordVerb::Undo => {
-                self.input.count = None;
-                self.apply(Action::Undo)
+                if self.session.staging().is_some_and(|s| !s.is_empty()) {
+                    return self.pop_staged();
+                }
+                self.undo()
             }
-            ChordVerb::Redo => {
-                self.input.count = None;
-                self.apply(Action::Redo)
-            }
+            ChordVerb::Redo => self.redo(),
+            ChordVerb::Cut => self.cut_selection(),
+            ChordVerb::Copy => self.copy_selection(),
+            ChordVerb::Paste => self.paste_selection(),
+            ChordVerb::PasteInPlace => self.paste_in_place(),
+            ChordVerb::SelectAllContext => self.select_all_context(),
             ChordVerb::OpenFileHubQuick => {
                 self.open_file_hub(FileHubTab::Quick);
                 Ok(Outcome::default())
@@ -280,7 +145,7 @@ impl App {
             ChordVerb::OpenSaveAs => {
                 if self.take_focused() {
                     self.open_file_hub_for_take_save();
-                } else if self.midi_focused() && self.devices.tab == DevicesTab::Midi {
+                } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Midi {
                     self.open_file_hub_for_midi_profile_save();
                 } else {
                     self.open_file_hub(FileHubTab::Save);
@@ -301,110 +166,127 @@ impl App {
             }
             ChordVerb::BrowseSamples => self.browse_samples(),
             ChordVerb::BeginCreate => self.begin_create(),
+            ChordVerb::NewProject => self.request_new_project(),
             ChordVerb::SaveConfig => {
                 self.save_config()?;
                 Ok(Outcome::default())
             }
             ChordVerb::SaveActive => {
-                if self.midi_focused() {
+                if self.devices_focused() {
                     self.save_config()?;
                     return Ok(Outcome::default());
                 }
                 if self.take_focused() {
-                    return self.apply(Action::SaveTake { path: None });
+                    return self.save_take_action(None);
                 }
                 if self.doc.is_untitled() {
                     self.open_file_hub(FileHubTab::Save);
                     return Ok(Outcome::default());
                 }
-                self.apply(Action::Save {
-                    path: self.doc.save_path().clone(),
-                })
-            }
-            ChordVerb::EnterWindowPrefix => {
-                self.input.count = None;
-                self.input.mode = Mode::Window;
-                Ok(Outcome::default())
-            }
-            ChordVerb::FocusDeck(deck) => {
-                self.input.mode = Mode::Normal;
-                self.focus_docked_deck(deck)
+                self.apply_save(self.doc.save_path().clone())
             }
         }
     }
 
-    fn handle_escape(&mut self) -> Result<Outcome> {
-        if self.input.mode == Mode::Normal && self.midi.learn.take().is_some() {
-            self.status = "MIDI Learn cancelled".into();
+    pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
+        if self.dirty() {
+            self.open_confirm_overlay(ConfirmAction::New(None));
+            self.feedback
+                .show("Save unsaved changes before starting a new project?".into());
             return Ok(Outcome::default());
         }
-        if self.input.mode == Mode::Normal && self.input.count.take().is_some() {
-            self.status = "Count cleared".into();
-            return Ok(Outcome::default());
-        }
-        if self.input.mode == Mode::Normal && self.staging.is_some() {
-            return self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            });
-        }
-        if self.input.mode == Mode::Normal
-            && self.take_focused()
-            && (self.takes.visual_anchor.is_some()
-                || self.takes.mark_start.is_some()
-                || self.takes.mark_end.is_some())
-        {
-            self.takes.visual_anchor = None;
-            self.takes.mark_start = None;
-            self.takes.mark_end = None;
-            self.status = "Cleared take range marks".into();
-            return Ok(Outcome::default());
-        }
-        match self.input.mode {
-            Mode::Normal => self.back(),
-            Mode::Search(_) => {
-                if let Some(origin) = self.modal.take_search_origin() {
-                    self.restore_navigation(origin);
+        self.apply_new(None)
+    }
+
+    pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {
+        match self.overlays.top() {
+            Some(ActiveOverlay::Search { .. }) => {
+                self.cancel_material_search();
+                return Ok(Outcome::default());
+            }
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
+                self.overlays.escape_help();
+                return Ok(Outcome::default());
+            }
+            Some(ActiveOverlay::Settings) => {
+                if self.overlays.finish_directory() {
+                    self.feedback.show("Directory entry cancelled".into());
                 } else {
-                    self.query.clear();
+                    return self.dismiss_active_overlay();
                 }
-                self.input.mode = Mode::Normal;
-                Ok(Outcome::default())
+                return Ok(Outcome::default());
             }
-            Mode::Help if self.help_ui.searching || !self.help_ui.query.is_empty() => {
-                self.help_ui.searching = false;
-                self.help_ui.query.clear();
-                self.help_ui.overlay_scroll = 0;
-                Ok(Outcome::default())
+            Some(ActiveOverlay::Confirm(_)) => {
+                self.overlays.take_confirm();
+                self.feedback.show("Cancelled".into());
+                return Ok(self.release_held());
             }
-            Mode::Settings if self.settings_ui.editing.is_some() => {
-                self.settings_ui.editing = None;
-                self.status = "Directory entry cancelled".into();
-                Ok(Outcome::default())
+            Some(ActiveOverlay::Radial(_)) => {
+                self.close_radial();
+                return Ok(self.release_held());
             }
-            Mode::Settings if self.settings_ui.editing_values => {
-                self.settings_ui.editing_values = false;
-                self.status = "Settings · browse mode".into();
-                Ok(Outcome::default())
+            Some(_) => return self.dismiss_active_overlay(),
+            None => {}
+        }
+
+        if self.input.mode() == WorkspaceMode::Normal && self.midi().learn_target().is_some() {
+            return Ok(self.toggle_midi_learn());
+        }
+        if self.input.mode() == WorkspaceMode::Normal && self.session.is_staging() {
+            return self.finish_staging(StageChoice::Discard);
+        }
+        if self.input.mode() == WorkspaceMode::Normal
+            && self.take_focused()
+            && (self.session.takes().visual_anchor.is_some()
+                || self.session.takes().mark_start.is_some()
+                || self.session.takes().mark_end.is_some())
+        {
+            self.session.clear_take_marks();
+            self.feedback.show("Cleared take range marks".into());
+            return Ok(Outcome::default());
+        }
+
+        if self.input.mode() == WorkspaceMode::Normal
+            && self.pattern_canvas_focused()
+            && self.has_pattern_multi_selection()
+        {
+            self.clear_pattern_multi_selection();
+            self.feedback.show("Cleared pattern selection".into());
+            return Ok(Outcome::default());
+        }
+        if self.input.mode() == WorkspaceMode::Normal
+            && self.arrange_canvas_focused()
+            && self.has_arrange_multi_selection()
+        {
+            self.clear_arrange_multi_selection();
+            self.feedback.show("Cleared arrangement selection".into());
+            return Ok(Outcome::default());
+        }
+
+        if self.workspace.bloom().choosing_tuplet() {
+            self.workspace.cancel_tuplet();
+            self.feedback.show("Cancelled tuplet split".into());
+            return Ok(Outcome::default());
+        }
+
+        match self.input.mode() {
+            WorkspaceMode::Normal => {
+                if self.workspace.bloom().active() {
+                    self.workspace.set_bloom_active(false);
+                    self.feedback.show("Phrase Bloom halo closed".into());
+                    return Ok(Outcome::default());
+                }
+                let mut out = Outcome::default();
+                if self.is_any_auditioning() {
+                    out.merge(self.stop_audition()?);
+                    return Ok(out);
+                }
+                self.back()
             }
-            Mode::Edit => {
-                self.input.count = None;
-                self.input.mode = Mode::Normal;
-                self.status = "NORMAL".into();
-                Ok(self.release_held())
-            }
-            Mode::Help | Mode::Inspect | Mode::Tutorial if self.input.resume_mode.is_some() => {
-                self.input.mode = self.take_resume_mode();
-                Ok(Outcome::default())
-            }
-            Mode::Confirm(_) => {
-                self.input.mode = Mode::Normal;
-                self.status = "Cancelled".into();
-                Ok(self.release_held())
-            }
-            _ => {
-                self.input.mode = Mode::Normal;
-                Ok(self.release_held())
-            }
+            WorkspaceMode::Jam => Ok(self.leave_jam()),
         }
     }
 

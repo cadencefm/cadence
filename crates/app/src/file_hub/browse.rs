@@ -8,7 +8,7 @@ use std::collections::HashSet;
 const MAX_QUICK_RECENT: usize = 8;
 
 const SECTION_FILES: &str = "FILES";
-const SECTION_IMPORT_FILES: &str = "IMPORTABLE (.RBS / PRESETS / GROOVES / MIDI / TAKES)";
+const SECTION_IMPORT_FILES: &str = "IMPORTABLE (SONGS / PRESETS / GROOVES / MIDI / TAKES)";
 
 /// Cursor position for landing cleanly inside a directory browser: selects the first actual
 /// child entry (bundle, folder, or file) rather than `..`, falling back to `..` if the folder
@@ -64,8 +64,8 @@ fn scan_dir_entries(
                     .to_ascii_lowercase();
                 let kind = if is_take_jsonl_path(&path) {
                     Some(FileEntryKind::Take)
-                } else if cadence_formats::find_import_format_by_ext(&ext).is_some() {
-                    Some(FileEntryKind::Rbs)
+                } else if let Some(spec) = crate::find_import_format_by_ext(io, &ext) {
+                    Some(FileEntryKind::ExternalImport(spec.badge))
                 } else if ext == "json" {
                     Some(classify_json(&path))
                 } else {
@@ -171,7 +171,7 @@ pub(super) fn classify_json(path: &Path) -> FileEntryKind {
                 .is_some_and(|n| n.eq_ignore_ascii_case("presets"))
         })
     {
-        return FileEntryKind::InstrumentPreset;
+        return FileEntryKind::RackPreset;
     }
     FileEntryKind::Project
 }
@@ -195,122 +195,103 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 if sample_count == 1 { "" } else { "s" }
             )
         }
-        FileEntryKind::Take => {
-            match io
-                .read_bounded(path, cadence_core::take::MAX_TAKE_BYTES)
-                .and_then(|bytes| cadence_core::take::Take::from_jsonl_bytes(&bytes, true))
-            {
-                Ok(take) => format!(
-                    "Live Take · \"{}\" · {} bars · {} change{}",
+        FileEntryKind::Take => io
+            .load_take(path, true)
+            .and_then(|take| {
+                let bars = take.review()?.bars().len();
+                Ok(format!(
+                    "Live Take · \"{}\" · {}",
                     take.header.project.title,
-                    take.bars(),
-                    take.events.len(),
-                    if take.events.len() == 1 { "" } else { "s" }
-                ),
-                Err(err) => format!("Live Take ({err})"),
-            }
-        }
-        FileEntryKind::Rbs => {
+                    crate::view::take_description(bars, take.events.len())
+                ))
+            })
+            .unwrap_or_else(|err| format!("Live Take ({err:#})")),
+        FileEntryKind::ExternalImport(_) => {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let Some(spec) = crate::find_import_format_for_path(io, path) else {
+                return match io.peek_import_header_bytes(ext, &[], "External Song") {
+                    Ok(line) => line,
+                    Err(err) => format!("{err}"),
+                };
+            };
             let fallback = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("ReBirth Song");
-            let Some(max_bytes) = cadence_formats::max_import_bytes_for_path(path) else {
-                return "ReBirth .rbs (disabled in this build)".into();
-            };
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("rbs");
+                .unwrap_or(spec.label);
             let parsed = io
-                .read_bounded(path, max_bytes)
-                .and_then(|bytes| cadence_formats::peek_import_header_bytes(ext, &bytes, fallback));
+                .read_bounded(path, spec.max_bytes)
+                .and_then(|bytes| io.peek_import_header_bytes(ext, &bytes, fallback));
             match parsed {
                 Ok(line) => line,
-                Err(err) => format!("ReBirth .rbs ({err})"),
+                Err(err) => format!("{} ({err})", spec.label),
             }
         }
         FileEntryKind::Project
         | FileEntryKind::Example
-        | FileEntryKind::InstrumentPreset
+        | FileEntryKind::RackPreset
         | FileEntryKind::FilterGrooveBank
-        | FileEntryKind::MidiProfile => {
-            const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
-            if let Ok(len) = io.file_len(path) {
-                if len > MAX_PREVIEW_BYTES {
-                    return format!("Large JSON file ({:.1} MB)", len as f64 / 1_048_576.0);
+        | FileEntryKind::MidiProfile => match io.peek_file_summary(path) {
+            Some(FileMetadataSummary::TooLarge { bytes }) => {
+                format!("Large JSON file ({:.1} MB)", bytes as f64 / 1_048_576.0)
+            }
+            Some(FileMetadataSummary::UnsupportedProject { reason }) => reason,
+            Some(FileMetadataSummary::Unparseable) => "Unparseable JSON file".into(),
+            Some(FileMetadataSummary::Project {
+                title,
+                bars,
+                bpm,
+                racks,
+                nodes,
+            }) => format!(
+                "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {racks} rack{} · {nodes} node{}",
+                if racks == 1 { "" } else { "s" },
+                if nodes == 1 { "" } else { "s" }
+            ),
+            Some(FileMetadataSummary::MidiProfile { name, mappings }) => {
+                format!("MIDI Profile · \"{name}\" · {mappings} mappings")
+            }
+            Some(FileMetadataSummary::FilterGrooveBank { grooves }) => format!(
+                "Filter Groove Bank · {grooves} groove{}",
+                if grooves == 1 { "" } else { "s" }
+            ),
+            Some(FileMetadataSummary::RackPreset {
+                name,
+                category,
+                zones,
+            }) => {
+                let cat = category.as_deref().unwrap_or("Rack");
+                if zones > 0 {
+                    format!("{cat} Preset · \"{name}\" · {zones}z")
+                } else {
+                    format!("{cat} Preset · \"{name}\"")
                 }
             }
-            let Ok(bytes) = io.read_bounded(path, MAX_PREVIEW_BYTES) else {
-                return format!("{}", path.display());
-            };
-            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                return "Unparseable JSON file".into();
-            };
-            if let Some(proj) = val
-                .get("project")
-                .or_else(|| val.get("title").map(|_| &val))
-            {
-                if let (Some(title), Some(bpm), Some(bars)) = (
-                    proj.get("title").and_then(|v| v.as_str()),
-                    proj.get("bpm").and_then(|v| v.as_f64()),
-                    proj.get("bars").and_then(|v| v.as_u64()),
-                ) {
-                    let insts = proj
-                        .get("instruments")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    let pats = proj
-                        .get("patterns")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    return format!(
-                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {insts} inst · {pats} pat"
-                    );
-                }
-            }
-            if val.get("mappings").is_some() && val.get("feedback").is_some() {
-                let name = val
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Profile");
-                let n = val
-                    .get("mappings")
-                    .and_then(|v| v.as_array())
-                    .map_or(0, Vec::len);
-                return format!("MIDI Profile · \"{name}\" · {n} mappings");
-            }
-            if let Some(grooves) = val.get("grooves").and_then(|v| v.as_array()) {
-                let n = grooves.len();
-                return format!(
-                    "Filter Groove Bank · {n} groove{}",
-                    if n == 1 { "" } else { "s" }
-                );
-            }
-            if let Some(patch) = val.get("patch") {
-                if let Some(name) = val.get("name").and_then(|v| v.as_str()) {
-                    let cat = val
-                        .get("category")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Rack");
-                    let zones = patch
-                        .get("zones")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    return if zones > 0 {
-                        format!("{cat} Preset · \"{name}\" · {zones}z")
-                    } else {
-                        format!("{cat} Preset · \"{name}\"")
-                    };
-                }
-            }
-            format!("JSON file · {}", path.display())
-        }
+            Some(FileMetadataSummary::Unknown) => format!("JSON file · {}", path.display()),
+            None => format!("{}", path.display()),
+        },
     }
 }
 
-fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubEntry> {
+fn discover_bundled_examples(io: &dyn HostIo, project_dir: &Path) -> Vec<FileHubEntry> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for root in roots {
-        let ex_dir = root.join("examples");
+    let mut roots = Vec::new();
+    if let Some(installed) = io.bundled_examples_dir() {
+        roots.push(installed);
+    } else {
+        for base in [Some(project_dir), io.current_dir().ok().as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for ancestor in base.ancestors().take(4) {
+                let path = ancestor.join("examples");
+                if !roots.contains(&path) {
+                    roots.push(path);
+                }
+            }
+        }
+    }
+    for ex_dir in roots {
         let Ok(mut entries) = io.read_dir(&ex_dir) else {
             continue;
         };
@@ -344,6 +325,7 @@ fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubE
                 .unwrap_or("example");
             let label = match folder_name {
                 "demo" => "Afterglow (Flagship EDM Demo)".into(),
+                "meridian" => "Meridian (Arrangement Space)".into(),
                 "glass-cathedral" => "Glass Cathedral (Ambient Poly)".into(),
                 other => other.replace('-', " "),
             };
@@ -352,7 +334,7 @@ fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubE
                 kind: FileEntryKind::Example,
                 label,
                 detail: candidate
-                    .strip_prefix(root)
+                    .strip_prefix(ex_dir.parent().unwrap_or(&ex_dir))
                     .unwrap_or(&candidate)
                     .display()
                     .to_string(),
@@ -410,15 +392,15 @@ impl App {
             }
 
             let mut recent_added = 0usize;
-            for recent in &self.config.recent_projects {
+            for recent in &self.config().recent_projects {
                 if query.is_empty() && recent_added >= MAX_QUICK_RECENT {
                     break;
                 }
                 if !io.exists(recent) {
                     continue;
                 }
-                let kind = if cadence_formats::find_import_format_for_path(recent).is_some() {
-                    FileEntryKind::Rbs
+                let kind = if let Some(spec) = crate::find_import_format_for_path(io, recent) {
+                    FileEntryKind::ExternalImport(spec.badge)
                 } else {
                     FileEntryKind::Project
                 };
@@ -442,19 +424,7 @@ impl App {
                 }
             }
 
-            let mut roots = Vec::new();
-            for base in [Some(self.doc.asset_base().clone()), io.current_dir().ok()]
-                .into_iter()
-                .flatten()
-            {
-                for anc in base.ancestors().take(4) {
-                    let p = anc.to_path_buf();
-                    if !roots.contains(&p) {
-                        roots.push(p);
-                    }
-                }
-            }
-            for ex in discover_bundled_examples(io, &roots) {
+            for ex in discover_bundled_examples(io, self.doc.asset_base()) {
                 if matches(&ex.label, &ex.detail) {
                     let canon = io
                         .canonicalize(&ex.path)
@@ -534,7 +504,7 @@ impl App {
                 let detail = if active {
                     format!(
                         "Active bank ({} grooves) · {parent}",
-                        self.assets.filter_grooves.len()
+                        self.filter_grooves().len()
                     )
                 } else {
                     parent
@@ -550,7 +520,7 @@ impl App {
                     });
                 }
             };
-            if let Some(active_src) = self.assets.filter_grooves.source_path() {
+            if let Some(active_src) = self.filter_grooves().source_path() {
                 push_bank(active_src.to_path_buf(), true);
             }
             for root in self.filter_groove_search_roots() {
@@ -568,13 +538,13 @@ impl App {
                 }
             }
 
-            for preset in self.assets.presets.entries() {
+            for preset in self.presets().entries() {
                 let cat = preset.category.as_deref().unwrap_or(&preset.id);
                 let detail = format!("Rack ({}z) · {cat}", preset.patch.zones.len());
                 if matches(&preset.name, &detail) || matches(&preset.id, &detail) {
                     entries.push(FileHubEntry {
                         section: "PRESET LIBRARY",
-                        kind: FileEntryKind::InstrumentPreset,
+                        kind: FileEntryKind::RackPreset,
                         label: preset.name.clone(),
                         detail,
                         path: preset.path.clone(),
@@ -623,7 +593,7 @@ impl App {
     fn navigate_file_hub_dir(&self, hub: &mut FileHubState, target: PathBuf) {
         hub.dir = target;
         hub.query.clear();
-        hub.searching = false;
+        hub.input.finish_search();
         self.refresh_file_hub_entries(hub);
         hub.cursor = first_dir_entry_cursor(&hub.entries);
         self.warm_file_hub_preview(hub);
@@ -641,7 +611,7 @@ impl App {
             .unwrap_or_else(|_| exited_dir.clone());
         hub.dir = parent;
         hub.query.clear();
-        hub.searching = false;
+        hub.input.finish_search();
         self.refresh_file_hub_entries(hub);
         let restored = hub.entries.iter().position(|e| {
             matches!(e.kind, FileEntryKind::Dir | FileEntryKind::Bundle)
@@ -656,17 +626,19 @@ impl App {
     }
 
     pub(super) fn warm_file_hub_preview(&self, hub: &mut FileHubState) {
-        if let Some(entry) = hub.entries.get(hub.cursor) {
-            let preview = self.preview_file_hub_entry(entry);
-            hub.preview_cache
-                .entry(entry.path.clone())
-                .or_insert(preview);
-        }
+        hub.cache_preview(self.file_row_preview(hub, hub.cursor));
+    }
+
+    pub(crate) fn file_row_preview(&self, hub: &FileHubState, row: usize) -> Option<String> {
+        hub.entries
+            .get(row)
+            .filter(|entry| hub.tab.is_list_tab() && !hub.preview_cache.contains_key(&entry.path))
+            .map(|entry| self.preview_file_hub_entry(entry))
     }
 
     fn preview_file_hub_entry(&self, entry: &FileHubEntry) -> String {
         if let Some(id) = entry.preset_id.as_deref() {
-            if let Some(p) = self.assets.presets.find(id) {
+            if let Some(p) = self.presets().find(id) {
                 let cat = p.category.as_deref().unwrap_or(&p.id);
                 return format!(
                     "Rack Preset ({}z) · \"{}\" [{}] · {}",
@@ -685,62 +657,51 @@ impl App {
         hub: &mut FileHubState,
         key: KeyEvent,
     ) -> Result<Outcome> {
-        match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
+        use crate::commands::browser::FileVerb;
+        match FileVerb::resolve(hub.tab, key) {
+            Some(FileVerb::PreviousTab) => {
                 let prev = hub.tab.cycle(-1);
                 self.switch_file_hub_tab(hub, prev);
             }
-            KeyCode::Char('l') | KeyCode::Right => {
+            Some(FileVerb::NextTab) => {
                 let next = hub.tab.cycle(1);
                 self.switch_file_hub_tab(hub, next);
             }
-            KeyCode::Char('R') if hub.tab == FileHubTab::Import => {
+            Some(FileVerb::Reload) => {
                 self.reload_presets_with_status();
                 hub.preview_cache.clear();
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('/') => {
-                hub.searching = true;
-            }
-            KeyCode::Char('~') if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Home) => {
                 if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {
-                    self.status = format!("Browsing home · {}", home.display());
+                    self.feedback
+                        .show(format!("Browsing home · {}", home.display()));
                     self.navigate_file_hub_dir(hub, home);
                 } else {
-                    self.status = "Home directory unavailable".into();
+                    self.feedback.show("Home directory unavailable".into());
                 }
             }
-            KeyCode::Char('.') if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Project) => {
                 let root = self.doc.asset_base().clone();
-                self.status = format!("Browsing project folder · {}", root.display());
+                self.feedback
+                    .show(format!("Browsing project folder · {}", root.display()));
                 self.navigate_file_hub_dir(hub, root);
             }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if !hub.entries.is_empty() {
-                    hub.cursor = (hub.cursor + 1).min(hub.entries.len() - 1);
-                    self.warm_file_hub_preview(hub);
-                }
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                hub.cursor = hub.cursor.saturating_sub(1);
-                self.warm_file_hub_preview(hub);
-            }
-            KeyCode::Backspace if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Parent) => {
                 self.navigate_file_hub_parent(hub);
             }
-            KeyCode::Enter => {
+            Some(FileVerb::Open) => {
                 if let Some(entry) = hub.entries.get(hub.cursor).cloned() {
                     match entry.kind {
                         FileEntryKind::NewProject => {
                             if self.dirty() {
-                                self.modal = ActiveModal::None;
-                                self.input.mode = Mode::Confirm(ConfirmAction::New(None));
-                                self.status =
-                                    "Unsaved changes · y / Enter discard and start new · Esc cancel"
-                                        .into();
+                                self.open_confirm_overlay(ConfirmAction::New(None));
+                                self.feedback.show(
+                                    "Save unsaved changes before starting a new project?".into(),
+                                );
                                 return Ok(Outcome::default());
                             }
-                            return self.apply(Action::New { title: None });
+                            return self.apply_new(None);
                         }
                         FileEntryKind::ParentDir => {
                             self.navigate_file_hub_parent(hub);
@@ -756,14 +717,11 @@ impl App {
                                 .load_or_confirm_project(entry.path.join("project.json"), false);
                         }
                         FileEntryKind::Take => {
-                            let out = self.apply(Action::LoadTake { path: entry.path })?;
-                            self.input.mode = Mode::Normal;
-                            self.modal = ActiveModal::None;
-                            return Ok(out);
+                            return self.load_or_confirm_take(entry.path);
                         }
-                        FileEntryKind::InstrumentPreset => {
+                        FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
-                                if let Some(catalog_entry) = self.assets.presets.find(preset_id) {
+                                if let Some(catalog_entry) = self.presets().find(preset_id) {
                                     let preset = catalog_entry.to_preset();
                                     return self.load_file_hub_preset(preset);
                                 }
@@ -776,7 +734,7 @@ impl App {
                         _ if hub.tab == FileHubTab::Import => {
                             return self.import_file_hub_asset(&entry.path, true);
                         }
-                        FileEntryKind::Rbs => {
+                        FileEntryKind::ExternalImport(_) => {
                             return self.load_or_confirm_project(entry.path, true);
                         }
                         FileEntryKind::Project | FileEntryKind::Example => {
@@ -785,7 +743,7 @@ impl App {
                     }
                 }
             }
-            _ => {}
+            None => {}
         }
         Ok(Outcome::default())
     }
@@ -797,6 +755,29 @@ mod tests {
     use crate::host_io::MemoryHostIo;
     use cadence_core::material::Project;
     use std::sync::Arc;
+
+    #[test]
+    fn quick_open_uses_installed_examples_outside_the_working_directory() {
+        let io = Arc::new(MemoryHostIo::new("/scratch"));
+        let project = PathBuf::from("/install/share/cadence/examples/demo/project.json");
+        io.set_bundled_examples_dir("/install/share/cadence/examples");
+        io.insert_document(&project, Project::demo(), LiveFlags::default());
+        io.insert_file("/scratch/examples/other/project.json", b"{}");
+        let mut app =
+            App::new_with_host_io(Project::empty(), PathBuf::from("/music/session.json"), io)
+                .unwrap();
+        app.open_file_hub(FileHubTab::Quick);
+        let paths = app
+            .overlays
+            .file_hub()
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == FileEntryKind::Example)
+            .map(|entry| &entry.path)
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [&project]);
+    }
 
     #[test]
     fn recent_project_json_labels_include_parent_directory() {
@@ -827,11 +808,15 @@ mod tests {
             Arc::clone(&io) as Arc<dyn HostIo>,
         )
         .unwrap();
-        app.config.recent_projects = vec![pulse_path, cathedral_path, standalone_path];
+        app.apply_config(cadence_core::config::UserConfig {
+            recent_projects: vec![pulse_path, cathedral_path, standalone_path],
+            ..app.config().clone()
+        })
+        .unwrap();
         app.open_file_hub(FileHubTab::Quick);
 
         let recent_labels: Vec<String> = app
-            .modal
+            .overlays
             .file_hub()
             .expect("file hub")
             .entries
@@ -846,6 +831,22 @@ mod tests {
                 "glass-cathedral/project.json",
                 "acid-jam.json",
             ]
+        );
+    }
+
+    #[test]
+    fn project_preview_counts_nodes_from_current_schema() {
+        let io = MemoryHostIo::new("/virtual/studio");
+        let demo = Project::demo();
+        let expected_nodes = demo.nodes.len();
+        assert!(expected_nodes > 0);
+        let path = PathBuf::from("/virtual/studio/demo.json");
+        io.insert_document(&path, demo, LiveFlags::default());
+
+        let preview = peek_file_preview(&io, &path, FileEntryKind::Project);
+        assert!(
+            preview.contains(&format!("{expected_nodes} nodes")),
+            "FileHub preview must report node count: {preview}"
         );
     }
 }

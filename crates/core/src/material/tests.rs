@@ -1,10 +1,11 @@
 use super::*;
+use crate::domain::{NoteGate, Velocity};
 use crate::evaluate::evaluate_notes_at;
 use crate::mixer::{EffectDevice, EffectKind};
 use crate::music::{self, ChordTone, EndRule, NoteEvent, Pitch, StepChange};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ConductorSlotParam, ControlResolveError,
-    InstrumentParam, NodeParam, ParamAddress, RackParam, ValueMode, VoiceSlotParam,
+    InstrumentParam, NodeParam, ParamRef, RackParam, ValueMode, VoiceSlotParam,
 };
 use crate::rack::{
     InPort, LoFiModule, ModuleKind, ModuleParam, PanelPin, PatchCable, RackModule, RackPatch,
@@ -13,8 +14,8 @@ use crate::rack::{
 
 fn note_ev(step: u32, degree: i16, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(0.8)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(0.8).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 #[test]
@@ -186,8 +187,8 @@ fn timescale_on_rhythm_uses_onset_interval_for_double_and_half_time() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.5,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.5).unwrap(),
             },
             bypassed: false,
             main: 7,
@@ -486,8 +487,8 @@ fn validated_extreme_degree_compositions_compile_cleanly() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 63,
-                velocity: 0.8,
-                gate: 0.5,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.5).unwrap(),
             },
             bypassed: false,
             main: deg_plus,
@@ -507,13 +508,13 @@ fn arp_held_chord_survives_intervening_short_note() {
     let chord = note_ev(0, 1, 4.0).with_chord(vec![
         ChordTone {
             pitch: Pitch::degree(3),
-            velocity: 0.8,
-            gate: 4.0,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(4.0).unwrap(),
         },
         ChordTone {
             pitch: Pitch::degree(5),
-            velocity: 0.8,
-            gate: 4.0,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(4.0).unwrap(),
         },
     ]);
     // Step 0: 3-note chord held for 4 steps; Step 1: short passing note (gate=0.5); Step 2..3: rest.
@@ -678,10 +679,10 @@ fn value_mode_ramp_preserved_filter_pattern_64_substep_and_consumers() {
     if let EffectKind::Filter(ref mut fp) = flt.kind {
         fp.env_node_id = Some(2); // Harmony = Values(Degrees)
     }
-    p.mixer.master.inserts.push(flt);
+    p.master.chain.push(flt);
     assert!(p.validate().is_err());
 
-    if let EffectKind::Filter(ref mut fp) = p.mixer.master.inserts.last_mut().unwrap().kind {
+    if let EffectKind::Filter(ref mut fp) = p.master.chain.last_mut().unwrap().kind {
         fp.env_node_id = Some(swung32);
     }
     p.timing.launch = Boundary::Cycle { node: sub_id };
@@ -766,7 +767,7 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
         },
     ));
     p.lanes[0].placements[0].node = 1; // 5-step Motif on lane 1 (active on step 0 AND step 1)
-    p.lanes[1].instrument = 1;
+    p.lanes[1].rack = 1;
     p.lanes[1].launch.push(Launchable::new(sparse_node));
     p.validate().unwrap();
 
@@ -792,12 +793,12 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
             }],
         )
         .unwrap();
-    let inst0 = live_score.instrument_index(1).unwrap();
+    let rack0 = live_score.rack_index(1).unwrap();
     let heard = |step: u64| -> Vec<Option<Id>> {
         live_score
             .step_events(step)
             .iter()
-            .filter(|event| usize::from(event.inst_idx) == inst0)
+            .filter(|event| usize::from(event.rack_idx) == rack0)
             .map(|event| event.lane_id)
             .collect()
     };
@@ -813,67 +814,63 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
 }
 
 #[test]
-fn rack_instrument_and_patchbay_edits_enforce_invariants() {
-    let mut p = Project::demo();
-    let inst_id = p.instruments[0].id;
-    let ch = p.instruments[0].channel;
-    let alt_ch = p
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.id != ch && c.kind == crate::mixer::ChannelKind::Audio)
-        .unwrap()
-        .id;
+fn rack_voice_and_patchbay_edits_enforce_invariants() {
+    use crate::mixer::{Rack, RackRef};
 
-    // 1. CreateInstrument rejects duplicate IDs.
+    let mut p = Project::demo();
+    let voice_id = p.voice_racks().next().unwrap().id;
+    let bus_id = p.max_id() + 1;
+    p.apply(Edit::CreateRack {
+        rack: Rack::bus(bus_id, "Sub Bus"),
+    })
+    .unwrap();
+
+    // 1. CreateRack rejects duplicate IDs.
     let dup_err = p
-        .apply(Edit::CreateInstrument {
-            instrument: InstrumentInstance {
-                id: inst_id,
-                name: "Duplicate".into(),
-                channel: ch,
-                rack: RackPatch::default_synth(),
-            },
+        .apply(Edit::CreateRack {
+            rack: Rack::voice(voice_id, "Duplicate", RackPatch::default_synth()),
         })
-        .expect_err("CreateInstrument must reject existing instrument ID");
+        .expect_err("CreateRack must reject existing rack ID");
     assert!(dup_err.to_string().contains("already exists"));
 
-    // 2. UpdateInstrumentMeta updates trimmed name and/or channel without touching rack.
-    let original_rack = p.instrument(inst_id).unwrap().rack.clone();
-    p.apply(Edit::UpdateInstrumentMeta {
-        id: inst_id,
+    // 2. UpdateRackMeta updates trimmed name and/or output without touching voice patch.
+    let original_voice = p
+        .voice_rack(voice_id)
+        .unwrap()
+        .voice_patch()
+        .unwrap()
+        .clone();
+    p.apply(Edit::UpdateRackMeta {
+        id: voice_id,
         name: Some("  Saw Renamed  ".into()),
-        channel: Some(alt_ch),
+        output: Some(RackRef::Rack(bus_id)),
+        sends: None,
     })
-    .expect("UpdateInstrumentMeta must succeed");
-    let updated = p.instrument(inst_id).unwrap();
+    .expect("UpdateRackMeta must succeed");
+    let updated = p.rack(voice_id).unwrap();
     assert_eq!(updated.name, "Saw Renamed");
-    assert_eq!(updated.channel, alt_ch);
-    assert_eq!(updated.rack, original_rack);
+    assert_eq!(updated.out.output, RackRef::Rack(bus_id));
+    assert_eq!(updated.voice_patch().unwrap(), &original_voice);
     assert!(p
-        .apply(Edit::UpdateInstrumentMeta {
+        .apply(Edit::UpdateRackMeta {
             id: 999_999,
             name: Some("Ghost".into()),
-            channel: None,
+            output: None,
+            sends: None,
         })
         .is_err());
 
-    // 3. Create a fresh modular Rack instrument and exercise granular zone/module/cable/pin edits.
+    // 3. Create a fresh modular Voice Rack and exercise granular zone/module/cable/pin edits.
     let rack_id = p.max_id() + 1;
-    p.apply(Edit::CreateInstrument {
-        instrument: InstrumentInstance {
-            id: rack_id,
-            name: "ModLab".into(),
-            channel: ch,
-            rack: RackPatch::default_synth(),
-        },
+    p.apply(Edit::CreateRack {
+        rack: Rack::voice(rack_id, "ModLab", RackPatch::default_synth()),
     })
     .unwrap();
 
     // Cannot remove the only zone.
     assert!(p
         .apply(Edit::RemoveRackZone {
-            instrument: rack_id,
+            rack: rack_id,
             zone: 1,
         })
         .is_err());
@@ -881,46 +878,62 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
     // Add a second zone, reorder it to index 0, then verify both zones stay intact.
     let z2 = RackZone::sample_pad(2, "Snare", 38, "snare.wav");
     p.apply(Edit::AddRackZone {
-        instrument: rack_id,
+        rack: rack_id,
         zone: z2,
         index: None,
     })
     .unwrap();
-    assert_eq!(p.instrument(rack_id).unwrap().rack.zones.len(), 2);
+    assert_eq!(
+        p.voice_rack(rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap()
+            .zones
+            .len(),
+        2
+    );
     p.apply(Edit::ReorderRackZone {
-        instrument: rack_id,
+        rack: rack_id,
         zone: 2,
         target_index: 0,
     })
     .unwrap();
-    assert_eq!(p.instrument(rack_id).unwrap().rack.zones[0].id, 2);
-    assert_eq!(p.instrument(rack_id).unwrap().rack.zones[1].id, 1);
+    assert_eq!(
+        p.voice_rack(rack_id).unwrap().voice_patch().unwrap().zones[0].id,
+        2
+    );
+    assert_eq!(
+        p.voice_rack(rack_id).unwrap().voice_patch().unwrap().zones[1].id,
+        1
+    );
 
     // Add a LoFi module onto zone 1, rename it, patch it, adjust cable amount, and pin it.
     let lofi_id = p
-        .instrument(rack_id)
+        .voice_rack(rack_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .zone(1)
         .unwrap()
         .next_module_id();
     p.apply(Edit::AddRackModule {
-        instrument: rack_id,
+        rack: rack_id,
         zone: 1,
         module: RackModule::new(lofi_id, "Crunch", ModuleKind::LoFi(LoFiModule::default())),
     })
     .unwrap();
     p.apply(Edit::RenameRackModule {
-        instrument: rack_id,
+        rack: rack_id,
         zone: 1,
         module: lofi_id,
         name: "  BitCrush  ".into(),
     })
     .unwrap();
     assert_eq!(
-        p.instrument(rack_id)
+        p.voice_rack(rack_id)
             .unwrap()
-            .rack
+            .voice_patch()
+            .unwrap()
             .zone(1)
             .unwrap()
             .module(lofi_id)
@@ -931,9 +944,10 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
 
     // Cannot add a second Out module or remove the mandatory Out module.
     let out_id = p
-        .instrument(rack_id)
+        .voice_rack(rack_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .zone(1)
         .unwrap()
         .out_module()
@@ -941,7 +955,7 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
         .id;
     assert!(p
         .apply(Edit::AddRackModule {
-            instrument: rack_id,
+            rack: rack_id,
             zone: 1,
             module: RackModule::new(
                 lofi_id + 1,
@@ -952,7 +966,7 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
         .is_err());
     assert!(p
         .apply(Edit::RemoveRackModule {
-            instrument: rack_id,
+            rack: rack_id,
             zone: 1,
             module: out_id,
         })
@@ -960,79 +974,100 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
 
     // Patch VCA (#3) -> BitCrush -> Out (#6), tweak cable amount, pin bits, then remove module.
     let cable_in_id = p
-        .instrument(rack_id)
+        .voice_rack(rack_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .zone(1)
         .unwrap()
         .next_cable_id();
     let score = p
         .apply_transaction(&[
             Edit::ConnectCable {
-                instrument: rack_id,
+                rack: rack_id,
                 zone: 1,
                 cable: PatchCable::new(cable_in_id, 3, lofi_id, InPort::In, 0.75),
             },
-            Edit::SetCableAmount {
-                instrument: rack_id,
-                zone: 1,
-                cable: cable_in_id,
-                amount: 1.25,
+            Edit::SetParam {
+                address: ParamRef::Cable {
+                    rack: rack_id,
+                    zone: 1,
+                    cable: cable_in_id,
+                },
+                value: 1.25,
             },
             Edit::PinPanelControl {
-                instrument: rack_id,
+                rack: rack_id,
                 pin: PanelPin::module(1, lofi_id, ModuleParam::Bits, "Bits"),
                 index: Some(0),
             },
         ])
         .unwrap();
-    let compiled_inst = score.instruments.iter().find(|i| i.id == rack_id).unwrap();
-    let g1 = compiled_inst.compiled_zone(1).unwrap();
+    let compiled_rack = score.racks.iter().find(|r| r.rack.id == rack_id).unwrap();
+    let g1 = compiled_rack.compiled_zone(1).unwrap();
     let c_idx = g1.cable_index_for_id(cable_in_id).unwrap();
     assert!((g1.cables[c_idx].amount - 1.25).abs() < 1e-6);
     assert_eq!(
-        p.instrument(rack_id).unwrap().rack.panel_pins[0].label,
+        p.voice_rack(rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap()
+            .panel_pins[0]
+            .label,
         "Bits"
     );
 
     // Removing BitCrush automatically disconnects its cable AND prunes its panel pin!
     p.apply(Edit::RemoveRackModule {
-        instrument: rack_id,
+        rack: rack_id,
         zone: 1,
         module: lofi_id,
     })
     .unwrap();
     assert!(p
-        .instrument(rack_id)
+        .voice_rack(rack_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .zone(1)
         .unwrap()
         .cable(cable_in_id)
         .is_none());
     assert!(p
-        .instrument(rack_id)
+        .voice_rack(rack_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .panel_pins
         .iter()
         .all(|pin| pin.label != "Bits"));
 
-    // Unpin removes a panel pin cleanly; missing instrument ID rejected by UpdateRackPatch.
-    let before_pins = p.instrument(rack_id).unwrap().rack.panel_pins.len();
+    // Unpin removes a panel pin cleanly; missing rack ID rejected by UpdateRackVoice.
+    let before_pins = p
+        .voice_rack(rack_id)
+        .unwrap()
+        .voice_patch()
+        .unwrap()
+        .panel_pins
+        .len();
     p.apply(Edit::UnpinPanelControl {
-        instrument: rack_id,
+        rack: rack_id,
         index: 0,
     })
     .unwrap();
     assert_eq!(
-        p.instrument(rack_id).unwrap().rack.panel_pins.len(),
+        p.voice_rack(rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap()
+            .panel_pins
+            .len(),
         before_pins - 1
     );
     assert!(p
-        .apply(Edit::UpdateRackPatch {
+        .apply(Edit::UpdateRackVoice {
             id: 888_888,
-            rack: RackPatch::default_synth(),
+            voice: RackPatch::default_synth(),
         })
         .is_err());
 }
@@ -1040,9 +1075,9 @@ fn rack_instrument_and_patchbay_edits_enforce_invariants() {
 #[test]
 fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values() {
     use crate::macros::{MacroBinding, MacroControl};
+    use crate::mixer::Rack;
 
     let mut p = Project::demo();
-    let ch = p.mixer.channels[0].id;
     let kit_id = p.max_id() + 1;
     let mod_z1_filter = kit_id + 2;
     let mod_z1_cable = kit_id + 3;
@@ -1062,19 +1097,19 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
         .panel_pins
         .push(PanelPin::zone(2, ZoneParam::Gain, "SnareLvl"));
 
-    let z1_filter_addr = ParamAddress::Module {
-        instrument: kit_id,
+    let z1_filter_addr = ParamRef::Module {
+        rack: kit_id,
         zone: 1,
         module: 2,
         param: ModuleParam::Cutoff,
     };
-    let z1_cable_addr = ParamAddress::Cable {
-        instrument: kit_id,
+    let z1_cable_addr = ParamRef::Cable {
+        rack: kit_id,
         zone: 1,
         cable: 5,
     };
-    let z2_gain_addr = ParamAddress::Zone {
-        instrument: kit_id,
+    let z2_gain_addr = ParamRef::Zone {
+        rack: kit_id,
         zone: 2,
         param: ZoneParam::Gain,
     };
@@ -1084,8 +1119,8 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     mac.bindings = vec![
         // Survives all structural edits below (Rack bus gain).
         MacroBinding::new(
-            ParamAddress::Rack {
-                instrument: kit_id,
+            ParamRef::Rack {
+                rack: kit_id,
                 param: RackParam::Gain,
             },
             0.0,
@@ -1101,13 +1136,8 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 
     let score = p
         .apply_transaction(&[
-            Edit::CreateInstrument {
-                instrument: InstrumentInstance {
-                    id: kit_id,
-                    name: "HybridRack".into(),
-                    channel: ch,
-                    rack: initial_rack.clone(),
-                },
+            Edit::CreateRack {
+                rack: Rack::voice(kit_id, "HybridRack", initial_rack.clone()),
             },
             Edit::SetSectionValue {
                 section: 1,
@@ -1153,8 +1183,8 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
         .expect("initial Rack setup with macro/mod/section/pin bindings must compile");
 
     // Verify static Macro binding on cable #5 propagated into CompiledZoneGraph.
-    let sc_inst = score.instruments.iter().find(|i| i.id == kit_id).unwrap();
-    let g1 = sc_inst.compiled_zone(1).unwrap();
+    let sc_rack = score.racks.iter().find(|r| r.rack.id == kit_id).unwrap();
+    let g1 = sc_rack.compiled_zone(1).unwrap();
     let c5 = g1.cables[g1.cable_index_for_id(5).unwrap()];
     // Macro value 0.75 over [0.5, 1.0] => norm 0.875 on Filter Cv (-6..=6 oct) => +4.5 oct.
     assert!(
@@ -1165,7 +1195,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 
     // Step A: Reordering zones preserves EVERY reference (stable zone_id).
     p.apply(Edit::ReorderRackZone {
-        instrument: kit_id,
+        rack: kit_id,
         zone: 2,
         target_index: 0,
     })
@@ -1178,7 +1208,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     let mut direct = p.clone();
     direct
         .apply_edit_only(&Edit::RemoveRackZone {
-            instrument: kit_id,
+            rack: kit_id,
             zone: 2,
         })
         .unwrap();
@@ -1188,15 +1218,16 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     assert_eq!(direct.macro_control(0).unwrap().bindings.len(), 3);
     assert!(direct.instance(1).unwrap().values.is_empty());
     assert!(direct
-        .instrument(kit_id)
+        .voice_rack(kit_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .panel_pins
         .iter()
         .all(|pin| pin.label != "SnareLvl"));
 
     p.apply(Edit::RemoveRackZone {
-        instrument: kit_id,
+        rack: kit_id,
         zone: 2,
     })
     .unwrap();
@@ -1205,7 +1236,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 
     // Step C: DisconnectCable(5) prunes cable 5 pin, modulation, section value, and macro binding.
     p.apply(Edit::DisconnectCable {
-        instrument: kit_id,
+        rack: kit_id,
         zone: 1,
         cable: 5,
     })
@@ -1214,16 +1245,17 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     assert_eq!(p.section(1).unwrap().values.len(), 1);
     assert_eq!(p.macro_control(0).unwrap().bindings.len(), 2);
     assert!(p
-        .instrument(kit_id)
+        .voice_rack(kit_id)
         .unwrap()
-        .rack
+        .voice_patch()
+        .unwrap()
         .panel_pins
         .iter()
         .all(|pin| pin.target != InstrumentParam::Cable { zone: 1, cable: 5 }));
 
     // Step D: RemoveRackModule(Filter #2) prunes Filter cutoff modulation, section value, macro, and pins.
     p.apply(Edit::RemoveRackModule {
-        instrument: kit_id,
+        rack: kit_id,
         zone: 1,
         module: 2,
     })
@@ -1234,161 +1266,138 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     assert_eq!(remaining.len(), 1);
     assert_eq!(
         remaining[0].target,
-        ParamAddress::Rack {
-            instrument: kit_id,
+        ParamRef::Rack {
+            rack: kit_id,
             param: RackParam::Gain,
         }
     );
 
-    // Step E: UpdateRackPatch to a bare blank_modular also validates cleanly.
-    p.apply(Edit::UpdateRackPatch {
+    // Step E: UpdateRackVoice to a bare blank_modular also validates cleanly.
+    p.apply(Edit::UpdateRackVoice {
         id: kit_id,
-        rack: RackPatch::blank_modular(),
+        voice: RackPatch::blank_modular(),
     })
     .unwrap();
     assert_eq!(p.macro_control(0).unwrap().bindings.len(), 1);
 }
 
 #[test]
-fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip() {
+fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     use crate::macros::{MacroBinding, MacroControl};
     use crate::mixer::{
-        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, EffectKind, EffectParam,
-        EqPatch,
+        EffectKind, EffectParam, EqPatch, OutParam, Rack, RackRef, RackRole, RackSend,
     };
-    use crate::params::ParamAddress;
+    use crate::params::ParamRef;
     use crate::take::diff_project_edits;
 
     let mut p = Project::demo();
-    let audio_ch_id = p
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.kind == ChannelKind::Audio)
-        .unwrap()
-        .id;
-    let other_audio_ch_id = p
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.id != audio_ch_id && c.kind == ChannelKind::Audio)
-        .unwrap()
-        .id;
+    let voice_id = p.voice_racks().next().unwrap().id;
+    let other_voice_id = p.voice_racks().find(|r| r.id != voice_id).unwrap().id;
 
-    // 1. CreateChannel rejects duplicate channel IDs and duplicate effect device IDs.
-    let dup_ch = Channel::new(audio_ch_id, ChannelKind::Group, "Duplicate");
+    // 1. CreateRack rejects duplicate rack IDs and duplicate effect device IDs.
+    let dup_rack = Rack::bus(voice_id, "Duplicate");
     let err = p
-        .apply(Edit::CreateChannel { channel: dup_ch })
-        .expect_err("CreateChannel must reject existing channel ID");
+        .apply(Edit::CreateRack { rack: dup_rack })
+        .expect_err("CreateRack must reject existing rack ID");
     assert!(err.to_string().contains("already exists"));
 
     let ret_id = p.max_id() + 1;
-    let mut ret_ch = Channel::new(ret_id, ChannelKind::Return, "Verb Return");
-    let existing_dev_id = p
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
-        .chain(p.mixer.master.inserts.iter())
-        .next()
-        .map(|d| d.id);
+    let mut ret_rack = Rack::return_rack(ret_id, "Verb Return");
+    let existing_dev_id = p.all_effects().next().map(|d| d.id);
     if let Some(dup_dev_id) = existing_dev_id {
-        let mut bad_ch = ret_ch.clone();
-        bad_ch.inserts.push(EffectDevice::reverb(dup_dev_id));
+        let mut bad_rack = ret_rack.clone();
+        bad_rack.chain.push(EffectDevice::reverb(dup_dev_id));
         assert!(
-            p.apply(Edit::CreateChannel { channel: bad_ch }).is_err(),
-            "CreateChannel must reject colliding effect device ID"
+            p.apply(Edit::CreateRack { rack: bad_rack }).is_err(),
+            "CreateRack must reject colliding effect device ID"
         );
     }
     let dup_internal_id = ret_id + 1;
-    let mut bad_internal = ret_ch.clone();
+    let mut bad_internal = ret_rack.clone();
     bad_internal
-        .inserts
+        .chain
         .push(EffectDevice::reverb(dup_internal_id));
     bad_internal
-        .inserts
+        .chain
         .push(EffectDevice::delay(dup_internal_id));
     assert!(
-        p.apply(Edit::CreateChannel {
-            channel: bad_internal,
-        })
-        .is_err(),
-        "CreateChannel must reject duplicate device IDs inside inserts"
+        p.apply(Edit::CreateRack { rack: bad_internal }).is_err(),
+        "CreateRack must reject duplicate device IDs inside chain"
     );
 
-    // Creating a fresh Return channel succeeds.
-    ret_ch.strip.gain = 0.85;
-    p.apply(Edit::CreateChannel {
-        channel: ret_ch.clone(),
+    // Creating a fresh Return rack succeeds.
+    ret_rack.out.gain = 0.85;
+    p.apply(Edit::CreateRack {
+        rack: ret_rack.clone(),
     })
-    .expect("CreateChannel must accept fresh Return channel");
-    assert_eq!(p.channel(ret_id).unwrap().kind, ChannelKind::Return);
+    .expect("CreateRack must accept fresh Return rack");
+    assert_eq!(p.rack(ret_id).unwrap().role(), RackRole::Return);
 
-    // Sneaky RemoveChannel + CreateChannel changing ChannelKind in one tx is rejected!
-    let ret_as_group = Channel::new(ret_id, ChannelKind::Group, "Morph Attempt");
+    // Sneaky RemoveRack + CreateRack changing RackRole in one tx is rejected!
+    let ret_as_bus = Rack::bus(ret_id, "Morph Attempt");
     let err = p
         .apply_transaction_validated(&[
-            Edit::RemoveChannel { id: ret_id },
-            Edit::CreateChannel {
-                channel: ret_as_group,
-            },
+            Edit::RemoveRack { id: ret_id },
+            Edit::CreateRack { rack: ret_as_bus },
         ])
-        .expect_err("RemoveChannel + CreateChannel kind swap must fail");
-    assert!(err.to_string().contains("Return") && err.to_string().contains("Group"));
+        .expect_err("RemoveRack + CreateRack role swap must fail");
+    assert!(err.to_string().contains("Return") && err.to_string().contains("Bus"));
 
-    // 2. UpdateChannelMeta updates name, output, and sends without touching kind, strip, or inserts.
-    let grp_id = p.max_id() + 1;
-    p.apply(Edit::CreateChannel {
-        channel: Channel::new(grp_id, ChannelKind::Group, "Drum Bus"),
+    // 2. UpdateRackMeta updates name, output, and sends without touching role, out gain/pan, or chain.
+    let bus_id = p.max_id() + 1;
+    p.apply(Edit::CreateRack {
+        rack: Rack::bus(bus_id, "Drum Bus"),
     })
     .unwrap();
-    let prev_strip = p.channel(audio_ch_id).unwrap().strip;
-    let prev_inserts = p.channel(audio_ch_id).unwrap().inserts.clone();
-    p.apply(Edit::UpdateChannelMeta {
-        id: audio_ch_id,
+    let prev_gain = p.rack(voice_id).unwrap().out.gain;
+    let prev_pan = p.rack(voice_id).unwrap().out.pan;
+    let prev_chain = p.rack(voice_id).unwrap().chain.clone();
+    p.apply(Edit::UpdateRackMeta {
+        id: voice_id,
         name: Some("  Lead Bus  ".into()),
-        output: Some(ChannelRef::Channel(grp_id)),
-        sends: Some(vec![ChannelSend {
+        output: Some(RackRef::Rack(bus_id)),
+        sends: Some(vec![RackSend {
             target: ret_id,
             amount: 0.35,
         }]),
     })
-    .expect("UpdateChannelMeta must succeed");
-    let updated_ch = p.channel(audio_ch_id).unwrap();
-    assert_eq!(updated_ch.name, "Lead Bus");
-    assert_eq!(updated_ch.kind, ChannelKind::Audio);
-    assert_eq!(updated_ch.output, ChannelRef::Channel(grp_id));
-    assert_eq!(updated_ch.sends.len(), 1);
-    assert_eq!(updated_ch.sends[0].target, ret_id);
-    assert_eq!(updated_ch.strip, prev_strip);
-    assert_eq!(updated_ch.inserts, prev_inserts);
+    .expect("UpdateRackMeta must succeed");
+    let updated_rack = p.rack(voice_id).unwrap();
+    assert_eq!(updated_rack.name, "Lead Bus");
+    assert_eq!(updated_rack.role(), RackRole::Voice);
+    assert_eq!(updated_rack.out.output, RackRef::Rack(bus_id));
+    assert_eq!(updated_rack.out.sends.len(), 1);
+    assert_eq!(updated_rack.out.sends[0].target, ret_id);
+    assert_eq!(updated_rack.out.gain, prev_gain);
+    assert_eq!(updated_rack.out.pan, prev_pan);
+    assert_eq!(updated_rack.chain, prev_chain);
 
     assert!(
-        p.apply(Edit::UpdateChannelMeta {
+        p.apply(Edit::UpdateRackMeta {
             id: 999_999,
             name: Some("Ghost".into()),
             output: None,
             sends: None,
         })
         .is_err(),
-        "UpdateChannelMeta must reject missing channel"
+        "UpdateRackMeta must reject missing rack"
     );
 
-    // 3. AddEffect adds strictly new device IDs onto channels & Master and rejects duplicates/OOB.
+    // 3. AddEffect adds strictly new device IDs onto racks & Master and rejects duplicates/OOB.
     let eq_id = p.max_id() + 1;
     let comp_id = eq_id + 1;
     p.apply(Edit::AddEffect {
-        channel: ChannelRef::Channel(audio_ch_id),
+        rack: RackRef::Rack(voice_id),
         device: EffectDevice::eq(eq_id),
         index: None,
     })
-    .expect("AddEffect on Audio channel must succeed");
-    assert_eq!(p.device(eq_id).unwrap().0, ChannelRef::Channel(audio_ch_id));
+    .expect("AddEffect on Voice rack must succeed");
+    assert_eq!(p.device(eq_id).unwrap().0, RackRef::Rack(voice_id));
 
-    // Duplicate device ID rejected across both same channel and Master.
+    // Duplicate device ID rejected across both same rack and Master.
     assert!(
         p.apply(Edit::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             device: EffectDevice::delay(eq_id),
             index: None,
         })
@@ -1398,7 +1407,7 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     // Out-of-bounds index rejected.
     assert!(
         p.apply(Edit::AddEffect {
-            channel: ChannelRef::Channel(audio_ch_id),
+            rack: RackRef::Rack(voice_id),
             device: EffectDevice::compressor(comp_id),
             index: Some(99),
         })
@@ -1407,13 +1416,13 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     );
     // Explicit index 0 inserts ahead of EQ.
     p.apply(Edit::AddEffect {
-        channel: ChannelRef::Channel(audio_ch_id),
+        rack: RackRef::Rack(voice_id),
         device: EffectDevice::compressor(comp_id),
         index: Some(0),
     })
     .unwrap();
-    assert_eq!(p.channel(audio_ch_id).unwrap().inserts[0].id, comp_id);
-    assert_eq!(p.channel(audio_ch_id).unwrap().inserts[1].id, eq_id);
+    assert_eq!(p.rack(voice_id).unwrap().chain[0].id, comp_id);
+    assert_eq!(p.rack(voice_id).unwrap().chain[1].id, eq_id);
 
     // 4. UpdateEffect updates name, bypassed, and same-kind patch; rejects cross-kind mutations!
     let next_eq = EqPatch {
@@ -1448,7 +1457,7 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
         .apply_transaction_validated(&[
             Edit::RemoveEffect { device: eq_id },
             Edit::AddEffect {
-                channel: ChannelRef::Master,
+                rack: RackRef::Master,
                 device: EffectDevice::reverb(eq_id),
                 index: None,
             },
@@ -1456,11 +1465,11 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
         .expect_err("RemoveEffect + AddEffect kind swap must fail");
     assert!(err.to_string().contains("EQ") && err.to_string().contains("Reverb"));
 
-    // 5. MoveEffect reorders within a channel and moves across channels & Master preserving
+    // 5. MoveEffect reorders within a rack and moves across racks & Master preserving
     //    id, name, bypassed, kind, AND Macro bindings!
     let mut mac = MacroControl::new(0, "Tone");
     mac.bindings.push(MacroBinding::new(
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: eq_id,
             param: EffectParam::Low,
         },
@@ -1469,27 +1478,24 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     ));
     p.apply(Edit::PutMacro { macro_control: mac }).unwrap();
 
-    // Same-channel reorder: move EQ ahead of Comp (slot 0).
+    // Same-rack reorder: move EQ ahead of Comp (slot 0).
     p.apply(Edit::MoveEffect {
         device: eq_id,
-        target_channel: ChannelRef::Channel(audio_ch_id),
+        target_rack: RackRef::Rack(voice_id),
         target_slot: Some(0),
     })
     .unwrap();
-    assert_eq!(p.channel(audio_ch_id).unwrap().inserts[0].id, eq_id);
-    assert_eq!(p.channel(audio_ch_id).unwrap().inserts[1].id, comp_id);
+    assert_eq!(p.rack(voice_id).unwrap().chain[0].id, eq_id);
+    assert_eq!(p.rack(voice_id).unwrap().chain[1].id, comp_id);
 
-    // Move across Audio channels.
+    // Move across Voice racks.
     p.apply(Edit::MoveEffect {
         device: eq_id,
-        target_channel: ChannelRef::Channel(other_audio_ch_id),
+        target_rack: RackRef::Rack(other_voice_id),
         target_slot: None,
     })
     .unwrap();
-    assert_eq!(
-        p.device(eq_id).unwrap().0,
-        ChannelRef::Channel(other_audio_ch_id)
-    );
+    assert_eq!(p.device(eq_id).unwrap().0, RackRef::Rack(other_voice_id));
     assert_eq!(p.device(eq_id).unwrap().1.name, "Warm EQ");
     assert!(p.device(eq_id).unwrap().1.bypassed);
     assert_eq!(p.device(eq_id).unwrap().1.kind, EffectKind::Eq(next_eq));
@@ -1498,12 +1504,12 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     // Move onto Master at slot 0.
     p.apply(Edit::MoveEffect {
         device: eq_id,
-        target_channel: ChannelRef::Master,
+        target_rack: RackRef::Master,
         target_slot: Some(0),
     })
     .unwrap();
-    assert_eq!(p.device(eq_id).unwrap().0, ChannelRef::Master);
-    assert_eq!(p.mixer.master.inserts[0].id, eq_id);
+    assert_eq!(p.device(eq_id).unwrap().0, RackRef::Master);
+    assert_eq!(p.master.chain[0].id, eq_id);
     assert_eq!(p.device(eq_id).unwrap().1.name, "Warm EQ");
     assert!(p.device(eq_id).unwrap().1.bypassed);
     assert_eq!(p.macro_control(0).unwrap().bindings.len(), 1);
@@ -1512,12 +1518,12 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     assert!(p
         .apply(Edit::MoveEffect {
             device: eq_id,
-            target_channel: ChannelRef::Master,
+            target_rack: RackRef::Master,
             target_slot: Some(99),
         })
         .is_err());
 
-    // 6. RemoveEffect removes from channel or Master, prunes stale Macro bindings, and rejects missing IDs.
+    // 6. RemoveEffect removes from rack or Master, prunes stale Macro bindings, and rejects missing IDs.
     p.apply(Edit::RemoveEffect { device: eq_id }).unwrap();
     assert!(p.device(eq_id).is_none());
     assert!(
@@ -1526,79 +1532,63 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     );
     assert!(p.apply(Edit::RemoveEffect { device: eq_id }).is_err());
 
-    // 7. diff_project_edits round-trips complex mixer changes using only typed channel/effect/param edits!
+    // 7. diff_project_edits round-trips complex rack/chain changes using only typed rack/effect/param edits!
     let before = p.clone();
     let mut after = before.clone();
-    // Create a brand new Return channel with a moved device + brand new device.
+    // Create a brand new Return rack with a moved device + brand new device.
     let new_ret_id = after.max_id() + 1;
     let new_dly_id = new_ret_id + 1;
-    let mut new_ret = Channel::new(new_ret_id, ChannelKind::Return, "Delay Return");
-    new_ret.strip.gain = 0.72;
-    new_ret.strip.pan = -0.25;
-    // Move comp_id from audio_ch_id to new_ret, rename & bypass it, and put a brand new Delay ahead of it.
-    let mut moved_comp = after
-        .mixer
-        .channels
-        .iter_mut()
-        .find(|c| c.id == audio_ch_id)
-        .unwrap()
-        .inserts
-        .remove(0);
+    let mut new_ret = Rack::return_rack(new_ret_id, "Delay Return");
+    new_ret.out.gain = 0.72;
+    new_ret.out.pan = -0.25;
+    // Move comp_id from voice_id to new_ret, rename & bypass it, and put a brand new Delay ahead of it.
+    let mut moved_comp = after.rack_mut(voice_id).unwrap().chain.remove(0);
     assert_eq!(moved_comp.id, comp_id);
     moved_comp.name = "Ret Comp".into();
     moved_comp.bypassed = true;
-    new_ret.inserts.push(EffectDevice::delay(new_dly_id));
-    new_ret.inserts.push(moved_comp);
-    after.mixer.channels.push(new_ret);
+    new_ret.chain.push(EffectDevice::delay(new_dly_id));
+    new_ret.chain.push(moved_comp);
+    after.racks.push(new_ret);
 
-    // Update audio_ch_id metadata + strip gain/pan, and Master strip gain/pan + add a Master Limiter.
+    // Update voice_id metadata + out gain/pan, and Master out gain/pan + add a Master Limiter.
     let lim_id = new_dly_id + 1;
-    let ch = after
-        .mixer
-        .channels
-        .iter_mut()
-        .find(|c| c.id == audio_ch_id)
-        .unwrap();
-    ch.name = "Lead Strip".into();
-    ch.strip.gain = 1.25;
-    ch.strip.pan = 0.4;
-    ch.sends.push(ChannelSend {
+    let rack = after.rack_mut(voice_id).unwrap();
+    rack.name = "Lead Strip".into();
+    rack.out.gain = 1.25;
+    rack.out.pan = 0.4;
+    rack.out.sends.push(RackSend {
         target: new_ret_id,
         amount: 0.5,
     });
-    after.mixer.master.strip.gain = 0.92;
-    after.mixer.master.strip.pan = -0.1;
-    after
-        .mixer
-        .master
-        .inserts
-        .insert(0, EffectDevice::limiter(lim_id));
+    after.master.out.gain = 0.92;
+    after.master.out.pan = -0.1;
+    after.master.chain.insert(0, EffectDevice::limiter(lim_id));
 
     let edits = diff_project_edits(&before, &after);
     assert!(edits.iter().any(|e| matches!(
         e,
-        Edit::CreateChannel { channel } if channel.id == new_ret_id
+        Edit::CreateRack { rack } if rack.id == new_ret_id
     )));
     assert!(edits.iter().any(|e| matches!(
         e,
-        Edit::UpdateChannelMeta { id, name: Some(n), .. } if *id == audio_ch_id && n == "Lead Strip"
+        Edit::UpdateRackMeta { id, name: Some(n), .. } if *id == voice_id && n == "Lead Strip"
     )));
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Channel(id),
-                param: ChannelParam::Gain,
+            address: ParamRef::Out {
+                rack: RackRef::Rack(id),
+                param: OutParam::Gain,
             },
             value,
-        } if *id == audio_ch_id && (*value - 1.25).abs() < 1e-6
+        } if *id == voice_id && (*value - 1.25).abs() < 1e-6
     )));
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Pan,
+            address: ParamRef::Out {
+                rack: RackRef::Master,
+                param: OutParam::Pan,
             },
             value,
         } if (*value + 0.1).abs() < 1e-6
@@ -1607,9 +1597,9 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
         e,
         Edit::MoveEffect {
             device,
-            target_channel: ChannelRef::Channel(ch_id),
+            target_rack: RackRef::Rack(r_id),
             ..
-        } if *device == comp_id && *ch_id == new_ret_id
+        } if *device == comp_id && *r_id == new_ret_id
     )));
     assert!(edits.iter().any(|e| matches!(
         e,
@@ -1623,7 +1613,7 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             device,
             index: None | Some(0),
         } if device.id == lim_id
@@ -1633,9 +1623,10 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     rebuilt
         .apply_transaction_validated(&edits)
         .expect("diff_project_edits forward round-trip must succeed");
-    assert_eq!(rebuilt.mixer, after.mixer);
+    assert_eq!(rebuilt.racks, after.racks);
+    assert_eq!(rebuilt.master, after.master);
 
-    // Reverse diff (removing new channel/effects & moving comp back) also round-trips cleanly!
+    // Reverse diff (removing new rack/effects & moving comp back) also round-trips cleanly!
     let reverse_edits = diff_project_edits(&after, &before);
     assert!(reverse_edits.iter().any(|e| matches!(
         e,
@@ -1643,12 +1634,13 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     )));
     assert!(reverse_edits.iter().any(|e| matches!(
         e,
-        Edit::RemoveChannel { id } if *id == new_ret_id
+        Edit::RemoveRack { id } if *id == new_ret_id
     )));
     rebuilt
         .apply_transaction_validated(&reverse_edits)
         .expect("diff_project_edits reverse round-trip must succeed");
-    assert_eq!(rebuilt.mixer, before.mixer);
+    assert_eq!(rebuilt.racks, before.racks);
+    assert_eq!(rebuilt.master, before.master);
 }
 
 #[test]
@@ -1656,7 +1648,7 @@ fn patch_score_sound_propagates_zone_compilation_errors() {
     let mut project = Project::demo();
     let score = project.compile().unwrap();
     // Corrupt zone 0 with a dangling cable referencing a non-existent module ID.
-    project.instruments[0].rack.zones[0]
+    project.racks[0].voice_patch_mut().unwrap().zones[0]
         .cables
         .push(PatchCable::new(999, 1, 999, InPort::In, 1.0));
     let err = project
@@ -2246,8 +2238,8 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
         ..VoiceSlots::default()
     };
     let (mut hit, mut note) = (fixed.clone(), melodic.clone());
-    p.apply_voice(&p.definition_context(), &lane, &voice, &mut hit);
-    p.apply_voice(&p.definition_context(), &lane, &voice, &mut note);
+    p.apply_voice_for_placement(&p.definition_context(), &lane, None, &voice, &mut hit);
+    p.apply_voice_for_placement(&p.definition_context(), &lane, None, &voice, &mut note);
     assert_eq!(hit.pitch, Pitch::Midi(36));
     assert_eq!(p.midi_of(note.pitch), melodic_before + 12);
 
@@ -2258,77 +2250,52 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
 }
 
 #[test]
-fn a_note_is_written_with_a_degree_or_a_midi_note_and_never_both() {
-    let degree: NoteEvent =
-        serde_json::from_str(r#"{"step":0,"degree":3,"accidental":-1,"velocity":0.8,"gate":0.75}"#)
-            .unwrap();
-    assert_eq!(
-        degree.pitch,
-        Pitch::Degree {
-            degree: 3,
-            accidental: -1
-        }
-    );
-    let natural: NoteEvent =
-        serde_json::from_str(r#"{"step":1,"degree":3,"velocity":0.8,"gate":0.75}"#).unwrap();
-    assert_eq!(
-        natural.pitch,
-        Pitch::degree(3),
-        "the accidental may be left out"
-    );
+fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
+    use crate::macros::{MacroBinding, MacroControl};
+    use crate::params::{ParamRef, VoiceSlotParam};
 
-    let fixed: NoteEvent = serde_json::from_str(
-        r#"{"step":2,"midi":36,"velocity":0.9,"gate":0.5,
-            "chord":[{"midi":42,"velocity":0.7,"gate":0.5}]}"#,
-    )
+    let mut p = Project::demo();
+    let pl_id = p.lanes[0].placements[0].id;
+    let addr = ParamRef::Placement {
+        placement: pl_id,
+        slot: VoiceSlotParam::Dynamics,
+    };
+
+    p.apply(Edit::SetParam {
+        address: addr,
+        value: 0.5,
+    })
     .unwrap();
-    assert_eq!(fixed.pitch, Pitch::Midi(36));
-    assert_eq!(fixed.chord[0].pitch, Pitch::Midi(42));
-    let written = serde_json::to_value(&fixed).unwrap();
-    assert_eq!(written["midi"], 36);
-    assert!(written.get("degree").is_none() && written.get("accidental").is_none());
-    assert!(written.get("offset").is_none());
-    assert!(written.get("condition").is_none());
-    assert!(written.get("probability").is_none());
-    assert!(written.get("retrigger").is_none());
-    assert_eq!(serde_json::from_value::<NoteEvent>(written).unwrap(), fixed);
-    assert_eq!(
-        serde_json::from_value::<NoteEvent>(serde_json::to_value(&degree).unwrap()).unwrap(),
-        degree
-    );
+    assert!((p.read_param_native(addr).unwrap() - 0.5).abs() < 1e-6);
 
-    let both = serde_json::from_str::<NoteEvent>(
-        r#"{"step":0,"degree":1,"midi":36,"velocity":0.8,"gate":0.75}"#,
-    )
-    .unwrap_err();
-    assert!(both.to_string().contains("not both"), "{both}");
-    let neither =
-        serde_json::from_str::<NoteEvent>(r#"{"step":0,"velocity":0.8,"gate":0.75}"#).unwrap_err();
-    assert!(
-        neither.to_string().contains("needs a `degree`"),
-        "{neither}"
-    );
-    let unknown = serde_json::from_str::<NoteEvent>(
-        r#"{"step":0,"degree":1,"pitch":1,"velocity":0.8,"gate":0.75}"#,
-    );
-    assert!(unknown.is_err(), "unknown fields are still refused");
+    p.macros.push(MacroControl {
+        index: 0,
+        name: "Clip Dyn".into(),
+        value: 1.0,
+        bindings: vec![MacroBinding {
+            target: addr,
+            min: 0.0,
+            max: 1.0,
+        }],
+    });
+    p.validate().unwrap();
+    let resolved = p.resolve_param_native_at(addr, Some(0), &[]).unwrap();
+    assert!((resolved - 2.0).abs() < 1e-6);
+
+    p.apply(Edit::RemovePlacement { id: pl_id }).unwrap();
+    assert!(p.macros[0].bindings.is_empty());
+    p.validate().unwrap();
 }
 
 /// Two bars of a literal Notes node placed on one lane of a default synth.
 fn one_lane_song(length_steps: u32, events: Vec<NoteEvent>) -> Project {
     let mut p = Project::empty();
-    p.bars = 2;
-    p.mixer.channels.push(crate::mixer::Channel::new(
-        10,
-        crate::mixer::ChannelKind::Audio,
+    p.bars = crate::domain::BarCount::new(2).unwrap();
+    p.racks.push(crate::mixer::Rack::voice(
+        11,
         "Voice",
+        RackPatch::default_synth(),
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 11,
-        name: "Voice".into(),
-        rack: RackPatch::default_synth(),
-        channel: 10,
-    });
     p.nodes.push(Node::named(
         1,
         "Line",
@@ -2788,7 +2755,7 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
     );
 
     // Placed again, the chorus brings its key, and its harmony starts over there.
-    p.bars = 4;
+    p.bars = crate::domain::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.apply(place(2, 48)).unwrap();
     assert_eq!(p.key_at(40).0, song_root, "between the two the song's key");
@@ -2904,8 +2871,8 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
             note_ev(0, 1, 0.4),
             note_ev(1, 3, 0.4).with_chord(vec![ChordTone {
                 pitch: Pitch::degree(5),
-                velocity: 0.6,
-                gate: 0.3,
+                velocity: Velocity::new(0.6).unwrap(),
+                gate: NoteGate::new(0.3).unwrap(),
             }]),
         ],
     );
@@ -2992,9 +2959,9 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
     }
 }
 
-/// The values compiled for the demo's driven channel gain, one per step of the window.
+/// The values compiled for the demo's driven rack output gain, one per step of the window.
 fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
-    use crate::mixer::{ChannelRef, MixerParamTarget};
+    use crate::mixer::{CompiledMixerTarget, RackRef};
     score
         .mixer
         .automations
@@ -3002,12 +2969,12 @@ fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
         .find(|a| {
             matches!(
                 a.target,
-                MixerParamTarget::ChannelGainScale {
-                    channel: ChannelRef::Channel(4)
+                CompiledMixerTarget::OutGainScale {
+                    rack: RackRef::Rack(4)
                 }
             )
         })
-        .expect("the demo drives channel 4's gain")
+        .expect("the demo drives rack 4's output gain")
         .points
         .iter()
         .map(|point| point.value)
@@ -3053,38 +3020,35 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
     live.update_heard_project(&undriven, &flags);
     assert_eq!(live.live_value(target), Some(0.5));
 
-    let mut without_channel = undriven.clone();
-    without_channel.ducks.clear();
-    for ch in &mut without_channel.mixer.channels {
-        if ch.output == crate::mixer::ChannelRef::Channel(4) {
-            ch.output = crate::mixer::ChannelRef::Master;
+    let mut without_rack = undriven.clone();
+    without_rack.ducks.clear();
+    for r in &mut without_rack.racks {
+        if r.out.output == crate::mixer::RackRef::Rack(4) {
+            r.out.output = crate::mixer::RackRef::Master;
         }
     }
-    without_channel.mixer.channels.retain(|c| c.id != 4);
-    live.update_heard_project(&without_channel, &flags);
+    without_rack.racks.retain(|r| r.id != 4);
+    live.update_heard_project(&without_rack, &flags);
     assert_eq!(live.live_value(target), None);
 }
 
 #[test]
 fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
     use crate::live::Performance;
-    use crate::take::{Take, TakeChange, TakeJournal};
+    use crate::take::{TakeChange, TakeJournal};
     let p = Project::demo();
     let target = p.modulations[0].target;
     let flags = LiveFlags::default();
     let driven = demo_gain_curve(&Performance::new(&p).compile(&p, &flags, None).unwrap());
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ridden.take.jsonl");
-    let mut journal = TakeJournal::open(Some(path.clone()), &p, &flags, &[], 0, None).unwrap();
+    let mut journal = TakeJournal::open_with_sink(None, None, &p, &flags, &[], 0, None).unwrap();
     let mut live = Performance::new(&p);
     live.next_step = 16;
     journal.record(&[live.set_live_value(target, Some(0.4), "ride".into())]);
     live.next_step = 32;
     journal.record(&[live.set_live_value(target, None, "release".into())]);
-    journal.seal(64).unwrap().unwrap();
+    let take = journal.seal(64).unwrap().unwrap();
 
-    let take = Take::load(&path).unwrap();
     assert_eq!(
         take.events[0].change,
         TakeChange::LiveValue {
@@ -3092,8 +3056,6 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
             value: Some(0.4)
         }
     );
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"op\":\"live_value\""), "{text}");
 
     let scores = take.compile(0).unwrap();
     let replayed = demo_gain_curve(&scores[0].1);
@@ -3116,7 +3078,7 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
 /// 8 steps, placed at steps 16 and 41.
 fn song_with_a_chorus_that_plays_a_riff(phase: PhaseMode) -> Project {
     let mut p = one_lane_song(2, vec![note_ev(0, 1, 0.4), note_ev(1, 3, 0.4)]);
-    p.bars = 4;
+    p.bars = crate::domain::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.nodes.push(Node::named(
         2,
@@ -3605,15 +3567,6 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
         assert_eq!(sounding(&live, step), sounding(&score, step), "step {step}");
     }
 
-    // The file keeps items and overrides, and writes neither field when it is empty.
-    let json = serde_json::to_string(&p).unwrap();
-    assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
-    let first = serde_json::to_value(&p.instances[0]).unwrap();
-    assert!(first.get("overrides").is_none(), "{first}");
-    let ov = &serde_json::to_value(&p.instances[1]).unwrap()["overrides"][0];
-    assert_eq!(ov["kind"], "play");
-    assert_eq!(ov["placement"]["node"], 3);
-
     // An override is checked like an item, is found by its ID, and goes with its lane,
     // its node and its instance.
     assert!(p.node_in_use(3));
@@ -3805,15 +3758,10 @@ fn silence_items_validate_block_lower_sheets_and_emit_no_events() {
             "rest of second chorus sounds at {step}"
         );
     }
-
-    // Serde round-trip preserves Silence tag.
-    let json = serde_json::to_string(&inst_silence).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Project>(&json).unwrap(),
-        inst_silence
-    );
-    let ov = &serde_json::to_value(&inst_silence.instances[1]).unwrap()["overrides"][0];
-    assert_eq!(ov["kind"], "silence");
+    assert!(matches!(
+        inst_silence.instances[1].overrides[0],
+        Item::Silence { .. }
+    ));
 
     // Validation catches zero length, duplicate ID, missing lane, and signed overlap.
     let mut bad_len = p.clone();
@@ -3870,7 +3818,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = 4; // 64 steps
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
     p.lanes[0].placements.clear();
     // Node 2 (1 step): held degree 7 ("Tail").
     p.nodes.push(Node::named(
@@ -4021,22 +3969,16 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
 #[test]
 fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
     let mut p = one_lane_song(1, vec![note_ev(0, 1, 0.4)]);
-    p.bars = 4; // 64 steps
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
     p.root_midi = 60; // C major
     p.lanes[0].placements.clear();
 
-    // Second instrument & lane playing on the Song sheet across the whole song.
-    p.mixer.channels.push(crate::mixer::Channel::new(
-        12,
-        crate::mixer::ChannelKind::Audio,
+    // Second voice rack & lane playing on the Song sheet across the whole song.
+    p.racks.push(crate::mixer::Rack::voice(
+        13,
         "Pad",
+        RackPatch::default_synth(),
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 13,
-        name: "Pad".into(),
-        rack: RackPatch::default_synth(),
-        channel: 12,
-    });
     let mut pad_lane = Lane::new(32, "Pad", 13);
     pad_lane.placements.push(Placement::new(33, 1, 0, 64));
     p.lanes.push(pad_lane);
@@ -4103,11 +4045,11 @@ fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
     let song_deg = |d: i16| music::pitch_midi(60, &p.scale, d, 0, 0);
     let chorus_deg = |d: i16| music::pitch_midi(62, &p.scale, d, 0, 0);
     let score = p.compile().unwrap();
-    let midi_for = |inst_idx: u8, step: u64| -> u8 {
+    let midi_for = |rack_idx: u8, step: u64| -> u8 {
         score
             .step_events(step)
             .iter()
-            .find(|e| e.inst_idx == inst_idx)
+            .find(|e| e.rack_idx == rack_idx)
             .map(|e| e.midi)
             .unwrap()
     };
@@ -4172,7 +4114,7 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = 2; // 32 steps
+    p.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
     p.lanes[0].placements.clear();
 
     // Derived NotesFromValues: 4-step Rhythm (all active) + 3-step Values (offsets 1, 3, 5 -> degrees 2, 4, 6).
@@ -4212,8 +4154,8 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.4,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.4).unwrap(),
             },
             bypassed: false,
             main: 3,
@@ -4274,9 +4216,15 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.5),
-                NoteEvent::midi(2, 67).with_velocity(0.65).with_gate(0.5), // G4 = degree 5 -> offset 4
-                NoteEvent::degree(3, 3).with_velocity(0.8).with_gate(1.0), // offset 2
+                NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(1.5).unwrap()),
+                NoteEvent::midi(2, 67)
+                    .with_velocity(Velocity::new(0.65).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()), // G4 = degree 5 -> offset 4
+                NoteEvent::degree(3, 3)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()), // offset 2
             ],
         },
     ));
@@ -4379,8 +4327,8 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             },
             bypassed: false,
             main: 11,
@@ -4396,37 +4344,29 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
     assert!(p.extract_contour(4, 21, Some("Bad".into())).is_err());
 }
 
-fn test_instrument(id: Id, name: &str, channel: Id, rack: RackPatch) -> InstrumentInstance {
-    InstrumentInstance {
-        id,
-        name: name.into(),
-        channel,
-        rack,
-    }
+fn test_voice_rack(id: Id, name: &str, voice: RackPatch) -> crate::mixer::Rack {
+    crate::mixer::Rack::voice(id, name, voice)
 }
 
 #[test]
 fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::{Channel, ChannelKind, FilterPatch};
+    use crate::mixer::FilterPatch;
 
     let mut p = Project::empty();
-    p.bars = 4;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+    p.bars = crate::domain::BarCount::new(4).unwrap();
+    let mut lead_rack = test_voice_rack(1, "Lead", RackPatch::default_synth());
     let fp = FilterPatch {
         env_node_id: Some(19),
         ..Default::default()
     };
-    p.mixer.channels[0].inserts.push(EffectDevice {
+    lead_rack.chain.push(EffectDevice {
         id: 200,
         name: "Rhythmic Filter".into(),
         bypassed: false,
         kind: EffectKind::Filter(fp),
     });
-    p.instruments
-        .push(test_instrument(1, "Lead", 1, RackPatch::default_synth()));
+    p.racks.push(lead_rack);
 
     // Named root (id 1) and unnamed root (id 2).
     p.nodes.push(Node::named(
@@ -4551,14 +4491,14 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     p.modulations.push(Modulation {
         id: 300,
         name: "Cutoff".into(),
-        target: ParamAddress::Rack {
-            instrument: 1,
+        target: ParamRef::Rack {
+            rack: 1,
             param: RackParam::Cutoff,
         },
         node: 15,
     });
 
-    let swing_addr = ParamAddress::Node {
+    let swing_addr = ParamRef::Node {
         node: 5,
         param: NodeParam::SwingAmount,
     };
@@ -4583,8 +4523,8 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     let mut mac = MacroControl::new(0, "Groove");
     mac.bindings.push(MacroBinding::new(swing_addr, 0.0, 1.0));
     mac.bindings.push(MacroBinding::new(
-        ParamAddress::Rack {
-            instrument: 1,
+        ParamRef::Rack {
+            rack: 1,
             param: RackParam::Resonance,
         },
         0.0,
@@ -4630,8 +4570,8 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     assert_eq!(p.macros[0].bindings.len(), 1);
     assert_eq!(
         p.macros[0].bindings[0].target,
-        ParamAddress::Rack {
-            instrument: 1,
+        ParamRef::Rack {
+            rack: 1,
             param: RackParam::Resonance
         }
     );
@@ -4655,18 +4595,14 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
 
 #[test]
 fn variation_and_placement_exceptions_share_unified_step_change() {
-    use crate::mixer::{Channel, ChannelKind};
     use crate::music::StepCondition;
 
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    p.instruments
-        .push(test_instrument(1, "Lead", 1, RackPatch::default_synth()));
+    p.racks
+        .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
     p.nodes.push(Node::named(
         1,
         "Base",
@@ -4703,18 +4639,18 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
 
     // Override step 1 with a conditional multi-event chord (every 2nd pass) and silence step 2.
     let chord_ev = NoteEvent::degree(1, 5)
-        .with_velocity(0.9)
-        .with_gate(1.0)
+        .with_velocity(Velocity::new(0.9).unwrap())
+        .with_gate(NoteGate::new(1.0).unwrap())
         .with_condition(StepCondition { every: 2, turn: 2 })
         .with_chord(vec![ChordTone {
             pitch: Pitch::degree(7),
-            velocity: 0.7,
-            gate: 1.0,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(1.0).unwrap(),
         }]);
     let passing_ev = NoteEvent::degree(1, 6)
         .with_offset(0.5)
-        .with_velocity(0.6)
-        .with_gate(0.5)
+        .with_velocity(Velocity::new(0.6).unwrap())
+        .with_gate(NoteGate::new(0.5).unwrap())
         .with_condition(StepCondition { every: 2, turn: 2 });
     p.apply_transaction(&[
         Edit::SetVariationStep {
@@ -4847,8 +4783,10 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
     place.exceptions.push(StepChange {
         step: 2,
         events: vec![
-            NoteEvent::midi(2, 72).with_velocity(0.85),
-            NoteEvent::midi(2, 76).with_offset(0.5).with_velocity(0.65),
+            NoteEvent::midi(2, 72).with_velocity(Velocity::new(0.85).unwrap()),
+            NoteEvent::midi(2, 76)
+                .with_offset(0.5)
+                .with_velocity(Velocity::new(0.65).unwrap()),
         ],
     });
     lane.placements.push(place);
@@ -4878,18 +4816,13 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
 
 #[test]
 fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
-    use crate::mixer::{Channel, ChannelKind};
-
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.feel = Some(0.2);
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Synth"));
-    p.instruments
-        .push(test_instrument(1, "Synth", 1, RackPatch::default_synth()));
+    p.racks
+        .push(test_voice_rack(1, "Synth", RackPatch::default_synth()));
 
     // Base notes with chord tone, rhythm, and degree/normalized curves for testing every op.
     p.nodes.push(Node::named(
@@ -4899,14 +4832,16 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
             length_steps: 4,
             events: vec![
                 NoteEvent::degree(0, 1)
-                    .with_velocity(0.8)
-                    .with_gate(1.0)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())
                     .with_chord(vec![ChordTone {
                         pitch: Pitch::degree(3),
-                        velocity: 0.6,
-                        gate: 1.0,
+                        velocity: Velocity::new(0.6).unwrap(),
+                        gate: NoteGate::new(1.0).unwrap(),
                     }]),
-                NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(1.0),
+                NoteEvent::degree(1, 2)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
             ],
         },
     ));
@@ -4967,7 +4902,7 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     p.harmony = Some(6);
 
     // 1. TransformOp::Velocity scales primary + chord velocities, clamps to 1.0, responds to
-    //    ParamAddress::Node { Velocity }, and bypasses cleanly.
+    //    ParamRef::Node { Velocity }, and bypasses cleanly.
     p.nodes.push(Node::named(
         10,
         "VelScale",
@@ -4990,7 +4925,7 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     assert!((ev_half.chord[0].velocity - 0.3).abs() < 1e-4);
 
     // Driven via live value (scale 1.5 -> 0.8 * 1.5 = 1.2 clamped to 1.0, 0.6 * 1.5 = 0.9).
-    let vel_addr = ParamAddress::Node {
+    let vel_addr = ParamRef::Node {
         node: 10,
         param: NodeParam::Velocity,
     };
@@ -5170,8 +5105,8 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
         (
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 1.0,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(1.0).unwrap(),
             },
             3,
             vec![5],
@@ -5235,7 +5170,6 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
 
 #[test]
 fn control_four_tier_resolution_and_check_control_warnings() {
-    use crate::mixer::{Channel, ChannelKind};
     use crate::rack::{
         FilterMode, FilterModule, OutModule, SamplerModule, VcoModule, VoiceSettings,
     };
@@ -5295,6 +5229,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules,
             cables: vec![
@@ -5431,11 +5367,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 
     // Now test Project::check_control_warnings() + compile() cap & fault tolerance.
     let mut p = Project::empty();
-    p.bars = 1;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Synth"));
-    p.instruments.push(test_instrument(1, "Synth", 1, rack));
+    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.racks.push(test_voice_rack(1, "Synth", rack));
     p.nodes.push(Node::named(
         1,
         "Note",
@@ -5536,7 +5469,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 
     // Explicit non-pinned cable resolution: bare `cN` reports Ambiguous across multi-zone racks,
     // qualified `zN.cN` resolves unambiguously, and bare `cN` resolves directly on single-zone racks.
-    let multi_zone_rack = &p.instruments[0].rack;
+    let multi_zone_rack = p.racks[0].voice_patch().unwrap();
     let first_cable_id = multi_zone_rack.zones[0].cables[0].id;
     assert_eq!(
         crate::params::resolve_control_for_rack(&format!("c{first_cable_id}"), multi_zone_rack),
@@ -5579,28 +5512,87 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     );
     assert!((crate::mixer::EffectParam::Mix.parse_value("35").unwrap() - 0.35).abs() < 1e-6);
 
-    // Compilation stays resilient (ignores bad/ambiguous targets) and caps per-event locks at MAX_LINKS.
-    let score = p.compile().unwrap();
-    let ev = &score.step_events(0)[0];
-    assert_eq!(usize::from(ev.lock_len), MAX_LINKS);
+    // A hit with an extra unique destination must never reach playback partly applied.
+    let live = |song: &Project| {
+        let flags = LiveFlags::default();
+        song.compile_live_steps_with_audition(
+            &flags,
+            0,
+            4,
+            &[LiveSegment {
+                from: 0,
+                song,
+                flags: &flags,
+                active: &[],
+                timeline: Some(crate::timeline::Segment::new(0, 0, None, song.end)),
+                audition: None,
+                live_values: &[],
+            }],
+            None,
+        )
+    };
+    for result in [p.compile(), live(&p)] {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("maximum of {MAX_LINKS} per-note controls")),
+            "{error}"
+        );
+        assert!(error.contains("z2.Osc A.detune"), "{error}");
+    }
+
+    // Reusing an existing target at capacity keeps the downstream value. Unresolved
+    // and ambiguous names do not consume slots.
+    p.nodes.push(Node::named(
+        3,
+        "Final cutoff",
+        NodeBody::Values {
+            period: 4,
+            unit: ValueUnit::Normalized,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.25,
+            }],
+        },
+    ));
+    let NodeBody::Apply { op, side, .. } = &mut p.node_mut(head).unwrap().body else {
+        panic!("expected the last control stage");
+    };
+    *op = TransformOp::Control {
+        target: "cutoff".into(),
+    };
+    side[0] = 3;
+    let target = resolve_control_for_rack("cutoff", p.racks[0].voice_patch().unwrap()).unwrap();
+    for score in [p.compile().unwrap(), live(&p).unwrap()] {
+        let ev = &score.step_events(0)[0];
+        assert_eq!(usize::from(ev.lock_len), MAX_LINKS);
+        let resolved = score.event_locks(ev);
+        assert_eq!(
+            resolved.iter().filter(|lock| lock.target == target).count(),
+            1
+        );
+        assert_eq!(
+            resolved
+                .iter()
+                .find(|lock| lock.target == target)
+                .unwrap()
+                .value,
+            0.25
+        );
+    }
 }
 
 #[test]
 fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
-    use crate::mixer::{Channel, ChannelKind};
-
     let mut p = Project::empty();
-    p.bars = 24; // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
-    p.bpm = 124.0;
+    p.bars = crate::domain::BarCount::new(24).unwrap(); // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
+    p.bpm = crate::domain::Bpm::new(124.0).unwrap();
     p.root_midi = 62; // D minor
     p.scale = vec![0, 2, 3, 5, 7, 8, 10];
     p.feel = Some(0.18);
 
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Mix"));
-    p.instruments
-        .push(test_instrument(1, "Synth", 1, RackPatch::default_synth()));
+    p.racks
+        .push(test_voice_rack(1, "Synth", RackPatch::default_synth()));
 
     // Song harmony: step 0 = +0, step 16 = +2.
     p.nodes.push(Node::named(
@@ -5652,8 +5644,8 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::midi(0, 36).with_velocity(0.9),
-                NoteEvent::midi(1, 38).with_velocity(0.8),
+                NoteEvent::midi(0, 36).with_velocity(Velocity::new(0.9).unwrap()),
+                NoteEvent::midi(1, 38).with_velocity(Velocity::new(0.8).unwrap()),
             ],
         },
     ));
@@ -5664,8 +5656,8 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.8),
-                NoteEvent::degree(1, 1).with_velocity(0.8),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.8).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.8).unwrap()),
             ],
         },
     ));
@@ -5861,21 +5853,17 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
 fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     use crate::live::Performance;
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::{Channel, ChannelKind};
     use crate::take::{Take, TakeChange, TakeEvent, TakeHeader, TAKE_VERSION};
     use crate::timeline::Segment;
 
     let mut p = Project::empty();
-    p.bars = 4; // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
-    p.bpm = 120.0;
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
+    p.bpm = crate::domain::Bpm::DEFAULT;
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Synth"));
-    p.instruments
-        .push(test_instrument(1, "Synth", 1, RackPatch::default_synth()));
-    p.instruments[0].rack.cutoff_hz = 2_000.0; // written constant for Sound precedence test
+    p.racks
+        .push(test_voice_rack(1, "Synth", RackPatch::default_synth()));
+    p.racks[0].voice_patch_mut().unwrap().cutoff_hz = 2_000.0; // written constant for Sound precedence test
 
     p.nodes.push(Node::named(
         1,
@@ -5883,8 +5871,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.5),
-                NoteEvent::degree(1, 1).with_velocity(0.5),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.5).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.5).unwrap()),
             ],
         },
     ));
@@ -5921,11 +5909,11 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     p.instances.push(SectionInstance::new(100, 50, 0));
     p.instances.push(SectionInstance::new(101, 50, 16));
 
-    let sound_addr = ParamAddress::Rack {
-        instrument: 1,
+    let sound_addr = ParamRef::Rack {
+        rack: 1,
         param: RackParam::Cutoff,
     };
-    let score_addr = ParamAddress::Node {
+    let score_addr = ParamRef::Node {
         node: 2,
         param: NodeParam::SwingAmount,
     };
@@ -6092,23 +6080,20 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     // Live values on all 4 Score address kinds (Node, Lane, Song, Section) + ScoreWindow.step_bpm
     // verified via compile_with_live, Performance::compile, and Take::compile replay.
     let mut p2 = Project::empty();
-    p2.bars = 2; // 32 steps
-    p2.bpm = 120.0;
+    p2.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
+    p2.bpm = crate::domain::Bpm::DEFAULT;
     p2.root_midi = 60;
     p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
-    p2.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Synth"));
-    p2.instruments
-        .push(test_instrument(1, "Synth", 1, RackPatch::default_synth()));
+    p2.racks
+        .push(test_voice_rack(1, "Synth", RackPatch::default_synth()));
     p2.nodes.push(Node::named(
         1,
         "Notes",
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.5),
-                NoteEvent::degree(1, 1).with_velocity(0.5),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.5).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.5).unwrap()),
             ],
         },
     ));
@@ -6137,18 +6122,18 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     assert!((s_tempo.bpm_at(0) - 120.0).abs() < 1e-6);
     assert!((s_tempo.bpm_at(16) - 130.0).abs() < 1e-6);
 
-    let node_trans = ParamAddress::Node {
+    let node_trans = ParamRef::Node {
         node: 2,
         param: NodeParam::Transpose,
     };
-    let lane_dyn = ParamAddress::Lane {
+    let lane_dyn = ParamRef::Lane {
         lane: 1,
         slot: VoiceSlotParam::Dynamics,
     };
-    let song_feel = ParamAddress::Song {
+    let song_feel = ParamRef::Song {
         slot: ConductorSlotParam::Feel,
     };
-    let sec_tempo = ParamAddress::Section {
+    let sec_tempo = ParamRef::Section {
         section: 50,
         slot: ConductorSlotParam::Tempo,
     };
@@ -6225,25 +6210,25 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
 #[test]
 fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::{ChannelRef, Duck};
+    use crate::mixer::{Duck, RackRef};
 
     let mut base = Project::demo();
-    let inst_id = base.instruments[0].id;
+    let rack_id = base.voice_racks().next().unwrap().id;
     let lane_id = base.lanes[0].id;
     let sec_id = base.sections[0].id;
 
-    let sound_addr = ParamAddress::Rack {
-        instrument: inst_id,
+    let sound_addr = ParamRef::Rack {
+        rack: rack_id,
         param: RackParam::Cutoff,
     };
-    let score_addr = ParamAddress::Lane {
+    let score_addr = ParamRef::Lane {
         lane: lane_id,
         slot: VoiceSlotParam::Dynamics,
     };
-    let song_tempo_addr = ParamAddress::Song {
+    let song_tempo_addr = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
-    let sec_feel_addr = ParamAddress::Section {
+    let sec_feel_addr = ParamRef::Section {
         section: sec_id,
         slot: ConductorSlotParam::Feel,
     };
@@ -6272,15 +6257,15 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     base.macros = vec![m_sound, m_score, m_mixed];
 
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 0 }),
+        base.address_class(ParamRef::Macro { index: 0 }),
         AddressClass::Sound
     );
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 1 }),
+        base.address_class(ParamRef::Macro { index: 1 }),
         AddressClass::Score
     );
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 2 }),
+        base.address_class(ParamRef::Macro { index: 2 }),
         AddressClass::Score
     );
 
@@ -6304,7 +6289,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         id: with_duck.max_id() + 1,
         name: "KickDuck".into(),
         source_lane: lane_id,
-        target: ChannelRef::Channel(base.mixer.channels[0].id),
+        target: RackRef::Rack(base.racks[0].id),
         depth: 0.5,
         recovery_ms: 80.0,
     });
@@ -6318,7 +6303,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .values
         .push((song_tempo_addr, 142.0));
     let mut sec_val_tempo_bpm = sec_val_tempo.clone();
-    sec_val_tempo_bpm.bpm = 130.0;
+    sec_val_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!sec_val_tempo.sound_patch_compatible(&sec_val_tempo_bpm));
 
     let mut mod_tempo = base.clone();
@@ -6329,7 +6314,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         node: 7,
     });
     let mut mod_tempo_bpm = mod_tempo.clone();
-    mod_tempo_bpm.bpm = 130.0;
+    mod_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!mod_tempo.sound_patch_compatible(&mod_tempo_bpm));
 
     let mut macro_tempo = base.clone();
@@ -6337,16 +6322,16 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .bindings
         .push(MacroBinding::new(song_tempo_addr, 0.2, 0.8));
     let mut macro_tempo_bpm = macro_tempo.clone();
-    macro_tempo_bpm.bpm = 130.0;
+    macro_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!macro_tempo.sound_patch_compatible(&macro_tempo_bpm));
 
     // Sound-only edit (rack cutoff + sound-only macro + uniform BPM) IS sound-patch-compatible
     // and patch_score_sound preserves compiled events identically while applying sound updates.
     let compiled_base = base.compile().unwrap();
     let mut sound_only = base.clone();
-    sound_only.instruments[0].rack.gain_db = -4.5;
+    sound_only.racks[0].voice_patch_mut().unwrap().gain_db = -4.5;
     sound_only.macros[0].value = 0.8;
-    sound_only.bpm = 128.0;
+    sound_only.bpm = crate::domain::Bpm::new(128.0).unwrap();
     assert!(!base.timeline_compatible(&sound_only));
     assert!(base.sound_patch_compatible(&sound_only));
     let patched = sound_only
@@ -6354,7 +6339,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .unwrap();
     assert_eq!(patched.events, compiled_base.events);
     assert!((patched.bpm - 128.0).abs() < 1e-6);
-    assert!((patched.instruments[0].rack.gain_db - (-4.5)).abs() < 1e-6);
+    assert!((patched.racks[0].rack.voice_patch().unwrap().gain_db - (-4.5)).abs() < 1e-6);
 }
 
 #[test]
@@ -6362,21 +6347,13 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     use crate::macros::{MacroBinding, MacroControl};
 
     let mut project = Project::empty();
-    project.bars = 4; // 64 steps
-    project.bpm = 120.0;
+    project.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+    project.bpm = crate::domain::Bpm::DEFAULT;
     project.feel = Some(0.18);
 
-    project.mixer.channels.push(crate::mixer::Channel::new(
-        1,
-        crate::mixer::ChannelKind::Audio,
-        "Lead Ch",
-    ));
-    project.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Lead Inst".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
+    project
+        .racks
+        .push(test_voice_rack(2, "Lead Inst", RackPatch::default_synth()));
     project.lanes.push(Lane::new(3, "Lead", 2));
 
     // Normalized constant value curves for direct modulations.
@@ -6432,17 +6409,17 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     chorus_inst2.conductor.feel = Some(0.08);
     project.instances.push(chorus_inst2);
 
-    let song_tempo = ParamAddress::Song {
+    let song_tempo = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
-    let song_feel = ParamAddress::Song {
+    let song_feel = ParamRef::Song {
         slot: ConductorSlotParam::Feel,
     };
-    let chorus_tempo = ParamAddress::Section {
+    let chorus_tempo = ParamRef::Section {
         section: chorus_id,
         slot: ConductorSlotParam::Tempo,
     };
-    let chorus_feel = ParamAddress::Section {
+    let chorus_feel = ParamRef::Section {
         section: chorus_id,
         slot: ConductorSlotParam::Feel,
     };
@@ -6602,4 +6579,647 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     // LiveValue on Section beats DirectMod on Section.
     let sec_live = [(chorus_tempo, ConductorSlotParam::Tempo.normalize(172.0))];
     assert!((sec_dyn.tempo_at(16, &sec_live) - 172.0).abs() < 0.05);
+}
+
+#[test]
+fn eval_value_points_handles_non_finite_time_and_unsorted_points() {
+    let points = vec![
+        ValuePoint {
+            step: 8,
+            value: 0.8,
+        },
+        ValuePoint {
+            step: 2,
+            value: 0.2,
+        },
+        ValuePoint {
+            step: 20,
+            value: 0.9,
+        },
+    ];
+    for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(eval_value_points(16, ValueMode::Ramp, &points, t), None);
+        assert_eq!(eval_value_points(16, ValueMode::Hold, &points, t), None);
+    }
+    for t in [0.0, 5.0, 15.5, -3.5] {
+        let ramp = eval_value_points(16, ValueMode::Ramp, &points, t).unwrap();
+        let hold = eval_value_points(16, ValueMode::Hold, &points, t).unwrap();
+        assert!(ramp.is_finite(), "ramp at {t} must be finite");
+        assert!(hold.is_finite(), "hold at {t} must be finite");
+    }
+}
+
+#[test]
+fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compatibility() {
+    let mut base = Project::demo();
+    base.sections.clear();
+    base.instances.clear();
+    let rack_id = base.voice_racks().next().unwrap().id;
+    let cutoff = ParamRef::Rack {
+        rack: rack_id,
+        param: RackParam::Cutoff,
+    };
+    base.sections.push(Section {
+        id: 200,
+        name: "B".into(),
+        length_steps: 16,
+        conductor: ConductorSlots::default(),
+        items: Vec::new(),
+        values: vec![(cutoff, 800.0)],
+        node_overrides: Vec::new(),
+    });
+    base.instances.push(SectionInstance {
+        id: 201,
+        section: 200,
+        start_step: 16,
+        conductor: ConductorSlots::default(),
+        overrides: Vec::new(),
+        values: Vec::new(),
+        node_overrides: Vec::new(),
+    });
+    let compiled = base.compile().unwrap();
+    // Base edit on a section-pinned param must update step 0..16 in the recomputed ModLane.
+    let mut edited = base.clone();
+    edited.racks[0].voice_patch_mut().unwrap().cutoff_hz = 2_400.0;
+    assert!(base.sound_patch_compatible(&edited));
+    let patched = edited
+        .patch_score_sound(&compiled, &LiveFlags::default())
+        .unwrap();
+    let fresh = edited.compile().unwrap();
+    assert_eq!(patched.mod_lanes, fresh.mod_lanes);
+
+    // Renaming a zone or editing a cable invalidates sound_patch_compatible.
+    let mut renamed_zone = base.clone();
+    renamed_zone.racks[0].voice_patch_mut().unwrap().zones[0].name = "Renamed".into();
+    assert!(!base.sound_patch_compatible(&renamed_zone));
+
+    let mut rewired = base.clone();
+    if let Some(c) = rewired.racks[0].voice_patch_mut().unwrap().zones[0]
+        .cables
+        .first_mut()
+    {
+        c.id += 50;
+    }
+    assert!(!base.sound_patch_compatible(&rewired));
+
+    // Changing a Modulation's node or a FilterPatch's env_node_id invalidates timeline_compatible.
+    let mut mod_a = Project::demo();
+    mod_a.nodes.push(Node::named(
+        900,
+        "CurveA",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.2,
+            }],
+        },
+    ));
+    mod_a.nodes.push(Node::named(
+        901,
+        "CurveB",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.8,
+            }],
+        },
+    ));
+    mod_a.modulations.push(Modulation {
+        id: 902,
+        name: "CutMod".into(),
+        target: cutoff,
+        node: 900,
+    });
+    let mut mod_b = mod_a.clone();
+    mod_b.modulations[0].node = 901;
+    assert!(!mod_a.timeline_compatible(&mod_b));
+
+    let mut flt_a = Project::demo();
+    flt_a.nodes.push(Node::named(
+        910,
+        "TrigA",
+        NodeBody::Rhythm {
+            steps: vec![true, false, false, false],
+        },
+    ));
+    flt_a.nodes.push(Node::named(
+        911,
+        "TrigB",
+        NodeBody::Rhythm {
+            steps: vec![false, true, false, false],
+        },
+    ));
+    let mut dev = EffectDevice::filter(920);
+    if let EffectKind::Filter(ref mut patch) = dev.kind {
+        patch.env_node_id = Some(910);
+    }
+    flt_a.master.chain.push(dev);
+    let mut flt_b = flt_a.clone();
+    if let EffectKind::Filter(ref mut patch) = flt_b.master.chain.last_mut().unwrap().kind {
+        patch.env_node_id = Some(911);
+    }
+    assert!(!flt_a.timeline_compatible(&flt_b));
+}
+
+#[test]
+fn swing_and_ratchet_at_step_zero_never_wrap_and_use_previous_step_harmony() {
+    let mut p = Project::empty();
+    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.racks
+        .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
+    // Event ONLY on step 15 (last step of 16-step bar), NEVER on step 0.
+    p.nodes.push(Node::named(
+        10,
+        "LateHit",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![note_ev(15, 1, 0.5)],
+        },
+    ));
+    p.nodes.push(Node::named(
+        11,
+        "Swung",
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.45 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    p.nodes.push(Node::named(
+        12,
+        "Ratcheted",
+        NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 2 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    p.lanes.push(Lane {
+        id: 20,
+        name: "SwungLane".into(),
+        rack: 1,
+        voice: VoiceSlots::default(),
+        placements: vec![Placement::new(30, 11, 0, 16)],
+        launch: Vec::new(),
+    });
+    let score = p.compile().unwrap();
+    // Step 0 must NOT pull step 15 across the start boundary!
+    assert!(score.step_events(0).is_empty());
+
+    p.lanes[0].placements[0].node = 12;
+    let ratchet_score = p.compile().unwrap();
+    assert!(ratchet_score.step_events(0).is_empty());
+}
+
+#[test]
+fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids() {
+    let mut p = Project::demo();
+    let rack_id = p.racks[0].id;
+    let ret_id = p.max_id() + 1;
+    let mut ret = crate::mixer::Rack::return_rack(ret_id, "Verb");
+    let eff_id = ret_id + 1;
+    ret.chain.push(EffectDevice::reverb(eff_id));
+    p.racks.push(ret);
+    p.racks[0].out.sends.push(crate::mixer::RackSend {
+        target: ret_id,
+        amount: 0.5,
+    });
+    p.ducks.push(crate::mixer::Duck {
+        id: eff_id + 1,
+        name: "DuckRet".into(),
+        source_lane: p.lanes[0].id,
+        target: crate::mixer::RackRef::Rack(ret_id),
+        depth: 0.5,
+        recovery_ms: 120.0,
+    });
+    let send_addr = ParamRef::Send {
+        rack: crate::mixer::RackRef::Rack(rack_id),
+        target: ret_id,
+    };
+    let eff_addr = ParamRef::Effect {
+        device: eff_id,
+        param: crate::mixer::EffectParam::Mix,
+    };
+    let mut mac = MacroControl::new(0, "M1");
+    mac.bindings.push(MacroBinding::new(send_addr, 0.0, 1.0));
+    mac.bindings.push(MacroBinding::new(eff_addr, 0.0, 1.0));
+    p.macros.push(mac);
+    p.validate().unwrap();
+
+    // Removing the return rack prunes sends, ducks, effect refs, and macro bindings cleanly.
+    p.apply(Edit::RemoveRack { id: ret_id }).unwrap();
+    assert!(p.racks[0].out.sends.is_empty());
+    assert!(!p
+        .ducks
+        .iter()
+        .any(|d| d.target == crate::mixer::RackRef::Rack(ret_id)));
+    assert!(p.macros[0].bindings.is_empty());
+
+    // ResizeNode works on SeededValues and preserves step-0 point when truncating Values.
+    let sv_id = p.max_id() + 1;
+    p.apply(Edit::PutNode {
+        node: Node::named(
+            sv_id,
+            "SeedCurve",
+            NodeBody::SeededValues {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                seed: 7,
+                min: 0.0,
+                max: 1.0,
+            },
+        ),
+    })
+    .unwrap();
+    p.apply(Edit::ResizeNode {
+        node: sv_id,
+        length: 8,
+    })
+    .unwrap();
+    assert!(matches!(
+        p.node(sv_id).unwrap().body,
+        NodeBody::SeededValues { period: 8, .. }
+    ));
+
+    let v_id = p.max_id() + 1;
+    p.apply(Edit::PutNode {
+        node: Node::named(
+            v_id,
+            "LatePoints",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 10,
+                    value: 0.65,
+                }],
+            },
+        ),
+    })
+    .unwrap();
+    p.apply(Edit::ResizeNode {
+        node: v_id,
+        length: 4,
+    })
+    .unwrap();
+    let NodeBody::Values {
+        period, ref points, ..
+    } = p.node(v_id).unwrap().body
+    else {
+        panic!("expected Values");
+    };
+    assert_eq!(period, 4);
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].step, 0);
+
+    // Zero IDs are rejected by Project::validate().
+    let mut bad_zero = Project::demo();
+    bad_zero.nodes[0].id = 0;
+    assert!(bad_zero.validate().is_err());
+
+    let mut bad_rack = Project::demo();
+    bad_rack.racks[0].id = 0;
+    assert!(bad_rack.validate().is_err());
+}
+
+#[test]
+fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() {
+    let mut p = Project::empty();
+    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.racks
+        .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
+    // Unnamed node with 1 pointer is inline; 0 or 2 pointers is not.
+    p.nodes.push(Node::new(
+        10,
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                note_ev(0, 1, 0.4),
+                note_ev(0, 3, 0.4).with_offset(0.5),
+                note_ev(1, 5, 0.4),
+            ],
+        },
+    ));
+    assert!(p.is_inline_node(10));
+    p.lanes.push(Lane {
+        id: 20,
+        name: "L".into(),
+        rack: 1,
+        voice: VoiceSlots {
+            feel: Some(0.25),
+            ..VoiceSlots::default()
+        },
+        placements: vec![Placement::new(30, 10, 0, 16)],
+        launch: Vec::new(),
+    });
+    assert!(p.is_inline_node(10));
+    // Once a second consumer points to node 10, it is no longer inline.
+    p.lanes[0].placements.push(Placement::new(31, 10, 16, 16));
+    assert!(!p.is_inline_node(10));
+    p.lanes[0].placements.pop();
+    assert!(p.is_inline_node(10));
+
+    // resolve_placement matches compiled step events (including swing offset on odd steps).
+    let flags = LiveFlags::default();
+    let score = p.compile().unwrap();
+    let sampled_odd = p.resolve_placement(30, 1).unwrap();
+    let compiled_odd = score.step_events(1);
+    assert_eq!(sampled_odd.events.len(), compiled_odd.len());
+    assert!((sampled_odd.events[0].offset - compiled_odd[0].offset).abs() < 1e-4);
+
+    // adjacent_event forward from (step 0, sub_step = None, tone = Some(0)) visits sub_step 1 at step 0!
+    let cursor = crate::arrangement_view::EventCursor {
+        lane: 20,
+        song_step: 0,
+        sub_step: None,
+        tone: Some(0),
+    };
+    let next = crate::arrangement_view::adjacent_event(&p, &score, &flags, cursor, true)
+        .unwrap()
+        .expect("second sub-step occurrence at step 0");
+    assert_eq!(next.key.song_step, 0);
+    assert_eq!(next.key.sub_step, 1);
+
+    // Live Override with timeline == None or past EndRule::Continue still preserves song_step and compiles cleanly.
+    p.end = EndRule::Continue;
+    let ov = Override {
+        lane: 20,
+        entry: Launchable::new(10),
+        anchor: 0,
+    };
+    let seg_none = LiveSegment {
+        from: 0,
+        song: &p,
+        flags: &flags,
+        active: &[ov],
+        timeline: None,
+        audition: None,
+        live_values: &[],
+    };
+    let live_score = p.compile_live(&flags, 0, &[seg_none]).unwrap();
+    assert!(!live_score.events.is_empty());
+}
+
+#[test]
+fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
+    use crate::mixer::{OutParam, Rack, RackRef};
+    use crate::params::{ModuleParam, ParamRef, ValueMode};
+
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
+        None
+    );
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(250.0, 1_000),
+        Some(0.25)
+    );
+
+    let mut p = Project::empty();
+    let mut r = Rack::voice(1, "Synth", RackPatch::default_synth());
+    r.out.gain = 0.5;
+    p.racks.push(r);
+    p.nodes.push(Node::named(
+        10,
+        "Shape",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 1.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 0.5,
+                },
+            ],
+        },
+    ));
+    let gain_addr = ParamRef::Out {
+        rack: RackRef::Rack(1),
+        param: OutParam::Gain,
+    };
+    p.modulations.push(Modulation {
+        id: 1,
+        name: "GainShape".into(),
+        target: gain_addr,
+        node: 10,
+    });
+
+    // At step 0, scale = 1.0 multiplies fader 0.5 -> effective 0.5 (never +6 dB 2.0!).
+    let nat_0 = p.resolve_param_native_at(gain_addr, Some(0), &[]).unwrap();
+    assert!((nat_0 - 0.5).abs() < 1e-5, "got {nat_0}");
+    let norm_0 = p.resolve_param_at(gain_addr, Some(0), &[]).unwrap();
+    assert!((norm_0 - OutParam::Gain.normalize(0.5)).abs() < 1e-5);
+
+    // At step 8, scale = 0.5 multiplies fader 0.5 -> effective 0.25.
+    let nat_8 = p.resolve_param_native_at(gain_addr, Some(8), &[]).unwrap();
+    assert!((nat_8 - 0.25).abs() < 1e-5, "got {nat_8}");
+
+    // Live value rides multiplicative scale (`0.8 * 0.5 = 0.4`).
+    let nat_live = p
+        .resolve_param_native_at(gain_addr, Some(8), &[(gain_addr, 0.8)])
+        .unwrap();
+    assert!((nat_live - 0.4).abs() < 1e-5, "got {nat_live}");
+}
+
+#[test]
+fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_mode() {
+    use crate::material::{
+        ContextMode, Item, Key, Lane, Modulation, Node, NodeBody, Placement, Section,
+        SectionInstance, TransformOp, ValuePoint, ValueUnit,
+    };
+    use crate::mixer::{LiveFlags, OutParam, Rack, RackRef};
+    use crate::music::NoteEvent;
+    use crate::params::{NodeParam, ParamRef, ValueMode};
+    use crate::rack::RackPatch;
+
+    // 1. Dynamic `NodeParam::ShiftSteps` override shifts `Values` nodes.
+    let mut p = Project::empty();
+    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.racks
+        .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
+    // Curve: 0.2 at steps 0..4, 0.9 at steps 4..8.
+    p.nodes.push(Node::named(
+        10,
+        "BaseCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 8,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.2,
+                },
+                ValuePoint {
+                    step: 4,
+                    value: 0.9,
+                },
+            ],
+        },
+    ));
+    p.nodes.push(Node::named(
+        11,
+        "ShiftedCurve",
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 0 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    let pan_addr = ParamRef::Out {
+        rack: RackRef::Rack(1),
+        param: OutParam::Pan,
+    };
+    p.modulations.push(Modulation {
+        id: 1,
+        name: "PanShift".into(),
+        target: pan_addr,
+        node: 11,
+    });
+    let shift_addr = ParamRef::Node {
+        node: 11,
+        param: NodeParam::ShiftSteps,
+    };
+
+    // Unshifted at step 4 -> 0.9.
+    let unshifted = p.resolve_param_at(pan_addr, Some(4), &[]).unwrap();
+    assert!((unshifted - 0.9).abs() < 1e-5, "got {unshifted}");
+
+    // Live override shifting by +4 steps delays the 0.9 segment so step 4 reads step 0 (0.2).
+    let shift_plus_4_norm = p.normalize_param_native(shift_addr, 4.0).unwrap();
+    let shifted_live = p
+        .resolve_param_at(pan_addr, Some(4), &[(shift_addr, shift_plus_4_norm)])
+        .unwrap();
+    assert!(
+        (shifted_live - 0.2).abs() < 1e-5,
+        "dynamic ShiftSteps live override must shift Values node: got {shifted_live}"
+    );
+
+    // 2. `Swing` carry-over across a section pickup boundary (`step 15 -> step 16`) honors
+    //    `ContextMode::Own` vs `ContextMode::Follow` on `prev_ctx`.
+    let mut sp = Project::empty();
+    sp.bars = crate::domain::BarCount::new(2).unwrap();
+    sp.root_midi = 60; // Song root = C4 (60)
+    sp.racks
+        .push(Rack::voice(1, "Keys", RackPatch::default_synth()));
+    sp.lanes.push(Lane::new(1, "Keys", 1));
+    // Odd step 15 with sub-step offset 0.8 + Swing 0.35 = 1.15 carries over into step 16.
+    sp.nodes.push(Node::named(
+        22,
+        "PickupOdd",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(15, 1).with_offset(0.8)],
+        },
+    ));
+    sp.nodes.push(Node::named(
+        23,
+        "SwungPickup",
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.35 },
+            bypassed: false,
+            main: 22,
+            side: Vec::new(),
+        },
+    ));
+    // Section 1 starts at step 16 (`16..32`) with conductor `root_midi = 67` (G4)
+    // and a 1-step pickup item (`start_step: -1, length_steps: 5` -> song steps `15..20`).
+    let mut sec = Section::new(1, "Chorus", 16);
+    sec.conductor.key = Some(Key {
+        root_midi: 67,
+        scale: sp.scale.clone(),
+    });
+    let mut pickup_pl = Placement::new(1, 23, -1, 5);
+    pickup_pl.context = ContextMode::Own;
+    sec.items.push(Item::Play {
+        lane: 1,
+        placement: pickup_pl,
+    });
+    sp.sections.push(sec);
+    sp.instances.push(SectionInstance::new(1, 1, 16));
+
+    // Under `ContextMode::Own`, the pickup step 15 belongs to Chorus (`root_midi = 67`),
+    // so when swing pushes it into step 16 its `prev_ctx` resolves degree 1 as G4 (67).
+    let score_own = sp.compile_with_flags(&LiveFlags::default()).unwrap();
+    let (s16, e16) = score_own.step_ranges[16];
+    assert_eq!(
+        e16 - s16,
+        1,
+        "swung pickup step 15 must carry over into step 16"
+    );
+    assert_eq!(score_own.events[s16 as usize].midi, 67);
+
+    // Under `ContextMode::Follow`, pickup step 15 precedes Chorus and reads Song root C4 (60).
+    if let Item::Play { placement, .. } = &mut sp.sections[0].items[0] {
+        placement.context = ContextMode::Follow;
+    }
+    let score_follow = sp.compile_with_flags(&LiveFlags::default()).unwrap();
+    let (s16_f, e16_f) = score_follow.step_ranges[16];
+    assert_eq!(e16_f - s16_f, 1);
+    assert_eq!(score_follow.events[s16_f as usize].midi, 60);
+}
+
+#[test]
+fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
+    let mut p = Project::demo();
+    let lane = p.lanes[0].clone();
+    let pl_id = lane.placements[0].id;
+    let val_node_id = 9001;
+    let mod_id = 9002;
+    let target = ParamRef::Placement {
+        placement: pl_id,
+        slot: VoiceSlotParam::Dynamics,
+    };
+    p.apply_transaction(&[
+        Edit::PutNode {
+            node: Node::named(
+                val_node_id,
+                "PlDyn",
+                NodeBody::Values {
+                    unit: ValueUnit::Normalized,
+                    period: 16,
+                    mode: ValueMode::Hold,
+                    points: vec![ValuePoint {
+                        step: 0,
+                        value: 0.75,
+                    }],
+                },
+            ),
+        },
+        Edit::PutModulation {
+            modulation: Modulation {
+                id: mod_id,
+                name: "PlMod".into(),
+                target,
+                node: val_node_id,
+            },
+        },
+    ])
+    .unwrap();
+    assert!(p.modulations.iter().any(|m| m.target == target));
+
+    let mut stripped_lane = lane;
+    stripped_lane.placements.retain(|pl| pl.id != pl_id);
+    p.apply_transaction(&[Edit::PutLane {
+        lane: stripped_lane,
+    }])
+    .unwrap();
+    assert!(
+        !p.modulations.iter().any(|m| m.target == target),
+        "PutLane dropping a placement must prune dangling ParamRef::Placement references"
+    );
 }

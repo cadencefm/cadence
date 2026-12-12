@@ -5,9 +5,11 @@ use super::common::empty_app;
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, ChainSite, EditScope, KeyStep, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ContextMode, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
+use cadence_core::mixer::RackRole;
 use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ValueMode};
 use cadence_core::rack::RackTemplate;
@@ -86,7 +88,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     //    creates BOTH an unnamed Control stage AND an unnamed inline 1-pointer side curve.
     app.open_placement(pl_id).unwrap();
     app.press_keys([
-        KeyStep::text(":Add Control Transform"),
+        KeyStep::text("`Add Control Transform"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -100,7 +102,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     let ctrl_stage_id = app.placement(pl_id).unwrap().1.node;
     assert_ne!(ctrl_stage_id, vel_stage_id);
@@ -194,28 +196,30 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_exceptions_isolate() {
     let mut app = empty_app();
 
-    // Seed an instrument + two lanes sharing material.
-    app.apply(Action::CreateInstrument {
+    // Seed a Voice Rack + lane sharing material.
+    app.apply(Action::CreateRack {
         name: "LeadSynth".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "Main".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let lane_id = app.project().lanes[0].id;
 
     // Create a base Notes node with probability and retrigger metadata.
     let base_ev0 = NoteEvent::degree(0, 1)
-        .with_velocity(0.85)
-        .with_gate(0.75)
+        .with_velocity(Velocity::new(0.85).unwrap())
+        .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.65)
         .with_retrigger(3);
-    let base_ev2 = NoteEvent::degree(2, 5).with_velocity(0.70).with_gate(1.0);
+    let base_ev2 = NoteEvent::degree(2, 5)
+        .with_velocity(Velocity::new(0.70).unwrap())
+        .with_gate(NoteGate::new(1.0).unwrap());
     app.apply(Action::CreateNode {
         name: Some("BaseLead".into()),
         body: NodeBody::Notes {
@@ -224,7 +228,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         },
     })
     .unwrap();
-    let base_id = app.selected_node.unwrap();
+    let base_id = app.selected_node().unwrap();
 
     // 1. VaryNode creates a NodeBody::Variation following BaseLead.
     app.apply(Action::VaryNode {
@@ -232,7 +236,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Var".into()),
     })
     .unwrap();
-    let var_id = app.selected_node.unwrap();
+    let var_id = app.selected_node().unwrap();
     assert!(matches!(
         app.node(var_id).unwrap().body,
         NodeBody::Variation { base, ref changes } if base == base_id && changes.is_empty()
@@ -242,7 +246,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     app.apply(Action::SetNote {
         node: base_id,
         step: 2,
-        events: vec![NoteEvent::degree(2, 6).with_velocity(0.9)],
+        events: vec![NoteEvent::degree(2, 6).with_velocity(Velocity::new(0.9).unwrap())],
     })
     .unwrap();
     assert_eq!(
@@ -256,8 +260,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
 
     // 2. Step edits on Variation write sparse overrides preserving probability & retrigger.
     let varied_ev0 = NoteEvent::degree(0, 4)
-        .with_velocity(0.85)
-        .with_gate(0.75)
+        .with_velocity(Velocity::new(0.85).unwrap())
+        .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.50)
         .with_retrigger(4);
     app.apply(Action::SetVariationStep {
@@ -266,11 +270,22 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         events: Some(vec![varied_ev0.clone()]),
     })
     .unwrap();
-    // Interactive Edit-mode pitch nudge on Variation preserves probability (0.50) & retrigger (4)!
+    // Interactive pointer note move on Variation preserves probability (0.50) & retrigger (4)!
     app.apply(Action::SelectNode { node: var_id }).unwrap();
-    app.press_keys(["g", "p"]).unwrap();
-    app.cursor = 0;
-    app.press_keys(["e", "k", "Esc"]).unwrap(); // pitch +1 degree (4 -> 5)
+    app.press_keys(["2"]).unwrap();
+    app.set_cursor(0);
+    let from_midi = app.project().midi_of(cadence_core::music::Pitch::degree(4));
+    let to_midi = app.project().midi_of(cadence_core::music::Pitch::degree(5));
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+        from: cadence_app::pointer::PatternNoteSource::Hit {
+            step: 0,
+            midi: from_midi,
+            voice: 0,
+        },
+        to_step: 0,
+        to_midi,
+    })
+    .unwrap();
 
     let var_val0 = app
         .value_of(Some(var_id), EditScope::Definition, 0)
@@ -295,7 +310,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Flat".into()),
     })
     .unwrap();
-    let flat_id = app.selected_node.unwrap();
+    let flat_id = app.selected_node().unwrap();
     match &app.node(flat_id).unwrap().body {
         NodeBody::Notes {
             length_steps,
@@ -364,7 +379,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pl_a = app.selected_placement.unwrap();
+    let pl_a = app.selected_placement().unwrap();
     app.apply(Action::PlaceNode {
         lane: lane_id,
         node: flat_id,
@@ -376,7 +391,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let _pl_b = app.selected_placement.unwrap();
+    let _pl_b = app.selected_placement().unwrap();
 
     // Override step 2 on pl_a to a fixed MIDI note (MIDI 76) and silence step 0 on pl_a.
     app.apply(Action::SetException {
@@ -397,7 +412,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         placement: Some(pl_a),
     })
     .unwrap();
-    assert_eq!(app.scope, EditScope::Placement(pl_a));
+    assert_eq!(app.scope(), EditScope::Placement(pl_a));
     assert!(app
         .value_of(Some(flat_id), EditScope::Placement(pl_a), 0)
         .unwrap()
@@ -440,7 +455,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: "Acid".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 16,
-        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8)],
+        events: vec![NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.8).unwrap())],
         start_step: 0,
         duration_steps: Some(16),
         phase: PhaseMode::Song,
@@ -448,7 +463,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     })
     .unwrap();
     let pl_id = app.project().lanes[0].placements[0].id;
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     let base_vel = app.compiled_project().step_events(0)[0].velocity;
     assert!((base_vel - 0.8).abs() < 1e-4);
 
@@ -521,7 +536,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         },
     })
     .unwrap();
-    let curve_id = app.selected_node.unwrap();
+    let curve_id = app.selected_node().unwrap();
 
     app.apply(Action::Wrap {
         site: ChainSite::Placement(pl_id),
@@ -536,7 +551,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
 
     let expected_param = InstrumentParam::parse_for_rack(
         "cutoff",
-        &app.project().instrument(inst_id).unwrap().rack,
+        app.project().voice_patch(rack_id).unwrap(),
         true,
     )
     .expect("cutoff resolves on Synth rack");
@@ -606,13 +621,18 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         "expected unresolved control target warning, got {warnings:?}"
     );
 
-    // FrameView projects the Placement deck cleanly with the active chain stages.
+    // FrameView projects the Material Rack cleanly with the active chain stages + Score inline bar.
     app.open_placement(pl_id).unwrap();
     let view = app.frame_view(&AudioSnapshot::default(), "test");
-    assert!(view
+    let mr = view
         .decks
         .iter()
-        .any(|d| matches!(d.view, DeckView::Object(_))));
+        .find_map(|d| match &d.view {
+            DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view projected for placement");
+    assert!(mr.stages.len() >= 3);
 
     // Bypassing both offending stages clears all warnings.
     app.apply(Action::SetNodeBypass {

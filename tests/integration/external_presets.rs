@@ -1,7 +1,8 @@
-//! Integration tests for external `InstrumentPreset` & `PresetCatalog` discovery,
+//! Integration tests for external `RackPreset` & `PresetCatalog` discovery,
 //! unified Rack preset loading, zone presets, Filter Groove bank browsing/forking/saving,
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
+use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence_app::{
     authoring::DraftField,
@@ -10,12 +11,12 @@ use cadence_app::{
 };
 use cadence_core::{
     assets::load_project_samples,
-    filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog},
-    material::{Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project},
-    mixer::{Channel, ChannelKind},
+    filter_patterns::CompiledFilterPattern,
+    material::{Edit, Lane, Node, NodeBody, Placement, Project},
+    mixer::{Rack, RackRef, RackRole},
     music::NoteEvent,
-    params::{ParamAddress, ZoneParam},
-    presets::{InstrumentPreset, PresetCatalog},
+    params::{ParamRef, ZoneParam},
+    presets::{PresetCatalog, RackPreset},
     rack::{drum_midi, ModuleKind, RackPatch, RackTemplate},
     sampler::{load_sample_file, SampleLibrary},
 };
@@ -46,13 +47,20 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
     app.set_preset_catalog(PresetCatalog::empty());
 
     // 1. WorkflowDraft with an empty PresetCatalog ALWAYS offers bare defaults first!
     let p = Project::empty();
     let mut ds = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         app.presets(),
@@ -61,13 +69,13 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     assert_eq!(ds.view(&p).field, DraftField::Preset);
     assert_eq!(ds.view(&p).candidates[0].label, "Init Synth");
     draft_keys(&mut ds, &p, "\n\n");
-    let WorkflowPlan::Instrument(spec) = ds.plan(&p).unwrap() else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(spec) = ds.plan(&p).unwrap() else {
+        panic!("expected rack plan");
     };
     assert_eq!(spec.sound, SoundChoice::Template(RackTemplate::Synth));
 
     let mut dm = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         app.presets(),
@@ -76,13 +84,13 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     assert_eq!(dm.view(&p).field, DraftField::Sample);
     assert_eq!(dm.view(&p).candidates[0].label, "Blank Sampler");
     draft_keys(&mut dm, &p, "s\n");
-    let WorkflowPlan::Instrument(spec) = dm.plan(&p).unwrap() else {
+    let WorkflowPlan::Rack(spec) = dm.plan(&p).unwrap() else {
         panic!("expected sampler plan");
     };
     assert_eq!(spec.sound, SoundChoice::Template(RackTemplate::Sampler));
 
     let mut dk = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         app.presets(),
@@ -91,13 +99,13 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     assert_eq!(dk.view(&p).field, DraftField::KitSource);
     assert_eq!(dk.view(&p).candidates[0].label, "Blank Kit");
     draft_keys(&mut dk, &p, "b\n");
-    let WorkflowPlan::Instrument(spec) = dk.plan(&p).unwrap() else {
+    let WorkflowPlan::Rack(spec) = dk.plan(&p).unwrap() else {
         panic!("expected kit plan");
     };
     assert_eq!(spec.sound, SoundChoice::Template(RackTemplate::Kit));
 
     let mut du = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         app.presets(),
@@ -106,31 +114,30 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     assert_eq!(du.view(&p).field, DraftField::Preset);
     assert_eq!(du.view(&p).candidates[0].label, "Blank Modular");
     draft_keys(&mut du, &p, "\n\n");
-    let WorkflowPlan::Instrument(spec) = du.plan(&p).unwrap() else {
+    let WorkflowPlan::Rack(spec) = du.plan(&p).unwrap() else {
         panic!("expected modular plan");
     };
     assert_eq!(spec.sound, SoundChoice::Template(RackTemplate::Modular));
 
-    // 2. Typed CreateInstrument creates bare Synth / Sampler / Kit / Modular even with empty PresetCatalog!
+    // 2. Typed CreateRack creates bare Synth / Sampler / Kit / Modular even with empty PresetCatalog!
     for (name, tmpl) in [
         ("BareSynth", RackTemplate::Synth),
         ("BareSampler", RackTemplate::Sampler),
         ("BareKit", RackTemplate::Kit),
         ("BareMod", RackTemplate::Modular),
     ] {
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: name.into(),
-            sound: SoundChoice::Template(tmpl),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Template(tmpl)),
         })
         .unwrap();
     }
-    assert_eq!(app.project().instruments.len(), 4);
+    assert_eq!(app.project().voice_rack_count(), 4);
     let bare_sampler_id = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "BareSampler")
+        .voice_racks()
+        .find(|r| r.name == "BareSampler")
         .unwrap()
         .id;
 
@@ -140,23 +147,27 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     if let Some((_, _, smp)) = ghost_rack.sampler_modules_mut().next() {
         smp.path = Some("factory-samples/deleted/ghost.wav".into());
     }
-    InstrumentPreset::new("GhostPad", Some("Pad".into()), ghost_rack)
-        .save(&missing_preset)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &missing_preset,
+        &RackPreset::new("GhostPad", Some("Pad".into()), ghost_rack),
+    )
+    .unwrap();
     app.apply(Action::LoadPreset {
-        instrument: bare_sampler_id,
+        rack: bare_sampler_id,
         preset: missing_preset.display().to_string(),
     })
     .expect("missing sample inside preset must load non-fatally");
     assert!(!app.sample_issues().is_empty());
     assert!(
-        app.status.contains("missing sample"),
+        app.status().contains("missing sample"),
         "status should surface missing sample notice: {}",
-        app.status
+        app.status()
     );
 
     // 4. Missing filter_grooves.json falls back cleanly to a valid neutral 1-step pulse!
-    let missing_grooves = FilterGrooveCatalog::load_from_roots(&[dir.path().to_path_buf()]);
+    let missing_grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[dir
+        .path()
+        .to_path_buf()]);
     assert!(missing_grooves.is_empty());
     assert_eq!(
         missing_grooves.compiled(17),
@@ -182,15 +193,15 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
             summary.status_line()
         );
 
-        // Same path via App::apply(Action::ImportRbs)
+        // Same path via App::apply(Action::ImportExternal)
         let rbs_path = dir.path().join("empty_cat.rbs");
         std::fs::write(&rbs_path, &rbs_bytes).unwrap();
-        app.apply(Action::ImportRbs { path: rbs_path })
-            .expect("Action::ImportRbs must survive empty PresetCatalog");
+        app.apply(Action::ImportExternal { path: rbs_path })
+            .expect("Action::ImportExternal must survive empty PresetCatalog");
         assert!(
-            app.status.contains("missing"),
-            "app.status after RBS import with empty presets: {}",
-            app.status
+            app.status().contains("missing"),
+            "app.status() after RBS import with empty presets: {}",
+            app.status()
         );
     }
 }
@@ -200,107 +211,113 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = common::factory_sample_library(Some(&save_path), false);
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
 
-    // Create three Rack instruments: Synth preset, Sampler instrument, and multi-zone Kit preset.
-    app.apply(Action::CreateInstrument {
+    // Create three Voice Racks: Synth preset, Sampler rack, and multi-zone Kit preset.
+    app.apply(Action::CreateRack {
         name: "AcidLead".into(),
-        sound: SoundChoice::Preset("acid-303".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("acid-303".into())),
     })
     .unwrap();
-    let synth_id = app.selected_instrument.unwrap();
-    app.apply(Action::CreateInstrument {
+    let synth_id = app.selected_voice_rack_id().unwrap();
+    app.apply(Action::CreateRack {
         name: "ClavSamp".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("factory-samples/tr-808/15-cl.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
-    let sampler_id = app.selected_instrument.unwrap();
-    app.apply(Action::CreateInstrument {
+    let sampler_id = app.selected_voice_rack_id().unwrap();
+    app.apply(Action::CreateRack {
         name: "Kit808".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_voice_rack_id().unwrap();
 
-    // 1. Save all three as unified InstrumentPreset JSON files.
+    // 1. Save all three as unified RackPreset JSON files.
     let synth_path = dir.path().join("acid.preset.json");
     let sampler_path = dir.path().join("clav.preset.json");
     let kit_path = dir.path().join("kit.preset.json");
 
     app.apply(Action::SavePreset {
-        instrument: synth_id,
+        rack: synth_id,
         path: synth_path.clone(),
     })
     .unwrap();
     app.apply(Action::SavePreset {
-        instrument: sampler_id,
+        rack: sampler_id,
         path: sampler_path.clone(),
     })
     .unwrap();
     app.apply(Action::SavePreset {
-        instrument: kit_id,
+        rack: kit_id,
         path: kit_path.clone(),
     })
     .unwrap();
 
-    let loaded_synth = InstrumentPreset::load(&synth_path).unwrap();
+    let loaded_synth = cadence_formats::presets::load_preset(&synth_path).unwrap();
     assert_eq!(loaded_synth.patch.zones.len(), 1);
     assert!(!loaded_synth.patch.has_samplers());
-    let loaded_sampler = InstrumentPreset::load(&sampler_path).unwrap();
+    let loaded_sampler = cadence_formats::presets::load_preset(&sampler_path).unwrap();
     assert_eq!(loaded_sampler.patch.zones.len(), 1);
     assert!(loaded_sampler.patch.has_samplers());
-    let loaded_kit = InstrumentPreset::load(&kit_path).unwrap();
+    let loaded_kit = cadence_formats::presets::load_preset(&kit_path).unwrap();
     assert_eq!(loaded_kit.patch.zones.len(), 16);
     assert!(loaded_kit.patch.has_samplers());
 
     // 2. Loading via `Action::LoadPreset` and `FileHub` succeeds uniformly across all Racks!
     app.apply(Action::LoadPreset {
-        instrument: synth_id,
+        rack: synth_id,
         preset: "pulse-lead".into(),
     })
     .unwrap();
-    app.open_instrument(synth_id).unwrap();
+    app.open_rack(RackRef::Rack(synth_id)).unwrap();
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, synth_path.clone())
         .unwrap();
 
     app.apply(Action::LoadPreset {
-        instrument: sampler_id,
+        rack: sampler_id,
         preset: "tr-808-ma".into(),
     })
     .unwrap();
-    app.open_instrument(sampler_id).unwrap();
+    app.open_rack(RackRef::Rack(sampler_id)).unwrap();
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, sampler_path.clone())
         .unwrap();
 
     app.apply(Action::LoadPreset {
-        instrument: kit_id,
+        rack: kit_id,
         preset: "tr-909".into(),
     })
     .unwrap();
-    app.open_instrument(kit_id).unwrap();
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, kit_path.clone())
         .unwrap();
 
     // 3. Structural invariants: unknown preset names, invalid empty-zone Racks, and duplicate
-    //    `Edit::CreateInstrument` IDs are all strictly rejected!
+    //    `Edit::CreateRack` IDs are all strictly rejected!
     assert!(app
         .apply(Action::LoadPreset {
-            instrument: synth_id,
+            rack: synth_id,
             preset: "nonexistent-preset-404".into(),
         })
         .is_err());
-    let synth_ch = app.instrument(synth_id).unwrap().channel;
     assert!(app
         .apply(Action::Edit {
-            edit: Edit::UpdateRackPatch {
+            edit: Edit::UpdateRackVoice {
                 id: synth_id,
-                rack: RackPatch {
+                voice: RackPatch {
                     zones: Vec::new(),
                     ..RackPatch::default_synth()
                 },
@@ -309,13 +326,8 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         .is_err());
     assert!(app
         .apply(Action::Edit {
-            edit: Edit::CreateInstrument {
-                instrument: InstrumentInstance {
-                    id: synth_id,
-                    name: "IllegalDuplicateId".into(),
-                    channel: synth_ch,
-                    rack: RackPatch::default_sampler(),
-                },
+            edit: Edit::CreateRack {
+                rack: Rack::voice(synth_id, "IllegalDuplicateId", RackPatch::default_sampler()),
             },
         })
         .is_err());
@@ -323,17 +335,17 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     // 4. `Action::ZoneLoadPreset` loads single-zone Synth & Sampler presets into a Kit zone,
     //    and strictly rejects multi-zone Kit presets!
     app.apply(Action::ZoneSelect {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         zone: "1".into(),
     })
     .unwrap();
     app.apply(Action::ZoneLoadPreset {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         preset: "analog-kick".into(),
     })
     .unwrap();
     {
-        let kit = &app.instrument(kit_id).unwrap().rack;
+        let kit = app.voice_patch(kit_id).unwrap();
         assert!(
             kit.zones[0]
                 .modules
@@ -350,12 +362,12 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         );
     }
     app.apply(Action::ZoneLoadPreset {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         preset: sampler_path.display().to_string(),
     })
     .unwrap();
     {
-        let kit = &app.instrument(kit_id).unwrap().rack;
+        let kit = app.voice_patch(kit_id).unwrap();
         let sp = kit.zones[0]
             .modules
             .iter()
@@ -371,7 +383,7 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     }
     assert!(
         app.apply(Action::ZoneLoadPreset {
-            instrument: Some(kit_id),
+            rack: Some(kit_id),
             preset: "tr-909".into(),
         })
         .is_err(),
@@ -389,7 +401,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .join("factory-sources")
             .join(kit_dir)
             .join("project.json");
-        let (proj, _flags) = cadence_app::load_document(&path)
+        let (proj, _flags) = cadence_formats::project::load_document(&path)
             .unwrap_or_else(|e| panic!("failed to load {}: {e:#}", path.display()));
         proj.validate()
             .unwrap_or_else(|e| panic!("invalid source project {}: {e:#}", path.display()));
@@ -398,7 +410,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
     }
 
     // 2. External PresetCatalog scans ./presets cleanly with ZERO warnings and finds all expected entries!
-    let catalog = PresetCatalog::from_roots(&[root.join("presets")]);
+    let catalog = cadence_formats::presets::discover_from_roots(&[root.join("presets")]);
     assert!(
         catalog.warnings().is_empty(),
         "factory presets/ must have zero invalid files: {:?}",
@@ -504,7 +516,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
     }
 
     // 3. External clean-room presets/filter_grooves.json loads all 24 original grooves cleanly!
-    let grooves = FilterGrooveCatalog::load_from_roots(&[root.join("presets")]);
+    let grooves =
+        cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[root.join("presets")]);
     assert_eq!(grooves.len(), 24);
     assert_eq!(grooves.compiled(54), CompiledFilterPattern::neutral());
 
@@ -580,23 +593,15 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .clone();
         let is_sample_kit = rack.has_samplers();
         let mut p = Project::empty();
-        p.bpm = 126.0;
-        p.bars = 1;
+        p.bpm = cadence_core::domain::Bpm::new(126.0).unwrap();
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.root_midi = drum_midi::BD; // 36
         p.scale = (0..12).collect(); // chromatic degrees -> direct pad mapping
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Drums"));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: kit_id.into(),
-            channel: 1,
-            rack,
-        });
+        p.racks.push(Rack::voice(1, kit_id, rack));
         let hit = |step: u32, deg: i16, vel: f32| {
             NoteEvent::degree(step, deg)
-                .with_velocity(vel)
-                .with_gate(1.0)
+                .with_velocity(Velocity::new(vel).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())
         };
         let events = vec![
             // Four-on-the-floor BD (36->1), SD (37->2), CH (42->7), CP (43->8), CB/CR (44->9), OH (46->11)
@@ -630,8 +635,9 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             "{kit_id} had sample issues: {:?}",
             loaded.issues
         );
-        let cp_zone_id = p.instruments[0]
-            .rack
+        let cp_zone_id = p.racks[0]
+            .voice_patch()
+            .unwrap()
             .zones
             .iter()
             .find(|z| z.low_midi <= drum_midi::CP && drum_midi::CP <= z.high_midi)
@@ -640,8 +646,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         let mut panned = p;
         panned
             .apply(Edit::SetParam {
-                address: ParamAddress::Zone {
-                    instrument: 1,
+                address: ParamRef::Zone {
+                    rack: 1,
                     zone: cp_zone_id,
                     param: ZoneParam::Pan,
                 },
@@ -804,7 +810,8 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     let root = repo_root();
     let factory_bytes = std::fs::read(root.join("presets/filter_grooves.json")).unwrap();
-    let factory_cat = FilterGrooveCatalog::parse_bytes(&factory_bytes).unwrap();
+    let factory_cat =
+        cadence_formats::filter_grooves::parse_filter_grooves_json(&factory_bytes).unwrap();
     assert_eq!(factory_cat.len(), 24);
 
     // 1. Disk-free MemoryHostIo workflow: Browser, search, live preview, Esc cancel, Enter commit,
@@ -814,7 +821,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     let mut project = Project::empty();
     let filter_id = project.max_id() + 1;
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: filter_id,
         name: "Rhythmic Filter".into(),
         bypassed: false,
@@ -846,7 +853,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     app.apply(Action::SelectEffect { device: filter_id })
         .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Effect {
+        address: ParamRef::Effect {
             device: filter_id,
             param: EffectParam::EnvPattern,
         },
@@ -860,22 +867,26 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(fp_at_23.env_pattern, 23);
 
-    // In EDIT mode on Pattern control, pressing `l` at 23 stays at 23 (does not step into empty 24!).
+    // Stepping discrete Pattern selector upward at 23 stays at 23 (does not step into empty 24!).
     let pat_ctrl_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                cadence_app::ControlTarget::Param(cadence_core::params::ParamAddress::Effect {
+                cadence_app::ControlTarget::Param(cadence_core::params::ParamRef::Effect {
                     param: EffectParam::EnvPattern,
                     ..
                 })
             )
         })
         .expect("EnvPattern control");
-    app.select_control(pat_ctrl_idx);
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.set_control_cursor(pat_ctrl_idx);
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+        row: pat_ctrl_idx,
+        delta: 1,
+    })
+    .unwrap();
     let fp_after_step = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
@@ -904,7 +915,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     assert_eq!(gb_view.items[0].id, 12);
     assert_eq!(gb_view.live_preview_name.as_deref(), Some("12 Velvet Arch"));
     // Live audio score already reflects previewed groove 12 without bumping revision!
-    let preview_fp = match app.audio_project().mixer.master.inserts[0].kind {
+    let preview_fp = match app.audio_project().master.chain[0].kind {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
     };
@@ -922,9 +933,9 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(restored_fp.env_pattern, 23);
 
-    // 3. Reopen via `P`, search for 32nd-note groove "shutter" (slot 16), press Enter -> single undoable commit!
+    // 3. Reopen via `Q -> Groove Browser`, search for 32nd-note groove "shutter" (slot 16), press Enter -> single undoable commit!
     app.press_keys([
-        cadence_app::KeyStep::text("P/shutter"),
+        cadence_app::KeyStep::text("qg/shutter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -960,7 +971,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Node!
     //    Verify single atomic undo step AND bit-identical compile_filter_node round-trip!
     let rev_before_fork = app.revision();
-    app.press_keys(["f"]).unwrap();
+    app.press_keys(["d"]).unwrap();
     assert_eq!(app.revision(), rev_before_fork + 1);
     let forked_fp = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
@@ -990,17 +1001,16 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 5. Save Filter Groove to Bank via Palette (`Save Filter Groove to Bank`) -> unified ValueInput -> atomic MemoryHostIo write ->
     //    preserves all 24 factory grooves + adds slot 24 -> reloads catalog & refreshes RT audio snapshot!
     app.press_keys([
-        cadence_app::KeyStep::text(":save filter groove"),
+        cadence_app::KeyStep::text("`save filter groove"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Ctrl+u"),
         cadence_app::KeyStep::text("Neon Shutter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let saved_bytes = mem_io
-        .read_file("/virtual/presets/filter_grooves.json")
-        .expect("filter_grooves.json written atomically via HostIo");
-    let parsed_bank = FilterGrooveCatalog::parse_bytes(&saved_bytes).unwrap();
+    let parsed_bank = mem_io
+        .saved_filter_grooves("/virtual/presets/filter_grooves.json")
+        .expect("filter_grooves.json written via HostIo");
     assert_eq!(parsed_bank.len(), 25, "must preserve 24 factory + 1 custom");
     assert_eq!(parsed_bank.preset(24).name, "24 Neon Shutter");
     assert_eq!(parsed_bank.preset(24).category, "Custom");
@@ -1026,7 +1036,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(undone_fp.env_node_id, Some(bound_pat_id));
     assert!(mem_io
-        .read_file("/virtual/presets/filter_grooves.json")
+        .saved_filter_grooves("/virtual/presets/filter_grooves.json")
         .is_some());
 
     // 6. Real-disk override precedence test with a 55-slot external user bank!
@@ -1043,12 +1053,15 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
             steps: vec![127, 0, (id * 2).min(127), 0],
         })
         .collect();
-    FilterGrooveCatalog::save_file(&project_presets.join("filter_grooves.json"), &custom_55)
-        .unwrap();
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &project_presets.join("filter_grooves.json"),
+        &custom_55,
+    )
+    .unwrap();
 
     let mut disk_proj = Project::empty();
     let disk_flt = disk_proj.max_id() + 1;
-    disk_proj.mixer.master.inserts.push(EffectDevice {
+    disk_proj.master.chain.push(EffectDevice {
         id: disk_flt,
         name: "External Filter".into(),
         bypassed: false,
@@ -1061,7 +1074,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     });
     let song_path = dir.path().join("song.json");
     let disk_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&song_path));
-    let mut disk_app = App::new_with_library(disk_proj, song_path, disk_lib).unwrap();
+    let mut disk_app = common::app_with_os_io(disk_proj, song_path, disk_lib);
     assert_eq!(
         disk_app.filter_grooves().len(),
         55,
@@ -1076,15 +1089,26 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         .position(|c| {
             matches!(
                 c.target,
-                cadence_app::ControlTarget::Param(cadence_core::params::ParamAddress::Effect {
+                cadence_app::ControlTarget::Param(cadence_core::params::ParamRef::Effect {
                     param: EffectParam::EnvPattern,
                     ..
                 })
             )
         })
         .unwrap();
-    disk_app.select_control(pat_idx);
-    disk_app.press_keys(["e", "l", "l", "Esc"]).unwrap();
+    disk_app.set_control_cursor(pat_idx);
+    disk_app
+        .apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+            row: pat_idx,
+            delta: 1,
+        })
+        .unwrap();
+    disk_app
+        .apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+            row: pat_idx,
+            delta: 1,
+        })
+        .unwrap();
     let stepped_55 = match disk_app.effect(disk_flt).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
@@ -1106,7 +1130,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     disk_app
         .press_keys([
             cadence_app::KeyStep::stroke("Esc"),
-            cadence_app::KeyStep::text(":Browse Filter Grooves"),
+            cadence_app::KeyStep::text("`Browse Filter Grooves"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
@@ -1119,14 +1143,14 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     disk_app
         .press_keys([
-            cadence_app::KeyStep::text(":Fork Filter Groove to Pattern"),
+            cadence_app::KeyStep::text("`Fork Filter Groove to Pattern"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
     assert_eq!(disk_app.project().nodes.len(), 1);
     disk_app
         .press_keys([
-            cadence_app::KeyStep::text(":Save Filter Groove to Bank"),
+            cadence_app::KeyStep::text("`Save Filter Groove to Bank"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
@@ -1145,13 +1169,14 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
 
     let root = repo_root();
     let factory_bytes = std::fs::read(root.join("presets/filter_grooves.json")).unwrap();
-    let factory_cat = FilterGrooveCatalog::parse_bytes(&factory_bytes).unwrap();
+    let factory_cat =
+        cadence_formats::filter_grooves::parse_filter_grooves_json(&factory_bytes).unwrap();
     let mem_io = Arc::new(MemoryHostIo::new("/virtual"));
     mem_io.set_filter_grooves(factory_cat);
 
     let mut project = Project::empty();
     let filter_id = project.max_id() + 1;
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: filter_id,
         name: "Rhythmic Filter".into(),
         bypassed: false,
@@ -1173,9 +1198,9 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     assert!(!app.dirty(), "fresh project must start clean");
 
     // 1. Live preview on a clean document must NOT mark App::dirty() (no false `[+]` badge).
-    app.press_keys(["P", "j"]).unwrap();
+    app.press_keys(["q", "g", "Down"]).unwrap();
     assert!(app.groove_browser_view().is_some());
-    let preview_slot = match app.audio_project().mixer.master.inserts[0].kind {
+    let preview_slot = match app.audio_project().master.chain[0].kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
     };
@@ -1216,7 +1241,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     app.press_keys(["Esc"]).unwrap();
     assert!(!app.is_jam());
     app.apply(Action::SetParam {
-        address: ParamAddress::Effect {
+        address: ParamRef::Effect {
             device: filter_id,
             param: cadence_core::mixer::EffectParam::EnvPattern,
         },
@@ -1236,31 +1261,37 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 4. Alt-c (Keep) during Groove Browser preview must also cancel preview cleanly so an
-    //    uncommitted preview slot cannot leak into the document.
-    app.press_keys(["P", "j"]).unwrap();
+    // 4. Alt+* chords (`Alt+c`, `Alt+Enter`) are gated out while Groove Browser is open so they
+    //    cannot preempt the modal or strand uncommitted previews; `Esc` restores slot 15 cleanly.
+    app.press_keys(["q", "g", "Down"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     assert_eq!(
-        match app.audio_project().mixer.master.inserts[0].kind {
+        match app.audio_project().master.chain[0].kind {
             EffectKind::Filter(fp) => fp.env_pattern,
             _ => unreachable!(),
         },
         16
     );
-    // Alt-c may return an error when no lane is focused to keep, OR succeed if a lane is focused;
-    // either way Groove Browser must already have cancelled & restored slot 15 before keep runs!
-    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT));
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT))
+        .unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+        .unwrap();
+    assert!(
+        app.groove_browser_view().is_some(),
+        "Alt chords must not preempt an open Groove Browser modal"
+    );
+    app.press_keys(["Esc"]).unwrap();
     assert!(
         app.groove_browser_view().is_none(),
-        "Alt-c must close Groove Browser"
+        "Esc must close Groove Browser cleanly"
     );
-    let after_alt_c = match app.effect(filter_id).unwrap().1.kind {
+    let after_cancel = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
     };
     assert_eq!(
-        after_alt_c, 15,
-        "Alt-c must restore pre-preview slot 15 without leaking slot 16"
+        after_cancel, 15,
+        "Esc must restore pre-preview slot 15 without leaking slot 16"
     );
 }
 
@@ -1272,44 +1303,43 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut app = common::app_with_os_io(Project::demo(), save_path, lib);
 
     let synth_id = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| !i.rack.has_samplers())
+        .voice_racks()
+        .find(|r| !r.voice_patch().unwrap().has_samplers())
         .unwrap()
         .id;
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "TestSamp".into(),
-        sound: SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
-    app.apply(Action::CreateInstrument {
+    let samp_id = app.selected_voice_rack_id().unwrap();
+    app.apply(Action::CreateRack {
         name: "TestKit".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
-    let kit_id = app.selected_instrument.unwrap();
+    let kit_id = app.selected_voice_rack_id().unwrap();
 
-    // 1. `Action::SetRack` validates structural Rack invariants (rejects empty zones).
+    // 1. `Action::SetRackPatch` validates structural Rack invariants (rejects empty zones).
     let invalid_rack = RackPatch {
         zones: Vec::new(),
         ..RackPatch::default_synth()
     };
     assert!(app
-        .apply(Action::SetRack {
-            instrument: synth_id,
-            rack: invalid_rack,
+        .apply(Action::SetRackPatch {
+            rack: synth_id,
+            patch: invalid_rack,
         })
         .is_err());
-    app.apply(Action::SetRack {
-        instrument: samp_id,
-        rack: RackPatch::default_sampler(),
+    app.apply(Action::SetRackPatch {
+        rack: samp_id,
+        patch: RackPatch::default_sampler(),
     })
     .unwrap();
 
@@ -1326,29 +1356,30 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
             420.0,
         )
         .unwrap();
-    InstrumentPreset::new("TestLead", Some("Synth".into()), acid_patch)
-        .save(&preset_file)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &preset_file,
+        &RackPreset::new("TestLead", Some("Synth".into()), acid_patch),
+    )
+    .unwrap();
 
     let corrupt_file = dir.path().join("corrupt.preset.json");
     std::fs::write(&corrupt_file, b"{ broken").unwrap();
     assert!(app
         .apply(Action::LoadPreset {
-            instrument: kit_id,
+            rack: kit_id,
             preset: corrupt_file.display().to_string(),
         })
         .is_err());
 
-    let before_load = app.instrument(samp_id).unwrap().rack.clone();
+    let before_load = app.voice_patch(samp_id).unwrap().clone();
     app.apply(Action::LoadPreset {
-        instrument: samp_id,
+        rack: samp_id,
         preset: preset_file.display().to_string(),
     })
     .unwrap();
     let loaded_cut = app
-        .instrument(samp_id)
+        .voice_patch(samp_id)
         .unwrap()
-        .rack
         .read_param_native(InstrumentParam::Module {
             zone: 1,
             module: 2,
@@ -1357,13 +1388,13 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         .unwrap();
     assert!((loaded_cut - 420.0).abs() < 1.0);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.instrument(samp_id).unwrap().rack, before_load);
+    assert_eq!(app.voice_patch(samp_id).unwrap(), &before_load);
 
-    // 3. Save via native FileDialogRequest::SaveInstrumentPreset.
-    app.open_instrument(synth_id).unwrap();
+    // 3. Save via native FileDialogRequest::SaveRackPreset.
+    app.open_rack(RackRef::Rack(synth_id)).unwrap();
     let saved_out = dir.path().join("saved-synth.preset.json");
     app.apply_file_dialog_result(
-        FileDialogRequest::SaveInstrumentPreset {
+        FileDialogRequest::SaveRackPreset {
             default_name: "saved-synth.preset.json".into(),
         },
         saved_out.clone(),
@@ -1372,14 +1403,14 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     assert!(saved_out.is_file());
 
     // 4. Rack sample readiness in Jam rejects unassigned & missing sample paths, and plays once loaded.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "UnloadedKit".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
-    let unloaded_kit = app.selected_instrument.unwrap();
-    app.open_instrument(unloaded_kit).unwrap();
+    let unloaded_kit = app.selected_voice_rack_id().unwrap();
+    app.open_rack(RackRef::Rack(unloaded_kit)).unwrap();
     app.set_jam_mode(true);
     assert!(app.is_jam(), "set_jam_mode(true) must enter Jam mode");
     let unassigned_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
@@ -1390,7 +1421,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     app.set_jam_mode(false);
 
     app.apply(Action::ZoneSetSample {
-        instrument: Some(unloaded_kit),
+        rack: Some(unloaded_kit),
         path: "./missing_hit.wav".into(),
     })
     .unwrap();
@@ -1406,7 +1437,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let hit_wav = dir.path().join("hit.wav");
     common::write_sine_wav(&hit_wav, 1, 44_100, 400, 440.0, 0.43);
     app.apply(Action::ZoneSetSample {
-        instrument: Some(unloaded_kit),
+        rack: Some(unloaded_kit),
         path: "./hit.wav".into(),
     })
     .unwrap();
@@ -1414,6 +1445,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let jam_ok = app
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(jam_ok.live_notes_on.len(), 1);
-    assert_eq!(jam_ok.live_notes_on[0].instrument_id, unloaded_kit);
+    assert!(
+        matches!(jam_ok.live_notes.as_slice(), [cadence_app::LiveNoteEvent::On(note)] if note.rack_id == unloaded_kit)
+    );
 }

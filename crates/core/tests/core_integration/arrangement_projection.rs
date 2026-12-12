@@ -1,13 +1,14 @@
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     arrangement_view::{
         adjacent_event, arrangement_notes, event_at, event_by_key, inspect_event,
         ArrangementRequest, EventCursor, EventKey, MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS,
     },
     material::{
-        InstrumentInstance, Lane, Launchable, LiveFlags, Node, NodeBody, NodeValue, PhaseMode,
-        Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+        Lane, Launchable, LiveFlags, Node, NodeBody, NodeValue, PhaseMode, Placement, Project,
+        TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
-    mixer::{Channel, ChannelKind, ChannelRef},
+    mixer::{Rack, RackRef},
     music::{ChordTone, NoteEvent, Pitch, StepChange, StepCondition},
     params::ValueMode,
     rack::RackPatch,
@@ -15,13 +16,13 @@ use cadence_core::{
 
 fn note(step: u32, degree: i16, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree + 1)
-        .with_velocity(0.8)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(0.8).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 fn fixture() -> Project {
     let mut project = Project::empty();
-    project.bars = 8;
+    project.bars = cadence_core::domain::BarCount::new(8).unwrap();
     project.nodes = vec![
         Node::named(
             1,
@@ -69,21 +70,13 @@ fn fixture() -> Project {
             },
         ),
     ];
-    for (channel, instrument, lane_id, placement_id, node_id) in
-        [(20, 21, 23, 24, 4), (30, 31, 33, 34, 1)]
-    {
-        project.mixer.channels.push(Channel::new(
-            channel,
-            ChannelKind::Audio,
-            format!("Audio{channel}"),
+    for (rack_id, lane_id, placement_id, node_id) in [(21, 23, 24, 4), (31, 33, 34, 1)] {
+        project.racks.push(Rack::voice(
+            rack_id,
+            format!("Synth{rack_id}"),
+            RackPatch::default_synth(),
         ));
-        project.instruments.push(InstrumentInstance {
-            id: instrument,
-            name: format!("Synth{instrument}"),
-            rack: RackPatch::default_synth(),
-            channel,
-        });
-        let mut lane = Lane::new(lane_id, format!("Lane{lane_id}"), instrument);
+        let mut lane = Lane::new(lane_id, format!("Lane{lane_id}"), rack_id);
         lane.launch.push(Launchable::new(node_id));
         lane.placements
             .push(Placement::new(placement_id, node_id, 0, 128));
@@ -145,8 +138,8 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_voice_transforms() 
         assert!(sample.eligible);
         let ev = &sample.events[usize::from(event.key.sub_step)];
         assert_eq!(event.midi, project.midi_of(ev.pitch));
-        assert_eq!(event.velocity, ev.velocity);
-        assert_eq!(event.gate, ev.gate);
+        assert_eq!(event.velocity, ev.velocity.as_f32());
+        assert_eq!(event.gate, ev.gate.as_f32());
     }
     let source_event = event_by_key(
         &project,
@@ -194,13 +187,13 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
     *events = vec![note(0, 0, 1.0).with_chord(vec![
         ChordTone {
             pitch: Pitch::degree(3),
-            velocity: 0.6,
-            gate: 7.5,
+            velocity: Velocity::new(0.6).unwrap(),
+            gate: NoteGate::new(7.5).unwrap(),
         },
         ChordTone {
             pitch: Pitch::degree(5),
-            velocity: 0.3,
-            gate: 16.0,
+            velocity: Velocity::new(0.3).unwrap(),
+            gate: NoteGate::new(16.0).unwrap(),
         },
     ])];
     project.lanes[1].placements[0].length_steps = 16;
@@ -270,8 +263,8 @@ fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources
             27,
             vec![note(27, 0, 12.0).with_chord(vec![ChordTone {
                 pitch: Pitch::degree(8),
-                velocity: 0.9,
-                gate: 9.0,
+                velocity: Velocity::new(0.9).unwrap(),
+                gate: NoteGate::new(9.0).unwrap(),
             }])],
         ));
     let compiled = project.compile().unwrap();
@@ -363,13 +356,13 @@ fn conditions_masks_and_lane_activation_match_the_finite_scheduled_song() {
     .unwrap()
     .is_none());
     flags
-        .set_channel_muted(ChannelRef::Channel(project.mixer.channels[1].id), true)
+        .set_rack_muted(RackRef::Rack(project.racks[1].id), true)
         .unwrap();
     let muted = project.compile_with_flags(&flags).unwrap();
     let muted_events =
         arrangement_notes(&project, &muted, &flags, request(0, 16, Some(33))).unwrap();
     assert_eq!(events.notes.len(), muted_events.notes.len());
-    assert!(muted_events.notes.iter().all(|n| n.channel_muted));
+    assert!(muted_events.notes.iter().all(|n| n.rack_muted));
     for (before, after) in events.notes.iter().zip(&muted_events.notes) {
         assert_eq!(before.key, after.key);
     }
@@ -401,8 +394,8 @@ fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
     };
     *events = vec![note(0, 0, 1.0).with_chord(vec![ChordTone {
         pitch: Pitch::degree(5),
-        velocity: 0.7,
-        gate: 1.0,
+        velocity: Velocity::new(0.7).unwrap(),
+        gate: NoteGate::new(1.0).unwrap(),
     }])];
     let compiled = project.compile().unwrap();
     let cursor = |song_step, tone| EventCursor {
@@ -499,16 +492,15 @@ fn shared_source_dags_are_traced_as_bounded_references() {
 fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncation() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    project.bars = 32;
+    project.bars = cadence_core::domain::BarCount::new(32).unwrap();
     project.lanes.clear();
-    project.instruments.clear();
-    project.mixer.channels.clear();
+    project.racks.clear();
     let dense = note(0, 0, 16.0).with_chord(
         (1..=5)
             .map(|i| ChordTone {
                 pitch: Pitch::degree(i + 1),
-                velocity: 0.5,
-                gate: 16.0,
+                velocity: Velocity::new(0.5).unwrap(),
+                gate: NoteGate::new(16.0).unwrap(),
             })
             .collect(),
     );
@@ -522,16 +514,11 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     )];
     for i in 0..16 {
         let id = 10 + i * 5;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(id, ChannelKind::Audio, format!("Audio{i}")));
-        project.instruments.push(InstrumentInstance {
-            id: id + 1,
-            name: format!("Synth{i}"),
-            rack: RackPatch::default_synth(),
-            channel: id,
-        });
+        project.racks.push(Rack::voice(
+            id + 1,
+            format!("Synth{i}"),
+            RackPatch::default_synth(),
+        ));
         let mut lane = Lane::new(id + 3, format!("Lane{i}"), id + 1);
         lane.launch.push(Launchable::new(1));
         lane.placements.push(Placement::new(id + 4, 1, 0, 512));
@@ -568,7 +555,7 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     let end = arrangement_notes(&project, &compiled, &flags, request(510, 16, None)).unwrap();
     assert_eq!(end.step_count, 2);
     let mut stale = project.clone();
-    stale.bars = 31;
+    stale.bars = cadence_core::domain::BarCount::new(31).unwrap();
     assert!(arrangement_notes(&stale, &compiled, &flags, request(0, 1, None)).is_err());
     let mut stale = project.clone();
     stale.lanes[0].placements[0].offset_steps = 1;
@@ -589,7 +576,7 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
 #[test]
 fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
     let mut project = fixture();
-    project.bars = 64; // 1024 steps
+    project.bars = cadence_core::domain::BarCount::new(64).unwrap(); // 1024 steps
     project.nodes.push(Node::named(
         10,
         "Substep Triplets",

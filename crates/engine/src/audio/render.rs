@@ -3,13 +3,20 @@ use super::engine::Engine;
 use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
-use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
-use cadence_core::mixer::{ChannelRef, EffectKind, MAX_MIXER_CHANNELS};
-use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
+use cadence_core::dsp::{
+    apply_stereo_edge_fades, linear_fade_out_gain, quantize_pcm_i16, quantize_pcm_i24,
+    sanitize_sample, AUDIO_SUB_BLOCK_FRAMES, PCM_24_MAX,
+};
+use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
+use cadence_core::material::Project;
+use cadence_core::mixer::{EffectKind, LiveFlags, RackRef, RackRole, MAX_RACKS};
+use cadence_core::runtime::{
+    sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
+    MIN_AUDIO_SAMPLE_RATE,
+};
 use cadence_core::score::ScoreWindow;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub fn render_wav_with_samples(
@@ -22,25 +29,28 @@ pub fn render_wav_with_samples(
     render_wav_with_samples_report(project, samples, path, bars, sample_rate).map(|_| ())
 }
 
-/// Whole-render observations from actual channel processing, before WAV fading.
+/// Whole-render observations from actual Rack processing, before WAV fading.
 /// `hot` latches when a 32-bit float bus exceeds 0 dBFS (`> 1.0`) on input or output
 /// (informational headroom, not audible clipping). `clipped` latches strictly on
-/// non-finite samples anywhere OR Master post-insert post-fader output `> 1.0`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RenderChannelReport {
-    pub channel: ChannelRef,
+/// non-finite samples anywhere OR Master post-chain post-fader output `> 1.0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderRackReport {
+    pub rack: RackRef,
+    pub role: RackRole,
     pub name: String,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    pub output_rms: [f32; 2],
+    pub stereo_correlation: f32,
     pub hot: bool,
     pub clipped: bool,
 }
 
-/// Whole-render dynamics telemetry for an active Compressor or Limiter insert device.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Whole-render dynamics telemetry for an active Compressor or Limiter chain effect device.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderEffectReport {
     pub device_id: u64,
-    pub channel: ChannelRef,
+    pub rack: RackRef,
     pub kind: EffectKind,
     pub max_gr_db: f32,
     pub avg_gr_db: f32,
@@ -48,7 +58,7 @@ pub struct RenderEffectReport {
 
 /// Measurements of written 16-bit PCM, normalized by i16::MAX. RMS and DC
 /// include silence; these are sample statistics, not perceptual loudness.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderSignalReport {
     pub frames: u64,
     pub peak: [f64; 2],
@@ -57,12 +67,12 @@ pub struct RenderSignalReport {
     pub full_scale_samples: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderReport {
     pub bars: u32,
     pub sample_rate: u32,
     pub frames: u64,
-    pub channels: Vec<RenderChannelReport>,
+    pub racks: Vec<RenderRackReport>,
     pub effects: Vec<RenderEffectReport>,
     pub output: RenderSignalReport,
     /// Last 500 ms, excluding the final 10 ms so the exporter fade cannot hide
@@ -164,9 +174,14 @@ pub fn render_schedule_measure(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    render_schedule_inner(schedule, start_step, steps, samples, sample_rate, |_, _| {
-        Ok(())
-    })
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?
+    .render(|_, _| Ok(()))
 }
 
 /// Renders `steps` steps from `start_step` into memory, returning both the
@@ -178,19 +193,14 @@ pub fn render_schedule_pcm(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[i16; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_inner(
+    RenderPlan::prepare(
         schedule,
         start_step,
         steps,
-        samples,
+        RenderBanks::Shared(samples),
         sample_rate,
-        |_, pcm| {
-            frames.push(pcm);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|_, pcm| pcm)
 }
 
 /// Renders `steps` steps from `start_step` into memory, returning both the
@@ -203,19 +213,14 @@ pub fn render_schedule_f32(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[f32; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_inner(
+    RenderPlan::prepare(
         schedule,
         start_step,
         steps,
-        samples,
+        RenderBanks::Shared(samples),
         sample_rate,
-        |stereo, _| {
-            frames.push(stereo);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|stereo, _| stereo)
 }
 
 /// Render `steps` steps from `start_step` through the production engine while watching
@@ -223,27 +228,26 @@ pub fn render_schedule_f32(
 /// captured at the end of the rendered window.
 pub fn render_rack_activity_snapshot(
     project: &ScoreWindow,
-    mut samples: SampleBank,
+    samples: SampleBank,
     sample_rate: u32,
     start_step: u64,
     steps: u64,
     instrument_id: u64,
     zone_id: u16,
 ) -> Result<RackActivityTelemetry> {
-    sort_sample_bank(&mut samples);
     let schedule = [(0u64, project)];
-    let frames = validate_render_schedule(&schedule, start_step, steps, &samples, sample_rate)?;
+    let plan = RenderPlan::prepare(
+        &schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
     shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
-    shared
-        .rack_watch_inst_id
-        .store(instrument_id, Ordering::Release);
-    let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
-    if start_step > 0 {
-        engine.seek_to_step(start_step);
-        engine.snap_controls_to_current_step();
-    }
+    shared.rack_watch_id.store(instrument_id, Ordering::Release);
+    let frames = plan.frames;
+    let mut engine = plan.start(shared);
     let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
     let mut index = 0u64;
     while index < frames {
@@ -254,6 +258,83 @@ pub fn render_rack_activity_snapshot(
     Ok(engine.rack_activity_snapshot())
 }
 
+/// Renders `steps` steps from `start_step` in memory with per-segment sample banks
+/// (preserving mid-schedule WAV swaps on the same sampler module) and returns its report.
+pub fn render_schedule_segments_measure(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Segments(segment_samples),
+        sample_rate,
+    )?
+    .render(|_, _| Ok(()))
+}
+
+/// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
+/// returning both the report and raw stereo 16-bit PCM frames.
+pub fn render_schedule_segments_pcm(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[i16; 2]>)> {
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Segments(segment_samples),
+        sample_rate,
+    )?
+    .collect_frames(|_, pcm| pcm)
+}
+
+/// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
+/// returning both the report and raw sanitized 32-bit float stereo frames.
+pub fn render_schedule_segments_f32(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[f32; 2]>)> {
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Segments(segment_samples),
+        sample_rate,
+    )?
+    .collect_frames(|stereo, _| stereo)
+}
+
+/// Renders `steps` steps from `start_step`, adopting each scheduled score
+/// and its corresponding per-segment [`SampleBank`] at its scheduled step.
+pub fn render_schedule_segments_report(
+    schedule: &[(u64, &ScoreWindow)],
+    segment_samples: Vec<SampleBank>,
+    start_step: u64,
+    steps: u64,
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Segments(segment_samples),
+        sample_rate,
+    )?
+    .write_wav(WavDestination::Export(path.as_ref()))
+}
+
 /// Renders `steps` steps from `start_step`, adopting each scheduled score
 /// exactly when the transport reaches its step. The first score plays from
 /// the start; later ones carry tempo, patch or mixer changes.
@@ -261,31 +342,19 @@ pub fn render_schedule_report(
     schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
     steps: u64,
-    mut samples: SampleBank,
+    samples: SampleBank,
     path: impl AsRef<Path>,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    sort_sample_bank(&mut samples);
-    let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
-    write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, frames, |writer| {
-        render_schedule_validated(
-            schedule,
-            start_step,
-            steps,
-            frames,
-            samples,
-            sample_rate,
-            |_, pcm| {
-                for sample in pcm {
-                    writer.write_sample(sample)?;
-                }
-                Ok(())
-            },
-        )
-    })
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?
+    .write_wav(WavDestination::Export(path.as_ref()))
 }
-
-static RENDER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> {
     let bytes_per_frame = u64::from(bits_per_sample / 8).saturating_mul(2);
@@ -305,98 +374,90 @@ fn sync_parent_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_parent_dir(_dir: &Path) {}
 
-/// Single atomic stereo PCM WAV writer shared by offline schedule renders,
-/// live tap exports, and 24-bit audio input recordings: validates sample rate +
-/// 4 GiB RIFF limit, creates parent directories, streams into a unique sibling
-/// temp file, finalizes + fsyncs before atomic rename, and removes the temp file
-/// on any failure.
+/// An export writes the user's chosen destination. A generated sample must
+/// still own an unused name at publication, even after a long recording.
+#[derive(Clone, Copy)]
+enum WavDestination<'a> {
+    Export(&'a Path),
+    NewSample(&'a Path),
+}
+
+impl<'a> WavDestination<'a> {
+    fn path(self) -> &'a Path {
+        match self {
+            Self::Export(path) | Self::NewSample(path) => path,
+        }
+    }
+
+    fn publish(self, file: tempfile::NamedTempFile) -> Result<()> {
+        match self {
+            Self::Export(path) => file.persist(path),
+            Self::NewSample(path) => file.persist_noclobber(path),
+        }
+        // Release the temporary file immediately, even if the host keeps the error.
+        .map_err(|err| err.error)
+        .with_context(|| format!("Saving WAV {}", self.path().display()))?;
+        Ok(())
+    }
+}
+
+/// Stream, finalize and sync a sibling file before publishing it under the
+/// destination policy. Dropping the temporary file cleans up every error path.
 fn write_stereo_wav_atomic<T>(
-    dest: &Path,
+    destination: WavDestination<'_>,
     sample_rate: u32,
     bits_per_sample: u16,
     expected_frames: u64,
-    write_samples: impl FnOnce(&mut hound::WavWriter<std::io::BufWriter<std::fs::File>>) -> Result<T>,
+    write_samples: impl FnOnce(
+        &mut hound::WavWriter<std::io::BufWriter<&mut std::fs::File>>,
+    ) -> Result<T>,
 ) -> Result<T> {
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "WAV sample rate must be between 8000 and 192000 Hz"
+        (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate),
+        "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
     );
     ensure!(
         bits_per_sample == 16 || bits_per_sample == 24,
         "WAV bit depth must be 16 or 24 bits"
     );
     ensure_riff_wav_stereo_size(expected_frames, bits_per_sample)?;
-    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Creating WAV directory {}", parent.display()))?;
-    }
+    let dest = destination.path();
+    dest.file_name()
+        .context("WAV destination needs a filename")?;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let name = dest
-        .file_name()
-        .context("WAV destination needs a filename")?
-        .to_string_lossy();
-    let temp = parent.join(format!(
-        ".{name}.{}.{}.wav.tmp",
-        std::process::id(),
-        RENDER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("Creating WAV directory {}", parent.display()))?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match regular output files, subject to the caller's umask.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut temp = builder
+        .prefix(".cadence-")
+        .suffix(".wav.tmp")
+        .tempfile_in(parent)
+        .with_context(|| format!("Creating temporary WAV for {}", dest.display()))?;
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
         bits_per_sample,
         sample_format: hound::SampleFormat::Int,
     };
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("creating {}", dest.display()))?;
-    let sync_handle = match file.try_clone() {
-        Ok(handle) => handle,
-        Err(err) => {
-            drop(file);
-            let _ = std::fs::remove_file(&temp);
-            return Err(err)
-                .with_context(|| format!("preparing sync handle for {}", dest.display()));
-        }
-    };
-    let mut writer = match hound::WavWriter::new(std::io::BufWriter::new(file), spec) {
-        Ok(writer) => writer,
-        Err(err) => {
-            drop(sync_handle);
-            let _ = std::fs::remove_file(&temp);
-            return Err(err).with_context(|| format!("creating {}", dest.display()));
-        }
-    };
-    match write_samples(&mut writer) {
-        Ok(value) => {
-            let commit = (|| -> Result<()> {
-                writer.finalize().context("finishing WAV file")?;
-                sync_handle
-                    .sync_all()
-                    .with_context(|| format!("syncing {}", dest.display()))?;
-                drop(sync_handle);
-                std::fs::rename(&temp, dest)
-                    .with_context(|| format!("saving {}", dest.display()))?;
-                sync_parent_dir(parent);
-                Ok(())
-            })();
-            if let Err(err) = commit {
-                let _ = std::fs::remove_file(&temp);
-                return Err(err);
-            }
-            Ok(value)
-        }
-        Err(err) => {
-            drop(writer);
-            drop(sync_handle);
-            let _ = std::fs::remove_file(&temp);
-            Err(err)
-        }
-    }
+    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(temp.as_file_mut()), spec)
+        .with_context(|| format!("Creating WAV {}", dest.display()))?;
+    let value = write_samples(&mut writer)?;
+    writer.finalize().context("Finishing WAV file")?;
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("Syncing WAV {}", dest.display()))?;
+    destination.publish(temp)?;
+    sync_parent_dir(parent);
+    Ok(value)
 }
 
 fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
@@ -477,150 +538,239 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
     secs
 }
 
-fn validate_render_schedule(
-    schedule: &[(u64, &ScoreWindow)],
-    start_step: u64,
-    steps: u64,
-    samples: &SampleBank,
-    sample_rate: u32,
-) -> Result<u64> {
-    let _ = schedule.first().context("Render needs a score")?;
-    ensure!(
-        schedule.windows(2).all(|w| w[0].0 <= w[1].0),
-        "Render schedule must be ordered"
-    );
-    for (_, score) in schedule {
-        score.validate()?;
-        ensure_sample_bank_ready(score, samples)?;
-    }
-    if !(8_000..=192_000).contains(&sample_rate) {
-        bail!("WAV sample rate must be between 8000 and 192000 Hz");
-    }
-    ensure!(steps > 0, "Render needs at least one step");
-    let end = start_step
-        .checked_add(steps)
-        .context("Render step range overflowed u64")?;
-    let mut seconds_frames = 0.0;
-    for (index, (from, score)) in schedule.iter().enumerate() {
-        // The first scheduled score always plays starting at `start_step` even when
-        // `schedule[0].0 > start_step`.
-        let from = if index == 0 {
-            start_step
-        } else {
-            (*from).max(start_step)
-        };
-        let until = schedule
-            .get(index + 1)
-            .map_or(end, |(next, _)| (*next).clamp(from, end));
-        if until > from {
-            seconds_frames += step_range_seconds(score, from, until) * sample_rate as f64;
-        }
-    }
-    let frames = seconds_frames.round() as u64;
-    ensure_riff_wav_stereo_size(frames, 16)?;
-    Ok(frames)
+/// A replay can share one bank or switch banks atomically with each published score.
+enum RenderBanks {
+    Shared(SampleBank),
+    Segments(Vec<SampleBank>),
 }
 
-fn render_schedule_inner(
-    schedule: &[(u64, &ScoreWindow)],
-    start_step: u64,
-    steps: u64,
-    mut samples: SampleBank,
+/// Prepared off the audio thread. The initial controls, sample bank and reported duration
+/// all refer to the same half-open slice of the schedule.
+struct RenderPlan<'a> {
+    initial: &'a ScoreWindow,
+    samples: SampleBank,
+    changes: Vec<(u64, &'a ScoreWindow, Option<SampleBank>)>,
     sample_rate: u32,
-    sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
-) -> Result<RenderReport> {
-    sort_sample_bank(&mut samples);
-    let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
-    render_schedule_validated(
-        schedule,
-        start_step,
-        steps,
-        frames,
-        samples,
-        sample_rate,
-        sink,
-    )
-}
-
-fn render_schedule_validated(
-    schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
     steps: u64,
     frames: u64,
-    samples: SampleBank,
-    sample_rate: u32,
-    mut sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
-) -> Result<RenderReport> {
-    let (_, project) = *schedule.first().context("Render needs a score")?;
-    let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
-    let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
-    if start_step > 0 {
-        engine.seek_to_step(start_step);
-        engine.snap_controls_to_current_step();
-    }
-    let mut upcoming = schedule.iter().skip(1).peekable();
-    let fade_frames = (sample_rate as u64 / 200).max(1);
-    let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
-    let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
-    let mut output = RenderSignalAccumulator::default();
-    let mut tail = RenderSignalAccumulator::default();
-    let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
-    let mut index = 0u64;
-    while index < frames {
-        // Publish after the previous step played and before this one does;
-        // the engine adopts pending scores at the start of each step.
-        while let Some((at, score)) = upcoming.next_if(|(at, _)| engine.play_step() >= *at) {
-            let _ = at;
-            engine.publish_score_update((*score).clone());
-        }
-        let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
-        let rendered = if upcoming.peek().is_some() {
-            engine.render_sub_block(&mut block[..chunk])
-        } else {
-            engine.render_block(&mut block[..chunk]);
-            chunk
-        };
-        for &raw in &block[..rendered] {
-            let stereo = raw.map(sanitize_sample);
-            let fade = if frames - index <= fade_frames {
-                (frames - index - 1) as f32 / fade_frames as f32
-            } else {
-                1.0
-            };
-            // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
-            let pcm = stereo
-                .map(|sample| (sample.clamp(-1.0, 1.0) * fade * i16::MAX as f32).round() as i16);
-            sink(stereo, pcm)?;
-            output.observe(pcm);
-            if (tail_start_frame..tail_end_frame).contains(&index) {
-                tail.observe(pcm);
+}
+
+impl<'a> RenderPlan<'a> {
+    fn prepare(
+        schedule: &[(u64, &'a ScoreWindow)],
+        start_step: u64,
+        steps: u64,
+        mut banks: RenderBanks,
+        sample_rate: u32,
+    ) -> Result<Self> {
+        ensure!(!schedule.is_empty(), "Render needs a score");
+        ensure!(
+            schedule.windows(2).all(|w| w[0].0 <= w[1].0),
+            "Render schedule must be ordered"
+        );
+        ensure!(
+            (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate),
+            "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
+        );
+        ensure!(steps > 0, "Render needs at least one step");
+        let end = start_step
+            .checked_add(steps)
+            .context("Render step range overflowed u64")?;
+        // Reject impossible spans before traversing a variable-tempo ring.
+        let min_frames = steps as f64
+            * step_seconds_for_bpm(cadence_core::dsp::MAX_TEMPO_BPM)
+            * f64::from(sample_rate);
+        ensure_riff_wav_stereo_size(min_frames.floor() as u64, 16)?;
+        match &mut banks {
+            RenderBanks::Shared(bank) => sort_sample_bank(bank),
+            RenderBanks::Segments(segments) => {
+                ensure!(
+                    segments.len() == schedule.len(),
+                    "Per-segment sample banks ({}) must match schedule segments ({})",
+                    segments.len(),
+                    schedule.len()
+                );
+                for bank in segments {
+                    sort_sample_bank(bank);
+                }
             }
-            index += 1;
         }
+        for (index, (_, score)) in schedule.iter().enumerate() {
+            let bank = match &banks {
+                RenderBanks::Shared(bank) => bank,
+                RenderBanks::Segments(segments) => &segments[index],
+            };
+            score.validate()?;
+            ensure_sample_bank_ready(score, bank)?;
+        }
+
+        // Before the first scheduled change, the first score is already in force.
+        // At a shared boundary the last publication wins, including at the render start.
+        let first = schedule
+            .partition_point(|(at, _)| *at <= start_step)
+            .saturating_sub(1);
+        let past_last = schedule.partition_point(|(at, _)| *at < end).max(first + 1);
+        let active = &schedule[first..past_last];
+        let initial = active[0].1;
+        let samples = match &mut banks {
+            RenderBanks::Shared(bank) => std::mem::take(bank),
+            RenderBanks::Segments(segments) => std::mem::take(&mut segments[first]),
+        };
+        let mut changes = Vec::with_capacity(active.len() - 1);
+        let mut duration = 0.0;
+        let mut from = start_step;
+        for (index, &(_, score)) in active.iter().enumerate() {
+            let until = active.get(index + 1).map_or(end, |(next, _)| *next);
+            if until > from {
+                duration += step_range_seconds(score, from, until) * f64::from(sample_rate);
+                if index > 0 {
+                    let update = match &mut banks {
+                        RenderBanks::Shared(_) => None,
+                        RenderBanks::Segments(segments) => {
+                            Some(std::mem::take(&mut segments[first + index]))
+                        }
+                    };
+                    changes.push((from, score, update));
+                }
+            }
+            from = until;
+        }
+        let frames = duration.round() as u64;
+        ensure_riff_wav_stereo_size(frames, 16)?;
+        Ok(Self {
+            initial,
+            samples,
+            changes,
+            sample_rate,
+            start_step,
+            steps,
+            frames,
+        })
     }
-    let (channels, effects) = engine.collect_render_telemetry();
-    let first = schedule[0].1;
-    let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
-        first.bars() as u32
-    } else {
-        steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
-    };
-    Ok(RenderReport {
-        bars: report_bars,
-        sample_rate,
-        frames,
-        channels,
-        effects,
-        output: output.finish(),
-        tail: tail.finish(),
-        tail_start_frame,
-        tail_end_frame,
-    })
+
+    fn start(self, shared: Arc<Shared>) -> Engine {
+        shared.playing.store(true, Ordering::Release);
+        Engine::new_at_step(
+            self.initial.clone(),
+            self.samples,
+            self.sample_rate,
+            self.start_step,
+            shared,
+        )
+    }
+
+    fn collect_frames<T>(
+        self,
+        select: impl Fn([f32; 2], [i16; 2]) -> T,
+    ) -> Result<(RenderReport, Vec<T>)> {
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(usize::try_from(self.frames)?)
+            .context("Allocating render frames")?;
+        let report = self.render(|stereo, pcm| {
+            frames.push(select(stereo, pcm));
+            Ok(())
+        })?;
+        Ok((report, frames))
+    }
+
+    fn write_wav(self, destination: WavDestination<'_>) -> Result<RenderReport> {
+        write_stereo_wav_atomic(destination, self.sample_rate, 16, self.frames, |writer| {
+            self.render(|_, pcm| {
+                for sample in pcm {
+                    writer.write_sample(sample)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn render(
+        mut self,
+        mut sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
+    ) -> Result<RenderReport> {
+        let Self {
+            initial: first,
+            start_step,
+            steps,
+            frames,
+            sample_rate,
+            ..
+        } = self;
+        let mut upcoming = std::mem::take(&mut self.changes).into_iter().peekable();
+        let mut engine = self.start(Shared::new_arc());
+        let fade_frames = end_fade_frames(sample_rate);
+        let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
+        let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
+        let mut output = RenderSignalAccumulator::default();
+        let mut tail = RenderSignalAccumulator::default();
+        let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        let mut index = 0u64;
+        while index < frames {
+            // Publish after the previous step played and before this one does;
+            // the engine adopts pending scores at the start of each step.
+            while let Some((_, score, seg_samples)) =
+                upcoming.next_if(|(at, _, _)| engine.play_step() >= *at)
+            {
+                engine.publish_score_update(score.clone(), seg_samples);
+            }
+            let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
+            let rendered = if upcoming.peek().is_some() {
+                engine.render_sub_block(&mut block[..chunk])
+            } else {
+                engine.render_block(&mut block[..chunk]);
+                chunk
+            };
+            for &raw in &block[..rendered] {
+                let stereo = raw.map(sanitize_sample);
+                let fade = end_fade_gain(index, frames, fade_frames);
+                // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
+                let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
+                sink(stereo, pcm)?;
+                output.observe(pcm);
+                if (tail_start_frame..tail_end_frame).contains(&index) {
+                    tail.observe(pcm);
+                }
+                index += 1;
+            }
+        }
+        let (racks, effects) = engine.collect_render_telemetry();
+        let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
+            first.bars() as u32
+        } else {
+            steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
+        };
+        Ok(RenderReport {
+            bars: report_bars,
+            sample_rate,
+            frames,
+            racks,
+            effects,
+            output: output.finish(),
+            tail: tail.finish(),
+            tail_start_frame,
+            tail_end_frame,
+        })
+    }
+}
+
+#[inline]
+fn end_fade_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 200).max(1)
+}
+
+#[inline]
+fn end_fade_gain(index: u64, total_frames: u64, fade_frames: usize) -> f32 {
+    if fade_frames == 0 || total_frames.saturating_sub(index) > fade_frames as u64 {
+        return 1.0;
+    }
+    let rem_after = total_frames.saturating_sub(index).saturating_sub(1) as usize;
+    linear_fade_out_gain(fade_frames.saturating_sub(rem_after), fade_frames)
 }
 
 /// Render an exact step span `[start_step, start_step + steps)` from `score` to a stereo
-/// 16-bit WAV file for resampling / bounce-to-sampler, creating parent directories if needed.
+/// 16-bit WAV sample, creating parent directories and refusing to overwrite an existing file.
 pub fn render_bounce_wav(
     score: &ScoreWindow,
     samples: SampleBank,
@@ -629,7 +779,14 @@ pub fn render_bounce_wav(
     path: impl AsRef<Path>,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    render_schedule_report(&[(0, score)], start_step, steps, samples, path, sample_rate)
+    RenderPlan::prepare(
+        &[(0, score)],
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?
+    .write_wav(WavDestination::NewSample(path.as_ref()))
 }
 
 /// Output paths and master telemetry from a multi-track stem export.
@@ -654,10 +811,35 @@ fn sanitize_stem_name(name: &str) -> String {
     }
     let trimmed = out.trim_matches('-');
     if trimmed.is_empty() {
-        "Channel".into()
+        "Rack".into()
     } else {
         trimmed.to_string()
     }
+}
+
+/// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
+/// (`01-<Name>.wav`, `02-<Name>.wav`, ...) using an explicit compiled filter groove bank.
+#[allow(clippy::too_many_arguments)]
+pub fn render_stems_with_grooves_and_samples_report(
+    project: &Project,
+    flags: &LiveFlags,
+    grooves: &Arc<[CompiledFilterPattern]>,
+    samples: SampleBank,
+    out_dir: impl AsRef<Path>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<StemExportSummary> {
+    render_stems_inner(
+        project,
+        flags,
+        grooves,
+        samples,
+        out_dir,
+        start_step,
+        steps,
+        sample_rate,
+    )
 }
 
 /// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
@@ -667,8 +849,32 @@ fn sanitize_stem_name(name: &str) -> String {
 /// parallel across scoped worker threads capped to [`std::thread::available_parallelism`],
 /// preserving deterministic filenames, `stem_paths` order, and error propagation.
 pub fn render_stems_with_samples_report(
-    project: &cadence_core::material::Project,
-    flags: &cadence_core::mixer::LiveFlags,
+    project: &Project,
+    flags: &LiveFlags,
+    samples: SampleBank,
+    out_dir: impl AsRef<Path>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+) -> Result<StemExportSummary> {
+    let grooves = FilterGrooveCatalog::empty_compiled();
+    render_stems_inner(
+        project,
+        flags,
+        &grooves,
+        samples,
+        out_dir,
+        start_step,
+        steps,
+        sample_rate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_stems_inner(
+    project: &Project,
+    flags: &LiveFlags,
+    grooves: &Arc<[CompiledFilterPattern]>,
     samples: SampleBank,
     out_dir: impl AsRef<Path>,
     start_step: u64,
@@ -681,24 +887,24 @@ pub fn render_stems_with_samples_report(
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Creating stems directory {}", dir.display()))?;
 
-    let master_score = project.compile_with_flags(flags)?;
+    let master_score = project.compile_with_grooves(flags, &[], Arc::clone(grooves))?;
     let master_path = dir.join("00-Master.wav");
 
-    let is_ancestor_group_muted = |mut out: ChannelRef| -> bool {
-        for _ in 0..MAX_MIXER_CHANNELS {
-            let ChannelRef::Channel(gid) = out else {
+    let is_ancestor_bus_muted = |mut out: RackRef| -> bool {
+        for _ in 0..MAX_RACKS {
+            let RackRef::Rack(bid) = out else {
                 return false;
             };
-            if flags.channel_muted(ChannelRef::Channel(gid)) {
+            if flags.rack_muted(RackRef::Rack(bid)) {
                 return true;
             }
-            let Some(group) = project.mixer.channels.iter().find(|c| c.id == gid) else {
+            let Some(bus) = project.rack(bid) else {
                 return false;
             };
-            if group.kind != cadence_core::mixer::ChannelKind::Group {
+            if bus.role() != RackRole::Bus {
                 return false;
             }
-            out = group.output;
+            out = bus.out.output;
         }
         false
     };
@@ -708,18 +914,15 @@ pub fn render_stems_with_samples_report(
 
     let mut stem_paths = Vec::new();
     let mut stem_idx = 1usize;
-    for ch in &project.mixer.channels {
-        if ch.kind != cadence_core::mixer::ChannelKind::Audio {
-            continue;
-        }
-        if flags.channel_muted(ChannelRef::Channel(ch.id)) || is_ancestor_group_muted(ch.output) {
+    for rack in project.voice_racks() {
+        if flags.rack_muted(RackRef::Rack(rack.id)) || is_ancestor_bus_muted(rack.out.output) {
             continue;
         }
         let mut solo_flags = flags.clone();
-        solo_flags.solo_channels.clear();
-        solo_flags.solo_channels.insert(ch.id);
-        let stem_score = project.compile_with_flags(&solo_flags)?;
-        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&ch.name));
+        solo_flags.solo_racks.clear();
+        solo_flags.solo_racks.insert(rack.id);
+        let stem_score = project.compile_with_grooves(&solo_flags, &[], Arc::clone(grooves))?;
+        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&rack.name));
         let stem_path = dir.join(filename);
         stem_paths.push(stem_path.clone());
         jobs.push((stem_score, stem_path));
@@ -817,31 +1020,32 @@ pub fn write_stereo_wav_16bit(
 ) -> Result<RenderSignalReport> {
     let total = frames.len() as u64;
     let fade_frames = if apply_end_fade {
-        (sample_rate as u64 / 200).max(1)
+        end_fade_frames(sample_rate)
     } else {
         0
     };
-    write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, total, |writer| {
-        let mut stats = RenderSignalAccumulator::default();
-        for (idx, &stereo) in frames.iter().enumerate() {
-            let fade = if fade_frames > 0 && total - (idx as u64) <= fade_frames {
-                (total - (idx as u64) - 1) as f32 / fade_frames as f32
-            } else {
-                1.0
-            };
-            let pcm = stereo.map(|s| {
-                (sanitize_sample(s).clamp(-1.0, 1.0) * fade * i16::MAX as f32).round() as i16
-            });
-            writer.write_sample(pcm[0])?;
-            writer.write_sample(pcm[1])?;
-            stats.observe(pcm);
-        }
-        Ok(stats.finish())
-    })
+    write_stereo_wav_atomic(
+        WavDestination::Export(path.as_ref()),
+        sample_rate,
+        16,
+        total,
+        |writer| {
+            let mut stats = RenderSignalAccumulator::default();
+            for (idx, &stereo) in frames.iter().enumerate() {
+                let fade = end_fade_gain(idx as u64, total, fade_frames);
+                let pcm =
+                    stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
+                writer.write_sample(pcm[0])?;
+                writer.write_sample(pcm[1])?;
+                stats.observe(pcm);
+            }
+            Ok(stats.finish())
+        },
+    )
 }
 
 /// Statistics returned after atomically finalizing a 24-bit recorded stereo WAV clip.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RecordedWavStats {
     pub frames: u64,
     pub sample_rate: u32,
@@ -851,12 +1055,18 @@ pub struct RecordedWavStats {
     pub full_scale_samples: u64,
 }
 
-const PCM_24_MAX: f64 = 8_388_607.0;
-
 /// Atomically write stereo 32-bit float frames to a 24-bit signed PCM WAV file,
 /// clamping strictly to `[-1.0, 1.0]` at the final `i24` quantization boundary.
 pub fn write_stereo_wav_24bit(
     path: impl AsRef<Path>,
+    sample_rate: u32,
+    frames: &[[f32; 2]],
+) -> Result<RecordedWavStats> {
+    write_pcm24(WavDestination::Export(path.as_ref()), sample_rate, frames)
+}
+
+fn write_pcm24(
+    destination: WavDestination<'_>,
     sample_rate: u32,
     frames: &[[f32; 2]],
 ) -> Result<RecordedWavStats> {
@@ -865,13 +1075,12 @@ pub fn write_stereo_wav_24bit(
         "Cannot write an empty 24-bit WAV recording"
     );
     let total = frames.len() as u64;
-    write_stereo_wav_atomic(path.as_ref(), sample_rate, 24, total, |writer| {
+    write_stereo_wav_atomic(destination, sample_rate, 24, total, |writer| {
         let mut peak = [0.0_f64; 2];
         let mut full_scale = 0_u64;
         for &stereo in frames {
             for (ch, s) in stereo.into_iter().enumerate() {
-                let clamped = f64::from(sanitize_sample(s).clamp(-1.0, 1.0));
-                let quant = (clamped * PCM_24_MAX).round() as i32;
+                let quant = quantize_pcm_i24(s);
                 let norm = f64::from(quant).abs() / PCM_24_MAX;
                 peak[ch] = peak[ch].max(norm);
                 if quant.unsigned_abs() >= PCM_24_MAX as u32 {
@@ -893,7 +1102,7 @@ pub fn write_stereo_wav_24bit(
 
 /// Apply round-trip latency compensation (`trim_leading_frames > 0` skips leading frames,
 /// `< 0` prepends bounded silence), smooth 1.5 ms edge micro-ramps to prevent clicks, and
-/// atomically write a portable 24-bit stereo WAV recording.
+/// atomically publish a new 24-bit stereo WAV recording without replacing an existing file.
 pub fn finalize_recording_wav(
     frames: &[[f32; 2]],
     sample_rate: u32,
@@ -919,23 +1128,95 @@ pub fn finalize_recording_wav(
 
     // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
     let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
-    if ramp > 0 {
-        let len = processed.len();
-        for i in 0..ramp {
-            let g = i as f32 / ramp as f32;
-            processed[i][0] *= g;
-            processed[i][1] *= g;
-            let tail = len - 1 - i;
-            processed[tail][0] *= g;
-            processed[tail][1] *= g;
-        }
-    }
-    write_stereo_wav_24bit(dest, sample_rate, &processed)
+    apply_stereo_edge_fades(&mut processed, ramp, ramp);
+    write_pcm24(
+        WavDestination::NewSample(dest.as_ref()),
+        sample_rate,
+        &processed,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_samples_preserve_existing_audio_and_exports_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("take.wav");
+        let frames = [[0.25, -0.25]; 64];
+        let fx = crate::test_fixtures::kitchen_sink_fixture(8_000);
+
+        finalize_recording_wav(&frames, 8_000, 0, &dest).unwrap();
+        let recorded = std::fs::read(&dest).unwrap();
+        for err in [
+            finalize_recording_wav(&frames, 8_000, 4, &dest).unwrap_err(),
+            render_bounce_wav(&fx.score, fx.samples.clone(), 0, 1, &dest, 8_000).unwrap_err(),
+        ] {
+            assert_eq!(
+                err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(std::fs::read(&dest).unwrap(), recorded);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
+
+        render_schedule_report(&[(0, &fx.score)], 0, 1, fx.samples, &dest, 8_000).unwrap();
+        assert_eq!(
+            hound::WavReader::open(&dest)
+                .unwrap()
+                .spec()
+                .bits_per_sample,
+            16
+        );
+        write_stereo_wav_24bit(&dest, 8_000, &frames).unwrap();
+        assert_eq!(
+            hound::WavReader::open(&dest)
+                .unwrap()
+                .spec()
+                .bits_per_sample,
+            24
+        );
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_name_claimed_mid_render_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bounce.wav");
+        let err =
+            write_stereo_wav_atomic(WavDestination::NewSample(&dest), 8_000, 16, 1, |writer| {
+                writer.write_sample(1_i16)?;
+                writer.write_sample(-1_i16)?;
+                assert!(!dest.exists());
+                std::fs::write(&dest, b"another recording")?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"another recording");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_wav_writes_drop_the_temporary_file_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("interrupted.wav");
+        for destination in [
+            WavDestination::NewSample(&dest),
+            WavDestination::Export(&dest),
+        ] {
+            let result: Result<()> = write_stereo_wav_atomic(destination, 8_000, 16, 1, |writer| {
+                writer.write_sample(1_i16)?;
+                bail!("interrupted")
+            });
+            assert!(result.is_err());
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
+    }
 
     #[test]
     fn render_schedule_creates_parent_dirs_and_guards_step_overflow() {
@@ -958,7 +1239,13 @@ mod tests {
         assert!(report.frames > 0);
 
         // Overflowing `start_step + steps` returns a clean error instead of wrapping or panicking.
-        let err = validate_render_schedule(&[(0, &fx.score)], u64::MAX - 4, 16, &fx.samples, 8_000);
+        let err = RenderPlan::prepare(
+            &[(0, &fx.score)],
+            u64::MAX - 4,
+            16,
+            RenderBanks::Shared(fx.samples),
+            8_000,
+        );
         assert!(err.is_err());
     }
 }

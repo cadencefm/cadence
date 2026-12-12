@@ -1,28 +1,28 @@
-//! Project document lifecycle, sample reloading, export, and structured JSON request responses.
+//! Project document lifecycle, sample reloading, export, and revision-checked execution.
 use crate::*;
 
 impl App {
-    pub(super) fn apply_inspect_assets(&self) -> Outcome {
+    pub(crate) fn apply_inspect_assets(&self) -> Outcome {
         Outcome {
-            inspection: Some(self.inspect_assets()),
+            inspection: Some(InspectionReport::Assets(self.inspect_assets())),
             ..Outcome::default()
         }
     }
 
-    pub(super) fn apply_reload_samples(&mut self) -> Outcome {
-        self.assets.library.invalidate_decoded_cache();
+    pub(crate) fn apply_reload_samples(&mut self) -> Outcome {
+        self.assets.invalidate_samples();
         self.sync_loaded_samples();
-        self.status = format!(
+        self.feedback.show(format!(
             "Reloaded samples · {} unavailable",
-            self.assets.issues.len()
-        );
+            self.assets.issues().len()
+        ));
         Outcome {
             samples_changed: true,
             ..Outcome::default()
         }
     }
 
-    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
+    pub(crate) fn apply_reload_presets(&mut self) -> Outcome {
         self.reload_presets_with_status();
         Outcome {
             changed: true,
@@ -30,12 +30,12 @@ impl App {
         }
     }
 
-    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
         self.save_portable_bundle_to(&dir)?;
         Ok(Outcome::default())
     }
 
-    pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
+    pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
         let normalized = profile.trim().to_ascii_lowercase();
         ensure!(
             matches!(
@@ -53,57 +53,76 @@ impl App {
         Ok(self.apply_builtin_midi_profile(&normalized, false))
     }
 
-    pub(super) fn apply_configure_audio_input(
+    pub(crate) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,
         mode: Option<cadence_core::runtime::AudioInputMode>,
         latency_ms: Option<f32>,
         monitor: Option<cadence_core::runtime::InputMonitorMode>,
     ) -> Result<Outcome> {
-        let mut out = Outcome::default();
-        if let Some(dev) = device {
-            out.merge(self.set_audio_input_choice(dev));
+        use crate::preferences::InputEdit;
+        self.configure_audio_input(
+            [
+                device.map(InputEdit::Device),
+                mode.map(InputEdit::Mode),
+                latency_ms.map(InputEdit::Latency),
+                monitor.map(InputEdit::Monitor),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
+
+    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
+        let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
+        let preview = self.cancel_active_preview_browser()?;
+        let saved = self.build_saved_project(&parent);
+        document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
+        let base_changed = parent != *self.doc.asset_base();
+        let bindings_changed = document::sample_bindings_changed(self.doc.project(), &saved);
+        self.doc.record_saved_at(saved, parent, path.clone());
+        if base_changed {
+            self.refresh_catalogs(state::CatalogRefresh::Project);
         }
-        if let Some(m) = mode {
-            out.merge(self.set_audio_input_mode_choice(m));
+        if base_changed || bindings_changed {
+            self.sync_loaded_samples();
         }
-        if let Some(ms) = latency_ms {
-            ensure!(ms.is_finite(), "Recording latency trim must be finite");
-            out.merge(self.set_audio_latency_trim_ms(ms));
-        }
-        if let Some(mon) = monitor {
-            out.merge(self.set_audio_input_monitor_choice(mon));
+        self.feedback.show(format!("Saved {}", path.display()));
+        self.note_project_success(&path);
+        let mut out = Outcome {
+            samples_changed: base_changed || bindings_changed,
+            ..Outcome::default()
+        };
+        out.merge(preview);
+        if let Some(pending) = self.overlays.take_pending_confirm() {
+            self.overlays.take_file_hub();
+            let next = self.execute_confirmed_action(pending)?;
+            out.merge(next);
         }
         Ok(out)
     }
 
-    pub(super) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.save_project(&path)?;
-        self.doc.mark_saved();
-        self.doc.set_save_path(path.clone());
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
-        self.status = format!("Saved {}", path.display());
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
-        if cadence_formats::find_import_format_for_path(&path).is_some() {
-            return self.apply_import_rbs(path);
+    pub(crate) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
+        if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
+            || self.io.is_known_import_path(&path)
+        {
+            return self.apply_import_external(path);
         }
         let (project, flags) = load_document_with_io(self.io.as_ref(), &path)?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
-        self.replace_document(project, flags, base, path, false)
+        let outcome = self.replace_document(project, flags, base, path.clone(), false)?;
+        self.note_project_success(&path);
+        Ok(outcome)
     }
 
-    pub(super) fn apply_import_rbs(&mut self, path: PathBuf) -> Result<Outcome> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("rbs");
-        let Some(spec) = cadence_formats::find_import_format_by_ext(ext) else {
-            anyhow::bail!(
-                "ReBirth .rbs support is disabled in this build (compile with --features rbs)"
-            );
+    pub(crate) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let Some(spec) = crate::find_import_format_for_path(self.io.as_ref(), &path) else {
+            // Surface the host's format-specific disabled-feature or unsupported-format error.
+            let _ = self
+                .io
+                .import_bytes_with_presets(ext, &[], "", self.presets())?;
+            anyhow::bail!("Unsupported import format for {}", path.display());
         };
         let bytes = self
             .io
@@ -112,17 +131,12 @@ impl App {
         let fallback = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("ReBirth Song");
-        let imported = cadence_formats::import_bytes_with_presets(
-            ext,
-            &bytes,
-            fallback,
-            &self.assets.presets,
-        )?;
+            .unwrap_or(spec.label);
+        let imported = self
+            .io
+            .import_bytes_with_presets(ext, &bytes, fallback, self.presets())?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
         let json_path = path.with_extension("cadence.json");
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
         let out = self.replace_document(
             imported.project,
             LiveFlags::default(),
@@ -130,14 +144,15 @@ impl App {
             json_path,
             true,
         )?;
-        self.status = imported.status_line;
+        self.feedback.show(imported.status_line);
+        self.note_project_success(&path);
         Ok(out)
     }
 
-    pub(super) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
-        let mut project = Project::empty_with_config(&self.config);
+    pub(crate) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
+        let mut project = Project::empty_with_config(self.preferences.get());
         if let Some(title) = title {
-            project.title = title;
+            project.title = cadence_core::domain::SongName::new(title, "Project")?;
         }
         let untitled_path = self.doc.asset_base().join("untitled.json");
         self.replace_document(
@@ -149,122 +164,40 @@ impl App {
         )
     }
 
-    pub(super) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
-        self.ensure_samples_ready()?;
-        let project = self.doc.project();
-        let bars = bars.unwrap_or(project.bars as u32);
-        let steps = project.bar_map().bar_start(bars as usize);
-        self.status = format!("Rendered {}", path.display());
+    pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
+        let scope = if bars.is_some() {
+            ExportScopeKind::CustomBars
+        } else {
+            ExportScopeKind::FullSong
+        };
+        let export = self.build_export_request(
+            path,
+            ExportMode::MasterWav,
+            scope,
+            bars.unwrap_or_default(),
+            self.effective_audio_sample_rate(0),
+        )?;
+        self.feedback
+            .show(format!("Exporting {}...", export.path.display()));
         Ok(Outcome {
-            export: Some(ExportRequest {
-                path,
-                bars,
-                start_step: 0,
-                steps,
-                sample_rate: 48_000,
-                mode: ExportMode::MasterWav,
-                use_take: false,
-            }),
+            export: Some(export),
             ..Outcome::default()
         })
     }
 
-    /// Full structured state JSON for standard `--script`, `--stdio`, and `--ctl` responses.
-    pub fn full_state_response_json(
-        &self,
-        id: Option<serde_json::Value>,
-        inspection: Option<serde_json::Value>,
-    ) -> serde_json::Value {
-        serde_json::json!({
-            "id": id,
-            "ok": true,
-            "revision": self.doc.revision(),
-            "message": self.status,
-            "status": self.status,
-            "dirty": self.doc.dirty(),
-            "bpm": self.doc.project().bpm,
-            "time_signature": self.doc.project().time_signature.label(),
-            "project": self.doc.project(),
-            "flags": self.doc.flags(),
-            "selection": {
-                "workspace": self.workspace(),
-                "arrange_view": self.arrange_ui.view,
-                "arrange_step": self.arrange_ui.step,
-                "event": self.selected_arrangement_event().map(|n| n.key),
-                "node": self.selected_node,
-                "lane": self.selected_lane,
-                "placement": self.selected_placement,
-                "instrument": self.selected_instrument,
-                "channel": self.selected_channel,
-                "scope": self.scope,
-                "deck": {
-                    "target": self.detail,
-                    "visible": self.view_state.deck_visible,
-                    "pinned": self.view_state.deck_pinned,
-                    "zoomed": self.view_state.deck_zoomed,
-                }
-            },
-            "inspection": inspection,
-            "ready": self.ready(),
-            "sample_issues": self.assets.issues,
-            "required_sample_issues": self.required_sample_issues(),
-            "audition": self.audition_node(),
-            "follow": self.follow_mode(),
-            "live": self.live_state_json(),
-        })
-    }
-
-    /// Lightweight response JSON omitting the full `Project` / `LiveFlags` dump for fast polling.
-    pub fn compact_state_response_json(
-        &self,
-        id: Option<serde_json::Value>,
-        inspection: Option<serde_json::Value>,
-    ) -> serde_json::Value {
-        let mut reply = serde_json::json!({
-            "id": id,
-            "ok": true,
-            "revision": self.doc.revision(),
-            "playing": self.transport.playing,
-            "step": self.transport.step,
-            "bpm": self.doc.project().bpm,
-            "time_signature": self.doc.project().time_signature.label(),
-            "status": self.status,
-            "message": self.status,
-            "dirty": self.doc.dirty(),
-            "ready": self.ready(),
-            "channel_meters": serde_json::json!([]),
-            "effect_meters": serde_json::json!([]),
-        });
-        if let Some(insp) = inspection {
-            reply["inspection"] = insp;
+    /// Apply an [`Action`] after verifying an optional expected document revision.
+    pub fn apply_checked(
+        &mut self,
+        expected_revision: Option<u64>,
+        action: Action,
+    ) -> Result<Outcome> {
+        if let Some(revision) = expected_revision {
+            ensure!(
+                revision == self.doc.revision(),
+                "Revision conflict: expected {revision}, current {}",
+                self.doc.revision()
+            );
         }
-        reply
-    }
-
-    pub fn execute_request(&mut self, request: Request) -> (serde_json::Value, Outcome) {
-        let result = (|| {
-            if let Some(revision) = request.expected_revision {
-                ensure!(
-                    revision == self.doc.revision(),
-                    "Revision conflict: expected {revision}, current {}",
-                    self.doc.revision()
-                );
-            }
-            self.apply(request.action)
-        })();
-        match result {
-            Ok(out) => {
-                let reply = if request.compact {
-                    self.compact_state_response_json(request.id, out.inspection.clone())
-                } else {
-                    self.full_state_response_json(request.id, out.inspection.clone())
-                };
-                (reply, out)
-            }
-            Err(error) => (
-                serde_json::json!({"id":request.id,"ok":false,"revision":self.doc.revision(),"error":format!("{error:#}")}),
-                Outcome::default(),
-            ),
-        }
+        self.apply(action)
     }
 }

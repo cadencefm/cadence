@@ -6,26 +6,82 @@ use super::controls::{
 };
 use super::model::{
     DrumPattern, MixerChannelInit, RbsHeaderPreview, RbsSong, RbsVersion, Tb303Pattern, Tb303Step,
-    TrackEvent,
+    TrackEvent, RBS_PATTERN_COUNT,
 };
 use super::{
     clamp_bpm, decode_zstring, read_u32_be, sanitize_title, sanitize_title_opt, MAX_RBS_POS,
     TICKS_PER_BAR,
 };
-use anyhow::{ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use cadence_core::material::MAX_BARS;
 
-pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+/// Validate the outer `CAT .... RB40` container header with overflow-safe bounds
+/// checks and return the body slice immediately following `"RB40"`.
+fn rb40_body(bytes: &[u8]) -> Result<&[u8]> {
     let total_size = read_u32_be(bytes, 4)? as usize;
-    ensure!(
-        total_size >= 4 && 8 + total_size <= bytes.len(),
-        "Invalid IFF CAT chunk size ({total_size}) for {} byte file",
-        bytes.len()
-    );
+    let end = 8usize
+        .checked_add(total_size)
+        .filter(|&e| total_size >= 4 && e <= bytes.len())
+        .with_context(|| {
+            format!(
+                "Invalid IFF CAT chunk size ({total_size}) for {} byte file",
+                bytes.len()
+            )
+        })?;
     ensure!(
         &bytes[8..12] == b"RB40",
         "Expected IFF container type 'RB40'"
     );
+    Ok(&bytes[12..end])
+}
+
+/// Overflow-safe IFF chunk iterator yielding `(tag, payload)` pairs with even-byte
+/// pad skipping across `RB40`, `DEVL`, and `TRKL` containers.
+struct IffChunkIter<'a> {
+    buf: &'a [u8],
+    off: usize,
+    scope: &'static str,
+}
+
+impl<'a> IffChunkIter<'a> {
+    fn new(buf: &'a [u8], scope: &'static str) -> Self {
+        Self { buf, off: 0, scope }
+    }
+}
+
+impl<'a> Iterator for IffChunkIter<'a> {
+    type Item = Result<(&'a [u8; 4], &'a [u8])>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let hdr_end = self.off.checked_add(8)?;
+        if hdr_end > self.buf.len() {
+            return None;
+        }
+        let tag: &'a [u8; 4] = self.buf[self.off..self.off + 4].try_into().ok()?;
+        let sz = match read_u32_be(self.buf, self.off + 4) {
+            Ok(v) => v as usize,
+            Err(err) => return Some(Err(err)),
+        };
+        let payload_end = match hdr_end.checked_add(sz) {
+            Some(end) if end <= self.buf.len() => end,
+            _ => {
+                self.off = self.buf.len();
+                return Some(Err(anyhow::anyhow!(
+                    "Chunk {:?} exceeds {} bounds",
+                    tag,
+                    self.scope
+                )));
+            }
+        };
+        let payload = &self.buf[hdr_end..payload_end];
+        let pad = sz & 1;
+        self.off = payload_end.saturating_add(pad);
+        Some(Ok((tag, payload)))
+    }
+}
+
+pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+    let body = rb40_body(bytes)?;
 
     let mut version = RbsVersion::default();
     let mut title = String::new();
@@ -37,14 +93,8 @@ pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHea
     let mut saw_glob = false;
     let mut trkl_slice: Option<&[u8]> = None;
 
-    let end = 8 + total_size;
-    let mut off = 12;
-    while off + 8 <= end {
-        let tag = &bytes[off..off + 4];
-        let sz = read_u32_be(bytes, off + 4)? as usize;
-        off += 8;
-        ensure!(off + sz <= end, "Chunk {:?} exceeds RB40 bounds", tag);
-        let payload = &bytes[off..off + sz];
+    for chunk in IffChunkIter::new(body, "RB40") {
+        let (tag, payload) = chunk?;
         match tag {
             b"HEAD" => {
                 ensure!(payload.len() >= 10, "HEAD chunk truncated");
@@ -84,7 +134,6 @@ pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHea
             }
             _ => {}
         }
-        off += sz + (sz & 1);
     }
 
     ensure!(saw_head && saw_glob, "Missing required HEAD or GLOB chunk");
@@ -117,16 +166,7 @@ pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHea
 }
 
 pub(super) fn parse_rbs_iff(bytes: &[u8]) -> Result<RbsSong> {
-    let total_size = read_u32_be(bytes, 4)? as usize;
-    ensure!(
-        total_size >= 4 && 8 + total_size <= bytes.len(),
-        "Invalid IFF CAT chunk size ({total_size}) for {} byte file",
-        bytes.len()
-    );
-    ensure!(
-        &bytes[8..12] == b"RB40",
-        "Expected IFF container type 'RB40'"
-    );
+    let body = rb40_body(bytes)?;
 
     let mut song = RbsSong::default();
     let mut saw_head = false;
@@ -134,14 +174,8 @@ pub(super) fn parse_rbs_iff(bytes: &[u8]) -> Result<RbsSong> {
     let mut devl_slice: Option<&[u8]> = None;
     let mut trkl_slice: Option<&[u8]> = None;
 
-    let end = 8 + total_size;
-    let mut off = 12;
-    while off + 8 <= end {
-        let tag = &bytes[off..off + 4];
-        let sz = read_u32_be(bytes, off + 4)? as usize;
-        off += 8;
-        ensure!(off + sz <= end, "Chunk {:?} exceeds RB40 bounds", tag);
-        let payload = &bytes[off..off + sz];
+    for chunk in IffChunkIter::new(body, "RB40") {
+        let (tag, payload) = chunk?;
         match tag {
             b"HEAD" => {
                 ensure!(payload.len() >= 10, "HEAD chunk truncated");
@@ -189,7 +223,6 @@ pub(super) fn parse_rbs_iff(bytes: &[u8]) -> Result<RbsSong> {
             }
             _ => {}
         }
-        off += sz + (sz & 1);
     }
 
     ensure!(saw_head && saw_glob, "Missing required HEAD or GLOB chunk");
@@ -236,14 +269,9 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
         })
         .key();
 
-    let mut off = 0;
     let mut tb303_seen = 0usize;
-    while off + 8 <= buf.len() {
-        let tag = &buf[off..off + 4];
-        let sz = read_u32_be(buf, off + 4)? as usize;
-        off += 8;
-        ensure!(off + sz <= buf.len(), "DEVL chunk exceeds bounds");
-        let p = &buf[off..off + sz];
+    for chunk in IffChunkIter::new(buf, "DEVL") {
+        let (tag, p) = chunk?;
 
         match tag {
             b"MIXR" => {
@@ -312,8 +340,7 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
                 if tb303_seen < 2 {
                     let dev = &mut song.tb303[tb303_seen];
                     dev.params.copy_from_slice(&p[0..9]);
-                    dev.patterns.clear();
-                    for pat_idx in 0..32 {
+                    for pat_idx in 0..RBS_PATTERN_COUNT {
                         let base = 9 + pat_idx * 34;
                         let mut pat = Tb303Pattern {
                             shuffle: p[base] != 0,
@@ -333,7 +360,7 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
                                 rest: flags & 0x10 != 0,
                             };
                         }
-                        dev.patterns.push(pat);
+                        dev.patterns[pat_idx] = pat;
                     }
                     tb303_seen += 1;
                 }
@@ -346,8 +373,7 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
                         song.tr808.params[idx] = (song.tr808.params[idx] / 2).saturating_add(32);
                     }
                 }
-                song.tr808.patterns.clear();
-                for pat_idx in 0..32 {
+                for pat_idx in 0..RBS_PATTERN_COUNT {
                     let base = 30 + pat_idx * 194;
                     let mut pat = DrumPattern {
                         shuffle: p[base] != 0,
@@ -360,14 +386,13 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
                             *cell = u8::from(p[s_off + voice] != 0);
                         }
                     }
-                    song.tr808.patterns.push(pat);
+                    song.tr808.patterns[pat_idx] = pat;
                 }
             }
             b"909 " => {
                 ensure!(p.len() >= 6239, "909 chunk truncated");
                 song.tr909.params.copy_from_slice(&p[0..30]);
-                song.tr909.patterns.clear();
-                for pat_idx in 0..32 {
+                for pat_idx in 0..RBS_PATTERN_COUNT {
                     // 30 param bytes + 1 reserved byte = patterns begin at offset 31.
                     let base = 31 + pat_idx * 194;
                     let mut pat = DrumPattern {
@@ -379,12 +404,11 @@ fn parse_devl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
                         let s_off = base + 2 + step_idx * 12;
                         step_voices.copy_from_slice(&p[s_off..s_off + 12]);
                     }
-                    song.tr909.patterns.push(pat);
+                    song.tr909.patterns[pat_idx] = pat;
                 }
             }
             _ => {}
         }
-        off += sz + (sz & 1);
     }
     Ok(())
 }
@@ -405,19 +429,17 @@ fn parse_trkl(buf: &[u8], song: &mut RbsSong) -> Result<()> {
         })
         .key();
 
-    let mut off = 0;
     let mut track_idx = 0usize;
-    while off + 8 <= buf.len() && track_idx < 9 {
-        let tag = &buf[off..off + 4];
-        let sz = read_u32_be(buf, off + 4)? as usize;
-        off += 8;
-        ensure!(off + sz <= buf.len(), "TRAK chunk exceeds bounds");
+    for chunk in IffChunkIter::new(buf, "TRKL") {
+        if track_idx >= 9 {
+            break;
+        }
+        let (tag, payload) = chunk?;
         if tag == b"TRAK" {
-            let events = parse_single_trak(&buf[off..off + sz], track_idx, is_4_0, pre_4_2)?;
+            let events = parse_single_trak(payload, track_idx, is_4_0, pre_4_2)?;
             song.tracks[track_idx] = events;
             track_idx += 1;
         }
-        off += sz + (sz & 1);
     }
     Ok(())
 }
@@ -436,20 +458,26 @@ pub(super) fn parse_single_trak(
     let mut abs_pos: u32 = 0;
     let mut last_comp_pos: i64 = 0;
     let mut last_pcf_pos: i64 = 0;
-    let mut out: Vec<TrackEvent> = Vec::with_capacity(count.min(16_384));
+    let max_possible = payload.len().saturating_sub(4) / 3;
+    let mut out: Vec<TrackEvent> = Vec::with_capacity(count.min(max_possible).min(16_384));
 
     for _ in 0..count {
         if cursor >= payload.len() {
             break;
         }
-        // Arbitrary-length MIDI VLQ keeping low 32 bits (handles historical >4-byte deltas cleanly).
+        // Up to 5-byte MIDI VLQ keeping low 32 bits (covers signed 32-bit backward deltas).
         let mut delta: u32 = 0;
+        let mut vlq_bytes = 0u8;
         loop {
             let Some(&byte) = payload.get(cursor) else {
                 out.sort_by_key(|ev| ev.pos);
                 return Ok(out);
             };
             cursor += 1;
+            vlq_bytes += 1;
+            if vlq_bytes > 5 {
+                bail!("Malformed IFF TRAK VLQ (> 5 bytes)");
+            }
             delta = (delta.wrapping_shl(7)) | u32::from(byte & 0x7F);
             if byte & 0x80 == 0 {
                 break;

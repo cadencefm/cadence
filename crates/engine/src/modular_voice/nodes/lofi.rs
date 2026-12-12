@@ -6,7 +6,7 @@ use super::{
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    smooth_step_f32, LoFiProcessor, LogSmoother, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ,
+    smooth_step_f32, LoFiProcessor, LogSmoother, ModalResonator, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ,
 };
 use cadence_core::rack::{LoFiModule, ModuleKind, ModuleKindTag, ModuleParam};
 
@@ -128,5 +128,10 @@ impl VoiceModule for LoFiNode {
             self.rate.current() as f32,
             lofi.mix,
         )
+    }
+
+    #[inline]
+    fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
+        self.proc.quiet()
     }
 }

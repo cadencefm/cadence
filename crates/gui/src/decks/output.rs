@@ -1,18 +1,26 @@
-//! GPU Output deck: phosphor oscilloscope trace + 32-bit float `-60..+6 dBFS`
-//! stereo VU meters with `0 dB` hairline, pre-fader ticks, peak-hold ticks, `HOT`/`!CLIP`
+//! GPU Output deck: trigger-locked phosphor oscilloscope inside a recessed glass
+//! stage + 32-bit float `-60..+6 dBFS` stereo peak/RMS VU meters with `0 dB` hairline,
+//! pre-fader ticks, peak-hold ticks, live stereo phase correlation bar, `HOT`/`!CLIP`
 //! status badges, and live Master dynamics gain reduction telemetry.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
-use cadence_app::view::{OutputDeckView, UiModeKind};
-use cadence_core::dsp::math::{lin_to_db, LIN_FLOOR_F32};
+use crate::widgets::layout_stack::CardShell;
+use crate::widgets::studio::{
+    correlation_height, GrMeter, MeterOrientation, Oscilloscope, StereoMeter,
+};
+use cadence_app::view::{OutputDeckView, UiModeKind, METER_SCALE_MARKS};
 
-pub const METER_MIN_DB: f32 = -60.0;
-pub const METER_MAX_DB: f32 = 6.0;
-pub const METER_ZERO_DB_NORM: f32 = (0.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB);
-pub const METER_GRATICULE_DB: [f32; 4] = [-48.0, -24.0, -12.0, -6.0];
+pub(crate) use crate::widgets::studio::METER_ZERO_DB_NORM;
 
-pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, theme: &Theme) {
+pub fn draw_output(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &OutputDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
     let frame_accent = if view.clipped {
         theme.meter.clip
     } else if view.hot {
@@ -20,444 +28,322 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
     } else {
         theme.accent.routing
     };
+    let right_badge = if view.clipped {
+        Some("!CLIP")
+    } else if view.hot {
+        Some("HOT")
+    } else {
+        None
+    };
     let inner = draw_deck_frame(
         dl,
         area,
         &DeckFrameSpec {
             title: view.title,
-            right_badge: Some("go hide · C / tC clear clips"),
+            right_badge,
             accent: frame_accent,
-            focused: false,
-            mode: UiModeKind::Normal,
+            focused,
+            mode,
         },
         theme,
     );
-    if inner.w < 120.0 || inner.h < 28.0 {
+    if inner.w < 120.0 || inner.h < 22.0 {
         return;
     }
-    dl.push_clip(inner);
-    let meter_w = (inner.w * 0.42).clamp(260.0, 440.0);
-    let (scope_area, meter_area) = inner.split_right(meter_w);
-    let scope_box = Rect::new(
-        scope_area.x,
-        scope_area.y,
-        (scope_area.w - 10.0).max(0.0),
-        scope_area.h,
-    );
 
-    // Recessed oscilloscope glass with center zero hairline & ±6dB graticules.
-    dl.panel(
-        scope_box,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.pill,
-        1.0,
-        0.0,
-    );
-    let mid_y = scope_box.y + scope_box.h * 0.5;
-    dl.fill(
-        Rect::new(scope_box.x + 2.0, mid_y, (scope_box.w - 4.0).max(0.0), 1.0),
-        theme.border.grid_beat,
-    );
-    for frac in [0.25_f32, 0.75] {
-        dl.fill(
-            Rect::new(
-                scope_box.x + 2.0,
-                scope_box.y + scope_box.h * frac,
-                (scope_box.w - 4.0).max(0.0),
-                1.0,
-            ),
-            theme.border.grid_step,
+    dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
+        let meter_w = (inner.w * 0.44)
+            .clamp(270.0, 460.0)
+            .min((inner.w * 0.58).max(160.0));
+        let (scope_area, meter_area) = inner.split_right(meter_w);
+        let scope_box = Rect::new(
+            scope_area.x,
+            scope_area.y,
+            (scope_area.w - 10.0).max(0.0),
+            scope_area.h,
         );
-    }
 
-    if view.waveform.len() >= 2 {
-        let pad = 4.0;
-        let w = (scope_box.w - pad * 2.0).max(1.0);
-        let half_h = (scope_box.h * 0.44).max(1.0);
-        let n = view.waveform.len();
-        let points: Vec<(f32, f32)> = view
-            .waveform
-            .iter()
-            .enumerate()
-            .map(|(i, &s)| {
-                let x = scope_box.x + pad + w * (i as f32 / (n - 1) as f32);
-                let y = mid_y - s.clamp(-1.0, 1.0) * half_h;
-                (x, y)
-            })
-            .collect();
-        dl.polyline(
-            &points,
-            1.75,
-            theme.accent.routing,
-            theme.glow.scope,
-            Some((mid_y, 0.16)),
-        );
-    } else {
-        dl.text(
-            scope_box,
-            "Awaiting engine waveform",
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Center,
-        );
-    }
-
-    // Right stereo VU meters on -60..+6 dBFS scale with 0 dB hairline & pre-fader input ticks.
-    let bar_h = 16.0;
-    let l_track = draw_meter_bar(
-        dl,
-        Rect::new(meter_area.x, meter_area.y + 1.0, meter_area.w, bar_h),
-        &MeterChannelData {
-            label: "L",
-            input_peak: view.input_left,
-            input_hold: view.input_hold_left,
-            peak: view.peak_left,
-            hold: view.hold_left,
-            observed: view.observed,
-        },
-        theme,
-    );
-    let _ = draw_meter_bar(
-        dl,
-        Rect::new(meter_area.x, meter_area.y + 19.0, meter_area.w, bar_h),
-        &MeterChannelData {
-            label: "R",
-            input_peak: view.input_right,
-            input_hold: view.input_hold_right,
-            peak: view.peak_right,
-            hold: view.hold_right,
-            observed: view.observed,
-        },
-        theme,
-    );
-
-    let show_ruler = meter_area.h >= 62.0 && l_track.w >= 110.0;
-    if show_ruler {
-        let ruler_y = meter_area.y + 36.0;
-        let font_sz = theme.font.small - 2.5;
-        for (db, label) in [
-            (-48.0_f32, "-48"),
-            (-24.0, "-24"),
-            (-12.0, "-12"),
-            (-6.0, "-6"),
-            (0.0, "0"),
-            (6.0, "+6"),
-        ] {
-            let x = l_track.x + l_track.w * db_to_meter_norm(db);
-            let is_zero = db == 0.0;
-            let (rx, align) = if db <= -48.0 {
-                (Rect::new(x - 10.0, ruler_y, 24.0, 11.0), TextAlign::Center)
-            } else if db >= 6.0 {
-                (
-                    Rect::new(l_track.right() - 22.0, ruler_y, 22.0, 11.0),
-                    TextAlign::Right,
-                )
+        // Recessed 2-stop glass stage + trigger-locked rising-zero-crossing phosphor oscilloscope.
+        if !scope_box.is_empty() {
+            let mut scope_shell = CardShell::stage_glass(theme.radii.pill, 3.0, 2.0);
+            scope_shell.shadow_offset_y = 2.0;
+            scope_shell.shadow_expand = 0.5;
+            scope_shell.shadow_alpha = 0.16;
+            scope_shell.sheen_inset_x = 8.0;
+            let scope_inner = scope_shell.draw(dl, scope_box, theme);
+            if view.waveform.len() >= 2 {
+                Oscilloscope::new(&view.waveform, theme.accent.routing)
+                    .stroke_width(1.75)
+                    .framed(false)
+                    .show_graticules(true)
+                    .trigger_lock(true)
+                    .draw(dl, scope_inner, theme);
             } else {
-                (Rect::new(x - 13.0, ruler_y, 26.0, 11.0), TextAlign::Center)
-            };
-            dl.text(
-                rx,
-                label,
-                font_sz,
-                is_zero,
-                if is_zero {
-                    theme.text.secondary
-                } else {
-                    theme.text.muted
-                },
-                align,
-            );
-        }
-    }
-
-    let status_y = if show_ruler {
-        meter_area.y + 49.0
-    } else {
-        meter_area.y + 39.0
-    };
-    if meter_area.bottom() >= status_y + 15.0 {
-        let row = Rect::new(meter_area.x, status_y, meter_area.w, 16.0);
-        let mut right_edge = row.right();
-
-        // Far-right headroom status badge: !CLIP (red) or HOT (amber).
-        if view.clipped || view.hot {
-            let (label, accent, glow, w) = if view.clipped {
-                ("!CLIP", theme.meter.clip, theme.glow.clip * 0.45, 48.0)
-            } else {
-                ("HOT", theme.meter.hot, 0.18, 38.0)
-            };
-            let prect = Rect::new(right_edge - w, row.y + 0.5, w, row.h - 1.0);
-            dl.panel(
-                prect,
-                accent.with_alpha(0.22),
-                accent,
-                theme.radii.badge,
-                1.0,
-                glow,
-            );
-            dl.text(
-                prect,
-                label,
-                theme.font.small - 1.5,
-                true,
-                accent,
-                TextAlign::Center,
-            );
-            right_edge = prect.x - 6.0;
-        }
-
-        // Live Master dynamics GR readout pill (Compressor / Limiter).
-        if let Some(tag) = view.master_gr_tag {
-            let active_gr = view.master_gr_db > 0.05 || view.master_gr_hold_db > 0.05;
-            let gr_text = if view.master_gr_hold_db > view.master_gr_db + 0.2 {
-                format!(
-                    "{tag} -{:.1} (pk -{:.1})",
-                    view.master_gr_db, view.master_gr_hold_db
-                )
-            } else if active_gr {
-                format!("{tag} -{:.1} dB", view.master_gr_db)
-            } else {
-                format!("{tag} 0.0 dB")
-            };
-            let font_sz = theme.font.small - 1.5;
-            let gr_w = (gr_text.chars().count() as f32 * theme.char_width(font_sz) + 12.0)
-                .clamp(58.0, 140.0);
-            if right_edge - gr_w >= row.x + 80.0 {
-                let gr_col = if view.master_gr_db >= 6.0 || view.master_gr_hold_db >= 9.0 {
-                    theme.meter.clip
-                } else if active_gr {
-                    theme.meter.gr
-                } else {
-                    theme.text.muted
-                };
-                let grect = Rect::new(right_edge - gr_w, row.y + 0.5, gr_w, row.h - 1.0);
-                dl.panel(
-                    grect,
-                    if active_gr {
-                        gr_col.with_alpha(0.16)
-                    } else {
-                        theme.surface.recessed
-                    },
-                    gr_col.with_alpha(if active_gr { 0.70 } else { 0.35 }),
-                    theme.radii.badge,
-                    1.0,
-                    if active_gr { 0.14 } else { 0.0 },
-                );
                 dl.text(
-                    grect,
-                    gr_text,
-                    font_sz,
-                    active_gr,
-                    gr_col,
+                    scope_inner,
+                    "Awaiting engine waveform",
+                    theme.font.small,
+                    false,
+                    theme.text.muted,
                     TextAlign::Center,
                 );
-                right_edge = grect.x - 6.0;
             }
         }
 
-        let left_w = (right_edge - row.x).max(0.0);
-        let hold_str = match (view.hold_left, view.hold_right) {
-            (Some(l), Some(r)) => {
-                let pre = match (view.input_hold_left, view.input_hold_right) {
-                    (Some(il), Some(ir)) => format!(" · Pre {}", fmt_db_fixed(il.max(ir))),
-                    _ => String::new(),
-                };
-                format!("Hold L {} R {}{pre}", fmt_db_fixed(l), fmt_db_fixed(r))
-            }
-            _ => "Unity 32-bit float · 0 dBFS DAC/WAV".into(),
+        // Right stereo VU meters on -60..+6 dBFS scale: L/R peak + inner RMS + peak-hold +
+        // pre-fader input ticks + live stereo phase correlation bar (-1..+1).
+        let show_corr = meter_area.h >= 34.0;
+        let lbl_w = 14.0;
+        let readout_w = theme.scale_px(72.0).max(66.0);
+        let track_x = meter_area.x + lbl_w + 3.0;
+        let track_w = (meter_area.w - lbl_w - readout_w - 8.0).max(32.0);
+        let show_ruler = meter_area.h >= 62.0 && (track_w - 2.0) >= 110.0;
+        let ruler_h = if show_ruler { 13.0 } else { 0.0 };
+        let status_gap = if show_ruler { 0.0 } else { 3.0 };
+        let show_status = meter_area.h >= 50.0;
+        let status_h = if show_status { 16.0 } else { 0.0 };
+        let extra_h = ruler_h + status_gap + status_h;
+        let max_meter_h = theme.scale_px(64.0).max(52.0);
+        let meter_block_h = if meter_area.h >= 62.0 {
+            (meter_area.h - extra_h).clamp(38.0, max_meter_h)
+        } else {
+            (meter_area.h - extra_h).clamp(20.0, 38.0)
         };
-        let max_chars = (left_w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize;
-        dl.text(
-            Rect::new(row.x, row.y, left_w, row.h),
-            trim_label(&hold_str, max_chars),
-            theme.font.small - 0.5,
-            view.clipped,
-            if view.clipped {
-                theme.meter.clip
-            } else if view.hot {
-                theme.meter.hot
-            } else {
-                theme.text.muted
-            },
-            TextAlign::Left,
-        );
-    }
+        let total_block_h = meter_block_h + extra_h;
+        let block_y = meter_area.y + ((meter_area.h - total_block_h) * 0.5).max(0.0);
+        let meter_rect = Rect::new(track_x, block_y, track_w, meter_block_h);
 
-    dl.pop_clip();
-}
+        let corr = if view.observed && view.stereo_correlation.is_finite() {
+            view.stereo_correlation.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut stereo = StereoMeter::from_norms(view.meter)
+            .hot(view.hot)
+            .clipped(view.clipped)
+            .is_master(true)
+            .observed(view.observed)
+            .orientation(MeterOrientation::Horizontal)
+            .channel_gap(2.0)
+            .show_graticules(true);
+        if !show_corr {
+            stereo.correlation = None;
+        } else {
+            stereo = stereo.correlation(corr);
+        }
+        stereo.draw(dl, meter_rect, theme);
 
-struct MeterChannelData<'a> {
-    label: &'a str,
-    input_peak: Option<f32>,
-    input_hold: Option<f32>,
-    peak: f32,
-    hold: Option<f32>,
-    observed: bool,
-}
-
-fn draw_meter_bar(
-    dl: &mut DisplayList,
-    rect: Rect,
-    ch: &MeterChannelData<'_>,
-    theme: &Theme,
-) -> Rect {
-    let MeterChannelData {
-        label,
-        input_peak,
-        input_hold,
-        peak,
-        hold,
-        observed,
-    } = *ch;
-    dl.text(
-        Rect::new(rect.x, rect.y, 14.0, rect.h),
-        label,
-        theme.font.small,
-        true,
-        theme.accent.routing,
-        TextAlign::Left,
-    );
-    let readout_w = 74.0;
-    let track = Rect::new(
-        rect.x + 16.0,
-        rect.y + 3.0,
-        (rect.w - 16.0 - readout_w - 6.0).max(0.0),
-        (rect.h - 6.0).max(4.0),
-    );
-    dl.rounded(track, theme.meter.track_bg, 2.0);
-
-    // Subtle DAC/WAV ceiling headroom zone above 0 dBFS.
-    let zero_x = track.x + track.w * METER_ZERO_DB_NORM;
-    if track.right() > zero_x + 1.0 {
-        dl.fill(
-            Rect::new(zero_x, track.y, (track.right() - zero_x).max(0.0), track.h),
-            theme.meter.clip.with_alpha(0.11),
-        );
-    }
-
-    // Subtle dB graticule ticks (-48, -24, -12, -6 dB).
-    for db in METER_GRATICULE_DB {
-        let gx = track.x + track.w * db_to_meter_norm(db);
-        dl.fill(
-            Rect::new(gx, track.y + 1.0, 1.0, (track.h - 2.0).max(1.0)),
-            theme.border.grid_step,
-        );
-    }
-
-    if observed {
-        // Slim pre-insert/pre-fader input indicator along top edge of meter track.
-        if let Some(inp) = input_peak {
-            let in_norm = db_norm(inp);
-            let in_w = (track.w * in_norm).clamp(0.0, track.w);
-            if in_w > 0.5 {
-                let in_col = if inp > 1.0 {
-                    theme.meter.hot
+        // Channel labels ("L", "R", "±") and fixed-width dB / phase correlation readouts
+        // aligned 1:1 with StereoMeter's internal bar geometry.
+        let (bars_h, corr_row) = if show_corr && meter_block_h >= 16.0 {
+            let corr_h = correlation_height(meter_block_h, theme);
+            let bh = (meter_block_h - corr_h - 2.0).max(2.0);
+            (bh, Some((meter_rect.bottom() - corr_h - 1.5, corr_h + 3.0)))
+        } else {
+            (meter_block_h, None)
+        };
+        let ch_h = ((bars_h - 2.0) * 0.5).max(8.0);
+        let readout_x = meter_area.right() - readout_w;
+        for (idx, (ch_lbl, peak, db_text)) in [
+            ("L", view.peak_left, view.peak_left_db.as_str()),
+            ("R", view.peak_right, view.peak_right_db.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ry = meter_rect.y + idx as f32 * (ch_h + 2.0);
+            dl.text(
+                Rect::new(meter_area.x, ry, lbl_w, ch_h),
+                ch_lbl,
+                theme.font.small,
+                true,
+                theme.accent.routing,
+                TextAlign::Left,
+            );
+            let is_over = view.observed && peak > 1.0;
+            dl.text(
+                Rect::new(readout_x, ry, readout_w, ch_h),
+                db_text,
+                theme.font.small,
+                is_over,
+                if is_over {
+                    theme.meter.clip
                 } else {
-                    theme.meter.pre_fader
-                };
-                dl.fill(
-                    Rect::new(track.x, track.y, in_w, 2.0),
-                    in_col.with_alpha(0.75),
-                );
-            }
-        }
-        if let Some(ih) = input_hold {
-            let ihn = db_norm(ih);
-            if ihn > 0.02 {
-                let ihx = track.x + (track.w * ihn).min(track.w - 2.0);
-                dl.fill(
-                    Rect::new(ihx, track.y - 1.5, 2.0, 4.0),
-                    if ih > 1.0 {
-                        theme.meter.hot
-                    } else {
-                        theme.meter.pre_fader
-                    },
-                );
-            }
+                    theme.text.secondary
+                },
+                TextAlign::Right,
+            );
         }
 
-        // Main post-insert/post-fader Master bar.
-        let norm = db_norm(peak);
-        let fill_w = (track.w * norm).clamp(0.0, track.w);
-        if fill_w > 0.5 {
-            let color = if peak > 1.0 {
+        if let Some((cy, ch)) = corr_row {
+            let corr_col = if !view.observed {
+                theme.text.muted
+            } else if corr < 0.0 {
                 theme.meter.clip
-            } else if peak >= 0.5 {
+            } else if corr < 0.25 {
                 theme.meter.high
             } else {
                 theme.meter.mid
             };
-            let glow = if peak > 1.0 { theme.glow.clip } else { 0.22 };
-            dl.rounded_glow(
-                Rect::new(track.x, track.y + 2.0, fill_w, (track.h - 2.0).max(2.0)),
-                color,
-                1.5,
-                glow,
+            dl.text(
+                Rect::new(meter_area.x, cy, lbl_w, ch),
+                "±",
+                theme.font.micro,
+                true,
+                corr_col,
+                TextAlign::Left,
+            );
+            let corr_str = if view.observed {
+                format!("ph {corr:+.2}")
+            } else {
+                "ph   --".into()
+            };
+            dl.text(
+                Rect::new(readout_x, cy, readout_w, ch),
+                corr_str,
+                theme.font.micro,
+                view.observed && corr < 0.0,
+                corr_col,
+                TextAlign::Right,
             );
         }
-        if let Some(h) = hold {
-            let hn = db_norm(h);
-            if hn > 0.02 {
-                let hx = track.x + (track.w * hn).min(track.w - 2.0);
-                dl.fill(
-                    Rect::new(hx, track.y - 0.5, 2.0, track.h + 1.5),
-                    if h > 1.0 {
-                        theme.meter.clip
+
+        let inner_track = meter_rect.inset(1.0, 0.0);
+        if show_ruler {
+            let ruler_y = meter_rect.bottom() + 1.0;
+            let font_sz = theme.font.nano;
+            let cw = theme.char_width(font_sz);
+            let mut last_right = f32::NEG_INFINITY;
+            for &(norm, is_headroom, is_zero, label) in METER_SCALE_MARKS.iter().rev() {
+                let x = inner_track.x + inner_track.w * norm;
+                let w = (label.len() as f32 * cw + 2.0).ceil();
+                let (rx, align) = if is_headroom {
+                    (
+                        Rect::new(inner_track.right() - w, ruler_y, w, 11.0),
+                        TextAlign::Right,
+                    )
+                } else {
+                    let left = (x - w * 0.5).max(inner_track.x);
+                    (Rect::new(left, ruler_y, w, 11.0), TextAlign::Center)
+                };
+                if rx.x < last_right + 2.0 {
+                    continue;
+                }
+                last_right = rx.right();
+                dl.text(
+                    rx,
+                    label,
+                    font_sz,
+                    is_zero,
+                    if is_zero {
+                        theme.text.secondary
                     } else {
-                        theme.meter.hold_tick
+                        theme.text.muted
                     },
+                    align,
                 );
             }
         }
-    }
 
-    // Crisp 0 dB unity hairline drawn on top so ceiling is always legible.
-    dl.fill(
-        Rect::new(zero_x, track.y - 1.0, 1.0, track.h + 2.0),
-        theme.meter.zero_db.with_alpha(0.70),
-    );
-
-    let db_text = if observed {
-        format!("{} dB", fmt_db_fixed(peak))
-    } else {
-        format!("{UNOBSERVED_DB_FIXED} dB")
-    };
-    dl.text(
-        Rect::new(rect.right() - readout_w, rect.y, readout_w, rect.h),
-        db_text,
-        theme.font.small,
-        observed && peak > 1.0,
-        if observed && peak > 1.0 {
-            theme.meter.clip
+        let status_y = if show_ruler {
+            meter_rect.bottom() + 13.0
         } else {
-            theme.text.secondary
-        },
-        TextAlign::Right,
-    );
-    track
-}
+            meter_rect.bottom() + 3.0
+        };
+        if meter_area.bottom() >= status_y + 14.0 {
+            let row = Rect::new(
+                meter_area.x,
+                status_y,
+                meter_area.w,
+                (meter_area.bottom() - status_y).min(16.0),
+            );
+            let mut right_edge = row.right();
 
-pub fn db_to_meter_norm(db: f32) -> f32 {
-    if !db.is_finite() {
-        return 0.0;
-    }
-    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
-}
+            // Far-right headroom status badge: !CLIP (red) or HOT (amber).
+            if view.clipped || view.hot {
+                let (label, accent, glow, w) = if view.clipped {
+                    ("!CLIP", theme.meter.clip, theme.glow.clip * 0.45, 48.0)
+                } else {
+                    ("HOT", theme.meter.hot, 0.18, 38.0)
+                };
+                let prect = Rect::new(right_edge - w, row.y + 0.5, w, (row.h - 1.0).max(12.0));
+                let (pbg, _, pfg) = theme.pill_colors(accent, false);
+                dl.panel(
+                    prect,
+                    pbg,
+                    theme.focus_ring(accent),
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    glow,
+                );
+                dl.text(prect, label, theme.font.micro, true, pfg, TextAlign::Center);
+                right_edge = prect.x - 6.0;
+            }
 
-pub fn db_norm(peak: f32) -> f32 {
-    if !peak.is_finite() || peak <= LIN_FLOOR_F32 {
-        return 0.0;
-    }
-    db_to_meter_norm(lin_to_db(peak))
-}
+            // Live Master dynamics GR meter (`GrMeter`) with tag (`LIM` / `CMP`).
+            if let Some(tag) = view.master_gr_tag {
+                let avail_for_gr = right_edge - row.x;
+                let gr_w = if avail_for_gr >= 230.0 {
+                    118.0
+                } else if avail_for_gr >= 175.0 {
+                    92.0
+                } else {
+                    0.0
+                };
+                if gr_w > 0.0 {
+                    let tag_w = 24.0;
+                    let total_w = tag_w + 4.0 + gr_w;
+                    let gx = right_edge - total_w;
+                    let active_gr = view.master_gr_db > 0.05 || view.master_gr_hold_db > 0.05;
+                    let tag_col = if view.master_gr_db >= 6.0 || view.master_gr_hold_db >= 9.0 {
+                        theme.meter.clip
+                    } else if active_gr {
+                        theme.meter.gr
+                    } else {
+                        theme.text.muted
+                    };
+                    dl.text(
+                        Rect::new(gx, row.y, tag_w, row.h),
+                        tag,
+                        theme.font.micro,
+                        active_gr,
+                        tag_col,
+                        TextAlign::Right,
+                    );
+                    GrMeter::new(view.master_gr_db, view.master_gr_hold_db)
+                        .orientation(MeterOrientation::Horizontal)
+                        .show_readout(true)
+                        .draw(
+                            dl,
+                            Rect::new(gx + tag_w + 4.0, row.y + 1.5, gr_w, (row.h - 3.0).max(10.0)),
+                            theme,
+                        );
+                    right_edge = gx - 8.0;
+                }
+            }
 
-/// Fixed 6-character placeholder aligned with [`fmt_db_fixed`] before the engine publishes levels.
-pub const UNOBSERVED_DB_FIXED: &str = "    --";
-
-pub fn fmt_db_fixed(peak: f32) -> String {
-    cadence_core::dsp::format_db_fixed(peak)
+            let left_w = (right_edge - row.x).max(0.0);
+            let hold_str = view
+                .hold_summary
+                .as_deref()
+                .unwrap_or("Unity 32-bit float · 0 dBFS DAC/WAV");
+            let max_chars = (left_w / theme.char_width(theme.font.caption)).max(8.0) as usize;
+            dl.text(
+                Rect::new(row.x, row.y, left_w, row.h),
+                trim_label(hold_str, max_chars),
+                theme.font.caption,
+                view.clipped,
+                if view.clipped {
+                    theme.meter.clip
+                } else if view.hot {
+                    theme.meter.hot
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Left,
+            );
+        }
+    });
 }
 
 /// Shared DSP CPU load color ramp reused by the top chrome DSP pill and Devices Audio CPU card.
@@ -470,5 +356,75 @@ pub fn dsp_cpu_color(cpu_load: f32, overloaded: bool, theme: &Theme) -> crate::t
         theme.meter.mid
     } else {
         theme.meter.low
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::StereoMeterNorms;
+
+    #[test]
+    fn master_output_ruler_orders_db_marks_left_to_right_without_overlap() {
+        let theme = Theme::cadence_dark();
+        let view = OutputDeckView {
+            title: "MASTER OUTPUT · 32-bit float",
+            waveform: vec![0.0; 64],
+            meter: StereoMeterNorms::from_peaks([0.75, 0.72]),
+            peak_left_db: "-2.4 dB".into(),
+            peak_right_db: "-2.9 dB".into(),
+            hold_summary: Some("Hold L   -1.5 R   -1.9".into()),
+            input_left: Some(0.8),
+            input_right: Some(0.8),
+            input_hold_left: Some(0.85),
+            input_hold_right: Some(0.85),
+            peak_left: 0.75,
+            peak_right: 0.72,
+            rms_left: 0.45,
+            rms_right: 0.42,
+            stereo_correlation: 0.72,
+            hold_left: Some(0.84),
+            hold_right: Some(0.80),
+            hot: false,
+            clipped: false,
+            master_gr_db: 0.0,
+            master_gr_hold_db: 0.0,
+            master_gr_tag: None,
+            observed: true,
+        };
+        let mut dl = DisplayList::new(1040.0, 116.0, 1.0);
+        draw_output(
+            &mut dl,
+            Rect::new(0.0, 0.0, 1040.0, 116.0),
+            &view,
+            false,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        let marks: Vec<_> = ["-48", "-24", "-12", "0", "+6"]
+            .into_iter()
+            .map(|lbl| {
+                dl.base
+                    .texts
+                    .iter()
+                    .find(|t| t.text == lbl)
+                    .unwrap_or_else(|| panic!("expected ruler mark {lbl:?}"))
+            })
+            .collect();
+        for pair in marks.windows(2) {
+            assert!(
+                pair[0].rect.right() <= pair[1].rect.x,
+                "ruler marks {:?} ({:?}) and {:?} ({:?}) must increase left-to-right without overlap",
+                pair[0].text,
+                pair[0].rect,
+                pair[1].text,
+                pair[1].rect,
+            );
+        }
+        let zero_mark = marks[3];
+        assert!(zero_mark.bold, "0 dB mark must render bold");
+        assert_eq!(zero_mark.color, theme.text.secondary);
     }
 }

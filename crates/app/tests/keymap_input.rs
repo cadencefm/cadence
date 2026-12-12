@@ -1,22 +1,23 @@
-//! Bind-layer integration tests for the declarative keymap, modal scope routing,
-//! global `Ctrl`/`Ctrl+Shift` chords, `Alt` live-performance isolation, key-repeat gating,
-//! and prefix mode transitions.
+//! Integration tests for the modeless bimanual studio keymap: stationary left-hand
+//! `WASD`-zone verbs, direct `1..5` deck focus, `Q`/`G`/`T`/`Z`/`V` Cursor Pies,
+//! full cross-platform CUA `Cmd/Ctrl` shortcuts, `Alt` live-performance isolation,
+//! key-repeat gating, and standard `↑/↓/←/→/Tab/Enter/Esc` modal sheet navigation.
+
 use cadence_app::layout::DeckKind;
-use cadence_app::view::{DeckView, UiModeKind};
+use cadence_app::view::{DeckView, OverlayView, UiModeKind};
 use cadence_app::{
-    Action, App, ArrangeView, BankMode, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, KeyStep, RackTab, SongPropRow, Workspace,
+    Action, App, ArrangeView, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyStep, RackTab, RadialLeader, RadialMenuState, RadialOrigin, RadialTarget,
+    SongPropRow, Workspace,
 };
 use cadence_core::material::Project;
-use cadence_core::mixer::{ChannelRef, EffectKind};
+use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
 
 fn hermetic_app(project: Project, filename: &str) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join(filename);
-    let lib = SampleLibrary::from_roots(&[], Some(&save_path));
-    let app = App::new_with_library(project, save_path, lib).unwrap();
+    let app = App::new_in_memory(project, save_path).unwrap();
     (dir, app)
 }
 
@@ -43,11 +44,11 @@ fn snap_view(app: &App) -> cadence_app::view::FrameView {
     app.frame_view(&snap, "Keymap Input Test · 48 kHz")
 }
 
-/// Build a hermetic demo project seeded with every entity kind needed to reach all 26 scopes.
+/// Build a hermetic demo project seeded with every entity kind needed to reach all 27 scopes.
 fn full_scope_app() -> (tempfile::TempDir, App) {
     use cadence_app::workflow::SoundChoice;
     use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
-    use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+    use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
     use cadence_core::rack::RackTemplate;
 
     let (dir, mut app) = hermetic_app(Project::demo(), "keymap_scopes.json");
@@ -86,29 +87,37 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
         },
     })
     .unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "ScopeKit".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "delay".into(),
     })
     .unwrap();
-    let inst = &app.project().instruments[0];
-    let inst_id = inst.id;
-    let cutoff = InstrumentParam::parse_for_rack("cutoff", &inst.rack, true)
-        .expect("cutoff param on first demo instrument");
+    let voice_rack = app
+        .project()
+        .voice_racks()
+        .next()
+        .expect("first demo voice rack");
+    let rack_id = voice_rack.id;
+    let cutoff = InstrumentParam::parse_for_rack(
+        "cutoff",
+        voice_rack.voice_patch().expect("voice patch"),
+        true,
+    )
+    .expect("cutoff param on first demo voice rack");
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::from_instrument(inst_id, cutoff),
+        target: ParamRef::from_voice(rack_id, cutoff),
         min: 0.1,
         max: 0.9,
     })
@@ -117,7 +126,7 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
 }
 
 #[test]
-fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_scopes() {
+fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     let (_dir, mut app) = full_scope_app();
 
     let derived_id = app
@@ -163,69 +172,102 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
         .next()
         .expect("placement")
         .id;
+    let section_instance_id = app.project().instances[0].id;
     let lane_id = app.project().lanes[0].id;
-    let inst_id = app.project().instruments[0].id;
+    let voice_rack_id = app.project().voice_racks().next().expect("voice rack").id;
     let kit_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "ScopeKit")
+        .find(|r| r.name == "ScopeKit")
         .expect("ScopeKit")
         .id;
     let filter_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
-        .chain(app.project().mixer.master.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Filter(_)))
         .expect("filter")
         .id;
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
-        .chain(app.project().mixer.master.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("delay")
         .id;
 
-    let assert_editable_roundtrip = |app: &mut App, label: &str| {
+    let assert_modeless_scope = |app: &mut App, label: &str| {
         assert_eq!(
             app.mode_name(),
-            "NORMAL",
-            "{label}: expected NORMAL before `e`"
+            "STUDIO",
+            "{label}: workspace must remain modeless STUDIO"
         );
         assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
         assert!(
             !app.hints().is_empty(),
-            "{label}: NORMAL hints must be non-empty"
+            "{label}: STUDIO hints must be non-empty"
         );
+        let rev_before = app.revision();
+        let proj_before = app.project().clone();
+        let cfg_before = app.config().clone();
+        for (code, mods) in [
+            (KeyCode::Char('h'), KeyModifiers::NONE),
+            (KeyCode::Char('j'), KeyModifiers::NONE),
+            (KeyCode::Char('k'), KeyModifiers::NONE),
+            (KeyCode::Char('l'), KeyModifiers::NONE),
+            (KeyCode::Char('H'), KeyModifiers::NONE),
+            (KeyCode::Char('J'), KeyModifiers::NONE),
+            (KeyCode::Char('K'), KeyModifiers::NONE),
+            (KeyCode::Char('L'), KeyModifiers::NONE),
+            (KeyCode::Char(';'), KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::NONE),
+            (KeyCode::Up, KeyModifiers::NONE),
+            (KeyCode::Down, KeyModifiers::NONE),
+            (KeyCode::Char('h'), KeyModifiers::ALT),
+            (KeyCode::Char('l'), KeyModifiers::ALT),
+        ] {
+            send(app, code, mods);
+            assert_eq!(
+                app.mode_name(),
+                "STUDIO",
+                "{label}: unbound motion key {code:?} must stay in STUDIO"
+            );
+            assert_eq!(app.revision(), rev_before, "{label}: {code:?} mutated rev");
+            assert_eq!(app.project(), &proj_before);
+            assert_eq!(app.config(), &cfg_before);
+        }
+
+        // `e` opens Exact Value Entry (or properties sheet when no scalar is focused), staying modeless.
         app.press_keys(["e"]).unwrap();
-        assert_eq!(app.mode_name(), "EDIT", "{label}: `e` must enter EDIT mode");
-        assert_eq!(app.ui_mode_kind(), UiModeKind::Edit);
-        assert!(
-            !app.hints().is_empty(),
-            "{label}: EDIT hints must be non-empty"
-        );
-        app.press_keys(["Esc"]).unwrap();
-        assert_eq!(
+        assert_ne!(
             app.mode_name(),
-            "NORMAL",
-            "{label}: `Esc` must return to NORMAL"
+            "EDIT",
+            "{label}: `e` must stay modeless and never report EDIT"
         );
-        assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
+        if app.mode_name() != "STUDIO" {
+            app.press_keys(["Esc"]).unwrap();
+        }
+        assert_eq!(app.mode_name(), "STUDIO");
     };
 
-    // 1. ArrangePlacements
+    // 1-2. ArrangePlacements & ArrangeEvaluated
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
-    assert_editable_roundtrip(&mut app, "ArrangePlacements");
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Placements,
+    })
+    .unwrap();
+    assert_modeless_scope(&mut app, "ArrangePlacements");
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Overview,
+    })
+    .unwrap();
+    assert_modeless_scope(&mut app, "ArrangeEvaluated");
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Placements,
+    })
+    .unwrap();
 
-    // 2-6. PatternNotes, PatternValues, PatternRhythm, PatternDerived, PatternGenerator
+    // 3-7. PatternNotes, PatternValues, PatternRhythm, PatternDerived, PatternGenerator
     for (label, node_id) in [
         ("PatternNotes", notes_id),
         ("PatternValues", values_id),
@@ -235,99 +277,81 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
     ] {
         app.apply(Action::SelectNode { node: node_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
-        assert_editable_roundtrip(&mut app, label);
+        assert_modeless_scope(&mut app, label);
     }
 
-    // 7. Mixer
+    // 8. Mixer
     app.open_deck(DeckKind::Mixer).unwrap();
-    assert_editable_roundtrip(&mut app, "Mixer");
+    assert_modeless_scope(&mut app, "Mixer");
 
-    // 8. BankLaunch
+    // 9. Bank (dual-live Sections + Launch + Material)
     app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Launch);
-    assert_editable_roundtrip(&mut app, "BankLaunch");
+    assert_modeless_scope(&mut app, "Bank");
 
-    // 9. GraphComposition
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Composition);
-    assert_editable_roundtrip(&mut app, "GraphComposition");
-
-    // 10. Sample
-    app.open_instrument(kit_id).unwrap();
-    app.open_sample_deck_view().unwrap();
-    assert_editable_roundtrip(&mut app, "Sample");
-
-    // 11. Macros
-    app.open_deck(DeckKind::Macros).unwrap();
-    assert_editable_roundtrip(&mut app, "Macros");
-
-    // 12-13. DevicesAudio & DevicesMidi
-    app.open_devices_tab(DevicesTab::Audio);
-    assert_editable_roundtrip(&mut app, "DevicesAudio");
-    app.open_devices_tab(DevicesTab::Midi);
-    assert_editable_roundtrip(&mut app, "DevicesMidi");
-
-    // 14. DetailPlacement
-    app.open_placement(placement_id).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailPlacement");
-
-    // 15. DetailLane
-    app.open_lane(lane_id).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailLane");
-
-    // 16. DetailChannel
-    app.open_channel(ChannelRef::Master).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailChannel");
-
-    // 17-18. DetailEffect & DetailFilterEffect
-    app.open_effect(delay_id).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailEffect");
-    app.open_effect(filter_id).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailFilterEffect");
-
-    // 19-21. DetailInstrumentPanel, DetailInstrumentPatchbay, DetailInstrumentZones
-    app.open_instrument(inst_id).unwrap();
-    for (label, tab) in [
-        ("DetailInstrumentPanel", RackTab::Panel),
-        ("DetailInstrumentPatchbay", RackTab::Patchbay),
-        ("DetailInstrumentZones", RackTab::Zones),
-    ] {
-        app.set_rack_tab(tab);
-        assert_editable_roundtrip(&mut app, label);
-    }
-
-    // --- All 5 non-editable scopes ---
-    // 1. ArrangeEvaluated: `e` stays in NORMAL with read-only notice
-    app.open_deck(DeckKind::Arrange).unwrap();
-    app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("read-only"));
-
-    // 2. BankMaterial: `e` stays in NORMAL
-    app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Material);
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Bank Material"));
-
-    // 4. Take: `e` stays in NORMAL
-    app.open_deck(DeckKind::Take).unwrap();
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Take deck"));
-
-    // 5. GraphSignal: `e` never enters Mode::Edit
+    // 11-12. GraphSignal & GraphComposition
     app.open_deck(DeckKind::Graph).unwrap();
     app.set_graph_mode(GraphMode::Signal);
-    app.press_keys(["e"]).unwrap();
-    assert_ne!(app.mode_name(), "EDIT");
-    if app.mode_name() != "NORMAL" {
-        app.press_keys(["Esc"]).unwrap();
+    assert_modeless_scope(&mut app, "GraphSignal");
+    app.set_graph_mode(GraphMode::Composition);
+    assert_modeless_scope(&mut app, "GraphComposition");
+
+    // 13. Take
+    app.open_deck(DeckKind::Take).unwrap();
+    assert_modeless_scope(&mut app, "Take");
+
+    // 14. Sample
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
+    app.open_deck(cadence_app::layout::DeckKind::Sample)
+        .unwrap();
+    assert_modeless_scope(&mut app, "Sample");
+
+    // 15. Macros
+    app.open_deck(DeckKind::Macros).unwrap();
+    assert_modeless_scope(&mut app, "Macros");
+
+    // 16-17. DevicesAudio & DevicesMidi
+    app.open_devices_tab(DevicesTab::Audio);
+    assert_modeless_scope(&mut app, "DevicesAudio");
+    app.open_devices_tab(DevicesTab::Midi);
+    assert_modeless_scope(&mut app, "DevicesMidi");
+
+    // 18. DetailPlacement
+    app.open_placement(placement_id).unwrap();
+    assert_modeless_scope(&mut app, "DetailPlacement");
+
+    // 19. DetailSection
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection {
+        instance_id: section_instance_id,
+    })
+    .unwrap();
+    assert_modeless_scope(&mut app, "DetailSection");
+
+    // 20. DetailLane
+    app.open_lane(lane_id).unwrap();
+    assert_modeless_scope(&mut app, "DetailLane");
+
+    // 21. DetailBusRack
+    app.open_rack(RackRef::Master).unwrap();
+    assert_modeless_scope(&mut app, "DetailBusRack");
+
+    // 22-23. DetailEffect & DetailFilterEffect
+    app.open_effect(delay_id).unwrap();
+    assert_modeless_scope(&mut app, "DetailEffect");
+    app.open_effect(filter_id).unwrap();
+    assert_modeless_scope(&mut app, "DetailFilterEffect");
+
+    // 24-26. DetailRackPanel, DetailRackPatchbay, DetailRackZones
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
+    for (label, tab) in [
+        ("DetailRackPanel", RackTab::Panel),
+        ("DetailRackPatchbay", RackTab::Patchbay),
+        ("DetailRackZones", RackTab::Zones),
+    ] {
+        app.set_rack_tab(tab);
+        assert_modeless_scope(&mut app, label);
     }
 
-    // 6. Global (Output monitor deck focused): `e` stays in NORMAL
+    // Output uses the global key bindings.
     if !snap_view(&app)
         .decks
         .iter()
@@ -335,81 +359,73 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
     {
         app.open_deck(DeckKind::Output).unwrap();
     }
-    // Cycle focus until Output deck has focus (or `Global` scope hints appear).
-    for _ in 0..8 {
-        if app.hints().iter().any(|(k, d)| k == "?" && d == "guide") {
-            break;
-        }
-        app.press_keys(["Tab"]).unwrap();
-    }
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_modeless_scope(&mut app, "Global");
 }
 
 #[test]
-fn global_ctrl_and_ctrl_shift_chords_dispatch_cleanly_and_swallow_unbound_ctrl() {
-    let (_dir, mut app) = hermetic_app(Project::demo(), "chords.json");
+fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
+    let (_dir, mut app) = full_scope_app();
     let ctrl = KeyModifiers::CONTROL;
     let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
 
-    // 1. All 10 docked workspace decks via unshifted `Ctrl+<key>` (also works cleanly from Mode::Edit).
-    app.press_keys(["g", "m", "e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-
-    send(&mut app, KeyCode::Char('a'), ctrl);
-    assert_eq!(app.mode_name(), "NORMAL");
+    // 1. Direct `1..5` left-hand deck focus (`5` always focuses Sample; `G → W` focuses Bank).
+    app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
-
-    send(&mut app, KeyCode::Char('p'), ctrl);
+    app.press_keys(["2"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Pattern));
-
-    send(&mut app, KeyCode::Char('m'), ctrl);
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+    app.press_keys(["4"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
+    app.press_keys(["5"]).unwrap();
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Sample),
+        "`5` must focus Sample consistently with G → 5 and tile lens switchers"
+    );
+    app.press_keys(["g", "w"]).unwrap();
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Bank),
+        "`G → W` must focus Bank"
+    );
 
-    send(&mut app, KeyCode::Char('b'), ctrl);
-    assert!(app.bank_focused());
+    // `Tab` and `Shift+Tab` cycle split pane focus cleanly.
+    app.press_keys(["z", "d", "1"]).unwrap(); // Arrange + Pattern split
+    let focused_a = app.focused_deck_kind();
+    app.press_keys(["Tab"]).unwrap();
+    let focused_b = app.focused_deck_kind();
+    assert_ne!(focused_a, focused_b);
+    send(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(app.focused_deck_kind(), focused_a);
 
-    send(&mut app, KeyCode::Char('i'), ctrl);
-    assert!(app.deck_focused());
+    // 2. Action Palette summoners: `` ` ``, `Ctrl+K`, `Ctrl+Shift+P` (`:` stays unbound).
+    for step in ["`", "Ctrl+k", "Ctrl+Shift+P"] {
+        app.press_keys([step]).unwrap();
+        assert_eq!(app.mode_name(), "PALETTE", "{step} must summon PALETTE");
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.mode_name(), "STUDIO");
+    }
+    app.press_keys([":"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO", "`:` must stay unbound");
 
-    send(&mut app, KeyCode::Char('k'), ctrl);
-    assert!(app.macros_focused());
-
-    send(&mut app, KeyCode::Char('t'), ctrl);
-    assert!(app.take_focused());
-
-    send(&mut app, KeyCode::Char('g'), ctrl);
-    assert!(app.graph_focused());
-
-    send(&mut app, KeyCode::Char('d'), ctrl);
-    assert!(app.midi_focused());
-
-    let out_before = snap_view(&app)
-        .decks
-        .iter()
-        .any(|d| matches!(d.view, DeckView::Output(_)));
-    send(&mut app, KeyCode::Char('o'), ctrl);
-    let out_after = snap_view(&app)
-        .decks
-        .iter()
-        .any(|d| matches!(d.view, DeckView::Output(_)));
-    assert_ne!(out_before, out_after);
-    send(&mut app, KeyCode::Char('o'), ctrl);
-
-    // 2. Ctrl+Shift modals + Ctrl+, Settings + Ctrl+? Help toggle.
+    // 3. Full CUA shortcuts (`Ctrl+F` & `Ctrl+O` File Hub, `Ctrl+Shift+S` Save As, `Ctrl+Shift+E` Export,
+    //    `Ctrl+N` Create, `Ctrl+Shift+N` New Project, `Ctrl+,` Settings, `Ctrl+I` Song Props,
+    //    `Ctrl+B` Samples, `Ctrl+/` & `Ctrl+?` Help toggle).
     for (ch, mods, expected_mode) in [
-        ('P', cs, "PALETTE"),
-        ('F', cs, "FILES"),
-        ('O', cs, "FILES"),
+        ('f', ctrl, "FILES"),
+        ('o', ctrl, "FILES"),
         ('S', cs, "FILES"),
         ('E', cs, "FILES"),
-        ('I', cs, "SONG PROPS"),
+        ('n', ctrl, "NEW"),
+        ('N', cs, "CONFIRM"),
         (',', ctrl, "SETTINGS"),
-        (',', cs, "SETTINGS"),
         ('<', ctrl, "SETTINGS"),
+        ('i', ctrl, "SONG PROPS"),
+        ('I', cs, "SONG PROPS"),
+        ('b', ctrl, "SAMPLES"),
         ('B', cs, "SAMPLES"),
-        ('N', cs, "NEW"),
-        ('/', cs, "HELP"),
+        ('/', ctrl, "HELP"),
     ] {
         send(&mut app, KeyCode::Char(ch), mods);
         assert_eq!(
@@ -418,109 +434,248 @@ fn global_ctrl_and_ctrl_shift_chords_dispatch_cleanly_and_swallow_unbound_ctrl()
             "Chord ({ch:?}, {mods:?}) must open {expected_mode}"
         );
         send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
     }
 
-    // Ctrl+? toggles Help open and closed.
     send(&mut app, KeyCode::Char('?'), ctrl);
     assert_eq!(app.mode_name(), "HELP");
     send(&mut app, KeyCode::Char('?'), ctrl);
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 3. Ctrl+w enters Window prefix.
-    send(&mut app, KeyCode::Char('w'), ctrl);
-    assert_eq!(app.mode_name(), "WINDOW");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 4. Ctrl+z / Ctrl+Shift+z / Ctrl+r Undo & Redo in Workspace AND SongProperties.
-    let bpm_orig = app.project().bpm;
+    // 4. `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, and `Ctrl+R` Undo & Redo in Workspace AND SongProperties.
+    let bpm_orig = app.project().bpm.as_f64();
     app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
+    send(&mut app, KeyCode::Char('y'), ctrl);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    send(&mut app, KeyCode::Char('z'), ctrl);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('r'), ctrl);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
     assert_eq!(app.mode_name(), "SONG PROPS");
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    // 5. Ctrl+Shift+j toggles Jam even from PresetBrowser, cancelling preview cleanly.
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
-    app.open_preset_browser_view().unwrap();
-    assert_eq!(app.mode_name(), "PRESETS");
-    send(&mut app, KeyCode::Char('J'), cs);
-    assert_eq!(app.mode_name(), "JAM");
-    send(&mut app, KeyCode::Char('J'), cs);
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 6. Ctrl+c cancels active modal; from Normal enters Confirm Quit.
-    app.open_settings_view();
-    assert_eq!(app.mode_name(), "SETTINGS");
-    send(&mut app, KeyCode::Char('c'), ctrl);
-    assert_eq!(app.mode_name(), "NORMAL");
-    send(&mut app, KeyCode::Char('c'), ctrl);
-    assert_eq!(app.mode_name(), "CONFIRM");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 7. Unbound Ctrl+x in Normal does NOT leak to bare `x` delete.
-    app.open_deck(DeckKind::Arrange).unwrap();
-    let rev_before = app.revision();
-    send(&mut app, KeyCode::Char('x'), ctrl);
-    assert_eq!(app.revision(), rev_before);
-
-    // 8. Ctrl+u clears text in Search / Help search / Settings dir entry.
-    app.press_keys(["/", "a", "b", "c"]).unwrap();
-    assert_eq!(app.mode_name(), "SEARCH");
-    send(&mut app, KeyCode::Char('u'), ctrl);
-    assert_eq!(app.mode_name(), "SEARCH");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-
-    // 9. Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0 zoom in Normal, Edit, and Insert.
-    app.open_deck(DeckKind::Pattern).unwrap();
-    let motif = app
+    // 5. `Ctrl+X/C/V/A` CUA clipboard & selection on Pattern Notes.
+    let notes_id = app
         .project()
         .nodes
         .iter()
         .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: motif }).unwrap();
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+        .unwrap();
+    let step0_count = |app: &App| -> usize {
+        match &app.project().node(notes_id).unwrap().body {
+            cadence_core::material::NodeBody::Notes { events, .. } => {
+                events.iter().filter(|e| e.step == 0).count()
+            }
+            _ => 0,
+        }
+    };
+    let step0_before = step0_count(&app);
+    assert!(step0_before > 0);
+    send(&mut app, KeyCode::Char('c'), ctrl);
+    send(&mut app, KeyCode::Char('x'), ctrl);
+    assert_eq!(step0_count(&app), 0);
+    send(&mut app, KeyCode::Char('v'), ctrl);
+    assert_eq!(step0_count(&app), step0_before);
+    send(&mut app, KeyCode::Char('a'), ctrl);
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    // 6. `Ctrl+J` & `Ctrl+Shift+J` toggle Jam (including cancelling active PresetBrowser preview).
+    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
+    app.open_preset_browser_view().unwrap();
+    assert_eq!(app.mode_name(), "PRESETS");
+    send(&mut app, KeyCode::Char('J'), cs);
+    assert_eq!(app.mode_name(), "JAM");
+    send(&mut app, KeyCode::Char('j'), ctrl);
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    // 7. `Ctrl+Q` triggers Confirm guard when project is dirty.
+    assert!(app.dirty());
+    let quit_out = send(&mut app, KeyCode::Char('q'), ctrl);
+    assert!(!quit_out.quit);
+    assert_eq!(app.mode_name(), "CONFIRM");
+    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    // 8. `Ctrl+U` clears text in Search; `Ctrl+=/+/-` & `Ctrl+0` zoom in STUDIO and STEP INSERT.
+    app.press_keys(["/", "a", "b", "c"]).unwrap();
+    assert_eq!(app.mode_name(), "SEARCH");
+    send(&mut app, KeyCode::Char('u'), ctrl);
+    assert_eq!(app.mode_name(), "SEARCH");
+    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    app.open_deck(DeckKind::Pattern).unwrap();
     send(&mut app, KeyCode::Char('='), ctrl);
     send(&mut app, KeyCode::Char('+'), cs);
     send(&mut app, KeyCode::Char('-'), ctrl);
     send(&mut app, KeyCode::Char('0'), ctrl);
-    app.press_keys(["i"]).unwrap();
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    send(&mut app, KeyCode::Char('='), ctrl);
-    send(&mut app, KeyCode::Char('-'), ctrl);
-    send(&mut app, KeyCode::Char('0'), ctrl);
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
-fn alt_live_layer_stays_isolated_and_active_across_modes_and_overlays() {
-    let (_dir, mut app) = hermetic_app(Project::demo(), "alt_isolation.json");
+fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_entry() {
+    let (_dir, mut app) = full_scope_app();
+
+    // 1. Every Global Cursor Pie (`G`, `T`, `Z`, `V`, `Stage`, `Interpolation`) and Context Pie (`Q`)
+    //    caps rings to `<= 8` petals with unique left-hand `SafeTag`s (never `0` or `=`).
+    let check_ring_tree = |ring: &cadence_app::RadialRing| {
+        fn visit(r: &cadence_app::RadialRing) {
+            assert!(
+                r.petals.len() <= cadence_app::MAX_RADIAL_PETALS,
+                "ring {} exceeded 8 petals ({})",
+                r.title,
+                r.petals.len()
+            );
+            let mut tags = std::collections::HashSet::new();
+            for p in &r.petals {
+                let tag = p.tag.expect("every petal must carry a SafeTag");
+                assert!(
+                    cadence_app::is_safe_radial_tag(tag),
+                    "ring {} has non-SafeTag {:?}",
+                    r.title,
+                    tag
+                );
+                assert_ne!(tag, '0');
+                assert_ne!(tag, '=');
+                assert!(tags.insert(tag), "duplicate tag {tag:?} in {}", r.title);
+                if let cadence_app::RadialPetalKind::SubRing { petals, title } = &p.kind {
+                    let sub = cadence_app::RadialRing::new(title.clone(), None, petals.clone());
+                    visit(&sub);
+                }
+            }
+        }
+        visit(ring);
+    };
+
+    for leader in [
+        RadialLeader::Go,
+        RadialLeader::Transport,
+        RadialLeader::Window,
+        RadialLeader::Lens,
+        RadialLeader::Stage,
+        RadialLeader::Interpolation,
+    ] {
+        let ring = app.build_radial_ring(RadialTarget::Leader(leader));
+        check_ring_tree(&ring);
+    }
+
+    // 2. `G`, `T`, `Z`, `V`, and `Q` summon their unified pies, `Backspace` pops sub-rings,
+    //    and `Esc` restores the pre-pie status line cleanly.
+    app.open_deck(DeckKind::Arrange).unwrap();
+    let status_before = app.status().to_string();
+    app.press_keys(["g"]).unwrap();
+    assert_eq!(app.mode_name(), "GO");
+    app.press_keys(["e"]).unwrap(); // `More Decks ▸`
+    assert_eq!(app.radial().unwrap().depth(), 2);
+    app.press_keys(["Backspace"]).unwrap();
+    assert_eq!(app.radial().unwrap().depth(), 1);
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.status(), status_before);
+
+    // `G -> 4` jumps to Mixer; `Q` opens MixerRack Pie; `=` opens inline crown ValueInput; `0` resets unity!
+    app.press_keys(["g", "4"]).unwrap();
+    assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
+    app.press_keys(["q"]).unwrap();
+    assert!(matches!(
+        app.radial().map(|r| r.target),
+        Some(RadialTarget::MixerRack { .. })
+    ));
+    check_ring_tree(app.radial().and_then(RadialMenuState::active_ring).unwrap());
+    app.press_keys(["=", "-", "3", "Enter"]).unwrap();
+    assert!(
+        app.radial().is_some(),
+        "committing `=` crown ValueInput returns directly to the open radial"
+    );
+    app.press_keys(["0", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    // `T -> E` loops section, `T -> X` clears loop; `Z -> Z` maximizes & restores; `V` switches Arrange views.
+    app.press_keys(["1"]).unwrap();
+    app.press_keys(["t", "e"]).unwrap();
+    assert!(app.loop_region().is_some());
+    app.press_keys(["t", "x"]).unwrap();
+    assert!(app.loop_region().is_none());
+
+    app.press_keys(["z", "z"]).unwrap();
+    assert!(app.layout().zoomed());
+    app.press_keys(["z", "z"]).unwrap();
+    assert!(!app.layout().zoomed());
+
+    app.press_keys(["v", "e"]).unwrap();
+    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
+    app.press_keys(["v", "r"]).unwrap();
+    assert_eq!(app.arrange_ui().view, ArrangeView::Roll);
+    app.press_keys(["v", "w"]).unwrap();
+    assert_eq!(app.arrange_ui().view, ArrangeView::Placements);
+
+    // Pointer-anchored `Q` / `G` pies preserve exact cursor coordinates in `RadialHaloView`.
+    app.open_radial(
+        RadialTarget::Leader(RadialLeader::Go),
+        RadialOrigin::Pointer { x: 412.0, y: 288.0 },
+    );
+    match snap_view(&app).overlay {
+        Some(OverlayView::Radial(rad)) => {
+            assert_eq!(
+                rad.anchor,
+                cadence_app::view::RadialAnchor::Screen([412.0, 288.0])
+            );
+        }
+        other => panic!("expected Radial overlay, got {other:?}"),
+    }
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
+    let (_dir, mut app) = full_scope_app();
+    let ctrl = KeyModifiers::CONTROL;
+    let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
     let alt = KeyModifiers::ALT;
 
-    // 1. Non-live Alt chords never mutate project/config or shift mode in Normal, Edit, Settings, Help.
-    app.open_deck(DeckKind::Arrange).unwrap();
-    for enter_seq in [vec![], vec!["e"], vec!["g", ","], vec!["?"]] {
+    // 1. Key-repeat is blocked on deck switches, cursor pies, toggles, deletes, and non-zoom CUA chords.
+    app.press_keys(["1"]).unwrap();
+    for ch in [
+        '2', '3', '4', '5', 'q', 'g', 't', 'z', 'v', 'w', 's', 'x', 'c',
+    ] {
+        let rev_before = app.revision();
+        send_repeat(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+        assert_eq!(
+            app.mode_name(),
+            "STUDIO",
+            "Repeat on {ch:?} must not summon pie or modal"
+        );
+        assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
+        assert_eq!(app.revision(), rev_before);
+    }
+    send_repeat(&mut app, KeyCode::Char('P'), cs);
+    assert_eq!(app.mode_name(), "STUDIO");
+    send_repeat(&mut app, KeyCode::Char('f'), ctrl);
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    // 2. Non-live `Alt` keys never mutate state in STUDIO, Settings, or Help.
+    for enter_seq in [vec![], vec!["Ctrl+,"], vec!["?"]] {
         app.press_keys(["Esc", "Esc"]).unwrap();
         if !enter_seq.is_empty() {
-            app.press_keys(enter_seq.clone()).unwrap();
+            app.press_keys(enter_seq).unwrap();
         }
         let mode_before = app.mode_name();
         let rev_before = app.revision();
@@ -536,475 +691,103 @@ fn alt_live_layer_stays_isolated_and_active_across_modes_and_overlays() {
             KeyCode::Backspace,
         ] {
             send(&mut app, code, alt);
-            assert_eq!(
-                app.revision(),
-                rev_before,
-                "Non-live Alt+{code:?} mutated revision in {mode_before}"
-            );
-            assert_eq!(
-                app.mode_name(),
-                mode_before,
-                "Non-live Alt+{code:?} changed mode from {mode_before}"
-            );
+            assert_eq!(app.revision(), rev_before);
+            assert_eq!(app.mode_name(), mode_before);
         }
     }
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    // 2. Live Alt+m/s/x/Enter work uniformly in Edit, Insert, and Settings without exiting them.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    // 3. Live `Alt+q`, `Alt+m`, `Alt+Shift+M`, and `Alt+Enter` work cleanly in modeless STUDIO,
+    //    while `KeyEventKind::Repeat` on `Alt+m` is blocked.
+    app.press_keys(["1"]).unwrap();
     let lane0 = app.project().lanes[0].id;
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    send_repeat(&mut app, KeyCode::Char('m'), alt);
+    assert!(!app.flags().lane_muted(lane0));
+
     send(&mut app, KeyCode::Char('q'), alt);
     assert_eq!(app.lane_layer(), Some(lane0));
     send(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
     assert_eq!(app.lane_layer(), None);
-    assert_eq!(app.mode_name(), "EDIT");
 
     send(&mut app, KeyCode::Char('m'), alt);
     assert!(app.flags().lane_muted(lane0));
-    assert_eq!(app.mode_name(), "EDIT");
     send(&mut app, KeyCode::Char('M'), alt | KeyModifiers::SHIFT);
     assert!(!app.flags().lane_muted(lane0));
-    assert_eq!(app.mode_name(), "EDIT");
 
     send(&mut app, KeyCode::Enter, alt);
     assert!(app.staging().is_some());
-    assert_eq!(app.mode_name(), "EDIT");
     send(&mut app, KeyCode::Enter, alt);
     assert!(app.staging().is_none());
-    assert_eq!(app.mode_name(), "EDIT");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-}
+    app.press_keys(["Esc"]).unwrap();
 
-#[test]
-fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_prefixes() {
-    let (_dir, mut app) = full_scope_app();
-
-    // 1. Specialized decks: repeat allowed on navigation, blocked on toggles/modals/deletes.
-    // Macros: `l` repeats across slots, `1` and `X` do NOT fire on Repeat.
-    app.open_deck(DeckKind::Macros).unwrap();
-    app.set_macro_slot(0);
-    send_repeat(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.macro_cursor, 1, "Macros `l` must repeat");
-    send_repeat(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.macro_cursor, 1, "Macros `1` must NOT repeat");
-    app.set_macro_slot(0);
-    assert!(app.project().macro_control(0).is_some());
-    send_repeat(&mut app, KeyCode::Char('X'), KeyModifiers::NONE);
-    assert!(
-        app.project().macro_control(0).is_some(),
-        "Macros `X` clear must NOT fire on Repeat"
-    );
-
-    // Graph: `l` repeats, `v` mode toggle does NOT repeat.
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Signal);
-    send_repeat(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-    assert_eq!(
-        app.view_state.graph_mode,
-        GraphMode::Signal,
-        "Graph `v` must NOT repeat"
-    );
-
-    // Devices: `j` repeats, `r` rescan does NOT repeat.
-    app.open_devices_tab(DevicesTab::Audio);
-    let cursor_before = app.devices.cursor;
-    send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    assert_eq!(
-        app.devices.cursor,
-        cursor_before + 1,
-        "Devices `j` must repeat"
-    );
-    let out = send_repeat(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
-    assert!(
-        !out.audio_rescan,
-        "Devices Audio `r` rescan must NOT fire on Repeat"
-    );
-
-    // BankLaunch: `j` repeats, `v` toggle and `m` mute do NOT repeat.
-    app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Launch);
-    let lane_idx_before = app.view_state.bank_lane_idx;
-    send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    assert_eq!(
-        app.view_state.bank_lane_idx,
-        (lane_idx_before + 1).min(app.project().lanes.len() - 1)
-    );
-    send_repeat(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.bank_mode, BankMode::Launch);
-
-    // Rack: `H`/`L` repeats tab cycling, `a` add module picker does NOT repeat.
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
-    app.set_rack_tab(RackTab::Panel);
-    send_repeat(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
-    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-    send_repeat(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "NORMAL", "Rack `a` must NOT repeat");
-
-    // 2. Global chords: non-zoom chords ignore Repeat.
-    let ctrl = KeyModifiers::CONTROL;
-    let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
-    send_repeat(&mut app, KeyCode::Char('P'), cs);
-    assert_eq!(app.mode_name(), "NORMAL", "Ctrl+Shift+P must NOT repeat");
-    send_repeat(&mut app, KeyCode::Char('c'), ctrl);
-    assert_eq!(app.mode_name(), "NORMAL", "Ctrl+c must NOT repeat");
-    send_repeat(&mut app, KeyCode::Char('m'), ctrl);
-    assert!(app.deck_focused(), "Ctrl+m must NOT repeat");
-
-    // 3. Prefix modes ignore Repeat without cancelling prefix.
-    for (prefix_key, mode_label, second_key) in [
-        ('g', "GO", 'm'),
-        ('t', "TRANSPORT", 's'),
-        ('z', "WINDOW", 'z'),
-    ] {
-        send(&mut app, KeyCode::Char(prefix_key), KeyModifiers::NONE);
-        assert_eq!(app.mode_name(), mode_label);
-        send_repeat(&mut app, KeyCode::Char(second_key), KeyModifiers::NONE);
-        assert_eq!(
-            app.mode_name(),
-            mode_label,
-            "Repeat inside {mode_label} must be ignored"
-        );
-        send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(app.mode_name(), "NORMAL");
-    }
-
-    // 4. Alt layer ignores Repeat.
-    app.open_deck(DeckKind::Arrange).unwrap();
-    let lane0 = app.project().lanes[0].id;
-    assert!(!app.flags().lane_muted(lane0));
-    send_repeat(&mut app, KeyCode::Char('m'), KeyModifiers::ALT);
-    assert!(
-        !app.flags().lane_muted(lane0),
-        "Alt+m must NOT fire on Repeat"
-    );
-
-    // 5. Overlays: Confirm ignores Repeat; Settings `j` repeats while `e` does not.
-    send(&mut app, KeyCode::Char('c'), ctrl);
+    // 4. Confirm blocks Repeat; Settings & SongProperties navigate rows with `Down`/`Up` and adjust with `Left`/`Right`.
+    app.apply(Action::SetTempo { bpm: 136.0 }).unwrap();
+    send(&mut app, KeyCode::Char('q'), ctrl);
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_out = send_repeat(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
-    assert!(!confirm_out.quit, "Confirm `y` must NOT fire on Repeat");
-    assert_eq!(app.mode_name(), "CONFIRM");
+    assert!(!confirm_out.quit);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.open_settings_view();
-    send_repeat(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "SETTINGS", "Settings `e` must NOT repeat");
-    let sc_before = app.settings_ui.cursor;
-    send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
-    assert_eq!(app.settings_ui.cursor, sc_before + 1);
+    let sc_before = app.settings_ui().cursor();
+    send_repeat(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.settings_ui().cursor(), sc_before + 1);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-}
 
-#[test]
-fn prefix_modes_handle_valid_invalid_and_escape_transitions_cleanly() {
-    let (_dir, mut app) = hermetic_app(Project::demo(), "prefixes.json");
-    let rev = app.revision();
-
-    // Go prefix: invalid key returns to Normal; valid `gm` focuses Mixer.
-    app.press_keys(["g"]).unwrap();
-    assert_eq!(app.mode_name(), "GO");
-    app.press_keys(["q"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    app.press_keys(["g", "m"]).unwrap();
-    assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
-
-    // Transport prefix: invalid key cancels cleanly; `ts` stops.
-    app.press_keys(["t"]).unwrap();
-    assert_eq!(app.mode_name(), "TRANSPORT");
-    app.press_keys(["z"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Transport cancelled"));
-    let stop_out = app.press_keys(["t", "s"]).unwrap().pop().unwrap();
-    assert!(!stop_out.transport.is_empty());
-
-    // Window prefix: invalid key cancels; `zz` toggles zoom.
-    app.press_keys(["z"]).unwrap();
-    assert_eq!(app.mode_name(), "WINDOW");
-    app.press_keys(["q"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.status.contains("Deck action cancelled"));
-    app.press_keys(["z", "z"]).unwrap();
-    assert!(app.layout().zoomed());
-    app.press_keys(["z", "z"]).unwrap();
-    assert!(!app.layout().zoomed());
-
-    // ArrangeViews prefix (`v` on Arrange): switches Overview -> Roll -> Placements.
-    app.open_deck(DeckKind::Arrange).unwrap();
-    app.press_keys(["v"]).unwrap();
-    assert_eq!(app.mode_name(), "ARRANGE VIEWS");
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
-    app.press_keys(["v", "r"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Roll);
-    app.press_keys(["v", "p"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Placements);
-
-    assert_eq!(app.revision(), rev);
-}
-
-#[test]
-fn composition_graph_edit_macros_digits_and_declarative_overlays_work_end_to_end() {
-    let (_dir, mut app) = full_scope_app();
-
-    // 1. Composition Graph in Mode::Edit invokes domain helpers directly (`d` wrap, `r` edit).
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Composition);
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    app.press_keys(["r"]).unwrap();
-    // On a pattern or part node, `r` opens Authoring or Workflow cleanly (never hangs/panics).
-    assert!(matches!(app.mode_name(), "AUTHORING" | "WORKFLOW" | "EDIT"));
-    app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 2. Macros direct slot keys `1..=8` work identically in both Mode::Normal and Mode::Edit.
-    app.open_deck(DeckKind::Macros).unwrap();
-    for slot in 1..=8usize {
-        app.press_key(&slot.to_string()).unwrap();
-        assert_eq!(app.view_state.macro_cursor, slot - 1);
-    }
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    for slot in (1..=8usize).rev() {
-        app.press_key(&slot.to_string()).unwrap();
-        assert_eq!(app.view_state.macro_cursor, slot - 1);
-    }
-    app.press_keys(["Esc"]).unwrap();
-
-    // 3. SongProperties browse & edit sub-modes via SONG_PROPS_BINDINGS.
     app.open_song_properties_view(SongPropRow::Tempo, false);
-    let bpm_before = app.project().bpm;
-    app.press_keys(["l"]).unwrap(); // Browse mode: bare `l` is strictly no-op!
-    assert_eq!(app.project().bpm, bpm_before);
-    app.press_keys(["e", "l"]).unwrap(); // Edit mode: `l` raises BPM by +1!
-    assert_eq!(app.mode_name(), "SONG PROPS · EDIT");
-    assert_eq!(app.project().bpm, bpm_before + 1.0);
-    app.press_keys(["u"]).unwrap(); // Undo inside SongProperties!
-    assert_eq!(app.project().bpm, bpm_before);
-    app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 4. FileHub Save & Export declarative dispatch.
-    app.open_file_hub(FileHubTab::Export);
-    assert_eq!(app.mode_name(), "FILES");
-    app.press_keys(["e", "+", "j", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "FILES");
-    app.press_keys(["h", "l", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 5. Help overlay declarative dispatch (tabs, scroll, search, `?` close).
-    app.press_keys([
-        KeyStep::stroke("?"),
-        KeyStep::stroke("l"),
-        KeyStep::stroke("j"),
-        KeyStep::stroke("k"),
-        KeyStep::stroke("0"),
-        KeyStep::stroke("$"),
-        KeyStep::stroke("/"),
-        KeyStep::text("edit"),
-        KeyStep::stroke("Enter"),
-        KeyStep::stroke("Esc"),
-        KeyStep::stroke("?"),
-    ])
-    .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    let bpm_before = app.project().bpm.as_f64();
+    send(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.project().bpm.as_f64(), bpm_before + 1.0);
+    send(&mut app, KeyCode::Char('z'), ctrl);
+    assert_eq!(app.project().bpm.as_f64(), bpm_before);
+    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
-fn arrange_fold_edit_section_chain_keys_and_detail_lane_reorder_hints_stay_conflict_free() {
+fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     let (_dir, mut app) = full_scope_app();
 
-    // 1. Arrange Normal hints clarify `r sec/lane`, `d/x/X dup/del/del sec`, `y/p yank/paste`,
-    //    and `f` fold across Placements & Overview.
-    app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
-    let arrange_norm_hints = app.hints();
-    assert!(
-        arrange_norm_hints
-            .iter()
-            .any(|(k, d)| k == "r" && d == "sec/lane"),
-        "Arrange Placements Normal hints must clarify `r sec/lane`, got {arrange_norm_hints:?}"
-    );
-    assert!(
-        arrange_norm_hints
-            .iter()
-            .any(|(k, d)| k == "d/x/X" && d == "dup/del/del sec"),
-        "Arrange Placements Normal hints must truthfully advertise `d/x/X dup/del/del sec`, got {arrange_norm_hints:?}"
-    );
-    assert!(
-        arrange_norm_hints
-            .iter()
-            .any(|(k, d)| k == "y/p" && d == "yank/paste"),
-        "Arrange Placements Normal hints must advertise `y/p yank/paste`, got {arrange_norm_hints:?}"
-    );
-    assert!(
-        arrange_norm_hints
-            .iter()
-            .any(|(k, d)| k.contains('f') && d.contains("fold")),
-        "Arrange Placements Normal hints must advertise `f` fold, got {arrange_norm_hints:?}"
-    );
-
-    // `f` is non-repeatable in Normal mode (toggle protection).
-    send_repeat(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
-    assert!(app.arrange_ui.folded_instruments.is_empty());
-
-    app.press_keys(["v", "o"]).unwrap();
-    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
-    let eval_hints = app.hints();
-    assert!(
-        eval_hints.iter().any(|(k, d)| k == "r" && d == "sec/lane"),
-        "Arrange Overview Normal hints must clarify `r sec/lane`, got {eval_hints:?}"
-    );
-    assert!(
-        eval_hints.iter().any(|(k, d)| k == "f" && d == "fold"),
-        "Arrange Overview Normal hints must advertise `f fold`, got {eval_hints:?}"
-    );
-    app.press_keys(["v", "p"]).unwrap();
-
-    // Pattern Notes and Pattern Values Normal hints advertise `y/p yank/paste`.
-    for node_name in ["Motif", "ScopeVal"] {
-        let node_id = app
-            .project()
-            .nodes
-            .iter()
-            .find(|n| n.name_str() == Some(node_name))
-            .unwrap()
-            .id;
-        app.apply(Action::SelectNode { node: node_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
-        let pat_hints = app.hints();
-        assert!(
-            pat_hints
-                .iter()
-                .any(|(k, d)| k == "y/p" && d == "yank/paste"),
-            "Pattern {node_name} Normal hints must advertise `y/p yank/paste`, got {pat_hints:?}"
-        );
-    }
-    app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui.view = ArrangeView::Placements;
-
-    // 2. Arrange Mode::Edit advertises `s`, `o/c/D`, `w`, and preserves global `u/U` undo/redo.
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    let arrange_edit_hints = app.hints();
-    for required in ["s", "o/c/D", "w", "u/U"] {
-        assert!(
-            arrange_edit_hints.iter().any(|(k, _)| k == required),
-            "Arrange Edit hints must include {required:?}, got {arrange_edit_hints:?}"
-        );
-    }
-    // Global `u` inside Arrange Edit remains Undo (not shadowed by Detach `D`).
-    let bpm_before = app.project().bpm;
-    app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
-    assert_eq!(app.project().bpm, 135.0);
-    app.press_keys(["u"]).unwrap();
-    assert_eq!(app.project().bpm, bpm_before);
-    app.press_keys(["Esc"]).unwrap();
-
-    // 3. Detail::Lane Mode::Edit advertises `J/K` as `reorder chain`.
-    let lane_id = app.project().lanes[0].id;
-    app.open_lane(lane_id).unwrap();
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    let lane_edit_hints = app.hints();
-    assert!(
-        lane_edit_hints
-            .iter()
-            .any(|(k, d)| k == "J/K" && d == "reorder chain"),
-        "DetailLane Edit hints must advertise `J/K reorder chain`, got {lane_edit_hints:?}"
-    );
-    app.press_keys(["Esc"]).unwrap();
-}
-
-#[test]
-fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_accurate() {
-    let (_dir, mut app) = full_scope_app();
-
-    // 1. PatternDerived Normal hints include `("y", "yank")`.
-    let derived_id = app
-        .project()
-        .nodes
-        .iter()
-        .find(|n| !n.body.sources().is_empty())
-        .expect("derived node")
-        .id;
-    app.apply(Action::SelectNode { node: derived_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
-    let derived_hints = app.hints();
-    assert!(
-        derived_hints.iter().any(|(k, d)| k == "y" && d == "yank"),
-        "PatternDerived Normal hints must include `y yank`, got {derived_hints:?}"
-    );
-
-    // 2. FILES · EDIT bottom hint bar never duplicates `j/k` or `Esc`.
-    app.open_file_hub(FileHubTab::Export);
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "FILES · EDIT");
-    let export_edit_hints = app.hints();
-    let jk_count = export_edit_hints.iter().filter(|(k, _)| k == "j/k").count();
-    let esc_count = export_edit_hints.iter().filter(|(k, _)| k == "Esc").count();
-    assert_eq!(
-        jk_count, 1,
-        "FILES · EDIT hints must list `j/k` once, got {export_edit_hints:?}"
-    );
-    assert_eq!(
-        esc_count, 1,
-        "FILES · EDIT hints must list `Esc` once, got {export_edit_hints:?}"
-    );
-    assert!(
-        export_edit_hints
-            .iter()
-            .any(|(k, d)| k == "Esc" && d == "browse"),
-        "FILES · EDIT Esc hint must say `browse`, got {export_edit_hints:?}"
-    );
-    app.press_keys(["Esc", "Esc"]).unwrap();
-
-    // 3. Mode::Pick bottom hint bar reflects dynamic visible item count (`1–{n}/Enter`, `1/Enter`, `1–9, 0/Enter`).
+    // 1. Dynamic Picker digit ranges (`1–3/Enter`, `1/Enter`, `1–4/Enter`, `1–9, 0/Enter`) via `C`.
     app.open_deck(DeckKind::Mixer).unwrap();
-    app.selected_channel = ChannelRef::Master;
-    app.press_keys(["a"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
+    app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    let master_pick_hints = app.hints();
     assert_eq!(
-        master_pick_hints[0],
-        ("1–3/Enter".to_string(), "choose".to_string()),
-        "3-item picker must advertise 1–3/Enter, got {master_pick_hints:?}"
+        app.hints()[0],
+        ("1–3/Enter".to_string(), "choose".to_string())
     );
-    // Filter down to 1 item -> dynamically switches to `1/Enter`.
     app.press_keys([
         KeyStep::stroke("/"),
-        KeyStep::text("Insert"),
+        KeyStep::text("Effect"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let filtered_pick_hints = app.hints();
     assert_eq!(
-        filtered_pick_hints[0],
-        ("1/Enter".to_string(), "choose".to_string()),
-        "1-item filtered picker must advertise 1/Enter, got {filtered_pick_hints:?}"
+        app.hints()[0],
+        ("1/Enter".to_string(), "choose".to_string())
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    // Audio channel Add-to-mixer picker has 4 items -> `1–4/Enter`.
-    let audio_ch = app.project().mixer.channels[0].id;
-    app.selected_channel = ChannelRef::Channel(audio_ch);
-    app.press_keys(["a"]).unwrap();
+    let first_rack = app.project().racks[0].id;
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(first_rack),
+    ))
+    .unwrap();
+    app.press_keys(["c"]).unwrap();
     assert_eq!(
         app.hints()[0],
         ("1–4/Enter".to_string(), "choose".to_string())
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // Rack Add Module picker has 10 items -> `1–9, 0/Enter`.
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
-    app.press_keys(["a"]).unwrap();
+    app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert_eq!(
         app.hints()[0],
@@ -1012,39 +795,34 @@ fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_acc
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 4. Links fallback status advertises `&` (never stale `e`).
-    app.open_deck(DeckKind::Arrange).unwrap();
-    app.press_keys(["&"]).unwrap();
-    assert!(
-        app.status.contains("press & for links") && !app.status.contains("press e for links"),
-        "Links fallback status must advertise `&`, got: {}",
-        app.status
-    );
-
-    // 5. Palette offline sample actions advertise `"Sample: E"` (never stale `"Sample: e"`).
-    for (query, label) in [
-        ("reverse sample", "Reverse Sample Audio & Slices"),
-        ("fade in sample", "Fade In Sample"),
-        ("fade out sample", "Fade Out Sample"),
-    ] {
-        send(
-            &mut app,
-            KeyCode::Char('P'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        );
-        assert_eq!(app.mode_name(), "PALETTE");
-        app.press_keys([KeyStep::text(query)]).unwrap();
-        let palette = app.palette_view().expect("palette view");
-        let item = palette
-            .items
-            .iter()
-            .find(|e| e.label == label)
-            .unwrap_or_else(|| panic!("missing palette item '{label}' for query '{query}'"));
-        assert_eq!(
-            item.shortcut, "Sample: E",
-            "palette item '{label}' must advertise 'Sample: E', got {:?}",
-            item.shortcut
-        );
-        app.press_keys(["Esc"]).unwrap();
+    // 2. Macros slot selection via `cadence_app::pointer::PerformanceOp::SelectMacro` across `0..8`.
+    app.open_deck(DeckKind::Macros).unwrap();
+    for slot in 0..8u8 {
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
+            .unwrap();
+        assert_eq!(app.macro_ui().slot(), slot);
     }
+
+    // 3. FileHub Export & Help arrow navigation (`↑/↓/←/→/Tab/?`).
+    app.open_file_hub(FileHubTab::Export);
+    assert_eq!(app.mode_name(), "FILES");
+    app.press_keys(["e", "+", "Down", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "FILES");
+    app.press_keys(["Tab", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+
+    app.press_keys([
+        KeyStep::stroke("?"),
+        KeyStep::stroke("Right"),
+        KeyStep::stroke("Down"),
+        KeyStep::stroke("Up"),
+        KeyStep::stroke("0"),
+        KeyStep::stroke("/"),
+        KeyStep::text("orbit"),
+        KeyStep::stroke("Enter"),
+        KeyStep::stroke("Esc"),
+        KeyStep::stroke("?"),
+    ])
+    .unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
 }

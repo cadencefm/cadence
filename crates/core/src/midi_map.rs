@@ -1,38 +1,50 @@
 //! Data-driven MIDI controller mapping, MIDI Learn targets, device profiles,
 //! and semantic bi-directional hardware feedback (RGB pad LEDs, OLED display,
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
-use crate::params::ParamAddress;
-use crate::store::{read_bounded, write_atomic};
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
+use crate::params::ParamRef;
+use anyhow::{ensure, Result};
+use std::collections::HashSet;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
 /// Incoming MIDI source selector for a `MidiMapping`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiSource {
     /// Control Change (`channel: None` matches any MIDI channel 0..15).
-    Cc {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-        cc: u8,
-    },
+    Cc { channel: Option<u8>, cc: u8 },
     /// Note On/Off trigger (e.g. controller pad).
-    Note {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-        note: u8,
-    },
+    Note { channel: Option<u8>, note: u8 },
     /// 14-bit Pitch Bend wheel/strip.
-    PitchBend {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<u8>,
-    },
+    PitchBend { channel: Option<u8> },
 }
 
 impl MidiSource {
+    pub fn validate(&self) -> Result<()> {
+        match *self {
+            Self::Cc { channel, cc } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI CC channel must be 0..=15"
+                );
+                ensure!(cc <= 127, "MIDI CC number {cc} must be 0..=127");
+            }
+            Self::Note { channel, note } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI note channel must be 0..=15"
+                );
+                ensure!(note <= 127, "MIDI note number {note} must be 0..=127");
+            }
+            Self::PitchBend { channel } => {
+                ensure!(
+                    channel.is_none_or(|c| c <= 15),
+                    "MIDI pitch bend channel must be 0..=15"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn matches_cc(self, ch: u8, controller: u8) -> bool {
         matches!(self, Self::Cc { channel, cc } if cc == controller && channel.is_none_or(|c| c == ch))
     }
@@ -94,15 +106,11 @@ impl MidiValueMode {
     /// Decode a relative encoder delta in ticks (`+1`, `-1`, etc.) for relative modes.
     pub fn decode_relative_delta(self, raw: u8) -> Option<i16> {
         match self {
-            Self::RelativeSigned => {
-                if raw == 0 {
-                    None
-                } else if raw < 64 {
-                    Some(i16::from(raw))
-                } else {
-                    Some(i16::from(raw) - 128)
-                }
-            }
+            Self::RelativeSigned => match raw {
+                1..=63 => Some(i16::from(raw)),
+                65..=127 => Some(i16::from(raw) - 128),
+                _ => None,
+            },
             Self::RelativeOffset64 => {
                 let d = i16::from(raw) - 64;
                 (d != 0).then_some(d)
@@ -113,8 +121,7 @@ impl MidiValueMode {
 }
 
 /// Transport & navigation actions bindable to hardware buttons or encoders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiTransportAction {
     PlayPause,
     Stop,
@@ -159,12 +166,11 @@ impl MidiTransportAction {
 }
 
 /// Destination target inside Cadence controlled by a `MidiMapping`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MidiTarget {
     /// Fixed explicit parameter address (Rack, Zone, Module, Cable, Channel, Send, Effect,
     /// Macro, Node, Lane, Song, or Section).
-    Param { address: ParamAddress },
+    Param { address: ParamRef },
     /// Smart auto-mapped macro slot (`0..=7`) tracking the currently focused instrument/effect/channel
     /// (or Project Macro 1–8 when configured and not focused in an object deck).
     FocusedMacro { slot: usize },
@@ -191,11 +197,11 @@ impl MidiTarget {
     pub fn default_label(self) -> String {
         match self {
             Self::Param { address } => match address {
-                ParamAddress::Rack { param, .. } => format!("Rack · {}", param.label()),
-                ParamAddress::Zone { zone, param, .. } => {
+                ParamRef::Rack { param, .. } => format!("Rack · {}", param.label()),
+                ParamRef::Zone { zone, param, .. } => {
                     format!("Zone z{zone} · {}", param.label())
                 }
-                ParamAddress::Module {
+                ParamRef::Module {
                     zone,
                     module,
                     param,
@@ -203,19 +209,30 @@ impl MidiTarget {
                 } => {
                     format!("z{zone}.m{module} · {}", param.label())
                 }
-                ParamAddress::Cable { zone, cable, .. } => {
+                ParamRef::Cable { zone, cable, .. } => {
                     format!("z{zone}.c{cable} · Cable Amt")
                 }
-                ParamAddress::Channel { channel, param } => {
-                    format!("{channel} · {}", param.label())
+                ParamRef::Out { rack, param } => {
+                    format!("{rack} · {}", param.label())
                 }
-                ParamAddress::Send { channel, target } => format!("{channel} → ch:{target}"),
-                ParamAddress::Effect { param, .. } => format!("FX · {}", param.label()),
-                ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
-                ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
-                ParamAddress::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
-                ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
-                ParamAddress::Section { section, slot } => {
+                ParamRef::Send { rack, target } => format!("{rack} → rack:{target}"),
+                ParamRef::Effect { param, .. } => format!("FX · {}", param.label()),
+                ParamRef::RackMod {
+                    rack,
+                    modulator,
+                    param,
+                } => format!("{rack}.mod{modulator} · {}", param.label()),
+                ParamRef::RackModLink { rack, link } => {
+                    format!("{rack}.link{link} · Depth")
+                }
+                ParamRef::Macro { index } => format!("Macro {}", usize::from(index) + 1),
+                ParamRef::Node { node, param } => format!("Node #{node} · {}", param.label()),
+                ParamRef::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
+                ParamRef::Placement { placement, slot } => {
+                    format!("Placement #{placement} · {}", slot.label())
+                }
+                ParamRef::Song { slot } => format!("Song · {}", slot.label()),
+                ParamRef::Section { section, slot } => {
                     format!("Section #{section} · {}", slot.label())
                 }
             },
@@ -234,32 +251,17 @@ impl MidiTarget {
     }
 }
 
-fn default_one() -> f32 {
-    1.0
-}
-
-fn default_true() -> bool {
-    true
-}
-
 /// One persisted MIDI controller binding.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MidiMapping {
     pub id: u64,
-    #[serde(default)]
     pub label: String,
     pub source: MidiSource,
-    #[serde(default)]
     pub mode: MidiValueMode,
     pub target: MidiTarget,
-    #[serde(default)]
     pub min: f32,
-    #[serde(default = "default_one")]
     pub max: f32,
-    #[serde(default)]
     pub invert: bool,
-    #[serde(default = "default_true")]
     pub pickup: bool,
 }
 
@@ -278,13 +280,50 @@ impl MidiMapping {
         }
     }
 
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.id > 0, "MIDI mapping ID must be nonzero");
+        ensure!(
+            self.label.chars().count() <= 80 && !self.label.chars().any(char::is_control),
+            "MIDI mapping label must be <= 80 printable characters"
+        );
+        self.source.validate()?;
+        ensure!(
+            self.min.is_finite() && (0.0..=1.0).contains(&self.min),
+            "MIDI mapping min {} must be finite and within 0..=1",
+            self.min
+        );
+        ensure!(
+            self.max.is_finite() && (0.0..=1.0).contains(&self.max),
+            "MIDI mapping max {} must be finite and within 0..=1",
+            self.max
+        );
+        ensure!(
+            self.min <= self.max,
+            "MIDI mapping min {} exceeds max {}",
+            self.min,
+            self.max
+        );
+        Ok(())
+    }
+
     pub fn map_normalized(&self, raw_norm: f32) -> f32 {
-        let t = if self.invert {
-            1.0 - raw_norm.clamp(0.0, 1.0)
-        } else {
+        let clean = if raw_norm.is_finite() {
             raw_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
         };
-        (self.min + t * (self.max - self.min)).clamp(0.0, 1.0)
+        let t = if self.invert { 1.0 - clean } else { clean };
+        let lo = if self.min.is_finite() {
+            self.min.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hi = if self.max.is_finite() {
+            self.max.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (lo + t * (hi - lo)).clamp(0.0, 1.0)
     }
 }
 
@@ -303,8 +342,7 @@ crate::define_choice_enum! {
 }
 
 /// Hardware feedback wire protocol selected by a `MidiProfile` (zero hardcoded UI logic).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FeedbackProtocol {
     /// Do not transmit MIDI feedback messages.
     #[default]
@@ -358,18 +396,13 @@ pub enum MidiFeedback {
 }
 
 /// Reusable, serializable controller device profile.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MidiProfile {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub feedback: FeedbackProtocol,
-    #[serde(default)]
     pub pad_channel: Option<u8>,
-    #[serde(default = "default_pad_notes")]
     pub pad_notes: [u8; 8],
-    #[serde(default)]
     pub mappings: Vec<MidiMapping>,
 }
 
@@ -443,9 +476,9 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: crate::mixer::ChannelRef::Master,
-                    param: crate::mixer::ChannelParam::Gain,
+                address: ParamRef::Out {
+                    rack: crate::mixer::RackRef::Master,
+                    param: crate::mixer::OutParam::Gain,
                 },
             },
         ));
@@ -517,9 +550,9 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: crate::mixer::ChannelRef::Master,
-                    param: crate::mixer::ChannelParam::Gain,
+                address: ParamRef::Out {
+                    rack: crate::mixer::RackRef::Master,
+                    param: crate::mixer::OutParam::Gain,
                 },
             },
         ));
@@ -571,28 +604,32 @@ impl MidiProfile {
         }
     }
 
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>> {
-        let mut bytes = serde_json::to_vec_pretty(self).context("Serializing MidiProfile")?;
-        bytes.push(b'\n');
-        Ok(bytes)
-    }
-
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).context("Parsing MIDI profile JSON")
-    }
-
-    pub fn save_to(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_json_bytes()?;
-        write_atomic(path, MAX_MIDI_PROFILE_BYTES, |buf| {
-            buf.extend_from_slice(&bytes);
-            Ok(())
-        })
-    }
-
-    pub fn load_from(path: &Path) -> Result<Self> {
-        let bytes = read_bounded(path, MAX_MIDI_PROFILE_BYTES)
-            .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        Self::from_json_bytes(&bytes)
+    pub fn validate(&self) -> Result<()> {
+        crate::params::validate_entity_name(&self.id, 64, "MIDI profile id")?;
+        crate::params::validate_entity_name(&self.name, 80, "MIDI profile")?;
+        ensure!(
+            self.pad_channel.is_none_or(|c| c <= 15),
+            "MIDI profile pad_channel must be 0..=15"
+        );
+        ensure!(
+            self.pad_notes.iter().all(|&n| n <= 127),
+            "MIDI profile pad_notes must be 0..=127"
+        );
+        ensure!(
+            self.mappings.len() <= 256,
+            "MIDI profile supports at most 256 mappings"
+        );
+        let mut ids = HashSet::with_capacity(self.mappings.len());
+        for mapping in &self.mappings {
+            mapping.validate()?;
+            ensure!(
+                ids.insert(mapping.id),
+                "Duplicate MIDI mapping ID {} in profile '{}'",
+                mapping.id,
+                self.name
+            );
+        }
+        Ok(())
     }
 }
 
@@ -601,12 +638,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_profiles_roundtrip_json_and_decode_relative_modes() {
+    fn builtin_profiles_validate_and_decode_relative_modes() {
         for id in MidiProfile::BUILTIN_IDS {
             let prof = MidiProfile::by_id(id);
-            let json = serde_json::to_string_pretty(&prof).unwrap();
-            let parsed: MidiProfile = serde_json::from_str(&json).unwrap();
-            assert_eq!(prof, parsed);
+            prof.validate().unwrap();
         }
         assert_eq!(
             MidiValueMode::RelativeSigned.decode_relative_delta(1),
@@ -628,10 +663,60 @@ mod tests {
             MidiValueMode::RelativeOffset64.decode_relative_delta(64),
             None
         );
+    }
 
-        let dir = tempfile::tempdir().unwrap();
-        let huge = dir.path().join("oversized_profile.json");
-        std::fs::write(&huge, vec![b' '; (MAX_MIDI_PROFILE_BYTES + 1) as usize]).unwrap();
-        assert!(MidiProfile::load_from(&huge).is_err());
+    #[test]
+    fn relative_signed_64_is_none_and_validation_rejects_bad_mappings_and_nan() {
+        assert_eq!(
+            MidiValueMode::RelativeSigned.decode_relative_delta(64),
+            None
+        );
+        let mut mapping = MidiMapping {
+            id: 1,
+            source: MidiSource::Cc {
+                channel: None,
+                cc: 74,
+            },
+            target: MidiTarget::FocusedMacro { slot: 0 },
+            mode: MidiValueMode::Absolute,
+            pickup: false,
+            min: 0.1,
+            max: 0.9,
+            invert: false,
+            label: "Cutoff".into(),
+        };
+        mapping.validate().unwrap();
+        assert!(mapping.map_normalized(f32::NAN).is_finite());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(16),
+            cc: 74,
+        };
+        assert!(mapping.validate().is_err());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(0),
+            cc: 128,
+        };
+        assert!(mapping.validate().is_err());
+
+        mapping.source = MidiSource::Cc {
+            channel: Some(0),
+            cc: 74,
+        };
+        mapping.min = f32::NAN;
+        assert!(mapping.validate().is_err());
+
+        let mut cfg = crate::config::UserConfig::default();
+        cfg.midi_mappings.push(mapping);
+        assert!(cfg.validate().is_err());
+
+        let mut padded_id = MidiProfile::generic();
+        padded_id.id = format!("{}{}", " ".repeat(80), "valid");
+        assert!(padded_id.validate().is_err());
+
+        let mut padded_name = MidiProfile::generic();
+        padded_name.name = format!("{}{}", " ".repeat(100), "Valid Name");
+        assert!(padded_name.validate().is_err());
     }
 }

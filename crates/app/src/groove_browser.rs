@@ -6,11 +6,11 @@
 //! preview while scrolling, single-transaction undoable commit on `Enter`, and zero-trace
 //! restore on `Esc`.
 use super::*;
-use cadence_core::dsp::env::RhythmicEnv;
+use crate::preview_browser::{FilterListKeyOutcome, FilterPicker, ProjectPreview};
+use cadence_core::dsp::RhythmicEnv;
 use cadence_core::filter_patterns::{
     format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
-    CompiledFilterPattern, FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,
-    MAX_FILTER_GROOVES_BYTES,
+    CompiledFilterPattern, FilterEnvPreset, FILTER_ENV_PATTERN_COUNT,
 };
 use cadence_core::mixer::EffectKind;
 
@@ -48,8 +48,9 @@ pub struct GrooveBrowserPreview {
 
 #[derive(Clone, Debug)]
 pub struct GrooveBrowserView {
+    pub actions: Vec<BrowserAction>,
     pub device_name: String,
-    pub channel_name: String,
+    pub rack_name: String,
     pub bank_source: String,
     pub query: String,
     pub searching: bool,
@@ -58,68 +59,54 @@ pub struct GrooveBrowserView {
     pub total_count: usize,
     pub items: Vec<GrooveBrowserItemView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub selected_preview: Option<GrooveBrowserPreview>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OriginalGrooveState {
+    pub env_pattern: u8,
+    pub env_node_id: Option<Id>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct GrooveBrowserState {
     pub device_id: Id,
     pub device_name: String,
-    pub channel_name: String,
-    pub original_project: Project,
-    pub original_flags: LiveFlags,
-    pub original_compiled: ScoreWindow,
-    pub original_env_pattern: u8,
-    pub original_env_node_id: Option<Id>,
-    pub original_dirty: bool,
-    pub all_entries: Vec<FilterEnvPreset>,
-    pub cursor: usize,
-    pub query: String,
-    pub searching: bool,
-    pub pre_search_query: String,
-    pub previewed_name: Option<String>,
-    pub preview_error: Option<String>,
+    pub rack_name: String,
+    pub session: ProjectPreview<OriginalGrooveState>,
+    pub list: FilterPicker<FilterEnvPreset>,
+}
+
+fn groove_matches_query(item: &FilterEnvPreset, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let contour = if item.smooth_attack {
+        "smooth wah ramp"
+    } else {
+        "punch snappy gate"
+    };
+    matches_query(
+        q,
+        &format!(
+            "{:02} {} {} 1/{} {}st {}",
+            item.id, item.name, item.category, item.resolution, item.length, contour
+        ),
+    )
 }
 
 impl GrooveBrowserState {
-    pub(crate) fn visible_indices(&self) -> Vec<usize> {
-        let q = self.query.trim();
-        self.all_entries
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                if q.is_empty() {
-                    return true;
-                }
-                let contour = if item.smooth_attack {
-                    "smooth wah ramp"
-                } else {
-                    "punch snappy gate"
-                };
-                matches_query(
-                    q,
-                    &format!(
-                        "{:02} {} {} 1/{} {}st {}",
-                        item.id, item.name, item.category, item.resolution, item.length, contour
-                    ),
-                )
-            })
-            .map(|(i, _)| i)
-            .collect()
+    pub(crate) fn visible_count(&self) -> usize {
+        self.list.visible_count(groove_matches_query)
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        self.list.visible_indices(groove_matches_query)
     }
 
     pub(crate) fn selected_item(&self) -> Option<&FilterEnvPreset> {
-        let vis = self.visible_indices();
-        vis.get(self.cursor).map(|&idx| &self.all_entries[idx])
-    }
-
-    fn clamp_cursor(&mut self) {
-        let count = self.visible_indices().len();
-        self.cursor = if count == 0 {
-            0
-        } else {
-            self.cursor.min(count - 1)
-        };
+        self.list.selected(groove_matches_query)
     }
 }
 
@@ -156,13 +143,15 @@ fn parse_explicit_slot_prefix(raw: &str) -> Option<(u8, &str)> {
     (usize::from(id) < FILTER_ENV_PATTERN_COUNT).then_some((id, tail))
 }
 
+const FILTER_REQUIRED: &str = "Add a Filter effect before choosing a groove";
+
 impl App {
     /// Whether the focused detail deck is a rhythmic `Filter` insert effect.
     pub(crate) fn is_filter_effect_detail(&self) -> bool {
         if !self.deck_focused() {
             return false;
         }
-        let Detail::Effect(id) = self.detail else {
+        let Detail::Effect(id) = self.detail() else {
             return false;
         };
         self.effect(id)
@@ -170,9 +159,9 @@ impl App {
     }
 
     /// Resolve the most relevant `Filter` effect device: focused Effect deck →
-    /// first Filter on `selected_channel` → first Filter anywhere in the mixer.
+    /// first Filter on `selected_rack` → first Filter anywhere across all racks.
     pub(crate) fn active_filter_device(&self) -> Option<Id> {
-        if let Detail::Effect(id) = self.detail {
+        if let Detail::Effect(id) = self.detail() {
             if self
                 .effect(id)
                 .is_some_and(|(_, d)| matches!(d.kind, EffectKind::Filter(_)))
@@ -180,24 +169,16 @@ impl App {
                 return Some(id);
             }
         }
-        let p = self.doc.project();
-        let on_selected = match self.selected_channel {
-            ChannelRef::Master => p.mixer.master.inserts.as_slice(),
-            ChannelRef::Channel(cid) => self
-                .channel(cid)
-                .map_or(&[][..], |ch| ch.inserts.as_slice()),
-        };
+        let on_selected = self.rack_chain(self.selected_rack());
         if let Some(dev) = on_selected
             .iter()
             .find(|d| matches!(d.kind, EffectKind::Filter(_)))
         {
             return Some(dev.id);
         }
-        p.mixer
-            .channels
-            .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(p.mixer.master.inserts.iter())
+        self.doc
+            .project()
+            .all_effects()
             .find(|d| matches!(d.kind, EffectKind::Filter(_)))
             .map(|d| d.id)
     }
@@ -205,7 +186,7 @@ impl App {
     /// Open the Filter Groove Browser for the active/focused Filter effect.
     pub(crate) fn open_groove_browser(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {
-            self.status = "No Filter effect in project · add one with nf → Filter".into();
+            self.feedback.show(FILTER_REQUIRED.into());
             return Ok(Outcome::default());
         };
         self.open_groove_browser_for(device_id)
@@ -213,112 +194,83 @@ impl App {
 
     /// Open the Filter Groove Browser targeting a specific `Filter` device ID.
     pub(crate) fn open_groove_browser_for(&mut self, device_id: Id) -> Result<Outcome> {
+        let mut out = self.cancel_active_preview_browser()?;
         let Some((owner, dev)) = self.effect(device_id) else {
-            self.status = "Filter effect is missing".into();
-            return Ok(Outcome::default());
+            self.feedback.show("Filter effect is missing".into());
+            return Ok(out);
         };
         let EffectKind::Filter(patch) = dev.kind else {
-            self.status = format!("{} is not a Filter effect", dev.name);
-            return Ok(Outcome::default());
+            self.feedback
+                .show(format!("{} is not a Filter effect", dev.name));
+            return Ok(out);
         };
         let device_name = dev.name.clone();
-        let channel_name = self.channel_name(owner).to_string();
+        let rack_name = self.rack_name(owner).to_string();
         let original_env_pattern = patch.env_pattern;
         let original_env_node_id = patch.env_node_id;
-        let original_project = self.doc.project().clone();
-        let original_flags = self.doc.flags().clone();
-        let original_compiled = self.doc.compiled().clone();
-        let original_dirty = self.doc.dirty();
+        self.show_detail(Detail::Effect(device_id));
+        let session = ProjectPreview::capture(
+            self,
+            OriginalGrooveState {
+                env_pattern: original_env_pattern,
+                env_node_id: original_env_node_id,
+            },
+        );
 
-        let all_entries: Vec<FilterEnvPreset> = self.assets.filter_grooves.grooves().to_vec();
+        let all_entries: Vec<FilterEnvPreset> = self.filter_grooves().grooves().to_vec();
         let initial_cursor = all_entries
             .iter()
             .position(|g| g.id == original_env_pattern)
             .unwrap_or(0);
 
-        self.modal = ActiveModal::GrooveBrowser(Box::new(GrooveBrowserState {
+        self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(Box::new(GrooveBrowserState {
             device_id,
             device_name: device_name.clone(),
-            channel_name,
-            original_project,
-            original_flags,
-            original_compiled,
-            original_env_pattern,
-            original_env_node_id,
-            original_dirty,
-            all_entries,
-            cursor: initial_cursor,
-            query: String::new(),
-            searching: false,
-            pre_search_query: String::new(),
-            previewed_name: None,
-            preview_error: None,
-        }));
-        self.input.count = None;
-        self.input.mode = Mode::GrooveBrowser;
-        let out = self.apply_groove_browser_preview()?;
-        self.status = format!(
-            "Filter Grooves · {device_name} · j/k live preview · / filter · f fork · s save · o bank · Enter load · Esc restore"
-        );
+            rack_name,
+            session,
+            list: FilterPicker::new(all_entries, initial_cursor),
+        })));
+        out.merge(self.apply_groove_browser_preview()?);
+        self.feedback
+            .show(format!("Filter Grooves · {device_name}"));
         Ok(out)
     }
 
-    fn apply_groove_browser_preview(&mut self) -> Result<Outcome> {
-        let Some((
-            device_id,
-            original_project,
-            original_flags,
-            original_compiled,
-            original_env_pattern,
-            original_env_node_id,
-            chosen,
-        )) = self.modal.groove_browser().map(|gb| {
+    pub(crate) fn apply_groove_browser_preview(&mut self) -> Result<Outcome> {
+        let Some((device_id, session, chosen)) = self.overlays.groove_browser().map(|gb| {
             (
                 gb.device_id,
-                gb.original_project.clone(),
-                gb.original_flags.clone(),
-                gb.original_compiled.clone(),
-                gb.original_env_pattern,
-                gb.original_env_node_id,
+                gb.session.clone(),
                 gb.selected_item().map(|g| (g.id, g.name.clone())),
             )
-        })
-        else {
+        }) else {
             return Ok(Outcome::default());
         };
-
+        let base = session.checked_original(&self.doc)?;
+        let orig = base.state;
         let is_original = chosen
             .as_ref()
-            .is_none_or(|(id, _)| *id == original_env_pattern && original_env_node_id.is_none());
+            .is_none_or(|(id, _)| *id == orig.env_pattern && orig.env_node_id.is_none());
 
         let preview_res = if let Some((target_id, _)) = chosen.as_ref().filter(|_| !is_original) {
             self.doc.preview_filter_groove_from(
-                &original_project,
-                &original_flags,
-                &original_compiled,
+                &base.document.project,
+                &base.document.flags,
+                &base.document.compiled,
                 device_id,
                 *target_id,
             )
         } else {
-            self.doc
-                .restore_preview_snapshot(original_project, &original_flags, original_compiled)
+            session.restore_into(&mut self.doc)
         };
 
         match preview_res {
             Ok(()) => {
                 self.refresh_audio()?;
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.preview_error = None;
-                    gb.previewed_name = if is_original {
-                        None
-                    } else {
-                        chosen.as_ref().map(|(_, name)| name.clone())
-                    };
-                }
+                self.overlays
+                    .record_preview(is_original, chosen.as_ref().map(|(_, name)| name.clone()));
                 if let Some((_, name)) = chosen {
-                    self.status = format!(
-                        "Previewing groove '{name}' · Space play/pause · f fork · s save · o bank · Enter load · Esc restore"
-                    );
+                    self.feedback.show(format!("Previewing groove '{name}'"));
                 }
                 Ok(Outcome {
                     changed: true,
@@ -327,10 +279,9 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("{err:#}");
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.preview_error = Some(msg.clone());
-                }
-                self.status = format!("Groove preview unavailable: {msg}");
+                self.overlays.record_preview_error(msg.clone());
+                self.feedback
+                    .show(format!("Groove preview unavailable: {msg}"));
                 Ok(Outcome::default())
             }
         }
@@ -338,18 +289,13 @@ impl App {
 
     /// Cancel the Filter Groove Browser, restoring the exact original `Project` and audio state
     /// with ZERO undo stack entries and untouched `dirty()` / `revision()`.
-    pub(crate) fn cancel_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
-            return Ok(Outcome::default());
-        };
-        self.doc.restore_preview_snapshot(
-            gb.original_project,
-            &gb.original_flags,
-            gb.original_compiled,
-        )?;
+    pub(crate) fn restore_groove_preview(&mut self, gb: GrooveBrowserState) -> Result<Outcome> {
+        gb.session.consume_restore_into(&mut self.doc)?;
         self.refresh_audio()?;
-        self.input.mode = Mode::Normal;
-        self.status = format!("Groove preview cancelled · restored {}", gb.device_name);
+        self.feedback.show(format!(
+            "Groove preview cancelled · restored {}",
+            gb.device_name
+        ));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -357,25 +303,24 @@ impl App {
     }
 
     /// Commit the highlighted bank groove as ONE single clean undoable transaction.
-    fn commit_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
+    pub(crate) fn commit_groove_browser(&mut self) -> Result<Outcome> {
+        let Some(gb) = self.overlays.take_groove_browser() else {
             return Ok(Outcome::default());
         };
         let Some(selected) = gb.selected_item().cloned() else {
-            self.modal = ActiveModal::GrooveBrowser(gb);
-            self.status = "No matching groove · Esc clears filter".into();
+            self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(gb));
+            self.feedback
+                .show("No matching groove · try a different filter".into());
             return Ok(Outcome::default());
         };
-        self.doc.restore_preview_snapshot(
-            gb.original_project,
-            &gb.original_flags,
-            gb.original_compiled,
-        )?;
-        self.input.mode = Mode::Normal;
+        let orig = gb.session.consume_restore_into(&mut self.doc)?;
 
-        if selected.id == gb.original_env_pattern && gb.original_env_node_id.is_none() {
+        if selected.id == orig.env_pattern && orig.env_node_id.is_none() {
             self.refresh_audio()?;
-            self.status = format!("Kept groove '{}' on {}", selected.name, gb.device_name);
+            self.feedback.show(format!(
+                "Kept groove '{}' on {}",
+                selected.name, gb.device_name
+            ));
             return Ok(Outcome {
                 changed: true,
                 ..Outcome::default()
@@ -396,192 +341,64 @@ impl App {
     }
 
     /// Fork the currently highlighted groove inside the browser directly to an editable project Pattern.
-    fn fork_from_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
+    pub(crate) fn fork_from_groove_browser(&mut self) -> Result<Outcome> {
+        let Some(gb) = self.overlays.take_groove_browser() else {
             return Ok(Outcome::default());
         };
         let Some(selected) = gb.selected_item().cloned() else {
-            self.modal = ActiveModal::GrooveBrowser(gb);
-            self.status = "No matching groove to fork · Esc clears filter".into();
+            self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(gb));
+            self.feedback
+                .show("No matching groove to fork · try a different filter".into());
             return Ok(Outcome::default());
         };
-        self.doc.restore_preview_snapshot(
-            gb.original_project,
-            &gb.original_flags,
-            gb.original_compiled,
-        )?;
-        self.input.mode = Mode::Normal;
+        gb.session.consume_restore_into(&mut self.doc)?;
         self.fork_preset_into_filter(gb.device_id, &selected)
     }
 
     pub(super) fn handle_groove_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let repeat = key.kind == KeyEventKind::Repeat;
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('u') {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    if gb.searching {
-                        gb.query.clear();
-                        gb.cursor = 0;
-                        gb.clamp_cursor();
-                        return self.apply_groove_browser_preview();
-                    }
-                }
-            }
+        let list_outcome = if let Some(gb) = self.overlays.groove_browser_mut() {
+            gb.list.handle_key(key, groove_matches_query)
+        } else {
             return Ok(Outcome::default());
+        };
+
+        match list_outcome {
+            FilterListKeyOutcome::Ignored => return Ok(Outcome::default()),
+            FilterListKeyOutcome::SearchStarted => {
+                self.feedback.show("Filtering grooves".into());
+                return Ok(Outcome::default());
+            }
+            FilterListKeyOutcome::PreviewChanged => return self.apply_groove_browser_preview(),
+            FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+            FilterListKeyOutcome::CommitBrowser => {
+                return self.activate_browser_action(BrowserAction::Load)
+            }
+            FilterListKeyOutcome::CancelBrowser => return self.cancel_active_preview_browser(),
+            FilterListKeyOutcome::Unhandled => {}
         }
 
-        let searching = self.modal.groove_browser().is_some_and(|gb| gb.searching);
-        if searching {
-            match key.code {
-                KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        gb.searching = false;
-                        gb.clamp_cursor();
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                KeyCode::Esc => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        gb.query = gb.pre_search_query.clone();
-                        gb.searching = false;
-                        gb.cursor = 0;
-                        gb.clamp_cursor();
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                KeyCode::Up => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        gb.cursor = gb.cursor.saturating_sub(1);
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                KeyCode::Down => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        let max = gb.visible_indices().len().saturating_sub(1);
-                        gb.cursor = (gb.cursor + 1).min(max);
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                KeyCode::Backspace => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        gb.query.pop();
-                        gb.cursor = 0;
-                        gb.clamp_cursor();
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                KeyCode::Char(c) if !c.is_control() => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        if gb.query.len() < 64 {
-                            gb.query.push(c);
-                            gb.cursor = 0;
-                            gb.clamp_cursor();
-                        }
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                _ => return Ok(Outcome::default()),
-            }
-        }
-
-        match key.code {
-            KeyCode::Esc => {
-                let has_query = self
-                    .modal
-                    .groove_browser()
-                    .is_some_and(|gb| !gb.query.is_empty());
-                if has_query {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
-                        gb.query.clear();
-                        gb.cursor = 0;
-                        gb.clamp_cursor();
-                    }
-                    return self.apply_groove_browser_preview();
-                }
-                self.cancel_groove_browser()
-            }
-            KeyCode::Char('/') if !repeat => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.pre_search_query = gb.query.clone();
-                    gb.searching = true;
-                }
-                self.status = "Filter grooves · Enter applies · Esc restores".into();
-                Ok(Outcome::default())
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    let max = gb.visible_indices().len().saturating_sub(1);
-                    gb.cursor = (gb.cursor + 1).min(max);
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.cursor = gb.cursor.saturating_sub(1);
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::Char('0' | 'g') => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.cursor = 0;
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::Char('$' | 'G') | KeyCode::End => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.cursor = gb.visible_indices().len().saturating_sub(1);
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::PageUp => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    gb.cursor = gb.cursor.saturating_sub(6);
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::PageDown => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
-                    let max = gb.visible_indices().len().saturating_sub(1);
-                    gb.cursor = (gb.cursor + 6).min(max);
-                }
-                self.apply_groove_browser_preview()
-            }
-            KeyCode::Char('f') if !repeat => self.fork_from_groove_browser(),
-            KeyCode::Char('s') if !repeat => {
-                let Some(device_id) = self.modal.groove_browser().map(|gb| gb.device_id) else {
-                    return Ok(Outcome::default());
-                };
-                // Restore the original untouched Filter state before opening Save Groove
-                // so the user saves their active Filter's groove rather than a transient preview.
-                let mut out = self.cancel_groove_browser()?;
-                let save_out = self.begin_save_filter_groove(device_id)?;
-                out.merge(save_out);
-                Ok(out)
-            }
-            KeyCode::Char('o') if !repeat => {
-                let out = self.cancel_groove_browser()?;
+        use crate::commands::browser::GrooveVerb;
+        match GrooveVerb::resolve(key) {
+            Some(GrooveVerb::Fork) => self.activate_browser_action(BrowserAction::Fork),
+            Some(GrooveVerb::Save) => self.activate_browser_action(BrowserAction::Save),
+            Some(GrooveVerb::LoadBank) => {
+                let out = self.cancel_active_preview_browser()?;
                 self.open_file_hub_for_groove_bank_load();
                 Ok(out)
             }
-            KeyCode::Char(' ') if !repeat => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            }),
-            KeyCode::Enter if !repeat => self.commit_groove_browser(),
-            _ => Ok(Outcome::default()),
+            None => Ok(Outcome::default()),
         }
     }
 
     pub fn groove_browser_view(&self) -> Option<GrooveBrowserView> {
-        let gb = self
-            .modal
-            .groove_browser()
-            .filter(|_| self.input.mode == Mode::GrooveBrowser)?;
+        let gb = self.overlays.groove_browser()?;
         let vis = gb.visible_indices();
+        let orig = gb.session.original().state;
         let items: Vec<GrooveBrowserItemView> = vis
             .iter()
             .enumerate()
             .map(|(row_idx, &entry_idx)| {
-                let g = &gb.all_entries[entry_idx];
+                let g = &gb.list.entries[entry_idx];
                 GrooveBrowserItemView {
                     id: g.id,
                     name: g.name.clone(),
@@ -590,9 +407,8 @@ impl App {
                     length: g.length,
                     smooth_attack: g.smooth_attack,
                     summary: summarize_groove_brief(g),
-                    is_original: g.id == gb.original_env_pattern
-                        && gb.original_env_node_id.is_none(),
-                    selected: row_idx == gb.cursor,
+                    is_original: g.id == orig.env_pattern && orig.env_node_id.is_none(),
+                    selected: row_idx == gb.list.cursor,
                 }
             })
             .collect();
@@ -604,7 +420,7 @@ impl App {
                 _ => None,
             })
             .unwrap_or((240.0, 2.0));
-        let bpm = self.doc.project().bpm;
+        let bpm = self.doc.project().bpm.as_f64();
 
         let selected_preview = gb.selected_item().map(|g| {
             let compiled = g.compile();
@@ -631,13 +447,12 @@ impl App {
         });
 
         let bank_source = self
-            .assets
-            .filter_grooves
+            .filter_grooves()
             .source_path()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
             .map(str::to_string)
             .unwrap_or_else(|| {
-                if self.assets.filter_grooves.is_empty() {
+                if self.filter_grooves().is_empty() {
                     "No bank loaded".into()
                 } else {
                     "Loaded bank".into()
@@ -645,16 +460,22 @@ impl App {
             });
 
         Some(GrooveBrowserView {
+            actions: vec![
+                BrowserAction::Save,
+                BrowserAction::Fork,
+                BrowserAction::Load,
+            ],
             device_name: gb.device_name.clone(),
-            channel_name: gb.channel_name.clone(),
+            rack_name: gb.rack_name.clone(),
             bank_source,
-            query: gb.query.clone(),
-            searching: gb.searching,
-            live_preview_name: gb.previewed_name.clone(),
-            preview_error: gb.preview_error.clone(),
-            total_count: gb.all_entries.len(),
+            query: gb.list.query.clone(),
+            searching: gb.list.searching(),
+            live_preview_name: gb.session.previewed_name.clone(),
+            preview_error: gb.session.preview_error.clone(),
+            total_count: gb.list.entries.len(),
             items,
-            cursor: gb.cursor,
+            cursor: gb.list.cursor,
+            scroll_offset: gb.list.scroll_offset,
             selected_preview,
         })
     }
@@ -665,7 +486,7 @@ impl App {
     /// `Filter.env_node_id = Some(new_id)` in ONE atomic `Document::commit` step.
     pub(crate) fn fork_active_filter_groove(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {
-            self.status = "No Filter effect in project · add one with nf → Filter".into();
+            self.feedback.show(FILTER_REQUIRED.into());
             return Ok(Outcome::default());
         };
         self.fork_filter_groove_to_pattern(device_id)
@@ -677,7 +498,7 @@ impl App {
             bail!("{} is not a Filter effect", dev.name);
         };
         let preset = match fp.env_node_id {
-            None => self.assets.filter_grooves.preset(fp.env_pattern),
+            None => self.filter_grooves().preset(fp.env_pattern),
             Some(nid) => {
                 let compiled = self
                     .doc
@@ -748,23 +569,19 @@ impl App {
             Ok(())
         })?);
 
-        let label = format!("Fork groove '{}' → node '{}'", preset.name, base_name);
+        let label = format!("Forked '{}' → editable node '{base_name}'", preset.name);
         let out = self.commit(edits, label)?;
-        self.selected_node = Some(base_id);
-        self.status = format!(
-            "Forked '{}' → editable node '{base_name}' (gp edits · u undoes)",
-            preset.name
-        );
+        self.workspace.select_node(Some(base_id));
         Ok(out)
     }
 
     // ─── Save / Export Groove to Multi-Groove Bank (`filter_grooves.json`) ──
 
-    /// Open unified `Mode::ValueInput` prompt to save the active Filter's groove into
+    /// Open unified `ValueInput` prompt to save the active Filter's groove into
     /// `<asset_base>/presets/filter_grooves.json`.
     pub(crate) fn begin_save_active_filter_groove(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {
-            self.status = "No Filter effect in project · add one with nf → Filter".into();
+            self.feedback.show(FILTER_REQUIRED.into());
             return Ok(Outcome::default());
         };
         self.begin_save_filter_groove(device_id)
@@ -801,7 +618,7 @@ impl App {
                 )
             }
             None => {
-                let preset = self.assets.filter_grooves.preset(fp.env_pattern);
+                let preset = self.filter_grooves().preset(fp.env_pattern);
                 let compiled = preset.compile();
                 let stem = strip_groove_id_prefix(&preset.name);
                 let suggested = format!("{stem} Custom");
@@ -846,15 +663,10 @@ impl App {
     fn load_grooves_for_save_base(&self) -> Result<Vec<FilterEnvPreset>> {
         let bank_path = self.filter_groove_bank_save_path();
         if self.io.is_file(&bank_path) {
-            let bytes = self
-                .io
-                .read_bounded(&bank_path, MAX_FILTER_GROOVES_BYTES)
-                .with_context(|| format!("Reading {}", bank_path.display()))?;
-            let cat = FilterGrooveCatalog::parse_bytes(&bytes)
-                .with_context(|| format!("Parsing {}", bank_path.display()))?;
+            let cat = self.io.load_filter_grooves_file(&bank_path)?;
             Ok(cat.grooves().to_vec())
         } else {
-            Ok(self.assets.filter_grooves.grooves().to_vec())
+            Ok(self.filter_grooves().grooves().to_vec())
         }
     }
 
@@ -902,15 +714,10 @@ impl App {
         let (target_id, preset, grooves, replacing) =
             self.plan_save_filter_groove(compiled, raw_name)?;
         let bank_path = self.filter_groove_bank_save_path();
-        let bytes = FilterGrooveCatalog::serialize_grooves(&grooves)?;
-        self.io
-            .write_atomic(&bank_path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
+        self.io.save_filter_grooves_file(&bank_path, &grooves)?;
 
-        // Reload active catalog via HostIo (prioritizing `<asset_base>/presets`) and refresh RT bank!
-        let roots = self.filter_groove_search_roots();
-        let reloaded = self.io.load_filter_grooves(&roots);
-        let bank_count = reloaded.len();
-        self.set_filter_grooves(reloaded);
+        self.refresh_catalogs(state::CatalogRefresh::Grooves);
+        let bank_count = self.filter_grooves().len();
 
         let needs_project_edit = self.effect(device_id).is_some_and(|(_, d)| match d.kind {
             EffectKind::Filter(fp) => fp.env_pattern != target_id || fp.env_node_id.is_some(),
@@ -940,45 +747,22 @@ impl App {
         };
         out.changed = true;
         let verb = if replacing { "Updated" } else { "Saved" };
-        self.status = format!(
+        self.feedback.show(format!(
             "{verb} groove '{}' → presets/filter_grooves.json ({bank_count} grooves loaded)",
             preset.name
-        );
+        ));
         Ok(out)
     }
 
     // ─── Load / Reload External Filter Groove Bank ──────────────────────────
 
-    fn resolve_groove_bank_path(&self, raw: &Path) -> PathBuf {
-        if self.io.is_file(raw) {
-            return raw.to_path_buf();
-        }
-        if raw.is_relative() {
-            let rel_project = self.doc.asset_base().join(raw);
-            if self.io.is_file(&rel_project) {
-                return rel_project;
-            }
-            for root in self.filter_groove_search_roots() {
-                let candidate = root.join(raw);
-                if self.io.is_file(&candidate) {
-                    return candidate;
-                }
-            }
-        }
-        raw.to_path_buf()
-    }
-
     /// Load an arbitrary Filter Groove Bank JSON file via `self.io` (shared by File Hub,
     /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let resolved = self.resolve_groove_bank_path(path);
-        let bytes = self
-            .io
-            .read_bounded(&resolved, MAX_FILTER_GROOVES_BYTES)
-            .with_context(|| format!("Reading Filter Groove Bank {}", resolved.display()))?;
-        let catalog = FilterGrooveCatalog::parse_bytes(&bytes)
-            .with_context(|| format!("Parsing Filter Groove Bank {}", resolved.display()))?
-            .with_source_path(resolved.clone());
+        let resolved =
+            self.assets
+                .resolve_groove_bank_path(self.io.as_ref(), self.doc.asset_base(), path);
+        let catalog = self.io.load_filter_grooves_file(&resolved)?;
         let count = catalog.len();
         let label = resolved
             .file_name()
@@ -987,10 +771,10 @@ impl App {
             .to_string();
         self.set_filter_grooves(catalog);
         self.refresh_audio()?;
-        self.status = format!(
+        self.feedback.show(format!(
             "Loaded Filter Groove Bank '{label}' ({count} groove{})",
             if count == 1 { "" } else { "s" }
-        );
+        ));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -999,24 +783,23 @@ impl App {
 
     /// Reload the active Filter Groove Bank from standard preset search roots (`Action::ReloadGrooveBank`).
     pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
-        let roots = self.filter_groove_search_roots();
-        let reloaded = self.io.load_filter_grooves(&roots);
-        let count = reloaded.len();
-        let label = reloaded
+        self.refresh_catalogs(state::CatalogRefresh::Grooves);
+        let count = self.filter_grooves().len();
+        let label = self
+            .filter_grooves()
             .source_path()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
             .unwrap_or("presets/filter_grooves.json")
             .to_string();
-        self.set_filter_grooves(reloaded);
         self.refresh_audio()?;
-        self.status = if count == 0 {
+        self.feedback.show(if count == 0 {
             "Reloaded Filter Groove Bank (no bank found in preset roots)".into()
         } else {
             format!(
                 "Reloaded Filter Groove Bank '{label}' ({count} groove{})",
                 if count == 1 { "" } else { "s" }
             )
-        };
+        });
         Ok(Outcome {
             changed: true,
             ..Outcome::default()

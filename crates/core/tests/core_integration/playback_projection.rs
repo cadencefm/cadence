@@ -1,11 +1,12 @@
 use cadence_core::{
+    live::Performance,
     material::{
         Launchable, LiveFlags, Modulation, Node, NodeBody, Override, PhaseMode, Project,
         TransformOp,
     },
-    mixer::{ChannelParam, ChannelRef},
+    mixer::{OutParam, RackRef},
     music::{EndRule, StepChange, StepCondition},
-    params::{ParamAddress, RackParam},
+    params::{NodeParam, ParamRef, RackParam},
     playback::{
         pattern_playback, pattern_playback_live, LiveProjection, PlaybackClock, PlaybackRequest,
         PlaybackScope, PlaybackUse,
@@ -42,6 +43,54 @@ fn five_step_and_sixty_four_step_sources_keep_independent_song_coordinates() {
     assert_eq!(derived.period, 320);
     assert_eq!(derived.markers[0].position, 66.25);
     assert_eq!(project, before, "observing playback must not edit material");
+}
+
+#[test]
+fn live_shift_moves_the_source_marker_and_releases_back_to_the_authored_clock() {
+    let mut project = Project::demo();
+    project.nodes.push(Node::named(
+        10,
+        "Delayed motif",
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 1 },
+            bypassed: false,
+            main: 4,
+            side: Vec::new(),
+        },
+    ));
+    project.placement_mut(2).unwrap().node = 10;
+    project.validate().unwrap();
+    let mut performance = Performance::new(&project);
+    let target = ParamRef::Node {
+        node: 10,
+        param: NodeParam::ShiftSteps,
+    };
+    let source = |perf: &Performance| {
+        pattern_playback_live(
+            perf.heard(),
+            perf.heard_flags(),
+            LiveProjection::at(perf, 66),
+            request(1, 66.25),
+        )
+        .unwrap()
+    };
+
+    let authored = source(&performance);
+    assert_eq!(authored.markers[0].source_time, 65.25);
+    assert_eq!(authored.markers[0].position, 0.25);
+
+    let shift = project.normalize_param_native(target, 4.0).unwrap();
+    performance.set_live_value(target, Some(shift), "Delay four steps".into());
+    let riding = source(&performance);
+    assert_eq!(riding.markers.len(), 1);
+    assert_eq!(riding.markers[0].placement, Some(2));
+    assert_eq!(riding.markers[0].source_time, 62.25);
+    assert_eq!(riding.markers[0].position, 2.25);
+    assert_eq!(performance.heard(), &project);
+
+    performance.set_live_value(target, None, "Release delay".into());
+    assert_eq!(source(&performance), authored);
+    assert_eq!(performance.heard(), &project);
 }
 
 #[test]
@@ -101,9 +150,7 @@ fn shared_source_keeps_multiple_use_clocks_and_prioritizes_selected_active_place
     assert_eq!(result.markers[0].position, 9.25);
     assert_eq!(result.markers[1].placement, Some(2));
     assert_eq!(result.markers[1].position, 2.25);
-    flags
-        .set_channel_muted(ChannelRef::Channel(4), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(4), true).unwrap();
     assert_eq!(
         pattern_playback(&project, &flags, q).unwrap(),
         result,
@@ -268,8 +315,8 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
     project.modulations.push(Modulation {
         id: 2,
         name: "Global pan".into(),
-        target: ParamAddress::Rack {
-            instrument: 1,
+        target: ParamRef::Rack {
+            rack: 1,
             param: RackParam::Pan,
         },
         node: 8,
@@ -305,9 +352,9 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
     assert_eq!(energy.markers[0].position, 66.25);
     assert_eq!(
         project.modulations[0].target,
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(4),
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: RackRef::Rack(4),
+            param: OutParam::Gain,
         }
     );
 }
@@ -373,6 +420,7 @@ fn past_end_never_wraps_arrangement_while_active_override_stays_visible() {
             transport_step: 300,
             segment: Some(seg),
             active: &[],
+            live_values: &[],
             audition: None,
         },
         PlaybackRequest {
@@ -404,6 +452,7 @@ fn past_end_never_wraps_arrangement_while_active_override_stays_visible() {
             transport_step: 300,
             segment: Some(seg),
             active: &active,
+            live_values: &[],
             audition: None,
         },
         PlaybackRequest {
@@ -416,4 +465,77 @@ fn past_end_never_wraps_arrangement_while_active_override_stays_visible() {
     assert_eq!(with_override.markers[0].kind, PlaybackUse::Override);
     assert_eq!(with_override.markers[0].lane, Some(1));
     assert_eq!(with_override.markers[0].source_time, 300.0);
+}
+
+#[test]
+fn source_pass_includes_a_concat_input_entering_between_steps() {
+    use cadence_core::playback::SourcePass;
+    let mut project = Project::demo();
+    for (id, name) in [(10, "Pickup"), (11, "Answer")] {
+        project.nodes.push(Node::named(
+            id,
+            name,
+            NodeBody::Notes {
+                length_steps: 3,
+                events: Vec::new(),
+            },
+        ));
+    }
+    for (id, op, main, side) in [
+        (12, TransformOp::Concat, 10, vec![11]),
+        (13, TransformOp::TimeScale { num: 2, den: 1 }, 12, vec![]),
+    ] {
+        project.nodes.push(Node::named(
+            id,
+            format!("Phrase {id}"),
+            NodeBody::Apply {
+                op,
+                main,
+                side,
+                bypassed: false,
+            },
+        ));
+    }
+    let placement = project.placement_mut(2).unwrap();
+    placement.node = 13;
+    placement.phase = PhaseMode::Restart;
+    placement.offset_steps = 0;
+    let start = placement.start_step as u32;
+    let sheets = project.sheets();
+    let played = project
+        .lanes
+        .iter()
+        .find_map(|lane| sheets.at(lane.id, u64::from(start)).filter(|p| p.id() == 2))
+        .unwrap();
+    let pass = SourcePass::at(&project, played, 11, start + 2, &[]).unwrap();
+    let mut onsets = Vec::new();
+    for offset in [0.25, 0.75] {
+        pass.project(u64::from(start + 1), offset, 0.5, |pos, gate| {
+            onsets.push((pos, gate))
+        });
+    }
+    assert_eq!(onsets, [(0.5, 1.0)]);
+}
+
+#[test]
+fn transparent_stack_diamonds_share_one_source_reading() {
+    let mut project = Project::demo();
+    let mut source = 1;
+    for id in 10..34 {
+        project.nodes.push(Node::named(
+            id,
+            format!("Layer {id}"),
+            NodeBody::Apply {
+                op: TransformOp::Stack,
+                main: source,
+                side: vec![source],
+                bypassed: false,
+            },
+        ));
+        source = id;
+    }
+    project.placement_mut(2).unwrap().node = source;
+    let playback = pattern_playback(&project, &LiveFlags::default(), request(1, 66.25)).unwrap();
+    assert_eq!(playback.markers.len(), 1);
+    assert_eq!(playback.markers[0].position, 1.25);
 }

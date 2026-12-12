@@ -43,6 +43,7 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
                     KeyCode::Backspace
                 }
             }
+            NamedKey::Delete => KeyCode::Delete,
             NamedKey::Tab => {
                 if mods.control_key() && event.physical_key == PhysicalKey::Code(PhysicalCode::KeyI)
                 {
@@ -66,10 +67,12 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
         },
         Key::Character(text) => {
             let ch = text.chars().next()?;
-            // On macOS/international layouts when Alt or Ctrl is held, prefer the
+            // On macOS/international layouts when Alt, Ctrl, or Cmd is held, prefer the
             // uncomposed ASCII physical key if logical_key turned into a non-ASCII
             // or ASCII control character (e.g. Ctrl-- -> 0x1F).
-            if (mods.alt_key() || mods.control_key()) && (!ch.is_ascii() || ch.is_ascii_control()) {
+            if (mods.alt_key() || mods.control_key() || mods.super_key())
+                && (!ch.is_ascii() || ch.is_ascii_control())
+            {
                 physical_fallback(event.physical_key, mods.shift_key())?
             } else {
                 KeyCode::Char(ch)
@@ -79,17 +82,11 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
         Key::Unidentified(_) => return None,
     };
 
-    // Map native macOS Cmd+= / Cmd+- / Cmd+0 zoom chords cleanly onto Cadence's
-    // Ctrl-zoom bindings while leaving all OS Cmd shortcuts (Cmd+Q/H/M/etc.) untouched.
+    let key = KeyEvent::new_with_kind(code, modifiers, kind);
     if mods.super_key() && !mods.alt_key() && !mods.control_key() {
-        if matches!(code, KeyCode::Char('=' | '+' | '-' | '0')) {
-            modifiers |= KeyModifiers::CONTROL;
-        } else {
-            return None;
-        }
+        return key.with_command_modifier();
     }
-
-    Some(KeyEvent::new_with_kind(code, modifiers, kind))
+    Some(key)
 }
 
 fn physical_fallback(physical: PhysicalKey, shift: bool) -> Option<KeyCode> {
@@ -141,6 +138,13 @@ fn physical_fallback(physical: PhysicalKey, shift: bool) -> Option<KeyCode> {
         PhysicalCode::BracketLeft => '[',
         PhysicalCode::BracketRight => ']',
         PhysicalCode::Backslash => '\\',
+        PhysicalCode::Backquote => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
         _ => return None,
     };
     let c = if shift && c.is_ascii_lowercase() {

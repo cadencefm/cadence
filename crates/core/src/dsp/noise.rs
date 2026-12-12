@@ -17,6 +17,24 @@ pub const SECONDARY_WEYL_SALT_32: u32 = 0x517c_c1b7;
 /// Reference sample rate (Hz) at which constant-PSD noise equals unscaled `[-1, 1]` PRNG output.
 pub const NOISE_REF_SAMPLE_RATE: f64 = 44_100.0;
 
+/// High-pass cutoff threshold (Hz) below which noise-shaper HPF is bypassed cleanly.
+pub const NOISE_HPF_BYPASS_HZ: f64 = 20.5;
+/// Low-pass cutoff threshold (Hz) above which noise-shaper LPF is bypassed cleanly.
+pub const NOISE_LPF_BYPASS_HZ: f64 = 19_900.0;
+/// Ideal `-3.0103 dB/octave` (`-10 * log10(2)`) pink-noise spectral tilt slope.
+pub const PINK_TILT_DB_PER_OCTAVE: f64 = -3.010_299_956_639_812;
+/// Reference frequency (Hz) where [`pink_tilt_db`] anchors at `0.0 dB`.
+pub const PINK_TILT_REF_HZ: f64 = 1_000.0;
+
+/// Ideal pink-noise spectral tilt in decibels relative to [`PINK_TILT_REF_HZ`] (`1 kHz`).
+#[inline]
+pub fn pink_tilt_db(freq_hz: f64) -> f64 {
+    if !freq_hz.is_finite() || freq_hz <= 0.0 {
+        return 0.0;
+    }
+    PINK_TILT_DB_PER_OCTAVE * (freq_hz / PINK_TILT_REF_HZ).log2()
+}
+
 /// Audible ultrasonic ceiling (Hz) applied via a 4th-order Butterworth SVF when
 /// `sample_rate > NOISE_REF_SAMPLE_RATE`, matching the `44.1 kHz` Nyquist ceiling so
 /// wideband RMS and downstream nonlinear drive stay consistent from `44.1 kHz` through `192 kHz+`.
@@ -179,7 +197,7 @@ impl PinkFilter {
 /// and [`PinkFilter`].
 ///
 /// Scales raw PRNG output by `sqrt(sample_rate / 44_100)` so in-band power spectral
-/// density is constant across all sample rates, and band-limits above `21.3 kHz`
+/// density is constant across all sample rates, and band-limits above `22.05 kHz`
 /// whenever `sample_rate > 44.1 kHz` so wideband RMS and downstream nonlinear stages
 /// stay consistent from `44.1 kHz` through `192 kHz+`.
 #[derive(Clone, Copy, Debug)]
@@ -244,7 +262,7 @@ impl NoiseGen {
     }
 
     /// Generate one constant-PSD white noise sample (`(-1.0, 1.0]` at `44.1 kHz`,
-    /// ultrasonic-band-limited above `21.3 kHz` at higher sample rates).
+    /// ultrasonic-band-limited above `22.05 kHz` at higher sample rates).
     #[inline]
     pub fn next_white(&mut self) -> f64 {
         let raw = self.rng.next_bipolar_f64() * self.psd_scale;

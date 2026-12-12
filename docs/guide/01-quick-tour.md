@@ -1,161 +1,131 @@
-# Chapter 1 · Quick Tour: First 10 Minutes
+# 1 · Quick Tour
 
-> [Guide Home](README.md) · **Chapter 1** · Next: [Nodes, Chains & Arrangement Space](02-patterns-and-algebra.md)
+Start with a short melody in **Material Sketch**. Follow it to the instrument, launch a variation and try the same steps in a complete song.
 
-This chapter gets you listening, navigating decks, switching themes, controlling transport, and building your first living 3-lane groove from scratch—in under ten minutes.
+## Project compatibility
 
----
+Cadence v0.3.0 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
 
-## 1. Launch a Showcase Project
+Before changing builds, back up the original files, recordings and referenced samples together. Keep the executable or exact source revision that wrote them. Use that build to [render a mix or stems](08-cli-scripting-and-live-ctl.md#render-audio) or [render a take](07-performing-and-takes.md#capture-a-take). Changing the version number in a file does not update its contents.
 
-Start Cadence with the built-in **Afterglow** demo or open any showcase directly:
+## Open a song
 
-```sh
-# Built-in demo (Afterglow)
-cargo run --release
+From a source checkout, run `cargo run --release` to open **Material Sketch**. Press `Space` to play or pause. The song starts with a five-step phrase called **Motif**. In bar five, **Moving** plays the same notes through a harmony follower and a pan control.
 
-# Or open an explicit showcase project
-cargo run --release -- --project examples/shared-ground/project.json
-cargo run --release -- --project examples/iron-circuit/project.json
-```
+For a blank song use `cargo run --release -- --empty`. Before editing an example, choose **Save As** (`Cmd/Ctrl+Shift+S`) to work on a copy.
 
-Press **`Space`** to start playback and **`Space`** again to pause. Press **`Home`** (or **`ts`**) to stop and return to bar 1.
+## Jump straight to an editor
 
-![Afterglow Arrange workspace with Bank launchpad and 32-bit float Output monitor](../screenshots/01-arrange.png)
+Press one of these keys in Studio, with no menu open. The shortcuts work in any layout. In Phrase Bloom the number row sets duration. In Jam it selects sections or launch slots. Press `Esc` until you return to Studio to use the lens shortcuts.
 
-### Discover Everything Without Leaving the App
-- Press **`:`** or **`Ctrl+Shift+p`** anywhere to open the **Fuzzy Action Palette**—search any deck, layout, workflow, FX, theme, section, node, lane, macro, or instrument by name (`↑`/`↓`/`Tab` select, `Enter` run, `Esc` close).
-- Press **`?`** (or **`Ctrl+Shift+/`**) anywhere to open the **tabbed, searchable Help reference** (`H`/`L`, `h`/`l`, or `Tab`/`Shift-Tab` switch tabs across *All*, *Navigate*, *Compose*, *Node Algebra*, *Sound & FX*, *Live & Jam*, and *Files & CLI*; press **`/`** to filter as you type, `Enter` to lock the filter for `j`/`k` scrolling, and `Esc` to clear the filter then close).
-- Open the Action Palette (`:` / `Ctrl+Shift+p`) and run **Interactive Tutorial** to walk through the built-in guided tour (`j`/`k` picks a lesson, `Enter` opens its action in the Palette).
-- Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), **Time Signature**, Key Root, Scale (all **13** named scales), the Song Harmony and Feel every lane inherits, Length (Bars), End Rule, and Live Timing on the normal `u` undo stack.
-- Press **`g,`** (or **`Ctrl+,`**) to configure **Global Settings**—focus **GPU Theme** with `j`/`k`, press **`e`** to enter Edit mode and switch instantly between **Cadence Dark**, **Midnight Neon**, and **Studio Light** with **`h`/`l`**, press **`Esc`** to return to browse, and press **`Ctrl+s`** to save (see [Chapter 6 · Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md#4-global-settings--gpu-themes-g--ctrl) for all settings and themes).
+| `1` | `2` | `3` | `4` | `5` |
+|---|---|---|---|---|
+| Score | Material Rack | Sound Rack | Mixer | Sample |
 
-![Afterglow Fuzzy Action Palette filtering effects, nodes, and modulations over Arrange](../screenshots/16-action-palette.png)
+For example, press `4` to focus the Mixer. To see it together with the Score, use the **Mix** layout with `Z` → `D` → `3`. These are three successive taps. Tap letters without Shift unless indicated.
 
-![Afterglow rendered in the Studio Light GPU theme](../screenshots/10-studio-light.png)
+## Follow the lead and launch a variation
 
----
+Try this in **Material Sketch**. Tap `Z` → `D` → `1` to open **Compose**.
 
-## 2. The Unified Modal Keyboard Grammar
+1. Select **Moving** on the Lead lane in the Score. Follow its stages back to **Motif** in the Material Rack. The five notes are shared with the opening phrase.
+2. Click **Sound Rack · Saw** in the Material Rack to inspect the instrument that plays this part. Press `Esc` to return to the phrase.
+3. Tap `G` then `W` to open **Bank**. You can also search for **Open Bank** in the Action Palette (`Cmd/Ctrl+K`).
+4. During playback in the Motion section, click **1 Motif** in the Lead launch row. Listen for the original phrase at the next launch boundary. Press `Alt+X` (Option+X on macOS) to release the override and hear the Score resume at the current song position.
 
-Every deck and modal in Cadence follows one consistent keyboard grammar—zero accidental edits while browsing, zero `Alt` chords required for parameter sculpting, and one home-row **`EDIT` mode** everywhere:
+To look up the route again, open Help with `?`, then press `/` and search for “Bank”. See [Performance and takes](07-performing-and-takes.md) to launch several changes together or keep a performance.
 
-| Mode | Trigger | What It Does |
-|---|---|---|
-| **`NORMAL`** *(default)* | `Esc` from any mode | Pure spatial navigation (**`h j k l`** + Arrows, **`H J K L`** tabs/sections/pages, **`{`/`}`** bars in Pattern, **`w`/`b`** groups/events/breakpoints/cables) plus explicit structural verbs (`Enter`, `a`, `d`, `b`, `r`, `x`/`X`, `&`/`gl`, `m`/`s`, `A`, `P`, `B`). **Never mutates parameters while browsing.** |
-| **`EDIT`** | **`e`** *(on any editable deck)* · **`Esc`** → `NORMAL` | Home-row sculpting with zero modifiers: **`h`/`l`** fine (**`H`/`L`** coarse) adjusts knobs, faders, transform parameters, cable amounts, and gates; **`j`/`k`** switches rows or nudges pitches/curve values (**`J`/`K`** reorders `CHAIN` stages, inserts, pins, zones, bindings, or shifts octaves); **`b`** bypasses inserts/transforms; **`Backspace`** resets to default (or releases a live value); **`Enter`** opens exact **Value Entry** (`ValueInput`). Key-repeat coalesces into a single `u` undo entry. |
-| **`INSERT`** *(Step Insert)* | **`i`** *(on editable `Notes`)* · **`Esc`** → `NORMAL` | Piano-keyboard step entry (`1–8` scale degrees, `z–,` 13-key chromatic notes, `Shift` accent, `<`/`>` octave, `.` rest) preserving sibling voices on existing chords. |
-| **`JAM`** | **`gj`** or **`Ctrl+Shift+j`** *(toggles on/off)* | Live-performance keyboard: `1–0` sections, `q–p` lane layers (`1–9` launchable slots), `z–,` 13-key piano, `<`/`>` octave, **`Tab`/`Shift-Tab`** bank paging when >10 lanes/sections. |
-| **Universal `Alt` Live Layer** | Active in **every** mode (incl. `EDIT` & `INSERT`) | Dedicated exclusively to performance: `Alt+1–0` sections, `Alt+q–p` lane layers, `Alt+m/M` mute, `Alt+s/S` solo, `Alt+x/X` release, `Alt+c/C` keep, `Alt+Enter` staging. |
+## Read the header and footer
 
-### Universal `/` Search & `&` / `gl` Links
-- Across the **Bank**, **Sample Browser (`B`/`gS`)**, **Preset Browser (`P`)**, **Groove Browser (`P` on Filter)**, **File Hub (`gf`)**, **Pickers**, and **Help (`?`)**, pressing **`/`** enters instant search (`↑`/`↓` step matches, `Ctrl+u` clears, `Enter` locks the filter for `j`/`k` navigation, `Esc` clears then closes).
-- On any modulatable control row across **Instrument**, **Effect**, **Channel**, **Mixer**, **Placement/Lane**, **Macros**, or a **`Values`** node, press **`&`** (or **`gl`**) to open the **Links** menu—binding Project Macros (`M1–M8`), attaching or editing Global Modulations, or jumping straight to downstream consumers.
+The **upper row** shows the song title and marks unsaved changes. Click the active audio device to open **Devices → Audio**. DSP load tells you how busy the audio engine is. The stereo meter shows output level. In Auto mode it disappears while the larger Output monitor is visible and returns when you maximize another tile. Check this row for audio alerts.
 
----
+The **lower row** contains Play/Pause, the current position, BPM and time signature. Wider windows also show key and loop information. Watch the recording and live indicators here before starting a take.
 
-## 3. Navigate Decks & Layouts
+Use **+ Tile** in the header to add another lens, **Follow** to track playback and **?** for Help. At the bottom of the window, click a breadcrumb to return to a recent destination. The status area gives feedback about the current action. **Palette** opens command search. All three share one footer row.
 
-Cadence organizes everything into **decks**. Pinned decks stay anchored (wide decks across the top, tall decks docked on the right), while your **working deck** opens below Arrange and automatically follows your selection until you pin it (`zp`).
+## Listen to one part
 
-### Jump to Any Deck (`g` prefix or `Ctrl+<key>`)
-
-| `g` Prefix | Direct `Ctrl` | Destination |
-|---|---|---|
-| `ga` / `gp` / `gb` / `gm` | `Ctrl+a` / `Ctrl+p` / `Ctrl+b` / `Ctrl+m` | **Arrange** · **Pattern** · **Bank Launchpad** · **Mixer** |
-| `gw` | — | **Sample / Waveform Slicer** *(also `W` from Rack)* |
-| `gi` / `gk` / `gt` / `gG` | `Ctrl+i` / `Ctrl+k` / `Ctrl+t` / `Ctrl+g` | **Instrument Rack** · **Project Macros** · **Take Deck** · **Signal / Comp Graph** |
-| `gd` / `go` | `Ctrl+d` / `Ctrl+o` | **Devices (`Audio \| MIDI`)** · Toggle 32-bit float **Output** monitor |
-| `gj` / `gf` / `gP` / `g,` / `gS` (`B`) | `Ctrl+Shift+j/f/i/,/b` | **Jam** · **File Hub** · **Song Properties** · **Settings** · **Sample Browser** |
-| `gl` (`&`) / `gs` / `gg` / `ge` | — | **Links** menu · follow upstream **Source** node · jump to start / end of focused deck |
-
-### Arrange Your Workspace (`z` prefix / `Ctrl+w`)
-
-| Keys | Effect |
-|---|---|
-| `z1` | **Compose** preset (Arrange + Pattern) |
-| `z2` | **Perform** preset (Arrange + Bank Launchpad + Output) |
-| `z3` | **Sound Design** preset (Pattern + Instrument + Output) |
-| `z4` | **Mix** preset (Arrange + Mixer + Output) |
-| `zz` | Zoom the focused deck full-screen (press `zz` again to restore) |
-| `zp` · `zx` · `zo` | **Pin/unpin** working deck · **Close** focused deck · **Only** (close others) |
-| `zh` `zj` `zk` `zl` | Move focus directionally between visible decks |
-| `z=` `z-` `z0` *(or `Ctrl+=`/`-`/`0`)* | Zoom Arrange, Pattern, or Sample timeline horizontally / reset to 100% |
-| `Tab` · `Enter` · `Esc` | Cycle visible decks · open/launch/enter exact value · unwind trail (`Backspace` also steps back) |
-
----
-
-## 4. Transport, Loops, Recording & Timing (`t` prefix)
-
-| Keys | What It Does |
-|---|---|
-| `Space` | Play / pause transport |
-| `Home` or `ts` | Stop and rewind to bar 1 |
-| `\` | Toggle the loop: the remembered region, otherwise the section under the Arrange cursor, otherwise the bar under it |
-| `tl` | Loop the section under the Arrange cursor (or set explicit `[`/`]` loop brackets in Arrange) |
-| `tx` | Clear remembered loop brackets and return to linear song playback |
-| `tf` | Toggle viewport follow (auto-pauses when you scroll manually; `tf` resumes) |
-| `tc` / `tp` / `tg` | Cue transport to Arrange cursor (paused / playing) or jump to an exact bar (`tg`) |
-| `ta` / `tA` / `ti` | **Toggle 24-bit WAV audio recording (`ta`)** · open **Record Audio** dialog (`tA`) · cycle input monitor `Off\|Auto\|On` (`ti`) |
-| `tr` | **Arm / disarm Take recording** (default **OFF**; Chrome shows `TAKE ARM` / `● REC TAKE`; enable `Auto-Record Takes` in `g,` for always-on capture) |
-| `tR` | Restart the current loop from its start boundary |
-| `te` | Cycle what happens at the end of the song (`Loop` / `Stop` / `Continue`) |
-| `tq` / `tQ` | Cycle launch quantization boundary / pick a `Cycle <NODE>` boundary |
-| `tE` | Toggle whether edits during playback land immediately or wait for the launch boundary |
-| `tb` / `tC` | Resample focused lane, node, bar range, or Rack zone to WAV (`tb`) · clear all clipped meters (`tC`) |
-
-### Song & Section Time Signatures (`gP` & `BarMap`)
-- **Song default (`gP` / `Ctrl+Shift+i`):** Select the **`Time Signature`** row—press **`e`** then **`h`/`l`** to cycle 14 common presets (`2/4` through `11/16`, `H`/`L` steps by 3, `Backspace` resets to `4/4`), or press **`Enter`** to type any exact `N/D` meter (denominator `2, 4, 8, 16`, up to `64` steps/bar). Also available in the Action Palette (`:` → **`Set Song Time Signature`**) and via `Action::SetTimeSignature`.
-- **Automatic bar expansion:** Switching to a shorter meter (for example `4/4` → `3/4` or `7/8`) automatically expands `Length (Bars)` in the same atomic undo transaction whenever needed so existing placements and sections are never clipped.
-- **Per-section & per-instance overrides:** Sections and instances can override the meter via `ConductorSlots` (in Section create/edit forms `n → t` / `r`, the `<Section> Meter` row in Placement/Lane Detail, or `Action::SetSectionTimeSignature` / `SetInstanceConductor`). Cadence builds one authoritative `BarMap` across the timeline: top Chrome displays the active meter and `BBB.B.S` readout at the playhead, Arrange draws proportional variable-width bars with meter-change pills (e.g., `7/8`, `6/8`) at every transition, and compound `/8` meters (`6/8`, `9/8`, `12/8`) group beats in dotted quarters (see [Chapter 2 · Per-Section Time Signatures & `BarMap`](02-patterns-and-algebra.md#per-section-time-signatures--barmap)).
-
----
-
-## 5. Build a Living 3-Lane Groove from `--empty`
-
-Every musical object in Cadence is created through **cancellable modal forms (`n` / `Ctrl+Shift+n`)**—which validate and commit once with zero partial state—or through the **Fuzzy Action Palette (`:` / `Ctrl+Shift+p`)**. For headless or scripted authoring, the same operations are exposed as typed JSON `Action`s (see [Chapter 8](08-cli-scripting-and-live-ctl.md)).
-
-Launch an empty workspace:
+Open **Afterglow** for this example. In **File Hub** (`Cmd/Ctrl+O`), choose **Quick Open** for examples and recent projects or **Browse** to find `examples/demo/project.json`. Alternatively, close the editor and run these commands from the repository root to fetch the audio and open the project.
 
 ```sh
-cargo run --release -- --empty
+git lfs pull
+cargo run --release -- --project examples/demo/project.json
 ```
 
-Press **`Space`** whenever you want to hear your groove come alive as you build it, and press **`gP`** anytime to set your song's title, tempo, time signature, key, scale, song harmony, and song feel.
+![Score and Material Rack with the Output monitor visible](../screenshots/01-arrange.png)
 
-### Step 1 · Create Independent Material (Motif + Harmony + Follow Transform)
+1. Tap `Z` → `D` → `1` to apply **Compose**, or click **Palette** and search for **Layout: Compose**. The **Score** shows the song over time. The **Material Rack** shows the music behind a selection.
+2. Press `Space` to play. Watch the position display and the playhead. Press `Home` to stop and return to the start.
+3. Find the **Lead** lane. Select one of its colored spans, called a **placement**. Its name identifies the material it plays. Look at the stage strip in the Material Rack. A single source might be the whole phrase. A longer strip shows the operations that produce it.
+4. Select a source stage, then select a later stage. Compare the notes that enter and leave the operation. Use the monitor pin on a stage to keep its result visible while you inspect another.
+5. Click **Sound Rack** beside the placement or in the Material Rack. The button names the instrument when space allows. Press `Esc` to return to the stage and step you were inspecting. To work on music and sound side by side, use `Z` → `D` → `2` for **Sound Design**. Select a module, move a dial and undo with `Cmd/Ctrl+Z`.
 
-We will build a 5-step melodic motif, a 4-bar (64-step) harmonic degree curve, and a retained **`Follow`** transform that shifts the motif through the harmony without copying a single note.
+If playback is silent, click the audio device in the upper row. Choose a working output. If a sampler alone is silent, search for **Inspect Sample Assets & Readiness**. See [Devices and settings](06-devices-audio-and-midi.md).
 
-| Step | Modal Form Workflow |
-|---|---|
-| 1a. Five-step motif | Press **`n`** → **`n`** (*Notes*), name `Motif`, length `5`, `Enter`. Press **`i`** (*Step Insert*) and type `1 3 5 8 7` (or press **`e`** to sculpt pitch, gate, velocity, probability, and retrigger), then `Esc`. |
-| 1b. 64-step harmony | Press **`n`** → **`d`** (*Degrees*), name `Harmony`, period `64`, `Enter`. Navigate to offsets `0`, `24`, `32`, `56`, and press **`Enter`** for exact **Value Entry** (`0`, `-2`, `2`, `-1`)—or press **`e`** and nudge directly with `j`/`k` (`Esc` to exit Edit). |
-| 1c. Retained `Follow` transform | Inside the Pattern deck press **`d`** (or **`n`** → **`a`** *Derive node*), choose **`Follow`**, name `Moving`, pick `Motif` + `Harmony`. *(Alternatively, set `Harmony` once in Song Properties `gP` so every melodic lane follows it by conductor context!)* |
+## Find an action
 
-### Step 2 · Create Instruments, Lanes & Placements
+Open the **Action Palette** with `Cmd/Ctrl+K` or the backtick key. Type “loop” to see transport actions, or “hook” to find named music in Afterglow. Use the arrow keys and `Enter` or click a row. Exact titles and title prefixes rank ahead of partial matches. The palette also searches shortcut labels, categories and descriptions. Press `Esc` to close it.
 
-A **Lane** directly owns its **Instrument**, its **VoiceSlots** (`transpose`, `dynamics`, optional local `feel`), its arranged **Placements**, and its live **Launch slots**—no separate binding object needed.
+![Action Palette showing matching commands and song objects](../screenshots/16-action-palette.png)
 
-| Step | Modal Form Workflow |
-|---|---|
-| 2a. Lead synth Rack | **`n`** → **`i`** (*Instrument*), name `Lead`, choose **`pulse-lead`** (or **Init Synth**; creates its `Lead` Audio channel automatically; press `gi` then **`P`** anytime to preview presets across all 6 categories!). |
-| 2b. Create lane owning `Lead` | **`n`** → **`l`** (*Lane*), name `LeadLane`, pick instrument `Lead`. |
-| 2c. Place on timeline | **`n`** → **`o`** (*Placement*), node `Moving`, lane `LeadLane`, bar `1`, length `8` bars, phase `Song`. |
-| 2d. Quick 1-step bass lane | **`n`** → **`p`** (*Placed lane*) creates a `Notes` node + Instrument + Lane + Placement in one atomic form! |
-| 2e. Add drums (`TR-808` Rack kit) | **`n`** → **`i`** → `Drums` → **`tr-808`** (or **`tr-808-synth`** synthesized kit), then **`n`** → **`p`** (*Placed lane*) targeting the existing `Drums` instrument for `Kick`, and repeat **`n`** → **`p`** targeting `Drums` again for `Hats`! |
-| 2f. Add to Bank launchpad | Open **`gb`** (Bank Launchpad) to launch nodes on any lane during playback (`a` adds a launchable node slot to the focused lane). |
+Prefer choosing at the pointer? Tap a menu key to leave its wheel open. Hold the key, aim at an action and release for a quick gesture. Return to the center before releasing to cancel. A petal with a submenu leads to more choices. Use the center to go back.
 
-**Lanes can share an instrument.** Each lane is one line of music, and an instrument plays every lane that names it. A drum kit can have a lane each for kick, hats, and clap, so each can be muted, launched, swung, sidechained, and edited on its own; two lanes on one mono synth interleave through its single voice. When two lanes hit an instrument at the same instant, it hears them in lane order, top to bottom. Arrange joins adjacent lanes sharing an instrument with a left-edge bracket—press **`f`** in Arrange to fold or unfold them into a single compact row.
+| Key | Menu | Useful for |
+|---|---|---|
+| `Q` or right-click | Context | Change the pointed note, placement, cable or dial |
+| `G` | Go | Open a lens, find files or reach session settings |
+| `T` | Transport | Cue playback, loop a section, arm a take, record or bounce audio |
+| `Z` | Layout | Pin, maximize, close, switch layouts or change zoom |
+| `V` | Lens | Change the view within a lens, such as Placements to Lane Roll |
 
-### Step 3 · Watch Relationships Update Together
+`?` opens Help. Switch tabs with `Tab` or the left and right arrows. Press `/` and type to search. `Esc` clears the search before closing Help.
 
-1. Press **`Space`** to hear the 5-step motif shift across the 64-step harmony above your bass and 808 beat.
-2. Open `Harmony` via **`:`** / **`Ctrl+Shift+p`** → `Open Node: Harmony` (or press **`gp`** and follow `gs` from `Moving`).
-3. Move to step 33 (offset `32`) with `h`/`l` or `w`/`b`, press **`Enter`**, type `4`, and confirm (or press **`e`** to nudge with `j`/`k` and `Esc` to exit Edit). Every bar of `Moving` updates instantaneously while `Motif` stays untouched.
-4. Press **`I`** inside the Pattern deck (or run **Inspect Node** from the Action Palette `:`) to view `Moving`'s dependency tree and live pointer counts.
-5. Save your song with **`Ctrl+s`** (or **`gf`** / **`Ctrl+Shift+s`** → *Save & Bundle*). Undo any step anytime with **`u`** (`Ctrl+z`) and redo with **`U`** (`Ctrl+Shift+z` / `Ctrl+r`).
+## Arrange the workspace
 
----
+Tap `Z` to open Layout, then `D` for **Layout Presets**. Pick a preset by number or click its name. The same four commands appear when you search for “layout” in the Action Palette.
 
-> **Next:** Learn the complete arrangement-space model—unnamed inline chains vs. named Bank nodes, all 18 transforms, `Variation`, `ConductorSlots`, `VoiceSlots`, and `ContextMode`—in [Chapter 2 · Nodes, Chains & Arrangement Space](02-patterns-and-algebra.md).
+| Key sequence | Action Palette command | What stays in view |
+|---|---|---|
+| `Z` → `D` → `1` | **Layout: Compose** | Score and Material Rack |
+| `Z` → `D` → `2` | **Layout: Sound Design** | Material Rack and Sound Rack. An empty project can show the Bank until you add a Voice Rack. |
+| `Z` → `D` → `3` | **Layout: Mix** | Score and Mixer |
+| `Z` → `D` → `4` | **Layout: Song Map** | Project graph alongside Score and Material Rack |
+
+`G` → `W` opens Bank. `G` → `E` leads to Macros, the graph, Take, Devices and Output. Press `Tab` or `Shift+Tab` to cycle tile focus.
+
+Choose **Mix**. If **Output** is hidden, tap `G` → `E` → `5` to show it. The same sequence hides it again. Click its waveform to focus it. Double-click the title bar to maximize it, then double-click again to restore the split. Drag the title bar to dock the monitor beside the Mixer. Maximize the Mixer and watch the compact stereo meter return to the header in Auto mode.
+
+- **Manage a tile.** Focus the tile first. Use `Z` → `Z` to maximize or restore the focused tile, `Z` → `W` to pin or unpin it, and `Z` → `X` to close it. `Z` → `S` keeps only the current tile.
+- **Split and rearrange.** Use **+ Tile** or a tile’s add control. Drag its header to a docking target to place it beside a neighbor or swap positions. Drag a boundary to resize both tiles.
+- **Keep a reference.** Pin the first Material Rack on a phrase. Open another one that follows selection. Choose a different placement in the Score and compare the two. A pinned tile still edits the music it shows. [Edit scope](02-patterns-and-algebra.md#choose-the-scope-before-editing) determines which uses change.
+- **Change scale.** Scroll or use two fingers to pan the view under the pointer. `Shift` with the wheel pans sideways. Pinch or use `Cmd/Ctrl` with the wheel for horizontal zoom. Use `Alt` with the wheel or pinch for vertical zoom in lenses that support it. `F` fits or resets the current view. In Mixer, Bank and Macros, you can zoom or scroll one tile without disturbing another. Try pinning a Mixer to a bus while a second Mixer follows your selection.
+- **Follow playback.** The global header’s **Follow** button controls whether the viewport moves with playback. Tile **Follow** controls which selection a lens displays.
+
+## Make a groove
+
+Start a blank song with `Cmd/Ctrl+Shift+N`. Save any changes you want to keep when prompted. Open **Song Properties** with `Cmd/Ctrl+I` and set a tempo and key. Close the sheet with `Esc`, then choose **Compose** with `Z` → `D` → `1`.
+
+1. **Make one lane.** Click the create button in the empty Score or **+ Lane**. You get a lane and a playable synth in a single undo step.
+2. **Place a phrase.** Double-click an empty bar on the lane. This creates a Notes source and schedules it there. In the Material Rack, double-click an empty cell on the first beat and another on the third beat to add two notes. Drag the right edge of a note to lengthen it.
+3. **Make it repeat.** Drag the placement’s right edge across several bars. Listen with `Space`. Change the pitch of the first note. Each repeat of the same source now plays the change.
+4. **Add a contrasting line.** Add another lane and double-click the same starting bar. Double-click between the first lane’s hits to add short notes. Use a different register. Tap `Z` → `D` → `2` for **Sound Design**, open **Browse Rack Presets** from the palette and use the arrows to preview sounds. Choose **Load** to keep one or `Esc` to go back.
+5. **Add a third part.** Return to **Compose** with `Z` → `D` → `1`. Add a lane, double-click its first bar and draw a held note. Try **+ Stage** on a Notes phrase, choose a velocity or transpose operation and adjust its control. Bypass the stage to compare.
+6. **Balance the parts.** Switch to **Mix** with `Z` → `D` → `3`. Select one strip, adjust its fader, then select another. The routing gutter follows the selected strip. Listen to the whole mix again after soloing a part.
+
+For an exact-length part, a particular existing rack or a custom start and phase, use `Cmd/Ctrl+N` and choose **Placed lane**. Its property sheet lets you configure the objects together. `Enter` accepts a field, `Shift+Tab` goes back, and `Cmd/Ctrl+Enter` commits valid values. `Esc` cancels the pending operation.
+
+## Edit at the pointer
+
+In **Studio**, the object under the pointer gets first choice of a command. Move the pointer away from an unrelated control if you mean to use the focused selection. Common actions include `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` for reset, and `R` for rename or properties. `D` duplicates where supported and `X` removes the targeted item. A context menu shows the actions that make sense for the target.
+
+Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset. Use `Cmd/Ctrl+Z` to undo and `Cmd/Ctrl+Shift+Z` to redo. `Esc` unwinds the current interaction. For a performance keyboard, toggle **Jam** with `Cmd/Ctrl+J`.
+
+## Save and share
+
+`Cmd/Ctrl+S` saves the active document. `Cmd/Ctrl+Shift+S` opens Save As. Use **File Hub** with `Cmd/Ctrl+F` or `Cmd/Ctrl+O`. Outside text entry, `1` through `5` select **Quick Open**, **Browse**, **Save & Bundle**, **Import** and **Export Audio**. Use a portable bundle when the song depends on external samples. Check the missing-file count before sharing. `Cmd/Ctrl+Shift+E` opens audio export.
+
+Open **Settings** with `Cmd/Ctrl+,` to change the theme, font, interface scale or startup workspace.
+
+![Score, Mixer and Output in Studio Light](../screenshots/10-studio-light.png)
+
+[Next · Score and Material Rack](02-patterns-and-algebra.md)

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cadence · Music workstation</title>
+<style>
+@font-face {
+  font-family: "Intel One Mono";
+  src: url("../../crates/gui/assets/fonts/IntelOneMono-Bold.ttf");
+  font-weight: 700;
+}
+* { box-sizing: border-box; }
+body {
+  width: 1280px;
+  height: 640px;
+  margin: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 363px 805px;
+  gap: 20px;
+  padding: 0 46px;
+  color: #f1f6ff;
+  font: 700 22px "Intel One Mono", monospace;
+  background:
+    radial-gradient(ellipse at 81% 0%, #12666365, transparent 63%),
+    radial-gradient(ellipse at 15% 102%, #56358c58, transparent 60%),
+    linear-gradient(90deg, #9ac8ff09 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(#9ac8ff09 1px, transparent 1px) 0 0 / 40px 40px,
+    #0b1120;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: center;
+}
+header { display: flex; align-items: center; gap: 16px; font-size: 45px; letter-spacing: -1px; }
+header img { width: 76px; }
+h1 { margin: 48px 0 20px; line-height: 1.12; font-size: 50px; letter-spacing: -2.5px; }
+span { color: #76ebd7; }
+p { margin: 0; font: 400 23px/1.4 -apple-system, system-ui, sans-serif; color: #c3d0e6; }
+footer { margin-top: 50px; color: #89dbf4; font-size: 21px; }
+.studio {
+  align-self: center;
+  width: 100%;
+  border-radius: 11px;
+  border: 1px solid #478488;
+  box-shadow: 0 18px 50px #0009, 0 0 28px #54dcbd16;
+}
+</style>
+</head>
+<body>
+  <main>
+    <header><img src="../icons/cadence.svg" alt="">CADENCE</header>
+    <h1>One phrase.<br><span>Many parts.</span></h1>
+    <p>A music workstation for linked<br>patterns, modular synthesis<br>and live performance.</p>
+    <footer>cadence.fm</footer>
+  </main>
+  <img class="studio" src="../../docs/screenshots/01-arrange.png" alt="Afterglow in the Score, Material Rack and Output lenses">
+</body>
+</html>

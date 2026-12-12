@@ -1,11 +1,11 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{BarMap, Id, Key, NodeBody, SWING_AMOUNT};
+use cadence_core::material::{BarMap, Id, Key, NodeBody};
 use cadence_core::music::TimeSignature;
 use cadence_core::params::ConductorSlotParam;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DraftField {
     Kind,
     Name,
@@ -44,15 +44,14 @@ pub enum DraftField {
     ArpRate,
     LowMidi,
     HighMidi,
-    InstrumentKind,
+    RackTemplate,
     Preset,
     KitSource,
     Sample,
     SampleFolder,
-    Channel,
     Node,
     NodeLength,
-    Instrument,
+    Rack,
     VoiceTranspose,
     VoiceDynamics,
     Lane,
@@ -65,14 +64,13 @@ pub enum DraftField {
     SectionTimeSignature,
     Phase,
     Offset,
-    InstrumentName,
-    ChannelName,
+    RackName,
+    ReturnName,
     LaneName,
-    ChannelKind,
-    ChannelOutput,
+    RackRole,
+    RackOutput,
     EffectKind,
-    EffectChannel,
-    EffectSlot,
+    EffectRack,
     SendSource,
     SendTarget,
     SendAmount,
@@ -90,7 +88,7 @@ pub enum DraftField {
     BounceNode,
     BounceRange,
     BounceTarget,
-    BounceZoneInstrument,
+    BounceZoneRack,
     BounceZone,
     BounceZoneMidi,
     BounceCreateLane,
@@ -100,7 +98,7 @@ pub enum DraftField {
 }
 
 impl DraftField {
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 88] = [
         Self::Kind,
         Self::Name,
         Self::Period,
@@ -138,15 +136,14 @@ impl DraftField {
         Self::ArpRate,
         Self::LowMidi,
         Self::HighMidi,
-        Self::InstrumentKind,
+        Self::RackTemplate,
         Self::Preset,
         Self::KitSource,
         Self::Sample,
         Self::SampleFolder,
-        Self::Channel,
         Self::Node,
         Self::NodeLength,
-        Self::Instrument,
+        Self::Rack,
         Self::VoiceTranspose,
         Self::VoiceDynamics,
         Self::Lane,
@@ -159,14 +156,13 @@ impl DraftField {
         Self::SectionTimeSignature,
         Self::Phase,
         Self::Offset,
-        Self::InstrumentName,
-        Self::ChannelName,
+        Self::RackName,
+        Self::ReturnName,
         Self::LaneName,
-        Self::ChannelKind,
-        Self::ChannelOutput,
+        Self::RackRole,
+        Self::RackOutput,
         Self::EffectKind,
-        Self::EffectChannel,
-        Self::EffectSlot,
+        Self::EffectRack,
         Self::SendSource,
         Self::SendTarget,
         Self::SendAmount,
@@ -184,7 +180,7 @@ impl DraftField {
         Self::BounceNode,
         Self::BounceRange,
         Self::BounceTarget,
-        Self::BounceZoneInstrument,
+        Self::BounceZoneRack,
         Self::BounceZone,
         Self::BounceZoneMidi,
         Self::BounceCreateLane,
@@ -232,15 +228,14 @@ impl DraftField {
             Self::ArpRate => "Arp rate / step",
             Self::LowMidi => "Low note / MIDI",
             Self::HighMidi => "High note / MIDI",
-            Self::InstrumentKind => "Rack template",
+            Self::RackTemplate => "Rack template",
             Self::Preset => "Preset",
             Self::KitSource => "Kit / Folder source",
             Self::Sample => "Sample",
             Self::SampleFolder => "Sample folder",
-            Self::Channel => "Audio destination",
             Self::Node => "Note material",
             Self::NodeLength => "Note length / steps",
-            Self::Instrument => "Instrument",
+            Self::Rack => "Sound Rack",
             Self::VoiceTranspose => "Transpose / semitones",
             Self::VoiceDynamics => "Dynamics / velocity",
             Self::Lane => "Lane",
@@ -253,19 +248,18 @@ impl DraftField {
             Self::SectionTimeSignature => "Meter (blank=Song)",
             Self::Phase => "Clock phase",
             Self::Offset => "Offset / steps",
-            Self::InstrumentName => "New instrument name",
-            Self::ChannelName => "New Audio channel",
+            Self::RackName => "New Rack name",
+            Self::ReturnName => "New Return Rack",
             Self::LaneName => "New lane name",
-            Self::ChannelKind => "Channel type",
-            Self::ChannelOutput => "Output bus",
+            Self::RackRole => "Rack role",
+            Self::RackOutput => "Output bus",
             Self::EffectKind => "Effect type",
-            Self::EffectChannel => "Target channel",
-            Self::EffectSlot => "Insert slot",
-            Self::SendSource => "Source channel",
-            Self::SendTarget => "Return channel",
+            Self::EffectRack => "Target Rack",
+            Self::SendSource => "Source Rack",
+            Self::SendTarget => "Return Rack",
             Self::SendAmount => "Send level",
             Self::DuckSource => "Sidechain lane",
-            Self::DuckTarget => "Target channel",
+            Self::DuckTarget => "Target Rack",
             Self::DuckDepth => "Duck depth",
             Self::DuckRecovery => "Recovery / ms",
             Self::ModNode => "Value curve",
@@ -278,7 +272,7 @@ impl DraftField {
             Self::BounceNode => "Source node",
             Self::BounceRange => "Bar range (A..B)",
             Self::BounceTarget => "Bounce target",
-            Self::BounceZoneInstrument => "Target Rack",
+            Self::BounceZoneRack => "Target Rack",
             Self::BounceZone => "Target zone",
             Self::BounceZoneMidi => "Zone MIDI note",
             Self::BounceCreateLane => "Arrange lane",
@@ -288,26 +282,105 @@ impl DraftField {
         }
     }
 
-    pub(super) fn is_reference(self) -> bool {
-        matches!(
-            self,
-            Self::Notes
-                | Self::Degrees
-                | Self::Rhythm
-                | Self::Source
-                | Self::AltSource
-                | Self::ExtraNodes
-                | Self::VelocitySource
-                | Self::GateSource
-                | Self::ControlSource
-        )
+    pub(super) fn workflow_input_kind(self) -> DraftInput {
+        if let Some(kind) = self.picker_input() {
+            return kind;
+        }
+        match self {
+            Self::SampleFolder
+            | Self::SectionKey
+            | Self::SectionTempo
+            | Self::SectionFeel
+            | Self::SectionTimeSignature
+            | Self::BounceRange
+            | Self::BounceZoneMidi
+            | Self::RecordBars => DraftInput::Text,
+            name if is_name(name) => DraftInput::Text,
+            _ => DraftInput::Number,
+        }
     }
 
-    pub(super) fn is_choice(self) -> bool {
-        matches!(
+    pub(super) fn pattern_input_kind(self) -> DraftInput {
+        if self.is_reference() {
+            DraftInput::Reference
+        } else if self.is_choice() {
+            DraftInput::Choice
+        } else if matches!(
             self,
-            Self::Kind | Self::Operation | Self::Interpolation | Self::ValueUnit | Self::ArpMode
-        )
+            Self::Name | Self::ControlTarget | Self::LowMidi | Self::HighMidi
+        ) {
+            DraftInput::Text
+        } else {
+            DraftInput::Number
+        }
+    }
+}
+
+/// Shared modal form text-entry and candidate-filter state composed by `WorkflowDraft`
+/// and `Draft` (`pattern.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FormInputState {
+    pub query: String,
+    pub searching: bool,
+    pub replace_on_type: bool,
+    pub name_edited: bool,
+    pub duration_edited: bool,
+    pub error: Option<String>,
+}
+
+impl FormInputState {
+    pub(super) fn push_query_char(&mut self, c: char) {
+        const MAX_QUERY_CHARS: usize = 120;
+        if self.query.chars().count() < MAX_QUERY_CHARS {
+            self.query.push(c);
+        }
+    }
+
+    pub(super) fn begin_search(&mut self) {
+        self.query.clear();
+        self.searching = true;
+        self.error = None;
+    }
+
+    pub(super) fn clear_search(&mut self) {
+        self.query.clear();
+        self.searching = false;
+        self.error = None;
+    }
+
+    pub(super) fn clear_text(&mut self, text: &mut String, mark_name_edited: bool) {
+        text.clear();
+        self.replace_on_type = false;
+        if mark_name_edited {
+            self.name_edited = true;
+        }
+        self.error = None;
+    }
+
+    pub(super) fn backspace_text(&mut self, text: &mut String, mark_name_edited: bool) {
+        if self.replace_on_type {
+            text.clear();
+        } else {
+            text.pop();
+        }
+        if mark_name_edited {
+            self.name_edited = true;
+        }
+        self.replace_on_type = false;
+        self.error = None;
+    }
+
+    pub(super) fn push_text_char(&mut self, text: &mut String, c: char, max_chars: usize) {
+        if self.replace_on_type {
+            text.clear();
+        }
+        if text.chars().count() < max_chars {
+            text.push(c);
+            self.error = None;
+        } else {
+            self.error = Some(format!("Input is limited to {max_chars} characters"));
+        }
+        self.replace_on_type = false;
     }
 }
 
@@ -348,10 +421,11 @@ pub struct DraftView {
     pub searching: bool,
     pub candidates: Vec<DraftCandidate>,
     pub selected: Option<usize>,
+    pub scroll_offset: Option<usize>,
     pub summary: String,
     pub preview: Vec<String>,
     pub error: Option<String>,
-    pub hints: Vec<(&'static str, &'static str)>,
+    pub can_commit: bool,
 }
 
 /// Placeholder ID used inside `DraftSubmission::body.side` for inline side-input nodes
@@ -379,66 +453,27 @@ pub enum DraftOutcome {
 
 pub(super) fn is_picker(field: DraftField) -> bool {
     matches!(
-        field,
-        DraftField::Node
-            | DraftField::Instrument
-            | DraftField::Channel
-            | DraftField::Lane
-            | DraftField::InstrumentKind
-            | DraftField::Preset
-            | DraftField::Sample
-            | DraftField::KitSource
-            | DraftField::SectionHarmony
-            | DraftField::Phase
-            | DraftField::ChannelKind
-            | DraftField::ChannelOutput
-            | DraftField::EffectKind
-            | DraftField::EffectChannel
-            | DraftField::SendSource
-            | DraftField::SendTarget
-            | DraftField::DuckSource
-            | DraftField::DuckTarget
-            | DraftField::ModNode
-            | DraftField::ModTarget
-            | DraftField::ModParam
-            | DraftField::PresetCategory
-            | DraftField::BounceAction
-            | DraftField::BounceScope
-            | DraftField::BounceLane
-            | DraftField::BounceNode
-            | DraftField::BounceTarget
-            | DraftField::BounceZoneInstrument
-            | DraftField::BounceZone
-            | DraftField::BounceCreateLane
-            | DraftField::RecordAction
-            | DraftField::RecordMode
+        field.workflow_input_kind(),
+        DraftInput::Choice | DraftInput::Reference
     )
 }
 
 pub(super) fn is_name(field: DraftField) -> bool {
     matches!(
         field,
-        DraftField::Name
-            | DraftField::InstrumentName
-            | DraftField::ChannelName
-            | DraftField::LaneName
+        DraftField::Name | DraftField::RackName | DraftField::ReturnName | DraftField::LaneName
     )
 }
 
 /// Shared single-point-of-truth validation for 1..=limit printable names across
-/// workflows, `Action::RenameInstrument`, `Action::RenameChannel`, and `Action::RenameEffect`.
+/// workflows, `Action::RenameRack`, and `Action::RenameEffect`.
 pub(crate) fn validate_printable_name(entity: &str, name: &str, limit: usize) -> Result<String> {
     let trimmed = name.trim();
-    ensure!(
-        !trimmed.is_empty()
-            && trimmed.chars().count() <= limit
-            && !trimmed.chars().any(char::is_control),
-        "{entity} name must be 1–{limit} printable characters"
-    );
+    cadence_core::params::validate_entity_name(trimmed, limit, entity)?;
     Ok(trimmed.to_string())
 }
 
-pub(super) fn validate_new_name<'a>(
+pub(crate) fn validate_new_name<'a>(
     name: &str,
     names: impl Iterator<Item = &'a str>,
     limit: usize,
@@ -481,46 +516,6 @@ where
     Ok(value)
 }
 
-pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> Result<i16> {
-    let value = text
-        .trim()
-        .parse::<i16>()
-        .with_context(|| format!("{label} must be an integer"))?;
-    ensure!(
-        (low..=high).contains(&value),
-        "{label} must be {low}..{high}"
-    );
-    Ok(value)
-}
-
-/// Parse a percentage or unit-decimal scalar held within `bounds` (e.g. `0.0..=2.0` accepts
-/// `80`, `80%`, `0.8`, `150`, `150%`, `1.5`, `200%`).
-pub(super) fn parse_percent_in(
-    raw: &str,
-    bounds: &std::ops::RangeInclusive<f32>,
-    label: &str,
-) -> Result<f32> {
-    let lo_pct = (*bounds.start() * 100.0).round();
-    let hi_pct = (*bounds.end() * 100.0).round();
-    let msg = format!("{label} must be {lo_pct:.0}%..{hi_pct:.0}% (e.g. 80, 80%, or 0.8)");
-    let trimmed = raw.trim();
-    let value = if let Some(percent) = trimmed.strip_suffix('%') {
-        let pct = percent.trim().parse::<f32>().with_context(|| msg.clone())?;
-        ensure!(pct.is_finite(), "{msg}");
-        pct / 100.0
-    } else {
-        let num = trimmed.parse::<f32>().with_context(|| msg.clone())?;
-        ensure!(num.is_finite(), "{msg}");
-        if trimmed.contains('.') && bounds.contains(&num) {
-            num
-        } else {
-            num / 100.0
-        }
-    };
-    ensure!(value.is_finite() && bounds.contains(&value), "{msg}");
-    Ok(if value == 0.0 { 0.0 } else { value })
-}
-
 /// Parse a section key override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `"F major"` / `"D3 dorian"`).
 pub(super) fn parse_section_key(
     raw: &str,
@@ -554,7 +549,7 @@ pub(super) fn parse_section_key(
     Ok(Some(Key { root_midi, scale }))
 }
 
-/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `TEMPO_BPM`).
+/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `MIN_TEMPO_BPM..=MAX_TEMPO_BPM`).
 pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -564,8 +559,7 @@ pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
     {
         return Ok(None);
     }
-    let bpm = ConductorSlotParam::Tempo.parse_native(trimmed)?;
-    Ok(Some(f64::from(bpm)))
+    Ok(Some(cadence_core::domain::Bpm::parse(trimmed)?.as_f64()))
 }
 
 /// Parse a section feel/swing override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, `"straight"` -> `Some(0.0)`, or `0%..45%`).
@@ -578,14 +572,9 @@ pub(super) fn parse_section_feel(raw: &str) -> Result<Option<f32>> {
     {
         return Ok(None);
     }
-    if trimmed.eq_ignore_ascii_case("straight") {
-        return Ok(Some(0.0));
-    }
-    let amount = crate::param_ops::parse_percent(trimmed)?;
-    ensure!(
-        SWING_AMOUNT.contains(&amount),
-        "Section feel must be 0%..45% (or 'straight', or blank for Song)"
-    );
+    let amount = ConductorSlotParam::Feel
+        .parse_native(trimmed)
+        .context("Section feel must be 0%..45% (or 'straight', or blank for Song)")?;
     Ok(Some(amount))
 }
 
@@ -600,16 +589,6 @@ pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSigna
         return Ok(None);
     }
     Ok(Some(TimeSignature::parse(trimmed)?))
-}
-
-pub(super) fn parse_midi_note(text: &str) -> Result<u8> {
-    let trimmed = text.trim();
-    if let Ok(n) = trimmed.parse::<u8>() {
-        ensure!(n <= 127, "MIDI note must be 0..=127");
-        return Ok(n);
-    }
-    cadence_core::music::parse_root_midi(trimmed)
-        .context("Enter a MIDI note 0..=127 or note name (e.g. C3, F#4)")
 }
 
 fn parse_units(text: &str) -> Result<(u32, bool)> {
@@ -688,15 +667,14 @@ pub(crate) fn parse_placement_position_in(
     )?))
 }
 
-pub fn parse_duration_in(text: &str, meter: TimeSignature) -> Result<u32> {
-    let (value, steps) = parse_units(text)?;
-    if steps {
-        Ok(value)
-    } else {
-        value
-            .checked_mul(meter.steps_per_bar() as u32)
-            .context("Duration overflow")
-    }
+pub(crate) fn parse_bar_duration_steps(text: &str, meter: TimeSignature) -> Result<u32> {
+    let steps = cadence_core::music::parse_duration_in_meter(
+        text,
+        meter,
+        cadence_core::music::DefaultUnit::Bars,
+    )?;
+    ensure!(steps > 0, "Durations start at 1");
+    u32::try_from(steps).context("Duration overflow")
 }
 
 pub(super) fn format_start_in(step: u32, bar_map: &BarMap) -> String {

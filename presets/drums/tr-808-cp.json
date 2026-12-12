@@ -71,7 +71,7 @@
               "hold_ms": 0.0,
               "decay_ms": 14.5,
               "sustain": 0.0,
-              "release_ms": 6.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 0.0,
               "bursts": 4,
@@ -97,7 +97,7 @@
               "hold_ms": 0.0,
               "decay_ms": 920.0,
               "sustain": 0.0,
-              "release_ms": 40.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 32.0,
               "bursts": 1,
@@ -131,7 +131,7 @@
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 10.605757,
+              "gain_db": 10.655757,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -239,53 +239,10 @@
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 4,
-          "param": "burst_spacing_ms"
-        },
-        "label": "Spread"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
           "module": 6,
           "param": "decay"
         },
-        "label": "Reverb Dec"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 2,
-          "param": "cutoff"
-        },
-        "label": "BP Freq"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 2,
-          "param": "resonance"
-        },
-        "label": "BP Res"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 9
-        },
-        "label": "Slap"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 10
-        },
-        "label": "Reverb"
+        "label": "CP Reverb"
       }
     ]
   }

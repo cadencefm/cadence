@@ -9,7 +9,7 @@ use crate::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
     LIVE_RING_STEPS,
 };
-use crate::params::ParamAddress;
+use crate::params::ParamRef;
 use crate::rack::RackPatch;
 use crate::score::ScoreWindow;
 use crate::timeline::{Segment, Timeline};
@@ -21,7 +21,7 @@ pub enum Change {
     /// The document as it sounds from the boundary.
     Song {
         project: Arc<Project>,
-        edits: Option<Vec<Edit>>,
+        edits: Option<Arc<[Edit]>>,
     },
     /// Live lane/channel mute and solo flags heard from the boundary.
     Flags {
@@ -42,7 +42,7 @@ pub enum Change {
     /// A live value for any valid parameter address, heard in place of its written or
     /// driven value, or its release back to written/driven state when `value` is `None`.
     LiveValue {
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
     },
 }
@@ -112,7 +112,7 @@ pub struct PerformanceState {
     pub active: Vec<Override>,
     pub timeline: Option<Segment>,
     /// Live values overriding any valid address (sound or score, written or driven).
-    pub live_values: Vec<(ParamAddress, f32)>,
+    pub live_values: Vec<(ParamRef, f32)>,
 }
 
 impl PerformanceState {
@@ -151,7 +151,7 @@ pub struct Performance {
     /// Landed plus pending timeline segments, for O(log n) future step queries.
     timeline: Timeline,
     /// Waiting changes, in the order they were made.
-    pub pending: Vec<Pending>,
+    pending: Arc<Vec<Pending>>,
     /// Transient node audition layered on (or soloed on) the ring.
     /// Never recorded in takes and never kept by Keep.
     pub audition: Option<Audition>,
@@ -183,7 +183,7 @@ impl Performance {
                 live_values: Vec::new(),
             },
             timeline: Timeline::new(initial),
-            pending: Vec::new(),
+            pending: Arc::default(),
             audition: None,
             next_step: 0,
             playing: false,
@@ -202,6 +202,11 @@ impl Performance {
         &self.state.project
     }
 
+    /// Share the exact project installed at an immediate change boundary.
+    pub fn heard_snapshot(&self) -> Arc<Project> {
+        Arc::clone(&self.state.project)
+    }
+
     pub fn heard_flags(&self) -> &LiveFlags {
         &self.state.flags
     }
@@ -210,18 +215,24 @@ impl Performance {
         &self.state.active
     }
 
-    pub fn active_mut(&mut self) -> &mut Vec<Override> {
-        &mut self.state.active
+    pub fn clear_active(&mut self) {
+        self.state.active.clear();
     }
 
     pub fn heard_segment(&self) -> Segment {
         self.state
             .timeline
-            .expect("performance always has an active timeline segment")
+            .unwrap_or_else(|| Segment::new(0, 0, None, self.state.project.end))
     }
 
     pub fn timeline(&self) -> &Timeline {
         &self.timeline
+    }
+
+    /// Preparing a live ride borrows the queued song changes until a mutation
+    /// needs its own queue. Edit batches remain shared even after a split.
+    pub fn pending(&self) -> &[Pending] {
+        &self.pending
     }
 
     pub fn pending_timeline(&self) -> Option<(u64, Segment)> {
@@ -256,7 +267,7 @@ impl Performance {
 
     /// Forget pending changes and treat `project` and `flags` as heard now.
     pub fn reset_heard(&mut self, project: &Project, flags: &LiveFlags) {
-        self.pending.clear();
+        self.pending = Arc::default();
         self.update_heard_project(project, flags);
     }
 
@@ -271,22 +282,27 @@ impl Performance {
         if let Some(seg) = &mut self.state.timeline {
             seg.end = project.end;
         }
+        for pending in Arc::make_mut(&mut self.pending) {
+            if let Change::Timeline { segment } = &mut pending.change {
+                segment.end = project.end;
+            }
+        }
         self.rebuild_timeline();
         self.sequence += 1;
     }
 
-    /// Apply channel mute/solo state immediately onto heard flags and onto any queued
+    /// Apply Rack mute/solo state immediately onto heard flags and onto any queued
     /// `Change::Flags` without disturbing lane flags or landing pending launches/timeline remaps.
-    pub fn apply_channel_flags(&mut self, flags: &LiveFlags) {
-        fn copy_channel_flags(dst: &mut LiveFlags, src: &LiveFlags) {
-            dst.muted_channels = src.muted_channels.clone();
-            dst.solo_channels = src.solo_channels.clone();
+    pub fn apply_rack_flags(&mut self, flags: &LiveFlags) {
+        fn copy_rack_flags(dst: &mut LiveFlags, src: &LiveFlags) {
+            dst.muted_racks = src.muted_racks.clone();
+            dst.solo_racks = src.solo_racks.clone();
             dst.master_muted = src.master_muted;
         }
-        copy_channel_flags(&mut self.state.flags, flags);
-        for pending in &mut self.pending {
+        copy_rack_flags(&mut self.state.flags, flags);
+        for pending in Arc::make_mut(&mut self.pending) {
             if let Change::Flags { flags: queued } = &mut pending.change {
-                copy_channel_flags(queued, flags);
+                copy_rack_flags(queued, flags);
             }
         }
         self.sequence += 1;
@@ -345,16 +361,14 @@ impl Performance {
                     at = at.max(last);
                 }
             }
-            Change::ReleaseAll => self
-                .pending
+            Change::ReleaseAll => Arc::make_mut(&mut self.pending)
                 .retain(|p| !matches!(p.change, Change::Launch { .. } | Change::Release { .. })),
             // One timeline remap waits at a time: the newest replaces it.
-            Change::Timeline { .. } => self
-                .pending
+            Change::Timeline { .. } => Arc::make_mut(&mut self.pending)
                 .retain(|p| !matches!(p.change, Change::Timeline { .. })),
             _ => {
                 if let Some(lane) = Self::lane_of(&change) {
-                    self.pending
+                    Arc::make_mut(&mut self.pending)
                         .retain(|p| Self::lane_of(&p.change) != Some(lane));
                 }
             }
@@ -362,7 +376,7 @@ impl Performance {
         let id = self.next_id;
         self.next_id += 1;
         let is_timeline = matches!(change, Change::Timeline { .. });
-        self.pending.push(Pending {
+        Arc::make_mut(&mut self.pending).push(Pending {
             id,
             at,
             change,
@@ -378,9 +392,9 @@ impl Performance {
     /// Cancel the most recent pending change, or all of them.
     pub fn cancel(&mut self, all: bool) -> Vec<Pending> {
         let cancelled = if all {
-            std::mem::take(&mut self.pending)
+            Arc::unwrap_or_clone(std::mem::take(&mut self.pending))
         } else {
-            self.pending.pop().into_iter().collect()
+            Arc::make_mut(&mut self.pending).pop().into_iter().collect()
         };
         if !cancelled.is_empty() {
             self.rebuild_timeline();
@@ -392,7 +406,7 @@ impl Performance {
     /// Cancel specific pending changes by id and rebuild the timeline.
     pub fn remove_pending(&mut self, ids: &[u64]) -> bool {
         let before = self.pending.len();
-        self.pending.retain(|p| !ids.contains(&p.id));
+        Arc::make_mut(&mut self.pending).retain(|p| !ids.contains(&p.id));
         if self.pending.len() != before {
             self.rebuild_timeline();
             self.sequence += 1;
@@ -405,8 +419,7 @@ impl Performance {
     /// Cancel any pending timeline remaps without affecting other pending changes.
     pub fn cancel_pending_timeline(&mut self) -> bool {
         let before = self.pending.len();
-        self.pending
-            .retain(|p| !matches!(p.change, Change::Timeline { .. }));
+        Arc::make_mut(&mut self.pending).retain(|p| !matches!(p.change, Change::Timeline { .. }));
         if self.pending.len() != before {
             self.rebuild_timeline();
             self.sequence += 1;
@@ -426,16 +439,19 @@ impl Performance {
     /// immediately.
     pub fn land_due(&mut self) -> Vec<Landed> {
         let reached = |at: u64| at < self.next_step || !self.playing && at <= self.next_step;
+        if !self.pending.iter().any(|p| reached(p.at)) {
+            return Vec::new();
+        }
         let mut due: Vec<Pending> = Vec::new();
         let mut kept = Vec::new();
-        for pending in std::mem::take(&mut self.pending) {
+        for pending in Arc::unwrap_or_clone(std::mem::take(&mut self.pending)) {
             if reached(pending.at) {
                 due.push(pending);
             } else {
                 kept.push(pending);
             }
         }
-        self.pending = kept;
+        self.pending = Arc::new(kept);
         due.sort_by_key(|p| p.at);
         let mut landed = Vec::new();
         for pending in due {
@@ -460,8 +476,11 @@ impl Performance {
     /// Land everything now, as when a change cannot wait for the timeline.
     pub fn land_all(&mut self) -> Vec<Landed> {
         let now = self.next_step;
-        for pending in &mut self.pending {
+        for pending in Arc::make_mut(&mut self.pending) {
             pending.at = pending.at.min(now);
+            if let Change::Timeline { segment } = &mut pending.change {
+                segment.from = segment.from.min(now);
+            }
         }
         let playing = self.playing;
         self.playing = false;
@@ -471,7 +490,7 @@ impl Performance {
     }
 
     /// The live value of `target`, if it has one.
-    pub fn live_value(&self, target: ParamAddress) -> Option<f32> {
+    pub fn live_value(&self, target: ParamRef) -> Option<f32> {
         self.state
             .live_values
             .iter()
@@ -480,7 +499,7 @@ impl Performance {
     }
 
     /// Every live value now heard.
-    pub fn live_values(&self) -> &[(ParamAddress, f32)] {
+    pub fn live_values(&self) -> &[(ParamRef, f32)] {
         &self.state.live_values
     }
 
@@ -488,7 +507,7 @@ impl Performance {
     /// once rather than on a boundary: it is a hand on a control, not a musical event.
     pub fn set_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
         label: String,
     ) -> Landed {
@@ -532,26 +551,49 @@ impl Performance {
     /// lookahead (either `next_step` moved into the second half of the ring or rewound
     /// before `self.base`).
     pub fn needs_extension(&self) -> bool {
-        self.next_step < self.base || self.next_step >= self.base + LIVE_RING_STEPS / 2
+        self.next_step < self.base
+            || self.next_step.saturating_sub(self.base) >= LIVE_RING_STEPS / 2
     }
 
-    /// Compile the ring window starting at the bar of the step last played.
-    /// `statics` and `current_flags` supply instruments and the mixer, which are heard at once.
+    /// Compile the ring window starting at the bar of the step last played using the
+    /// default empty groove bank.
     pub fn compile(
         &mut self,
         statics: &Project,
         current_flags: &LiveFlags,
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
+        self.compile_with_grooves(
+            statics,
+            current_flags,
+            audition_patch,
+            std::sync::Arc::from([]),
+        )
+    }
+
+    /// Compile the ring window starting at the bar of the step last played with an explicit
+    /// compiled filter groove bank.
+    pub fn compile_with_grooves(
+        &mut self,
+        statics: &Project,
+        current_flags: &LiveFlags,
+        audition_patch: Option<RackPatch>,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
-        self.base = statics.bar_map().snap_bar_down(last);
+        let base = statics.bar_map().snap_bar_down(last);
+        anyhow::ensure!(
+            base.checked_add(LIVE_RING_STEPS).is_some(),
+            "Live transport window exceeds step range"
+        );
         let mut owned: Vec<(u64, PerformanceState)> = vec![(0, self.state.clone())];
         for pending in self.ordered() {
-            let mut next = owned.last().expect("first segment").1.clone();
-            next.apply(pending.at, &pending.change);
-            if owned.last().is_some_and(|(from, _)| *from == pending.at) {
-                *owned.last_mut().expect("segment") = (pending.at, next);
+            let (from, state) = owned.last_mut().expect("initial live state");
+            if *from == pending.at {
+                state.apply(pending.at, &pending.change);
             } else {
+                let mut next = state.clone();
+                next.apply(pending.at, &pending.change);
                 owned.push((pending.at, next));
             }
         }
@@ -567,7 +609,16 @@ impl Performance {
                 live_values: &state.live_values,
             })
             .collect();
-        statics.compile_live_with_audition(current_flags, self.base, &segments, audition_patch)
+        let audio = statics.compile_live_steps_with_grooves(
+            current_flags,
+            base,
+            LIVE_RING_STEPS,
+            &segments,
+            audition_patch,
+            filter_grooves,
+        )?;
+        self.base = base;
+        Ok(audio)
     }
 }
 
@@ -606,7 +657,7 @@ pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::ChannelRef;
+    use crate::mixer::RackRef;
     use crate::params::{ConductorSlotParam, RackParam, VoiceSlotParam};
 
     #[test]
@@ -639,11 +690,11 @@ mod tests {
         );
         assert_eq!(perf.pending.len(), 1);
         let mut updated = project.clone();
-        updated.bpm = 144.0;
+        updated.bpm = crate::domain::Bpm::new(144.0).unwrap();
         let mut flags = LiveFlags::default();
         flags.set_lane_muted(project.lanes[1].id, true);
         perf.update_heard_project(&updated, &flags);
-        assert_eq!(perf.heard().bpm, 144.0);
+        assert_eq!(perf.heard().bpm.as_f64(), 144.0);
         assert!(perf.heard_flags().lane_muted(project.lanes[1].id));
         assert_eq!(
             perf.pending.len(),
@@ -657,18 +708,18 @@ mod tests {
         let project = Project::demo();
         let mut perf = Performance::new(&project);
 
-        let sound_addr = ParamAddress::Rack {
-            instrument: project.instruments[0].id,
+        let sound_addr = ParamRef::Rack {
+            rack: project.racks[0].id,
             param: RackParam::Cutoff,
         };
-        let score_lane_addr = ParamAddress::Lane {
+        let score_lane_addr = ParamRef::Lane {
             lane: project.lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };
-        let score_song_addr = ParamAddress::Song {
+        let score_song_addr = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
-        let removed_lane_addr = ParamAddress::Lane {
+        let removed_lane_addr = ParamRef::Lane {
             lane: project.lanes[2].id,
             slot: VoiceSlotParam::Transpose,
         };
@@ -719,12 +770,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_channel_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
+    fn apply_rack_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
         let project = Project::demo();
         let lane0 = project.lanes[0].id;
         let lane1 = project.lanes[1].id;
         let launch0 = project.lanes[0].launch[0];
-        let ch0 = project.mixer.channels[0].id;
+        let r0 = project.racks[0].id;
 
         let mut initial_flags = LiveFlags::default();
         initial_flags.set_lane_muted(lane0, true);
@@ -758,19 +809,15 @@ mod tests {
         );
 
         let seq_before = perf.sequence;
-        let mut channel_update = queued_flags.clone();
-        channel_update
-            .set_channel_muted(ChannelRef::Channel(ch0), true)
-            .unwrap();
-        channel_update
-            .set_channel_muted(ChannelRef::Master, true)
-            .unwrap();
-        perf.apply_channel_flags(&channel_update);
+        let mut rack_update = queued_flags.clone();
+        rack_update.set_rack_muted(RackRef::Rack(r0), true).unwrap();
+        rack_update.set_rack_muted(RackRef::Master, true).unwrap();
+        perf.apply_rack_flags(&rack_update);
 
         assert_eq!(perf.sequence, seq_before + 1);
-        // Channel mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        // Rack mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
+        assert!(perf.heard_flags().rack_muted(RackRef::Rack(r0)));
+        assert!(perf.heard_flags().rack_muted(RackRef::Master));
         assert!(perf.heard_flags().lane_muted(lane0));
         assert!(
             !perf.heard_flags().lane_muted(lane1),
@@ -781,7 +828,7 @@ mod tests {
         assert!(perf.active().is_empty());
         assert_eq!(perf.heard_segment().song, 0);
 
-        // Once transport crosses step 16, pending changes land and keep the channel mutes intact.
+        // Once transport crosses step 16, pending changes land and keep the rack mutes intact.
         perf.next_step = 17;
         let landed = perf.land_due();
         assert_eq!(landed.len(), 3);
@@ -790,7 +837,35 @@ mod tests {
         assert_eq!(perf.last_launch(lane0), Some(launch0));
         assert_eq!(perf.heard_segment(), jump_seg);
         assert!(perf.heard_flags().lane_muted(lane1));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        assert!(perf.heard_flags().rack_muted(RackRef::Rack(r0)));
+        assert!(perf.heard_flags().rack_muted(RackRef::Master));
+    }
+
+    #[test]
+    fn land_all_clamps_segment_from_and_update_heard_project_syncs_pending_end_rule() {
+        use crate::music::EndRule;
+
+        let project = Project::demo();
+        let mut perf = Performance::new(&project);
+        perf.playing = true;
+        perf.next_step = 4;
+
+        let seg = Segment::new(32, 0, None, EndRule::Loop);
+        perf.enqueue(32, Change::Timeline { segment: seg }, "jump".into());
+
+        // Updating heard project with a new EndRule propagates to pending Timeline changes.
+        let mut updated = project.clone();
+        updated.end = EndRule::Stop;
+        perf.update_heard_project(&updated, &LiveFlags::default());
+        assert_eq!(perf.heard_segment().end, EndRule::Stop);
+        assert!(matches!(
+            perf.pending[0].change,
+            Change::Timeline { segment } if segment.end == EndRule::Stop
+        ));
+
+        // Landing all early clamps segment.from to perf.next_step so segment.from <= next_step holds.
+        perf.land_all();
+        assert_eq!(perf.heard_segment().from, 4);
+        assert_eq!(perf.heard_segment().end, EndRule::Stop);
     }
 }

@@ -1,14 +1,16 @@
 //! Pre-sampled DSP visualization builders for each Rack module kind and the pinned overview.
-use super::{sanitize_wave, ModuleVisualView, RACK_ENV_POINTS};
+use super::super::live_params::LiveParamCache;
+use super::{ModuleVisualView, RACK_ENV_POINTS};
 use crate::App;
 use cadence_core::dsp::{
     drive_transfer_sample, eval_modular_env_curve, filter_magnitude_db, filter_mix_magnitude_db,
     fm_depth_from_amount, ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz,
-    norm_to_log, phase_wrap, resonator_mode_descriptors, sanitize_sample_rate,
-    semitones_to_ratio_f64, unison_detune_ratio, NYQUIST_SAFE_RATIO,
+    norm_to_log, phase_wrap, pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64,
+    unison_detune_ratio, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_HZ, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
 };
 use cadence_core::material::Id;
-use cadence_core::params::{format_hz, InstrumentParam, RackParam};
+use cadence_core::params::{format_hz, format_pan, InstrumentParam, RackParam};
 use cadence_core::rack::{
     module_sample_key, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
     LfoShape, LoFiModule, ModuleKind, ModuleKindTag, NoiseColor, NoiseModule, OutModule,
@@ -23,7 +25,7 @@ const RACK_FILTER_POINTS: usize = 96;
 const RACK_TRANSFER_POINTS: usize = 96;
 
 struct VisualCtx<'a> {
-    inst_id: Id,
+    rack_id: Id,
     rack: &'a RackPatch,
     zone: &'a RackZone,
     sr: f64,
@@ -31,18 +33,21 @@ struct VisualCtx<'a> {
     query_time: f64,
 }
 
-pub(super) fn empty_pinned_overview(live: &[f32]) -> ModuleVisualView {
+pub(super) fn empty_pinned_overview(live_waveform: Vec<f32>) -> ModuleVisualView {
     ModuleVisualView::PinnedOverview {
         pin_count: 0,
+        freq_high_hz: 20_000.0,
+        freq_axis: super::super::FreqAxisView::for_high_hz(20_000.0),
         osc_label: None,
         osc_curve: Vec::new(),
         filter_label: None,
         filter_curve: Vec::new(),
+        filter_base_curve: Vec::new(),
         filter_cutoff_norm: 1.0,
         filter_mod_cutoff_norm: None,
         env_label: None,
         env_curve: Vec::new(),
-        live_waveform: sanitize_wave(live),
+        live_waveform,
     }
 }
 
@@ -136,24 +141,42 @@ fn sample_filter_curve(
 }
 
 impl App {
+    fn resolve_live_cable_amount(
+        &self,
+        ctx: &VisualCtx<'_>,
+        cable: &cadence_core::rack::PatchCable,
+        dst_tag: ModuleKindTag,
+        live_cache: &mut LiveParamCache,
+    ) -> f32 {
+        self.resolve_live_rack_param(
+            ctx.rack_id,
+            InstrumentParam::Cable {
+                zone: ctx.zone.id,
+                cable: cable.id,
+            },
+            ctx.query_time,
+            live_cache,
+        )
+        .map(|norm| cadence_core::rack::denormalize_cable_amount(dst_tag, cable.to_port, norm))
+        .unwrap_or(cable.amount)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_module_visual(
         &self,
-        inst_id: Id,
+        rack_id: Id,
         rack: &RackPatch,
         zone: &RackZone,
         active_module_id: Option<u16>,
         snapshot: &AudioSnapshot,
         query_time: f64,
+        live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
-        let sr = if snapshot.sample_rate < 8_000 {
-            48_000.0
-        } else {
-            sanitize_sample_rate(f64::from(snapshot.sample_rate))
-        };
-        let high_hz = (sr * NYQUIST_SAFE_RATIO).clamp(4_000.0, 20_000.0) as f32;
-        let live_waveform = sanitize_wave(snapshot.track_waveform(inst_id));
+        let sr = crate::view::effective_visual_sr(snapshot.sample_rate);
+        let high_hz = crate::view::visual_freq_high_hz(sr);
         let ctx = VisualCtx {
-            inst_id,
+            rack_id,
             rack,
             zone,
             sr,
@@ -162,7 +185,7 @@ impl App {
         };
 
         let Some(mod_id) = active_module_id else {
-            return self.build_pinned_overview_visual(&ctx, live_waveform);
+            return self.build_pinned_overview_visual(&ctx, live_waveform, live_cache);
         };
         let Some(base_mod) = zone.module(mod_id) else {
             return ModuleVisualView::Out {
@@ -170,17 +193,18 @@ impl App {
                 name: "Out".into(),
                 gain_db: 0.0,
                 pan: 0.0,
+                pan_label: format_pan(0.0),
                 spread: 0.0,
                 voice_summary: String::new(),
                 live_waveform,
             };
         };
         let (eff_mod, modded) =
-            self.live_effective_module(inst_id, rack, zone.id, base_mod, query_time);
+            self.live_effective_module(rack_id, zone.id, base_mod, query_time, live_cache);
 
         match (&base_mod.kind, &eff_mod.kind) {
             (ModuleKind::Vco(_), ModuleKind::Vco(v)) => {
-                self.build_vco_visual(&ctx, base_mod, v, live_waveform)
+                self.build_vco_visual(&ctx, base_mod, v, live_waveform, live_cache)
             }
             (ModuleKind::Sampler(_), ModuleKind::Sampler(s)) => {
                 self.build_sampler_visual(&ctx, base_mod, s, live_waveform)
@@ -192,13 +216,13 @@ impl App {
                 build_env_visual(base_mod, e, live_waveform)
             }
             (ModuleKind::Lfo(_), ModuleKind::Lfo(l)) => {
-                self.build_lfo_visual(base_mod, l, live_waveform)
+                self.build_lfo_visual(&ctx, base_mod, l, live_waveform, live_cache)
             }
             (ModuleKind::Filter(base_f), ModuleKind::Filter(eff_f)) => {
                 build_filter_visual(&ctx, base_mod, base_f, eff_f, modded, live_waveform)
             }
             (ModuleKind::Vca(_), ModuleKind::Vca(v)) => {
-                build_vca_visual(&ctx, base_mod, v, live_waveform)
+                self.build_vca_visual(&ctx, base_mod, v, live_waveform, live_cache)
             }
             (ModuleKind::Drive(_), ModuleKind::Drive(d)) => {
                 build_drive_visual(base_mod, d, live_waveform)
@@ -220,6 +244,7 @@ impl App {
         &self,
         ctx: &VisualCtx<'_>,
         live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
         let (osc_label, osc_curve) = ctx
             .zone
@@ -228,24 +253,28 @@ impl App {
             .find(|m| matches!(m.kind, ModuleKind::Vco(_)))
             .map(|m| {
                 let (eff, _) = self.live_effective_module(
-                    ctx.inst_id,
-                    ctx.rack,
+                    ctx.rack_id,
                     ctx.zone.id,
                     m,
                     ctx.query_time,
+                    live_cache,
                 );
                 let ModuleKind::Vco(v) = &eff.kind else {
                     unreachable!()
                 };
                 let fm_src = ctx.zone.cables.iter().find_map(|c| {
-                    (c.to_module == m.id && c.to_port == InPort::FmIn).then(|| {
+                    if c.to_module == m.id && c.to_port == InPort::FmIn {
+                        let eff_amt =
+                            self.resolve_live_cable_amount(ctx, c, ModuleKindTag::Vco, live_cache);
                         ctx.zone
                             .module(c.from_module)
                             .and_then(|src| match &src.kind {
-                                ModuleKind::Vco(sv) => Some((sv, c.amount)),
+                                ModuleKind::Vco(sv) => Some((sv, eff_amt)),
                                 _ => None,
                             })
-                    })?
+                    } else {
+                        None
+                    }
                 });
                 let (curve, fm) = sample_vco_curve(v, fm_src);
                 let lbl = if fm {
@@ -257,88 +286,112 @@ impl App {
             })
             .unwrap_or((None, Vec::new()));
 
-        let (filter_label, filter_curve, filter_cutoff_norm, filter_mod_cutoff_norm) =
-            if let Some(fm) = ctx
-                .zone
-                .modules
-                .iter()
-                .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
-            {
-                let ModuleKind::Filter(base_f) = &fm.kind else {
-                    unreachable!()
-                };
-                let (eff, modded) = self.live_effective_module(
-                    ctx.inst_id,
-                    ctx.rack,
-                    ctx.zone.id,
-                    fm,
-                    ctx.query_time,
-                );
-                let ModuleKind::Filter(eff_f) = &eff.kind else {
-                    unreachable!()
-                };
-                let base_norm = log_to_norm(base_f.cutoff_hz, 20.0, ctx.high_hz);
-                let mod_norm = (modded && (eff_f.cutoff_hz - base_f.cutoff_hz).abs() > 0.5)
-                    .then(|| log_to_norm(eff_f.cutoff_hz, 20.0, ctx.high_hz));
-                let lbl = match mod_norm {
-                    Some(_) => format!(
-                        "{} · {} · {} → {}",
-                        fm.name,
-                        eff_f.mode.label(),
-                        format_hz(base_f.cutoff_hz),
-                        format_hz(eff_f.cutoff_hz)
-                    ),
-                    None => format!(
-                        "{} · {} · {}",
-                        fm.name,
-                        eff_f.mode.label(),
-                        format_hz(base_f.cutoff_hz)
-                    ),
-                };
-                let curve = sample_filter_curve(
-                    eff_f.mode,
-                    eff_f.cutoff_hz,
-                    eff_f.resonance,
-                    eff_f.mix,
-                    ctx.sr,
-                    ctx.high_hz,
-                );
-                (Some(lbl), curve, base_norm, mod_norm)
-            } else {
-                // Fall back to Rack bus filter response.
-                let live_cut = self
-                    .resolve_live_rack_param(
-                        ctx.inst_id,
-                        InstrumentParam::Rack {
-                            param: RackParam::Cutoff,
-                        },
-                        ctx.query_time,
-                    )
-                    .map(|n| {
-                        let mut tmp = ctx.rack.clone();
-                        let _ = tmp.write_param_normalized(
-                            InstrumentParam::Rack {
-                                param: RackParam::Cutoff,
-                            },
-                            n,
-                            0,
-                        );
-                        tmp.cutoff_hz
-                    });
-                let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz);
-                let base_norm = log_to_norm(ctx.rack.cutoff_hz, 20.0, ctx.high_hz);
-                let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
-                let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
-                let curve = sample_filter_curve(
-                    FilterMode::LowPass,
-                    eff_cut,
-                    ctx.rack.resonance,
-                    1.0,
-                    ctx.sr,
-                    ctx.high_hz,
-                );
-                (Some(lbl), curve, base_norm, mod_norm)
+        let (
+            filter_label,
+            filter_curve,
+            filter_base_curve,
+            filter_cutoff_norm,
+            filter_mod_cutoff_norm,
+        ) = if let Some(fm) = ctx
+            .zone
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        {
+            let ModuleKind::Filter(base_f) = &fm.kind else {
+                unreachable!()
             };
+            let (eff, modded) = self.live_effective_module(
+                ctx.rack_id,
+                ctx.zone.id,
+                fm,
+                ctx.query_time,
+                live_cache,
+            );
+            let ModuleKind::Filter(eff_f) = &eff.kind else {
+                unreachable!()
+            };
+            let base_norm = log_to_norm(base_f.cutoff_hz, 20.0, ctx.high_hz);
+            let mod_norm = (modded && (eff_f.cutoff_hz - base_f.cutoff_hz).abs() > 0.5)
+                .then(|| log_to_norm(eff_f.cutoff_hz, 20.0, ctx.high_hz));
+            let lbl = match mod_norm {
+                Some(_) => format!(
+                    "{} · {} · {} → {}",
+                    fm.name,
+                    eff_f.mode.label(),
+                    format_hz(base_f.cutoff_hz),
+                    format_hz(eff_f.cutoff_hz)
+                ),
+                None => format!(
+                    "{} · {} · {}",
+                    fm.name,
+                    eff_f.mode.label(),
+                    format_hz(base_f.cutoff_hz)
+                ),
+            };
+            let curve = sample_filter_curve(
+                eff_f.mode,
+                eff_f.cutoff_hz,
+                eff_f.resonance,
+                eff_f.mix,
+                ctx.sr,
+                ctx.high_hz,
+            );
+            let base_curve = if modded {
+                sample_filter_curve(
+                    base_f.mode,
+                    base_f.cutoff_hz,
+                    base_f.resonance,
+                    base_f.mix,
+                    ctx.sr,
+                    ctx.high_hz,
+                )
+            } else {
+                curve.clone()
+            };
+            (Some(lbl), curve, base_curve, base_norm, mod_norm)
+        } else {
+            // Fall back to Rack bus filter response, matching engine SVF bypass thresholds.
+            let live_cut = self
+                .resolve_live_rack_param(
+                    ctx.rack_id,
+                    InstrumentParam::Rack {
+                        param: RackParam::Cutoff,
+                    },
+                    ctx.query_time,
+                    live_cache,
+                )
+                .map(|n| RackParam::Cutoff.denormalize(n));
+            let live_res = self
+                .resolve_live_rack_param(
+                    ctx.rack_id,
+                    InstrumentParam::Rack {
+                        param: RackParam::Resonance,
+                    },
+                    ctx.query_time,
+                    live_cache,
+                )
+                .map(|n| RackParam::Resonance.denormalize(n));
+            let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz);
+            let eff_res = live_res.unwrap_or(ctx.rack.resonance);
+            let base_norm = log_to_norm(ctx.rack.cutoff_hz, 20.0, ctx.high_hz);
+            let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
+            let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
+            let sample_rack = |cut: f32, res: f32| {
+                if cut >= SVF_BYPASS_CUTOFF_HZ && res <= SVF_BYPASS_RESONANCE_EPS {
+                    vec![0.0; RACK_FILTER_POINTS]
+                } else {
+                    sample_filter_curve(FilterMode::LowPass, cut, res, 1.0, ctx.sr, ctx.high_hz)
+                }
+            };
+            let curve = sample_rack(eff_cut, eff_res);
+            let base_curve = if live_cut.is_some() || live_res.is_some() {
+                sample_rack(ctx.rack.cutoff_hz, ctx.rack.resonance)
+            } else {
+                curve.clone()
+            };
+            (Some(lbl), curve, base_curve, base_norm, mod_norm)
+        };
 
         let (env_label, env_curve) = ctx
             .zone
@@ -347,11 +400,11 @@ impl App {
             .find(|m| matches!(m.kind, ModuleKind::Env(_)))
             .map(|m| {
                 let (eff, _) = self.live_effective_module(
-                    ctx.inst_id,
-                    ctx.rack,
+                    ctx.rack_id,
                     ctx.zone.id,
                     m,
                     ctx.query_time,
+                    live_cache,
                 );
                 let ModuleKind::Env(e) = &eff.kind else {
                     unreachable!()
@@ -371,10 +424,13 @@ impl App {
 
         ModuleVisualView::PinnedOverview {
             pin_count: ctx.rack.panel_pins.len(),
+            freq_high_hz: ctx.high_hz,
+            freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
             osc_label,
             osc_curve,
             filter_label,
             filter_curve,
+            filter_base_curve,
             filter_cutoff_norm,
             filter_mod_cutoff_norm,
             env_label,
@@ -389,26 +445,12 @@ impl App {
         base_mod: &RackModule,
         v: &VcoModule,
         live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
         let fm_src = ctx.zone.cables.iter().find_map(|c| {
             if c.to_module == base_mod.id && c.to_port == InPort::FmIn {
-                let eff_amt = self
-                    .resolve_live_rack_param(
-                        ctx.inst_id,
-                        InstrumentParam::Cable {
-                            zone: ctx.zone.id,
-                            cable: c.id,
-                        },
-                        ctx.query_time,
-                    )
-                    .map(|norm| {
-                        cadence_core::rack::denormalize_cable_amount(
-                            ModuleKindTag::Vco,
-                            InPort::FmIn,
-                            norm,
-                        )
-                    })
-                    .unwrap_or(c.amount);
+                let eff_amt =
+                    self.resolve_live_cable_amount(ctx, c, ModuleKindTag::Vco, live_cache);
                 ctx.zone
                     .module(c.from_module)
                     .and_then(|src| match &src.kind {
@@ -450,8 +492,8 @@ impl App {
         s: &SamplerModule,
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
-        let key = module_sample_key(ctx.inst_id, ctx.zone.id, base_mod.id);
-        if let Some(sample) = self.assets.samples.get(&key) {
+        let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
+        if let Some(sample) = self.rack_sample(key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));
             let end = if s.sample_end == 0 {
@@ -499,19 +541,60 @@ impl App {
 
     fn build_lfo_visual(
         &self,
+        ctx: &VisualCtx<'_>,
         base_mod: &RackModule,
         l: &LfoModule,
         live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
+        let step = ctx.query_time.max(0.0).floor() as u64;
+        let bpm = self
+            .project()
+            .tempo_at(step, self.session.performance().live_values());
         let rate_label = if l.sync {
             format!(
-                "{:.1} steps ({:.2} Hz)",
+                "{:.1} steps ({})",
                 l.division_steps,
-                l.effective_hz(self.project().bpm)
+                format_hz(l.effective_hz(bpm) as f32)
             )
         } else {
-            format!("{:.2} Hz", l.rate_hz)
+            format_hz(l.rate_hz)
         };
+        // When a single outgoing cable routes this LFO through an attenuverter, reflect its
+        // polarity/scaling in the LFO waveform preview (respecting live cable modulation).
+        let out_cables: Vec<&cadence_core::rack::PatchCable> = ctx
+            .zone
+            .cables
+            .iter()
+            .filter(|c| c.from_module == base_mod.id)
+            .collect();
+        let mut curve = sample_lfo_curve(l.shape, l.bipolar);
+        if out_cables.len() == 1 {
+            let cable = out_cables[0];
+            let dst_tag = ctx
+                .zone
+                .module(cable.to_module)
+                .map_or(ModuleKindTag::Out, |m| m.kind.tag());
+            let eff_amt = self.resolve_live_cable_amount(ctx, cable, dst_tag, live_cache);
+            let (lo, hi) = cadence_core::rack::cable_amount_range(dst_tag, cable.to_port);
+            let max_abs = lo.abs().max(hi.abs()).max(1e-4);
+            let norm_scale = (eff_amt / max_abs).clamp(-1.0, 1.0);
+            if l.bipolar {
+                for y in &mut curve {
+                    *y = (*y * norm_scale).clamp(-1.0, 1.0);
+                }
+            } else if norm_scale < 0.0 {
+                // Invert unipolar modulation around 0.5..=1.0 depth while keeping [0, 1] plot bounds.
+                let depth = norm_scale.abs();
+                for y in &mut curve {
+                    *y = (1.0 - *y * depth).clamp(0.0, 1.0);
+                }
+            } else {
+                for y in &mut curve {
+                    *y = (*y * norm_scale).clamp(0.0, 1.0);
+                }
+            }
+        }
         ModuleVisualView::Lfo {
             module_id: base_mod.id,
             name: base_mod.name.clone(),
@@ -519,7 +602,113 @@ impl App {
             bipolar: l.bipolar,
             sync: l.sync,
             rate_label,
-            curve: sample_lfo_curve(l.shape, l.bipolar),
+            curve,
+            live_waveform,
+        }
+    }
+
+    /// Build a live `ModuleVisualView::Lfo` or `ModuleVisualView::Env` for a rack-level
+    /// [`cadence_core::mixer::RackModulator`], reusing the exact same curve samplers as Voice modules.
+    pub(super) fn build_rack_mod_visual(
+        &self,
+        rack_ref: cadence_core::mixer::RackRef,
+        modulator: &cadence_core::mixer::RackModulator,
+        query_time: f64,
+        live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
+    ) -> ModuleVisualView {
+        let eff_kind = self.effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
+        match eff_kind {
+            cadence_core::mixer::RackModKind::Lfo(l) => {
+                let step = query_time.max(0.0).floor() as u64;
+                let bpm = self
+                    .project()
+                    .tempo_at(step, self.session.performance().live_values());
+                let rate_label = if l.sync {
+                    format!(
+                        "{:.1} steps ({})",
+                        l.division_steps,
+                        format_hz(l.effective_hz(bpm) as f32)
+                    )
+                } else {
+                    format_hz(l.rate_hz)
+                };
+                let curve = sample_lfo_curve(l.shape, l.bipolar);
+                ModuleVisualView::Lfo {
+                    module_id: modulator.id,
+                    name: modulator.name.clone(),
+                    shape_label: l.shape.label(),
+                    bipolar: l.bipolar,
+                    sync: l.sync,
+                    rate_label,
+                    curve,
+                    live_waveform,
+                }
+            }
+            cadence_core::mixer::RackModKind::Env(e) => {
+                let dummy = RackModule {
+                    id: modulator.id,
+                    name: modulator.name.clone(),
+                    kind: ModuleKind::Env(e),
+                    bypassed: modulator.bypassed,
+                };
+                build_env_visual(&dummy, &e, live_waveform)
+            }
+        }
+    }
+
+    fn build_vca_visual(
+        &self,
+        ctx: &VisualCtx<'_>,
+        base_mod: &RackModule,
+        v: &VcaModule,
+        live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
+    ) -> ModuleVisualView {
+        let cv_cables: Vec<&cadence_core::rack::PatchCable> = ctx
+            .zone
+            .cables
+            .iter()
+            .filter(|c| c.to_module == base_mod.id && c.to_port == InPort::Cv)
+            .collect();
+        let cv_patched = !cv_cables.is_empty();
+        let ring_mod = cv_cables.iter().any(|c| {
+            ctx.zone.module(c.from_module).is_some_and(|src| {
+                matches!(
+                    src.kind,
+                    ModuleKind::Vco(_) | ModuleKind::Sampler(_) | ModuleKind::Noise(_)
+                )
+            })
+        });
+        let bipolar_cv = ring_mod
+            || cv_cables.iter().any(|c| {
+                ctx.zone
+                    .module(c.from_module)
+                    .is_some_and(|src| matches!(src.kind, ModuleKind::Lfo(l) if l.bipolar))
+            });
+        let cv_scale: f32 = cv_cables
+            .iter()
+            .map(|c| self.resolve_live_cable_amount(ctx, c, ModuleKindTag::Vca, live_cache))
+            .sum();
+        let transfer_curve = (0..RACK_TRANSFER_POINTS)
+            .map(|i| {
+                let t = i as f32 / (RACK_TRANSFER_POINTS - 1) as f32;
+                let cv = if bipolar_cv { t * 2.0 - 1.0 } else { t };
+                if cv_patched {
+                    (v.gain * (v.bias + cv * cv_scale)).clamp(-2.0, 2.0)
+                } else {
+                    v.gain.clamp(0.0, 2.0)
+                }
+            })
+            .collect();
+        ModuleVisualView::Vca {
+            module_id: base_mod.id,
+            name: base_mod.name.clone(),
+            gain: v.gain,
+            bias: v.bias,
+            cv_patched,
+            ring_mod,
+            transfer_curve,
             live_waveform,
         }
     }
@@ -531,26 +720,36 @@ fn build_noise_visual(
     n: &NoiseModule,
     live_waveform: Vec<f32>,
 ) -> ModuleVisualView {
+    let hp_active = f64::from(n.highpass_hz) > NOISE_HPF_BYPASS_HZ;
+    let lp_active = f64::from(n.lowpass_hz) < NOISE_LPF_BYPASS_HZ;
     let band_curve = (0..RACK_FILTER_POINTS)
         .map(|i| {
             let x = i as f32 / (RACK_FILTER_POINTS - 1) as f32;
             let freq = norm_to_log(x, 20.0, ctx.high_hz);
-            let hp = filter_magnitude_db(
-                FilterMode::HighPass,
-                n.highpass_hz,
-                0.0,
-                f64::from(freq),
-                ctx.sr,
-            );
-            let lp = filter_magnitude_db(
-                FilterMode::LowPass,
-                n.lowpass_hz,
-                0.0,
-                f64::from(freq),
-                ctx.sr,
-            );
+            let hp = if hp_active {
+                filter_magnitude_db(
+                    FilterMode::HighPass,
+                    n.highpass_hz,
+                    0.0,
+                    f64::from(freq),
+                    ctx.sr,
+                )
+            } else {
+                0.0
+            };
+            let lp = if lp_active {
+                filter_magnitude_db(
+                    FilterMode::LowPass,
+                    n.lowpass_hz,
+                    0.0,
+                    f64::from(freq),
+                    ctx.sr,
+                )
+            } else {
+                0.0
+            };
             let pink_tilt = if matches!(n.color, NoiseColor::Pink) {
-                -3.0 * (f64::from(freq) / 1000.0).max(1e-3).log2()
+                pink_tilt_db(f64::from(freq))
             } else {
                 0.0
             };
@@ -566,8 +765,15 @@ fn build_noise_visual(
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         color_label: n.color.label(),
+        freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
         highpass_hz: n.highpass_hz,
         lowpass_hz: n.lowpass_hz,
+        band_summary: format!(
+            "HP {} · LP {}",
+            format_hz(n.highpass_hz),
+            format_hz(n.lowpass_hz)
+        ),
         band_curve,
         highpass_norm: log_to_norm(n.highpass_hz, 20.0, ctx.high_hz),
         lowpass_norm: log_to_norm(n.lowpass_hz, 20.0, ctx.high_hz),
@@ -601,12 +807,36 @@ fn build_env_visual(
             e.release_ms
         )
     };
+    let fmt_ms = |ms: f32| {
+        if ms >= 1000.0 {
+            format!("{:.2}s", ms * 0.001)
+        } else if ms < 10.0 {
+            format!("{ms:.1}ms")
+        } else {
+            format!("{ms:.0}ms")
+        }
+    };
+    let stage_callouts = if e.bursts > 1 || e.mode != cadence_core::rack::EnvMode::Adsr {
+        vec![
+            String::new(),
+            format!("A {}", fmt_ms(e.attack_ms)),
+            format!("D {}", fmt_ms(e.decay_ms)),
+        ]
+    } else {
+        vec![
+            String::new(),
+            format!("A {}", fmt_ms(e.attack_ms)),
+            format!("D {} · S {:.0}%", fmt_ms(e.decay_ms), e.sustain * 100.0),
+            format!("R {}", fmt_ms(e.release_ms)),
+        ]
+    };
     ModuleVisualView::Env {
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         label,
         mode_label: e.mode.label(),
         curve,
+        stage_callouts,
         bursts: e.bursts,
         live_waveform,
     }
@@ -638,67 +868,52 @@ fn build_filter_visual(
             format_hz(base_f.cutoff_hz)
         ),
     };
-    let curve = sample_filter_curve(
-        eff_f.mode,
-        eff_f.cutoff_hz,
-        eff_f.resonance,
-        eff_f.mix,
+    let base_curve = sample_filter_curve(
+        base_f.mode,
+        base_f.cutoff_hz,
+        base_f.resonance,
+        base_f.mix,
         ctx.sr,
         ctx.high_hz,
     );
+    let curve = if modded {
+        sample_filter_curve(
+            eff_f.mode,
+            eff_f.cutoff_hz,
+            eff_f.resonance,
+            eff_f.mix,
+            ctx.sr,
+            ctx.high_hz,
+        )
+    } else {
+        base_curve.clone()
+    };
+    let handle_callout = match mod_cutoff_norm {
+        Some(_) => format!(
+            "{} → {} · {:.0}%",
+            format_hz(base_f.cutoff_hz),
+            format_hz(eff_f.cutoff_hz),
+            eff_f.resonance * 100.0
+        ),
+        None => format!(
+            "{} · {:.0}%",
+            format_hz(base_f.cutoff_hz),
+            eff_f.resonance * 100.0
+        ),
+    };
     ModuleVisualView::Filter {
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         label,
         mode_label: eff_f.mode.label(),
+        freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
+        base_curve,
         curve,
         cutoff_norm,
         mod_cutoff_norm,
+        handle_callout,
         mix: eff_f.mix,
-        live_waveform,
-    }
-}
-
-fn build_vca_visual(
-    ctx: &VisualCtx<'_>,
-    base_mod: &RackModule,
-    v: &VcaModule,
-    live_waveform: Vec<f32>,
-) -> ModuleVisualView {
-    let cv_cables: Vec<&cadence_core::rack::PatchCable> = ctx
-        .zone
-        .cables
-        .iter()
-        .filter(|c| c.to_module == base_mod.id && c.to_port == InPort::Cv)
-        .collect();
-    let cv_patched = !cv_cables.is_empty();
-    let ring_mod = cv_cables.iter().any(|c| {
-        ctx.zone.module(c.from_module).is_some_and(|src| {
-            matches!(
-                src.kind,
-                ModuleKind::Vco(_) | ModuleKind::Sampler(_) | ModuleKind::Noise(_)
-            )
-        })
-    });
-    let transfer_curve = (0..RACK_TRANSFER_POINTS)
-        .map(|i| {
-            let t = i as f32 / (RACK_TRANSFER_POINTS - 1) as f32;
-            let cv = if ring_mod { t * 2.0 - 1.0 } else { t };
-            if cv_patched {
-                (v.gain * (v.bias + cv)).clamp(-2.0, 2.0)
-            } else {
-                v.gain.clamp(0.0, 2.0)
-            }
-        })
-        .collect();
-    ModuleVisualView::Vca {
-        module_id: base_mod.id,
-        name: base_mod.name.clone(),
-        gain: v.gain,
-        bias: v.bias,
-        cv_patched,
-        ring_mod,
-        transfer_curve,
         live_waveform,
     }
 }
@@ -725,6 +940,7 @@ fn build_drive_visual(
             d.drive * 100.0,
             d.mix * 100.0
         ),
+        mode: d.mode,
         mode_label: d.mode.label(),
         transfer_curve,
         live_waveform,
@@ -747,6 +963,7 @@ fn build_lofi_visual(
         name: base_mod.name.clone(),
         bits: l.bits,
         rate_hz: l.rate_hz,
+        rate_label: format_hz(l.rate_hz),
         mix: l.mix,
         transfer_curve,
         live_waveform,
@@ -760,12 +977,14 @@ fn build_resonator_visual(
     live_waveform: Vec<f32>,
 ) -> ModuleVisualView {
     let semi = f64::from(r.tune_semitones) + f64::from(r.fine_cents) * 0.01;
+    let res_min = f64::from(RESONATOR_MIN_HZ);
+    let res_max = f64::from(RESONATOR_MAX_HZ);
     let base_hz = match r.pitch_tracking {
-        PitchTracking::Fixed => {
-            (f64::from(r.fixed_hz.max(20.0)) * semitones_to_ratio_f64(semi)).clamp(20.0, 12_000.0)
-        }
+        PitchTracking::Fixed => (f64::from(r.fixed_hz.max(RESONATOR_MIN_HZ))
+            * semitones_to_ratio_f64(semi))
+        .clamp(res_min, res_max),
         PitchTracking::Chromatic => {
-            midi_to_hz(f64::from(ctx.zone.root_midi) + semi).clamp(20.0, 12_000.0)
+            midi_to_hz(f64::from(ctx.zone.root_midi) + semi).clamp(res_min, res_max)
         }
     };
     let descs = resonator_mode_descriptors(
@@ -791,7 +1010,7 @@ fn build_resonator_visual(
         .iter()
         .filter(|d| d.active && d.gain > 0.0)
         .map(|d| {
-            let x = log_to_norm(d.freq_hz as f32, 20.0, 20_000.0);
+            let x = log_to_norm(d.freq_hz as f32, 20.0, ctx.high_hz);
             let h = (d.gain / max_gain).clamp(0.0, 1.0) as f32;
             let dec = (d.decay_s / max_decay).clamp(0.0, 1.0) as f32;
             (x, h, dec)
@@ -801,7 +1020,10 @@ fn build_resonator_visual(
         module_id: base_mod.id,
         name: base_mod.name.clone(),
         mode_label: r.mode.label(),
+        freq_high_hz: ctx.high_hz,
+        freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
         base_hz: base_hz as f32,
+        base_freq_label: format_hz(base_hz as f32),
         decay_ms: r.decay_ms,
         brightness: r.brightness,
         position: r.position,
@@ -830,6 +1052,7 @@ fn build_out_visual(
         name: base_mod.name.clone(),
         gain_db: o.gain_db,
         pan: o.pan,
+        pan_label: format_pan(o.pan),
         spread: o.spread,
         voice_summary,
         live_waveform,

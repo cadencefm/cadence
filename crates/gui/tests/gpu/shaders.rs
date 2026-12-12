@@ -1,4 +1,5 @@
 use crate::common::{maybe_save_png, with_gpu};
+use cadence_app::view::FontFamily;
 use cadence_gui::display::{DisplayList, Rect, TextAlign};
 use cadence_gui::headless::distinct_pixel_ratio;
 use cadence_gui::theme::{Color, Theme};
@@ -156,51 +157,67 @@ fn gpu_embedded_font_regular_bold_alignment_and_unicode_glyph_coverage() {
                 theme.accent.warning_key,
             ),
             (
-                "REGULAR  | Symbols: · → ↪ › ▸ ● ▏ ⌥ ✓ – — … ← ↓ − ≤ ≥ ♭ ♯ ° ± Δ",
+                "REGULAR  | Symbols: · → ↪ › ▸ ● ○ ▏ ⌥ ✓ – — … ← ↑ ↓ ↕ − ≤ ≥ ♭ ♯ ° ± Δ",
                 false,
                 theme.text.secondary,
             ),
             (
-                "BOLD     | Symbols: · → ↪ › ▸ ● ▏ ⌥ ✓ – — … ← ↓ − ≤ ≥ ♭ ♯ ° ± Δ",
+                "BOLD     | Symbols: · → ↪ › ▸ ● ○ ▏ ⌥ ✓ – — … ← ↑ ↓ ↕ − ≤ ≥ ♭ ♯ ° ± Δ",
                 true,
                 theme.text.primary,
             ),
             (
-                "REGULAR  | Native:  ∥ PAUSED · ↪ arr. · ↩ loop · ↔ swap · ∾ mod · ✶",
+                "REGULAR  | Native:  ∥ PAUSED · ↪ arr. · ↩ loop · ↔ swap · § ‡ ⊘ ⚠ · ✶",
                 false,
                 theme.text.secondary,
             ),
             (
-                "BOLD     | Native:  ∥ PAUSED · ↪ arr. · ↩ loop · ↔ swap · ∾ mod · ✶",
+                "BOLD     | Native:  ∥ PAUSED · ↪ arr. · ↩ loop · ↔ swap · § ‡ ⊘ ⚠ · ✶",
                 true,
                 theme.accent.modulation,
             ),
         ];
-        for (i, (text, bold, color)) in rows.iter().enumerate() {
-            let y = 44.0 + i as f32 * 40.0;
-            if i % 2 == 1 {
-                card.rounded(
-                    Rect::new(36.0, y - 2.0, 888.0, 32.0),
-                    theme.surface.selection,
-                    4.0,
+        for family in [FontFamily::IntelOneMono, FontFamily::JetBrainsMono] {
+            card.clear();
+            card.set_font_family(family);
+            card.fill(Rect::new(0.0, 0.0, 960.0, 420.0), theme.surface.canvas);
+            card.panel(
+                Rect::new(20.0, 20.0, 920.0, 380.0),
+                theme.surface.elevated,
+                theme.accent.focus,
+                6.0,
+                1.5,
+                0.0,
+            );
+            for (i, (text, bold, color)) in rows.iter().enumerate() {
+                let y = 44.0 + i as f32 * 40.0;
+                if i % 2 == 1 {
+                    card.rounded(
+                        Rect::new(36.0, y - 2.0, 888.0, 32.0),
+                        theme.surface.selection,
+                        4.0,
+                    );
+                }
+                card.text(
+                    Rect::new(48.0, y, 864.0, 28.0),
+                    *text,
+                    13.0,
+                    *bold,
+                    *color,
+                    TextAlign::Left,
                 );
             }
-            card.text(
-                Rect::new(48.0, y, 864.0, 28.0),
-                *text,
-                13.0,
-                *bold,
-                *color,
-                TextAlign::Left,
+            assert_eq!(
+                gpu.first_missing_glyph(&card, &theme),
+                None,
+                "all UI symbols must compile cleanly in embedded {:?} with zero missing glyphs",
+                family
             );
+            let px_grid = gpu.render_display_list_rgba8(&card, &theme).unwrap();
+            assert!(distinct_pixel_ratio(&px_grid, theme.surface.canvas) > 0.25);
+            if family == FontFamily::default() {
+                maybe_save_png("shaders-font-alignment-grid.png", 960, 420, &px_grid);
+            }
         }
-        assert_eq!(
-            gpu.first_missing_glyph(&card, &theme),
-            None,
-            "all UI symbols must shape directly in embedded JetBrains Mono with zero .notdef glyphs"
-        );
-        let px_grid = gpu.render_display_list_rgba8(&card, &theme).unwrap();
-        assert!(distinct_pixel_ratio(&px_grid, theme.surface.canvas) > 0.25);
-        maybe_save_png("shaders-font-alignment-grid.png", 960, 420, &px_grid);
     });
 }

@@ -1,8 +1,8 @@
 //! Filter Groove Browser (`P` on Filter Effect deck / `Enter` on `env_pattern`) GPU modal overlay
-//! with live non-destructive preview indicator, `/` search bar, category badges, and live
-//! step-velocity bar + coupled-ODE envelope contour preview.
-use super::overlay_frame;
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+//! composing the shared `draw_split_preview_browser` shell with a live step-velocity bar +
+//! coupled-ODE envelope contour inspector.
+use super::split_browser::{draw_split_preview_browser, SplitBrowserRowSpec, SplitBrowserSpec};
+use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::{GrooveBrowserPreview, GrooveBrowserView};
 
@@ -12,295 +12,73 @@ pub(super) fn draw_groove_browser(
     view: &GrooveBrowserView,
     theme: &Theme,
 ) {
-    let accent = if view.searching {
-        theme.accent.edit
-    } else {
-        theme.accent.focus
-    };
     let title = format!(
         "FILTER GROOVES  ·  {}  [{}]",
-        view.device_name, view.channel_name
+        view.device_name, view.rack_name
     );
-    let inner = overlay_frame(dl, rect, &title, accent, theme);
-    dl.push_clip(inner);
-
-    let (top, rest) = inner.split_top(58.0);
-    let (body, footer) = rest.split_bottom(24.0);
-
-    // Row 1: Live preview status pill + groove match count.
-    let status_row = Rect::new(top.x, top.y, top.w, 24.0);
-    let (pill_text, pill_color, pill_glow) = if let Some(name) = &view.live_preview_name {
-        (
-            format!("● LIVE PREVIEW: {name}  (non-destructive · Esc restores original)"),
-            theme.accent.edit,
-            theme.glow.edit_border * 0.40,
-        )
-    } else {
-        (
-            "● ORIGINAL GROOVE  (j/k previews live · zero undo until Enter)".into(),
-            theme.accent.playhead,
-            0.16,
-        )
-    };
     let count_text = format!("{}/{} Grooves", view.items.len(), view.total_count);
-    let count_w = (count_text.chars().count() as f32 * theme.char_width(theme.font.small) + 16.0)
-        .clamp(96.0, 180.0);
-    let (pill_rect, count_rect) = status_row.split_right(count_w);
-    let pill_rect = Rect::new(
-        pill_rect.x,
-        pill_rect.y,
-        (pill_rect.w - 8.0).max(0.0),
-        pill_rect.h,
-    );
-    dl.panel(
-        pill_rect,
-        theme.surface.recessed.mix(pill_color, 0.18),
-        pill_color,
-        theme.radii.badge,
-        1.1,
-        pill_glow,
-    );
-    let max_pill = ((pill_rect.w - 16.0) / theme.char_width(theme.font.small)).max(12.0) as usize;
-    dl.text(
-        pill_rect.inset(8.0, 0.0),
-        trim_label(&pill_text, max_pill),
-        theme.font.small,
-        true,
-        pill_color,
-        TextAlign::Left,
-    );
-    dl.panel(
-        count_rect,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.badge,
-        1.0,
-        0.0,
-    );
-    dl.text(
-        count_rect,
-        count_text,
-        theme.font.small,
-        true,
-        theme.text.secondary,
-        TextAlign::Center,
-    );
-
-    // Row 2: Universal `/` search bar.
-    let search_rect = Rect::new(top.x, top.y + 30.0, top.w, 26.0);
-    let search_border = if view.searching {
-        theme.accent.edit
-    } else if !view.query.is_empty() {
-        theme.accent.focus
+    let empty_message = if view.query.is_empty() {
+        "No filter grooves loaded".to_string()
     } else {
-        theme.border.subtle
+        format!("No filter grooves match '/{}'", view.query)
     };
-    dl.panel(
-        search_rect,
-        theme.surface.recessed,
-        search_border,
-        theme.radii.badge,
-        if view.searching { 1.5 } else { 1.0 },
-        if view.searching {
-            theme.glow.edit_border * 0.45
-        } else if !view.query.is_empty() {
-            0.14
-        } else {
-            0.0
-        },
-    );
-    let search_text = if view.searching {
-        format!("/{}▏", view.query)
-    } else if !view.query.is_empty() {
-        format!("/{}", view.query)
-    } else {
-        "/ filter grooves by name, category, 1/32, smooth, or punch…".into()
-    };
-    dl.text(
-        search_rect.inset(8.0, 0.0),
-        search_text,
-        theme.font.small,
-        view.searching || !view.query.is_empty(),
-        if view.searching {
-            theme.accent.edit
-        } else if !view.query.is_empty() {
-            theme.accent.focus
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
-
-    // Main split: left groove list (~58%) + right step-bar/envelope inspector (~42%).
-    let body_area = body.inset(0.0, 6.0);
-    let inspector_w = (body_area.w * 0.42).clamp(280.0, 390.0);
-    let (list_pane, inspector_pane) = body_area.split_right(inspector_w);
-    let list_pane = Rect::new(
-        list_pane.x,
-        list_pane.y,
-        (list_pane.w - 10.0).max(0.0),
-        list_pane.h,
-    );
-
-    dl.panel(
-        list_pane,
-        theme.surface.recessed.with_alpha(0.55),
-        theme.border.subtle,
-        theme.radii.pill,
-        1.0,
-        0.0,
-    );
-    let list_inner = list_pane.inset(6.0, 6.0);
-    dl.push_clip(list_inner);
-    if view.items.is_empty() {
-        let msg = if view.query.is_empty() {
-            "No filter grooves loaded · save custom grooves with S on a Filter deck".into()
-        } else {
-            format!("No filter grooves match '/{}'", view.query)
-        };
-        dl.text(
-            Rect::new(
-                list_inner.x + 8.0,
-                list_inner.y + 12.0,
-                list_inner.w - 16.0,
-                22.0,
-            ),
-            msg,
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    } else {
-        let row_h = 26.0;
-        let visible = ((list_inner.h / row_h).floor() as usize).max(1);
-        let first = centered_window_start(view.cursor, view.items.len(), visible);
-        let cw = theme.char_width(theme.font.small);
-        for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
-            let y = list_inner.y + (idx - first) as f32 * row_h;
-            let row_rect = Rect::new(list_inner.x, y, list_inner.w, row_h - 2.0);
-            if item.selected {
-                dl.panel(
-                    row_rect,
-                    theme.surface.selection,
-                    theme.accent.focus,
-                    theme.radii.badge,
-                    1.2,
-                    0.16,
-                );
-            }
-            let cat_w = 92.0;
-            let cat_rect = Rect::new(row_rect.x + 4.0, row_rect.y + 3.0, cat_w, row_rect.h - 6.0);
-            let cat_col = if item.smooth_attack {
+    let rows: Vec<SplitBrowserRowSpec<'_>> = view
+        .items
+        .iter()
+        .map(|item| SplitBrowserRowSpec {
+            category: &item.category,
+            category_accent: if item.smooth_attack {
                 theme.accent.focus
             } else {
                 theme.accent.routing
-            };
-            dl.rounded(
-                cat_rect,
-                theme.surface.recessed.mix(cat_col, 0.18),
-                theme.radii.badge,
-            );
-            let max_cat = ((cat_w - 6.0) / cw).max(4.0) as usize;
-            dl.text(
-                cat_rect,
-                trim_label(&item.category, max_cat),
-                theme.font.small - 0.5,
-                true,
-                cat_col,
-                TextAlign::Center,
-            );
+            },
+            category_w: 92.0,
+            name: &item.name,
+            name_ratio: 0.44,
+            name_min_w: 115.0,
+            name_max_w: 210.0,
+            summary: &item.summary,
+            is_original: item.is_original,
+            selected: item.selected,
+        })
+        .collect();
 
-            let name_x = cat_rect.right() + 8.0;
-            let name_w = (row_rect.w * 0.44).clamp(115.0, 210.0);
-            let max_name = ((name_w - 4.0) / cw).max(6.0) as usize;
-            let name_label = if item.is_original {
-                format!("{} ●", item.name)
-            } else {
-                item.name.clone()
-            };
+    let spec = SplitBrowserSpec {
+        title: &title,
+        searching: view.searching,
+        query: &view.query,
+        live_preview_name: view.live_preview_name.as_deref(),
+        original_status_text: "● ORIGINAL GROOVE",
+        count_text: &count_text,
+        count_min_w: 96.0,
+        count_max_w: 180.0,
+        categories: &[],
+        search_placeholder: "Filter grooves by name, category, 1/32, smooth, or punch…",
+        empty_message: &empty_message,
+        cursor: view.cursor,
+        scroll_offset: view.scroll_offset,
+        rows: &rows,
+        inspector_ratio: 0.42,
+        inspector_min_w: 280.0,
+        inspector_max_w: 390.0,
+        preview_error: view.preview_error.as_deref(),
+        actions: &view.actions,
+    };
+
+    draw_split_preview_browser(dl, rect, &spec, theme, |dl, insp_inner| {
+        if let Some(prev) = &view.selected_preview {
+            draw_groove_inspector(dl, insp_inner, prev, &view.bank_source, theme);
+        } else {
             dl.text(
-                Rect::new(name_x, row_rect.y, name_w, row_rect.h),
-                trim_label(&name_label, max_name),
+                Rect::new(insp_inner.x, insp_inner.y, insp_inner.w, 20.0),
+                "No groove selected",
                 theme.font.small,
-                item.selected,
-                if item.selected {
-                    theme.accent.focus
-                } else {
-                    theme.text.primary
-                },
+                false,
+                theme.text.muted,
                 TextAlign::Left,
             );
-
-            let sum_x = name_x + name_w + 6.0;
-            let sum_w = (row_rect.right() - sum_x - 6.0).max(0.0);
-            if sum_w > 40.0 {
-                let max_sum = (sum_w / cw).max(4.0) as usize;
-                dl.text(
-                    Rect::new(sum_x, row_rect.y, sum_w, row_rect.h),
-                    trim_label(&item.summary, max_sum),
-                    theme.font.small - 0.5,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Right,
-                );
-            }
         }
-    }
-    dl.pop_clip();
-
-    // Right inspector panel: step-velocity bars + ODE envelope contour + metadata.
-    dl.panel(
-        inspector_pane,
-        theme.surface.recessed.with_alpha(0.70),
-        theme.border.subtle,
-        theme.radii.pill,
-        1.0,
-        0.0,
-    );
-    let insp_inner = inspector_pane.inset(10.0, 8.0);
-    dl.push_clip(insp_inner);
-    if let Some(prev) = &view.selected_preview {
-        draw_groove_inspector(dl, insp_inner, prev, &view.bank_source, theme);
-    } else {
-        dl.text(
-            Rect::new(insp_inner.x, insp_inner.y, insp_inner.w, 20.0),
-            "No groove selected",
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    }
-    if let Some(err) = &view.preview_error {
-        dl.text(
-            Rect::new(insp_inner.x, insp_inner.bottom() - 30.0, insp_inner.w, 28.0),
-            format!("! {err}"),
-            theme.font.small,
-            true,
-            theme.accent.alert,
-            TextAlign::Left,
-        );
-    }
-    dl.pop_clip();
-
-    // Footer legend.
-    let footer_text = if view.searching {
-        "type filter  ·  ↑/↓ preview  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc cancel search"
-    } else if !view.query.is_empty() {
-        "j/k preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load  ·  Esc clear"
-    } else {
-        "j/k preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load (1 undo)  ·  Esc restore"
-    };
-    dl.text(
-        footer,
-        footer_text,
-        theme.font.small,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    dl.pop_clip();
+    });
 }
 
 fn draw_groove_inspector(
@@ -348,11 +126,11 @@ fn draw_groove_inspector(
     let card_rect = Rect::new(area.x, area.y + 50.0, area.w, card_h);
     dl.panel(
         card_rect,
-        theme.surface.canvas.with_alpha(0.85),
+        theme.dimmed(theme.surface.canvas, theme.opacity.strong),
         theme.border.subtle,
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     let plot = card_rect.inset(8.0, 8.0);
     let env_col = if prev.env_amount < 0.0 {

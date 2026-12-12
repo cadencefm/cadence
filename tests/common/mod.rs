@@ -1,7 +1,22 @@
 #![allow(dead_code)]
 
+use cadence_app::App;
+use cadence_core::material::Project;
+use cadence_core::mixer::LiveFlags;
 use cadence_core::sampler::SampleLibrary;
 use std::path::{Path, PathBuf};
+
+/// Construct a disk-backed [`App`] wired to [`cadence::host::FormatsHostIo::default_os`].
+pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibrary) -> App {
+    App::with_host_io(
+        project,
+        LiveFlags::default(),
+        save_path,
+        library,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .expect("init App with FormatsHostIo")
+}
 
 /// Workspace root directory (`CARGO_MANIFEST_DIR`).
 pub fn repo_root() -> PathBuf {
@@ -81,6 +96,12 @@ pub fn write_decay_wav(
         }
     }
     writer.finalize().expect("finalize synthetic decay WAV");
+}
+
+/// Write a stereo 16-bit PCM decaying percussive WAV fixture specified in seconds (`amp = 0.75`).
+pub fn write_decay_wav_sec(path: &Path, freq_hz: f32, duration_sec: f32, sample_rate: u32) {
+    let frames = (duration_sec * sample_rate as f32) as usize;
+    write_decay_wav(path, 2, sample_rate, frames, freq_hz, 0.75);
 }
 
 /// Build a minimal self-contained synthetic ReBirth 2.0 (4.2) `.rbs` binary fixture

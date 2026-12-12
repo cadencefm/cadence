@@ -145,22 +145,38 @@ impl Compressor {
 
     pub fn set_parameters(&mut self, patch: CompressorPatch) {
         let def = CompressorPatch::default();
+        let (th_lo, th_hi) = crate::mixer::EffectParam::Threshold.range();
+        let (rat_lo, rat_hi) = crate::mixer::EffectParam::Ratio.range();
+        let (att_lo, att_hi) = crate::mixer::EffectParam::Attack.range();
+        let (rel_lo, rel_hi) = crate::mixer::EffectParam::Release.range();
+        let (mk_lo, mk_hi) = crate::mixer::EffectParam::Makeup.range();
+        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
         let threshold_db = sanitize_clamp_f64(
             f64::from(patch.threshold_db),
-            -48.0,
-            0.0,
+            f64::from(th_lo),
+            f64::from(th_hi),
             f64::from(def.threshold_db),
         );
-        let ratio = sanitize_clamp_f64(f64::from(patch.ratio), 1.0, 20.0, f64::from(def.ratio));
-        let att_ms = sanitize_clamp_f32(patch.attack_ms, 0.5, 100.0, def.attack_ms);
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, 10.0, 1000.0, def.release_ms);
+        let ratio = sanitize_clamp_f64(
+            f64::from(patch.ratio),
+            f64::from(rat_lo),
+            f64::from(rat_hi),
+            f64::from(def.ratio),
+        );
+        let att_ms = sanitize_clamp_f32(patch.attack_ms, att_lo, att_hi, def.attack_ms);
+        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
         let makeup_db = sanitize_clamp_f64(
             f64::from(patch.makeup_db),
-            -6.0,
-            24.0,
+            f64::from(mk_lo),
+            f64::from(mk_hi),
             f64::from(def.makeup_db),
         );
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = CompressorPatch {
             threshold_db: threshold_db as f32,
             ratio: ratio as f32,
@@ -251,6 +267,29 @@ impl Compressor {
     }
 }
 
+#[inline]
+fn process_dynamics_block_with_gr<E: crate::dsp::StereoEffect>(
+    effect: &mut E,
+    buf: &mut [[f32; 2]],
+    bypassed: bool,
+    gr_out: &mut [f32],
+) -> bool {
+    if bypassed {
+        effect.process_block(buf, true);
+        for gr in gr_out.iter_mut().take(buf.len()) {
+            *gr = 0.0;
+        }
+        return true;
+    }
+    for (idx, frame) in buf.iter_mut().enumerate() {
+        *frame = effect.process(*frame, false);
+        if let Some(slot) = gr_out.get_mut(idx) {
+            *slot = effect.gain_reduction_db().unwrap_or(0.0);
+        }
+    }
+    true
+}
+
 impl crate::dsp::StereoEffect for Compressor {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -258,21 +297,9 @@ impl crate::dsp::StereoEffect for Compressor {
     }
 
     #[inline]
-    fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
-        if buf.is_empty() {
-            return;
-        }
+    fn check_idle_bypass(&mut self, bypassed: bool) -> bool {
         self.has_processed = true;
-        if self.bypass.check_idle_bypass(bypassed) {
-            self.advance_silent_frames(buf.len(), true);
-            for frame in buf.iter_mut() {
-                *frame = sanitize_frame(*frame);
-            }
-            return;
-        }
-        for frame in buf.iter_mut() {
-            *frame = Compressor::process(self, *frame, bypassed);
-        }
+        self.bypass.check_idle_bypass(bypassed)
     }
 
     #[inline]
@@ -282,20 +309,7 @@ impl crate::dsp::StereoEffect for Compressor {
         bypassed: bool,
         gr_out: &mut [f32],
     ) -> bool {
-        if bypassed {
-            self.process_block(buf, true);
-            for gr in gr_out.iter_mut().take(buf.len()) {
-                *gr = 0.0;
-            }
-            return true;
-        }
-        for (idx, frame) in buf.iter_mut().enumerate() {
-            *frame = Compressor::process(self, *frame, false);
-            if let Some(slot) = gr_out.get_mut(idx) {
-                *slot = self.current_gr_db;
-            }
-        }
-        true
+        process_dynamics_block_with_gr(self, buf, bypassed, gr_out)
     }
 
     #[inline]
@@ -444,20 +458,29 @@ impl Limiter {
 
     pub fn set_parameters(&mut self, patch: LimiterPatch) {
         let def = LimiterPatch::default();
+        let (ceil_lo, ceil_hi) = crate::mixer::EffectParam::Ceiling.range();
+        let (drv_lo, drv_hi) = crate::mixer::EffectParam::InputDrive.range();
+        let (rel_lo, rel_hi) = crate::mixer::EffectParam::Release.range();
+        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
         let ceil = sanitize_clamp_f64(
             f64::from(patch.ceiling_db),
-            -18.0,
-            -0.1,
+            f64::from(ceil_lo),
+            f64::from(ceil_hi),
             f64::from(def.ceiling_db),
         );
         let drive = sanitize_clamp_f64(
             f64::from(patch.input_drive_db),
-            0.0,
-            24.0,
+            f64::from(drv_lo),
+            f64::from(drv_hi),
             f64::from(def.input_drive_db),
         );
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, 10.0, 1000.0, def.release_ms);
-        let mix = sanitize_clamp_f64(f64::from(patch.mix), 0.0, 1.0, f64::from(def.mix));
+        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
+        let mix = sanitize_clamp_f64(
+            f64::from(patch.mix),
+            f64::from(mix_lo),
+            f64::from(mix_hi),
+            f64::from(def.mix),
+        );
         let sanitized = LimiterPatch {
             ceiling_db: ceil as f32,
             input_drive_db: drive as f32,
@@ -683,20 +706,7 @@ impl crate::dsp::StereoEffect for Limiter {
         bypassed: bool,
         gr_out: &mut [f32],
     ) -> bool {
-        if bypassed {
-            self.process_block(buf, true);
-            for gr in gr_out.iter_mut().take(buf.len()) {
-                *gr = 0.0;
-            }
-            return true;
-        }
-        for (idx, frame) in buf.iter_mut().enumerate() {
-            *frame = Limiter::process(self, *frame, false);
-            if let Some(slot) = gr_out.get_mut(idx) {
-                *slot = self.current_gr_db;
-            }
-        }
-        true
+        process_dynamics_block_with_gr(self, buf, bypassed, gr_out)
     }
 
     #[inline]

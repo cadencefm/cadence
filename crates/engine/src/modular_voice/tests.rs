@@ -29,7 +29,7 @@ fn spec<'a>(
     bpm: f64,
 ) -> ZoneTriggerSpec<'a> {
     ZoneTriggerSpec {
-        inst_id: 1,
+        rack_id: 1,
         zone,
         graph,
         sample_rate,
@@ -83,6 +83,8 @@ fn build_zone(modules: Vec<RackModule>, cables: Vec<PatchCable>) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules,
         cables,
@@ -555,8 +557,8 @@ fn post_filter_noise_bypasses_lowpass_and_outlives_tonal_envelope_and_pink_tilts
 fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let sr = 24_000.0;
     let sample = synthetic_sample(4800, sr as u32, 220.0);
-    let inst_id = 7u64;
-    let key = module_sample_key(inst_id, 1, 1);
+    let rack_id = 7u64;
+    let key = module_sample_key(rack_id, 1, 1);
     let bank: SampleBank = vec![(key, Arc::clone(&sample))];
 
     // 1. Sampler with +12 st PitchCv from HoldDecay Env -> shifts 220 Hz sample up to 440 Hz!
@@ -604,7 +606,7 @@ fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let g = compile_zone_graph(&pitched_zone).unwrap();
     let mut voice = ModularVoice::new_boxed(
         &ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             ..spec(&pitched_zone, &g, sr, 120.0)
         },
         start(60, None),
@@ -668,7 +670,7 @@ fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let gt = compile_zone_graph(&trig_zone).unwrap();
     let mut vt = ModularVoice::new_boxed(
         &ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             ..spec(&trig_zone, &gt, sr, 120.0)
         },
         start(60, None),
@@ -1100,7 +1102,9 @@ fn continuous_updates_respect_per_voice_locks_and_on_trigger_policy() {
     voice.apply_trigger_module_param(
         2,
         ModuleParam::Cutoff,
-        ModuleParam::Cutoff.normalize(7_000.0),
+        ModuleParam::Cutoff
+            .normalize_with_frames(7_000.0, 0)
+            .unwrap(),
         0,
         true,
     );
@@ -1925,8 +1929,9 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
 #[test]
 fn drive_node_parallel_mix_stays_phase_aligned_across_sample_rates() {
     let bank: SampleBank = Vec::new();
-    // High-frequency sine VCO (MIDI 119 ~= 7902 Hz, right in the old comb-notch band at 44.1/48 kHz)
-    // through DriveNode(drive=0.0, mix=0.5, tone_hz=18000 Hz) must stay flat without a comb notch.
+    // High-frequency sine VCO (MIDI 119 ~= 7902 Hz, where unaligned oversampled dry/wet paths
+    // would create a comb notch at 44.1/48 kHz) through DriveNode(drive=0.0, mix=0.5, tone_hz=18000 Hz)
+    // must stay phase-aligned without a comb notch.
     let dry_zone = build_zone(
         vec![
             RackModule::new(
@@ -2344,7 +2349,9 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
         ],
     );
     let graph = compile_zone_graph(&short_zone).unwrap();
-    let norm_4000 = ModuleParam::ResonatorDecay.normalize(4_000.0);
+    let norm_4000 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(4_000.0, 0)
+        .unwrap();
 
     // 1. Across 44.1 / 48 / 96 / 192 kHz, raising ResonatorDecay post-trigger extends tail_frames
     //    when entering tail countdown, with zero heap allocations.
@@ -2466,8 +2473,12 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
         &spec(&stuck_zone, &g_stuck, stuck_sr, 120.0),
         start(60, Some(80)),
     );
-    let norm_8000 = ModuleParam::ResonatorDecay.normalize(8_000.0);
-    let norm_7500 = ModuleParam::ResonatorDecay.normalize(7_500.0);
+    let norm_8000 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(8_000.0, 0)
+        .unwrap();
+    let norm_7500 = ModuleParam::ResonatorDecay
+        .normalize_with_frames(7_500.0, 0)
+        .unwrap();
     let max_frames = (stuck_sr * (MAX_RESONATOR_TAIL_SEC + 0.5)) as usize;
     for i in 0..max_frames {
         if !v_stuck.is_active() {
@@ -3558,4 +3569,567 @@ fn all_post_vca_tail_topologies_ring_out_and_retire_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn env_and_sampler_trig_in_stop_latch_blocks_retrigger_after_force_release_and_choke() {
+    let sr = 24_000.0;
+    let bank = Vec::new();
+
+    // 1. Env driven by a 25 Hz Square LFO on TrigIn: force_release & choke latch stopped = true
+    //    so LFO rising edges never retrigger Attack, while re-triggering the voice clears the latch.
+    let env_trig_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 440.0,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Clock",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 25.0,
+                    retrigger: true,
+                    bipolar: true,
+                    ..LfoModule::default()
+                }),
+            ),
+            RackModule::new(
+                3,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::Adsr,
+                    attack_ms: 1.0,
+                    decay_ms: 8.0,
+                    sustain: 0.0,
+                    release_ms: 8.0,
+                    trigger_mode: TriggerMode::Gate,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 2, 3, InPort::TrigIn, 1.0),
+            PatchCable::new(2, 1, 4, InPort::In, 1.0),
+            PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let g = compile_zone_graph(&env_trig_zone).unwrap();
+    let mut voice = ModularVoice::new_boxed(&spec(&env_trig_zone, &g, sr, 120.0), start(60, None));
+
+    // Advance through 2 full LFO cycles (~80 ms = 1920 frames) confirming normal TrigIn bursts.
+    let mut pre_peak = 0.0_f32;
+    for _ in 0..1_920 {
+        let f = voice.next_frame(&bank, None);
+        pre_peak = pre_peak.max(f[0].abs());
+    }
+    assert!(pre_peak > 0.2, "LFO TrigIn must trigger Env before stop");
+
+    // force_release() must latch EnvNode::stopped so subsequent LFO rising edges never retrigger.
+    voice.force_release();
+    let mut late_peak = 0.0_f32;
+    let mut env_retriggered = false;
+    for i in 0..12_000 {
+        let f = voice.next_frame(&bank, None);
+        if i >= 600 {
+            late_peak = late_peak.max(f[0].abs());
+            if let Some((stage, lvl)) = voice.env_stage_and_level(3) {
+                if stage == AdsrStage::Attack && lvl > 0.01 {
+                    env_retriggered = true;
+                }
+            }
+        }
+        if !voice.is_active() {
+            break;
+        }
+    }
+    assert!(
+        !env_retriggered,
+        "EnvNode TrigIn must never retrigger Attack after force_release"
+    );
+    assert!(
+        late_peak < 0.01,
+        "stopped EnvNode must stay silent across subsequent LFO cycles, got {late_peak}"
+    );
+    assert!(
+        !voice.is_active(),
+        "EnvNode TrigIn voice must retire cleanly after force_release"
+    );
+
+    // Re-triggering the same pooled voice must clear `stopped` and restore TrigIn bursts,
+    // and choke() must likewise latch `stopped` and retire cleanly.
+    voice.begin_trigger_from_zone(&spec(&env_trig_zone, &g, sr, 120.0));
+    voice.finalize_trigger(start(60, None), false, false);
+    let mut retrigger_peak = 0.0_f32;
+    for _ in 0..1_200 {
+        retrigger_peak = retrigger_peak.max(voice.next_frame(&bank, None)[0].abs());
+    }
+    assert!(
+        retrigger_peak > 0.2,
+        "fresh trigger must clear EnvNode::stopped latch: {retrigger_peak}"
+    );
+    voice.choke(sr);
+    for _ in 0..12_000 {
+        let _ = voice.next_frame(&bank, None);
+        if !voice.is_active() {
+            break;
+        }
+    }
+    assert!(
+        !voice.is_active(),
+        "EnvNode TrigIn voice must retire cleanly after choke"
+    );
+
+    // 2. Sampler driven by LFO TrigIn must likewise block retriggers after force_release.
+    let key = module_sample_key(1, 1, 1);
+    let sample = synthetic_sample(480, sr as u32, 440.0);
+    let smp_bank: SampleBank = vec![(key, sample)];
+    let smp_trig_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "Smp",
+                ModuleKind::Sampler(SamplerModule {
+                    path: Some("./hit.wav".into()),
+                    root_midi: 60,
+                    sample_end: 480,
+                    one_shot: true,
+                    ..SamplerModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Clock",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 25.0,
+                    retrigger: true,
+                    bipolar: true,
+                    ..LfoModule::default()
+                }),
+            ),
+            RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 2, 1, InPort::TrigIn, 1.0),
+            PatchCable::new(2, 1, 3, InPort::In, 1.0),
+        ],
+    );
+    let gs = compile_zone_graph(&smp_trig_zone).unwrap();
+    let mut sv = ModularVoice::new_boxed(&spec(&smp_trig_zone, &gs, sr, 120.0), start(60, None));
+    for _ in 0..600 {
+        let _ = sv.next_frame(&smp_bank, None);
+    }
+    sv.force_release();
+    for _ in 0..12_000 {
+        let _ = sv.next_frame(&smp_bank, None);
+        if !sv.is_active() {
+            break;
+        }
+    }
+    assert!(
+        !sv.is_active(),
+        "SamplerNode TrigIn voice must retire cleanly after force_release"
+    );
+}
+
+#[test]
+fn non_strict_vca_with_lfo_fades_and_retires_cleanly_on_force_release() {
+    let sr = 24_000.0;
+    let key = module_sample_key(1, 1, 1);
+    let long_sample = synthetic_sample(48_000, sr as u32, 330.0);
+    let bank: SampleBank = vec![(key, long_sample)];
+
+    // Both Sampler and VCO feeding a non-strict VCA (Cv = Env + LFO) -> Out have
+    // `out_env_gated == false` and `env_gated_vcas == []`.
+    let make_zone = |source: RackModule| {
+        build_zone(
+            vec![
+                source,
+                RackModule::new(
+                    2,
+                    "Env",
+                    ModuleKind::Env(EnvModule {
+                        mode: EnvMode::Adsr,
+                        attack_ms: 1.0,
+                        decay_ms: 20.0,
+                        sustain: 0.8,
+                        release_ms: 30.0,
+                        trigger_mode: TriggerMode::Gate,
+                        ..EnvModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Trem",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Sine,
+                        rate_hz: 8.0,
+                        retrigger: true,
+                        bipolar: false,
+                        ..LfoModule::default()
+                    }),
+                ),
+                RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                PatchCable::new(1, 1, 4, InPort::In, 1.0),
+                PatchCable::new(2, 2, 4, InPort::Cv, 1.0),
+                PatchCable::new(3, 3, 4, InPort::Cv, 0.8),
+                PatchCable::new(4, 4, 5, InPort::In, 1.0),
+            ],
+        )
+    };
+
+    let zones = [
+        (
+            "Sampler+LFO-VCA",
+            make_zone(RackModule::new(
+                1,
+                "Smp",
+                ModuleKind::Sampler(SamplerModule {
+                    path: Some("./pad.wav".into()),
+                    root_midi: 60,
+                    sample_end: 48_000,
+                    one_shot: false,
+                    ..SamplerModule::default()
+                }),
+            )),
+        ),
+        (
+            "VCO+LFO-VCA",
+            make_zone(RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Saw,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 220.0,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            )),
+        ),
+    ];
+
+    for (label, zone) in &zones {
+        let g = compile_zone_graph(zone).unwrap();
+        assert!(
+            !g.out_env_gated && g.env_gated_vcas.is_empty(),
+            "{label}: expected non-strict VCA graph"
+        );
+        let mut voice = ModularVoice::new_boxed(&spec(zone, &g, sr, 120.0), start(60, None));
+        assert!(
+            !voice.all_env_gates_closed(),
+            "{label}: all_env_gates_closed must be false when !out_env_gated && env_gated_vcas is empty"
+        );
+        for _ in 0..1_200 {
+            let _ = voice.next_frame(&bank, None);
+        }
+        voice.force_release();
+        let mut frames_after = 0usize;
+        let mut peak_after_60ms = 0.0_f32;
+        let check_after = (sr * 0.060) as usize;
+        let max_frames = (sr * 0.45) as usize;
+        while voice.is_active() && frames_after < max_frames {
+            let f = voice.next_frame(&bank, None);
+            if frames_after >= check_after {
+                peak_after_60ms = peak_after_60ms.max(f[0].abs()).max(f[1].abs());
+            }
+            frames_after += 1;
+        }
+        assert!(
+            peak_after_60ms < 1e-3,
+            "{label}: force_release must silence non-strict LFO-modulated VCA promptly (got {peak_after_60ms})"
+        );
+        assert!(
+            !voice.is_active(),
+            "{label}: force_release must retire non-strict VCA voice well before 0.45 s (elapsed={frames_after})"
+        );
+    }
+}
+
+#[test]
+fn lofi_node_stays_continuous_above_48khz_and_reports_quiet_tail() {
+    let sr = 96_000.0;
+    let bank = Vec::new();
+    let make_lofi = |rate_hz: f32, mix: f32| {
+        build_zone(
+            vec![
+                RackModule::new(
+                    1,
+                    "VCO",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 1_500.0,
+                        level: 0.8,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "LoFi",
+                    ModuleKind::LoFi(LoFiModule {
+                        bits: 24.0,
+                        rate_hz,
+                        mix,
+                    }),
+                ),
+                RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            ],
+        )
+    };
+    // 1. At 96 kHz, 47_998 Hz and 47_999 Hz must decimate continuously (no sudden bypass cliff
+    //    at LOFI_MAX_RATE_HZ - 1.0), and 48_000 Hz must still genuinely decimate relative to dry.
+    let z_47998 = make_lofi(47_998.0, 1.0);
+    let z_47999 = make_lofi(47_999.0, 1.0);
+    let z_48000 = make_lofi(48_000.0, 1.0);
+    let z_dry = make_lofi(48_000.0, 0.0);
+    let g_98 = compile_zone_graph(&z_47998).unwrap();
+    let g_99 = compile_zone_graph(&z_47999).unwrap();
+    let g_48 = compile_zone_graph(&z_48000).unwrap();
+    let g_dry = compile_zone_graph(&z_dry).unwrap();
+    let mut v_98 = ModularVoice::new_boxed(&spec(&z_47998, &g_98, sr, 120.0), start(60, None));
+    let mut v_99 = ModularVoice::new_boxed(&spec(&z_47999, &g_99, sr, 120.0), start(60, None));
+    let mut v_48 = ModularVoice::new_boxed(&spec(&z_48000, &g_48, sr, 120.0), start(60, None));
+    let mut v_dry = ModularVoice::new_boxed(&spec(&z_dry, &g_dry, sr, 120.0), start(60, None));
+    let mut edge_diff = 0.0_f64;
+    let mut decimation_diff = 0.0_f64;
+    for _ in 0..64 {
+        let a = f64::from(v_98.next_frame(&bank, None)[0]);
+        let b = f64::from(v_99.next_frame(&bank, None)[0]);
+        let c = f64::from(v_48.next_frame(&bank, None)[0]);
+        let d = f64::from(v_dry.next_frame(&bank, None)[0]);
+        edge_diff += (a - b).abs();
+        decimation_diff += (c - d).abs();
+    }
+    assert!(
+        edge_diff < 1e-5,
+        "LoFiNode at 96 kHz must stay continuous across 47_999 Hz (edge_diff={edge_diff:.6})"
+    );
+    assert!(
+        decimation_diff > 0.1,
+        "LoFiNode at 96 kHz / 48_000 Hz must still decimate rather than bypass (decimation_diff={decimation_diff:.6})"
+    );
+
+    // 2. Post-VCA LoFiNode with a slow 500 Hz clock holds its ZOH register past voice gate-off
+    //    and reports quiet so the voice retires cleanly once zero is latched.
+    let z_tail = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Saw,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 220.0,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::Adsr,
+                    attack_ms: 1.0,
+                    decay_ms: 5.0,
+                    sustain: 0.0,
+                    release_ms: 5.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                4,
+                "LoFi",
+                ModuleKind::LoFi(LoFiModule {
+                    bits: 12.0,
+                    rate_hz: 500.0,
+                    mix: 1.0,
+                }),
+            ),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::Cv, 1.0),
+            PatchCable::new(3, 3, 4, InPort::In, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let g_tail = compile_zone_graph(&z_tail).unwrap();
+    let mut v_tail = ModularVoice::new_boxed(
+        &spec(&z_tail, &g_tail, 48_000.0, 120.0),
+        start(60, Some(240)),
+    );
+    let mut elapsed = 0usize;
+    while v_tail.is_active() && elapsed < 24_000 {
+        let _ = v_tail.next_frame(&bank, None);
+        elapsed += 1;
+    }
+    assert!(
+        !v_tail.is_active(),
+        "post-VCA LoFiNode voice must retire cleanly once ZOH register settles to zero"
+    );
+}
+
+#[test]
+fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_free() {
+    let bank = SampleBank::default();
+    let sr = 48_000.0_f64;
+
+    // 1. Heavily closed LP Filter (45 Hz) on high note C6 (MIDI 84, ~1046 Hz):
+    //    active filter heavily attenuates audio; bypassed filter passes dry VCO cleanly.
+    let mut zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Saw,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 1.0,
+                    decay_ms: 50.0,
+                    sustain: 1.0,
+                    release_ms: 20.0,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(
+                3,
+                "Filter",
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::LowPass,
+                    cutoff_hz: 45.0,
+                    resonance: 0.0,
+                    ..FilterModule::default()
+                }),
+            ),
+            RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 4, InPort::In, 1.0),
+            PatchCable::new(3, 2, 4, InPort::Cv, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let graph_active = compile_zone_graph(&zone).unwrap();
+    let mut voice_active = ModularVoice::new_boxed(
+        &spec(&zone, &graph_active, sr, 120.0),
+        start(84, Some(4_800)),
+    );
+    let mut active_energy = 0.0_f64;
+    for _ in 0..2_400 {
+        let f = voice_active.next_frame(&bank, None);
+        active_energy += f64::from(f[0]) * f64::from(f[0]);
+    }
+    let active_rms = (active_energy / 2_400.0).sqrt();
+
+    zone.modules[2].bypassed = true; // Bypass Filter
+    let graph_byp = compile_zone_graph(&zone).unwrap();
+    let mut voice_byp =
+        ModularVoice::new_boxed(&spec(&zone, &graph_byp, sr, 120.0), start(84, Some(4_800)));
+    let mut byp_energy = 0.0_f64;
+    for _ in 0..2_400 {
+        let f = voice_byp.next_frame(&bank, None);
+        byp_energy += f64::from(f[0]) * f64::from(f[0]);
+    }
+    let byp_rms = (byp_energy / 2_400.0).sqrt();
+    assert!(
+        byp_rms > active_rms * 8.0 && byp_rms > 0.25,
+        "bypassing 45 Hz LP filter must pass bright VCO audio directly (active={active_rms}, bypassed={byp_rms})"
+    );
+
+    // 2. Live mid-note bypass toggle crossfades with zero heap allocations and finite samples.
+    let mut live_zone = zone.clone();
+    live_zone.modules[2].bypassed = false;
+    let mut live_voice = ModularVoice::new_boxed(
+        &spec(&live_zone, &graph_active, sr, 120.0),
+        start(84, Some(9_600)),
+    );
+    let mut post_energy = 0.0_f64;
+    assert_no_heap_operations(|| {
+        for _ in 0..1_200 {
+            let f = live_voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+        }
+        live_zone.modules[2].bypassed = true;
+        live_voice.update_continuous_from_zone(&live_zone, 0.0, 0.0, 120.0);
+        for i in 0..2_400 {
+            let f = live_voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+            if i >= 1_200 {
+                post_energy += f64::from(f[0]) * f64::from(f[0]);
+            }
+        }
+    });
+    let post_rms = (post_energy / 1_200.0).sqrt();
+    assert!(
+        post_rms > active_rms * 8.0,
+        "live Filter bypass crossfade must reach dry VCO level (post_rms={post_rms}, active_rms={active_rms})"
+    );
+
+    // 3. Bypassing a source (VCO) produces exact silence.
+    let mut silent_zone = zone.clone();
+    silent_zone.modules[0].bypassed = true;
+    let graph_silent = compile_zone_graph(&silent_zone).unwrap();
+    let mut silent_voice = ModularVoice::new_boxed(
+        &spec(&silent_zone, &graph_silent, sr, 120.0),
+        start(84, Some(2_400)),
+    );
+    let mut silent_peak = 0.0_f32;
+    for _ in 0..1_200 {
+        let f = silent_voice.next_frame(&bank, None);
+        silent_peak = silent_peak.max(f[0].abs().max(f[1].abs()));
+    }
+    assert!(
+        silent_peak < 1e-6,
+        "bypassing sole VCO source must output silence, got peak {silent_peak}"
+    );
+
+    // 4. Bypassing the gating VCA still retires the voice cleanly via fallback release after note_off.
+    let mut byp_vca_zone = zone.clone();
+    byp_vca_zone.modules[3].bypassed = true;
+    let graph_byp_vca = compile_zone_graph(&byp_vca_zone).unwrap();
+    let mut byp_vca_voice = ModularVoice::new_boxed(
+        &spec(&byp_vca_zone, &graph_byp_vca, sr, 120.0),
+        start(60, Some(240)),
+    );
+    let mut frames = 0usize;
+    while byp_vca_voice.is_active() && frames < 24_000 {
+        let _ = byp_vca_voice.next_frame(&bank, None);
+        frames += 1;
+    }
+    assert!(
+        !byp_vca_voice.is_active(),
+        "voice with bypassed VCA must still retire cleanly after note gate ends"
+    );
 }

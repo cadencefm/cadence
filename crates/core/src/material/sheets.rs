@@ -16,6 +16,8 @@
 //! [`Project::sheets`] is the one place that decides this. The song compiler, the live
 //! compiler, playback projection and every view read what it returns.
 use super::{Edit, Id, Item, Lane, PhaseMode, Placement, Project, Section, SectionInstance};
+#[cfg(test)]
+use crate::domain::{NoteGate, Velocity};
 use std::borrow::Cow;
 
 /// The sheet a stretch of a lane comes from.
@@ -577,28 +579,72 @@ impl Project {
         played.sort_by_key(|p| p.from);
         played
     }
+
+    /// Return the placed block directly occluded beneath explicit silence `silence_id` on `lane`
+    /// at `song_step`, following exact sheet precedence (`descending-start Instance > Section > Song`).
+    /// Returns `None` if no lower sheet covers `song_step` or if another silence lies immediately below.
+    pub fn occluded_placement_under_silence(
+        &self,
+        lane: &Lane,
+        silence_id: Id,
+        song_step: u32,
+    ) -> Option<Block> {
+        let step_i64 = i64::from(song_step);
+        let covers = |abs_start: i32, length: u32| -> bool {
+            let from = i64::from(abs_start);
+            let until = from + i64::from(length);
+            (from..until).contains(&step_i64)
+        };
+        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
+            self.placed_sections().collect();
+        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
+
+        let mut passed_silence = false;
+        for (instance, section) in instances_desc {
+            for (items, home) in [
+                (&instance.overrides, Home::Instance(instance.into())),
+                (&section.items, Home::Section(instance.into())),
+            ] {
+                for item in items.iter().filter(|item| item.lane() == lane.id) {
+                    let abs_start = instance.start_step as i32 + item.start_step();
+                    if !covers(abs_start, item.length_steps()) {
+                        continue;
+                    }
+                    if !passed_silence {
+                        if item.id() == silence_id {
+                            passed_silence = true;
+                        }
+                        continue;
+                    }
+                    return item
+                        .as_play()
+                        .map(|_| block_from_item(item, instance, home));
+                }
+            }
+        }
+        if !passed_silence {
+            return None;
+        }
+        lane.placements
+            .iter()
+            .find(|p| covers(p.start_step, p.length_steps))
+            .and_then(|p| self.block(p.id, None))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{ContextMode, InstrumentInstance, Node, NodeBody, VoiceSlots};
-    use crate::mixer::{Channel, ChannelKind};
+    use crate::material::{ContextMode, Node, NodeBody, VoiceSlots};
+    use crate::mixer::Rack;
     use crate::music::NoteEvent;
     use crate::rack::RackPatch;
 
     fn two_section_project() -> Project {
         let mut p = Project::empty();
-        p.bars = 12; // 192 steps: Verse at 0..128, Chorus at 128..192
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        p.instruments.push(InstrumentInstance {
-            id: 10,
-            name: "Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        });
+        p.bars = crate::domain::BarCount::new(12).unwrap(); // 192 steps: Verse at 0..128, Chorus at 128..192
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {
             p.nodes.push(Node::named(
                 id,
@@ -606,8 +652,8 @@ mod tests {
                 NodeBody::Notes {
                     length_steps: 1,
                     events: vec![NoteEvent::degree(0, degree)
-                        .with_velocity(0.8)
-                        .with_gate(0.5)],
+                        .with_velocity(Velocity::new(0.8).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap())],
                 },
             ));
         }

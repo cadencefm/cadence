@@ -106,8 +106,8 @@
               "level": 0.48,
               "pitch_tracking": "fixed",
               "fixed_hz": 5580.0,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
+              "unison_voices": 3,
+              "unison_detune_cents": 22.0,
               "unison_width": 0.0
             }
           },
@@ -120,7 +120,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 31.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 8120.0,
@@ -198,7 +198,7 @@
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 7.9257565,
+              "gain_db": 8.325757,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -325,33 +325,7 @@
           "module": 5,
           "param": "resonator_decay"
         },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 9
-        },
-        "label": "Bell Ping"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 5,
-          "param": "brightness"
-        },
-        "label": "Bright"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 11,
-          "param": "cutoff"
-        },
-        "label": "HPF Hz"
+        "label": "RD Ring"
       }
     ]
   }

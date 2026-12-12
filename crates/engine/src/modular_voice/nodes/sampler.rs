@@ -8,7 +8,9 @@ use cadence_core::dsp::{
     decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, SamplerCursor,
     FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, SampleLoopMode, SamplerParams};
+use cadence_core::rack::{
+    ModuleKind, ModuleKindTag, ModuleParam, ModuleSampleKey, SampleLoopMode, SamplerParams,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct SamplerNode {
@@ -16,12 +18,13 @@ pub(in crate::modular_voice) struct SamplerNode {
     pub target: SamplerParams,
     pub cursor: SamplerCursor,
     pub releasing: bool,
+    stopped: bool,
     pub release_gain: f64,
     release_coeff: f64,
     coarse_smooth: f64,
     prev_trig: f64,
     has_trig_in: bool,
-    pub sample_key: u64,
+    pub sample_key: ModuleSampleKey,
     pub cached_bank_idx: Option<usize>,
     pub is_preview: bool,
     pub last_step_ratio: f64,
@@ -36,12 +39,13 @@ impl SamplerNode {
             target: params,
             cursor: SamplerCursor::new(params.sample_start, false),
             releasing: false,
+            stopped: false,
             release_gain: 1.0,
             release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sample_rate),
             coarse_smooth: f64::from(params.coarse_semitones),
             prev_trig: 0.0,
             has_trig_in: false,
-            sample_key: 0,
+            sample_key: ModuleSampleKey::default(),
             cached_bank_idx: None,
             is_preview: false,
             last_step_ratio: 1.0,
@@ -89,6 +93,7 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
+        self.stopped = false;
         let smp = self.target;
         self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
         if ctx.eff_legato {
@@ -132,7 +137,7 @@ impl VoiceModule for SamplerNode {
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let smp = self.current;
-        if self.has_trig_in {
+        if self.has_trig_in && !self.stopped {
             if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
                 self.cursor.retrigger(smp.sample_start);
                 self.releasing = false;
@@ -203,12 +208,14 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_force_release(&mut self, _sample_rate: f64, rel_coeff: f64) {
+        self.stopped = true;
         self.releasing = true;
         self.release_coeff = rel_coeff;
     }
 
     #[inline]
     fn on_choke(&mut self, _sample_rate: f64, choke_coeff: f64) {
+        self.stopped = true;
         self.releasing = true;
         self.release_coeff = choke_coeff;
     }

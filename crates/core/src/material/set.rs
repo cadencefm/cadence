@@ -7,15 +7,13 @@ use super::{
     Edit, Id, NodeType, Project, MAX_DERIVED_OFFSET, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES,
 };
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const MAX_BOUNDARY_BARS: u32 = 64;
 pub const MAX_LATE_TOLERANCE: u32 = 4;
 
 /// Where a live change lands on the playing clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "at", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     Now,
     Beat,
@@ -29,8 +27,7 @@ pub enum Boundary {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditTiming {
     /// Song edits made while playing are heard on the next step.
     #[default]
@@ -39,8 +36,7 @@ pub enum EditTiming {
     Launch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveTiming {
     pub launch: Boundary,
     pub edits: EditTiming,
@@ -132,9 +128,10 @@ impl Boundary {
                     .trim_end_matches("bars")
                     .trim_end_matches("bar")
                     .trim();
-                let count: u32 = digits.parse().with_context(|| {
+                let raw_count: u32 = digits.parse().with_context(|| {
                     format!("Unknown boundary {text}; use now, beat, bar, N bars or cycle NODE")
                 })?;
+                let count = raw_count.clamp(1, MAX_BOUNDARY_BARS);
                 if count == 1 {
                     Self::Bar
                 } else {
@@ -148,7 +145,8 @@ impl Boundary {
 
 pub fn edit_label(edit: &Edit) -> &'static str {
     match edit {
-        Edit::PutNode { .. }
+        Edit::InsertStage { .. }
+        | Edit::PutNode { .. }
         | Edit::RemoveNode { .. }
         | Edit::RenameNode { .. }
         | Edit::ResizeNode { .. }
@@ -171,25 +169,32 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::PutInstance { .. }
         | Edit::RemoveInstance { .. }
         | Edit::SetSectionValue { .. }
-        | Edit::SetInstanceValue { .. } => "section",
-        Edit::CreateInstrument { .. }
-        | Edit::UpdateInstrumentMeta { .. }
-        | Edit::UpdateRackPatch { .. }
+        | Edit::SetInstanceValue { .. }
+        | Edit::SetSectionNodeOverride { .. }
+        | Edit::SetInstanceNodeOverride { .. } => "section",
+        Edit::CreateRack { .. }
+        | Edit::UpdateRackMeta { .. }
+        | Edit::UpdateRackVoice { .. }
+        | Edit::ReplaceRackVoice { .. }
         | Edit::AddRackZone { .. }
         | Edit::RemoveRackZone { .. }
         | Edit::ReorderRackZone { .. }
         | Edit::AddRackModule { .. }
         | Edit::RemoveRackModule { .. }
         | Edit::RenameRackModule { .. }
+        | Edit::SetRackModuleBypass { .. }
+        | Edit::SetRackZoneMuted { .. }
+        | Edit::SetRackZoneSolo { .. }
         | Edit::ConnectCable { .. }
         | Edit::DisconnectCable { .. }
-        | Edit::SetCableAmount { .. }
         | Edit::PinPanelControl { .. }
         | Edit::UnpinPanelControl { .. }
-        | Edit::RemoveInstrument { .. } => "instrument",
-        Edit::CreateChannel { .. }
-        | Edit::UpdateChannelMeta { .. }
-        | Edit::RemoveChannel { .. } => "channel",
+        | Edit::RemoveRack { .. }
+        | Edit::AddRackModulator { .. }
+        | Edit::RemoveRackModulator { .. }
+        | Edit::UpdateRackModulator { .. }
+        | Edit::AddRackModLink { .. }
+        | Edit::RemoveRackModLink { .. } => "rack",
         Edit::AddEffect { .. }
         | Edit::RemoveEffect { .. }
         | Edit::MoveEffect { .. }
@@ -275,7 +280,7 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{Launchable, Node, NodeBody};
-    use crate::params::{NodeParam, ParamAddress};
+    use crate::params::{NodeParam, ParamRef};
 
     #[test]
     fn boundary_cycle_parses_labels_and_computes_node_period() {
@@ -292,6 +297,13 @@ mod tests {
         assert_eq!(
             Boundary::parse("4 bars", &project).unwrap(),
             Boundary::Bars { count: 4 }
+        );
+        assert_eq!(Boundary::parse("0 bars", &project).unwrap(), Boundary::Bar);
+        assert_eq!(
+            Boundary::parse("999 bars", &project).unwrap(),
+            Boundary::Bars {
+                count: MAX_BOUNDARY_BARS
+            }
         );
     }
 
@@ -324,7 +336,7 @@ mod tests {
         assert_eq!(
             edit_label(&Edit::SetSectionValue {
                 section: 1,
-                address: ParamAddress::Node {
+                address: ParamRef::Node {
                     node: 4,
                     param: NodeParam::SwingAmount,
                 },
@@ -335,11 +347,27 @@ mod tests {
         assert_eq!(
             edit_label(&Edit::SetInstanceValue {
                 instance: 1,
-                address: ParamAddress::Node {
+                address: ParamRef::Node {
                     node: 4,
                     param: NodeParam::SwingAmount,
                 },
                 value: None,
+            }),
+            "section"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetSectionNodeOverride {
+                section: 1,
+                target: 1,
+                replacement: Some(2),
+            }),
+            "section"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetInstanceNodeOverride {
+                instance: 1,
+                target: 1,
+                replacement: None,
             }),
             "section"
         );

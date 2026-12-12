@@ -6,20 +6,22 @@
 //!   `meters`, `action`, `keys`, `screenshot`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
 //!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
 use cadence::host::ctl::{send_ctl_request, CtlServer};
-use cadence::host::protocol::{HostRequest, ListenRequest};
+use cadence::host::protocol::{
+    execute_host_request, execute_host_request_bytes, HostRequest, HostRequestContext,
+    HostRequestOutcome, ListenRequest, PointerAction, PointerButton, PointerRequest,
+};
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
-    load_project, load_project_with_io, workflow::SoundChoice, Action, App, ExportMode,
-    ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
-    Outcome,
+    load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
+    ExportSource, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
+    MidiPort, Outcome,
 };
-use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-use cadence_core::midi_map::{MidiFeedback, MidiProfile};
-use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind,
-};
+use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+use cadence_core::midi_map::MidiFeedback;
+use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackRef, RackRole};
 use cadence_core::music::{EndRule, NoteEvent, Pitch};
-use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
+use cadence_core::presets::RACK_PRESET_VERSION;
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_engine::audio::AudioRuntime;
 use serde_json::{json, Value};
@@ -36,7 +38,11 @@ use tempfile::tempdir;
 
 fn cadence_bin(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    cmd.current_dir(dir).stdin(Stdio::null());
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join(".config"))
+        .env_remove("CADENCE_CTL_SOCK")
+        .stdin(Stdio::null());
     cmd
 }
 
@@ -45,16 +51,16 @@ fn minimal_rbs_bytes() -> Vec<u8> {
     crate::common::minimal_rbs_bytes("Synthetic RBS Test", 132_000)
 }
 
-/// Build a loud 2-channel synth project with a Master Compressor so live meters + GR + solo work deterministically.
+/// Build a loud 2-rack synth project with a Master Compressor so live meters + GR + solo work deterministically.
 fn build_loud_synth_project() -> (Project, u64) {
     let mut p = Project::empty();
-    p.title = "Ctl Bridge Test".into();
-    p.bpm = 128.0;
-    p.bars = 4;
+    p.title = cadence_core::domain::SongName::parse("Ctl Bridge Test").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
+    p.master.out.gain = 1.0;
     let comp_id = 900;
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: comp_id,
         name: "Master Comp".into(),
         bypassed: false,
@@ -67,25 +73,19 @@ fn build_loud_synth_project() -> (Project, u64) {
             mix: 1.0,
         }),
     });
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Bass"));
-    p.mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Audio, "Lead"));
 
     let bass_events: Vec<NoteEvent> = (0..16u32)
         .map(|step| {
             NoteEvent::note(step, Pitch::degree(1))
-                .with_velocity(1.0)
-                .with_gate(0.9)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(0.9).unwrap())
         })
         .collect();
     let lead_events: Vec<NoteEvent> = (0..16u32)
         .map(|step| {
             NoteEvent::note(step, Pitch::degree(8))
-                .with_velocity(0.9)
-                .with_gate(0.8)
+                .with_velocity(Velocity::new(0.9).unwrap())
+                .with_gate(NoteGate::new(0.8).unwrap())
         })
         .collect();
     p.nodes.push(Node::named(
@@ -120,18 +120,10 @@ fn build_loud_synth_project() -> (Project, u64) {
         }
         rack
     };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Bass".into(),
-        rack: make_loud_rack(1_200.0),
-        channel: 1,
-    });
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Lead".into(),
-        rack: make_loud_rack(4_000.0),
-        channel: 2,
-    });
+    p.racks
+        .push(Rack::voice(1, "Bass", make_loud_rack(1_200.0)));
+    p.racks
+        .push(Rack::voice(2, "Lead", make_loud_rack(4_000.0)));
     let mut l1 = Lane::new(1, "Bass", 1);
     l1.placements.push(Placement::new(1, 1, 0, 64));
     let mut l2 = Lane::new(2, "Lead", 2);
@@ -146,10 +138,11 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let rbs_path = Path::new("/virtual/studio/acid.rbs");
     io.insert_file(rbs_path, minimal_rbs_bytes());
 
+    let wrapped = cadence::host::FormatsHostIo::wrap(Arc::clone(&io) as Arc<dyn HostIo>);
     let mut app = App::new_with_host_io(
         Project::demo(),
         "/virtual/studio/session.json".into(),
-        Arc::clone(&io) as Arc<dyn HostIo>,
+        Arc::clone(&wrapped),
     )
     .unwrap();
 
@@ -162,22 +155,22 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     assert!(io.read_file("/virtual/studio/saved.json").is_some());
 
     let reloaded =
-        load_project_with_io(io.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
-    assert_eq!(reloaded.bpm, 140.0);
+        load_project_with_io(wrapped.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
+    assert_eq!(reloaded.bpm.as_f64(), 140.0);
 
-    // Save & load InstrumentPreset purely in memory.
+    // Save & load RackPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::SavePreset {
-        instrument: inst_id,
+        rack: rack_id,
         path: preset_path.to_path_buf(),
     })
     .unwrap();
     let preset_bytes = io
         .read_file(preset_path)
         .expect("preset saved into MemoryHostIo");
-    let parsed_preset = InstrumentPreset::from_json_bytes(&preset_bytes).unwrap();
-    assert_eq!(parsed_preset.version, INSTRUMENT_PRESET_VERSION);
+    let parsed_preset = cadence_formats::presets::parse_preset_json(&preset_bytes).unwrap();
+    assert_eq!(parsed_preset.version, RACK_PRESET_VERSION);
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
@@ -191,7 +184,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
-    let parsed_midi = MidiProfile::from_json_bytes(&midi_bytes).unwrap();
+    let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
         .unwrap();
@@ -218,17 +211,17 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     // Import .rbs purely from MemoryHostIo (or verify clean feature-disabled error).
     #[cfg(feature = "rbs")]
     {
-        app.apply(Action::ImportRbs {
+        app.apply(Action::ImportExternal {
             path: rbs_path.to_path_buf(),
         })
         .unwrap();
-        assert_eq!(app.project().title, "Synthetic RBS Test");
-        assert_eq!(app.project().instruments.len(), 4);
+        assert_eq!(app.project().title.as_str(), "Synthetic RBS Test");
+        assert_eq!(app.project().voice_rack_count(), 4);
     }
     #[cfg(not(feature = "rbs"))]
     {
         let err = app
-            .apply(Action::ImportRbs {
+            .apply(Action::ImportExternal {
                 path: rbs_path.to_path_buf(),
             })
             .unwrap_err();
@@ -270,13 +263,13 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "VirtSampler".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("samples/break.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
 
@@ -287,15 +280,15 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         app.sample_issues()
     );
     assert!(app.ready());
-    let inst = app
+    let rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "VirtSampler")
+        .voice_racks()
+        .find(|r| r.name == "VirtSampler")
         .expect("VirtSampler created");
-    let inst_id = inst.id;
-    let (zone_id, smp_mod_id) = inst
-        .rack
+    let rack_id = rack.id;
+    let (zone_id, smp_mod_id) = rack
+        .voice_patch()
+        .expect("VirtSampler voice patch")
         .sampler_modules()
         .next()
         .map(|(z, _, m, _)| (z, m))
@@ -315,14 +308,14 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         .map(|i| SampleSlice::new(i * (frames / 4), Some(format!("Slice {}", i + 1))))
         .collect();
     app.apply(Action::SetSamplerSlices {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
         slices: grid_slices,
     })
     .unwrap();
     app.apply(Action::WriteSampleRiffMetadata {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
     })
@@ -348,8 +341,8 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     // Reload the virtual project in a brand-new App over the same MemoryHostIo:
     // the fresh instance must read back all 4 persisted RIFF slice markers purely from memory!
     let mut project2 = app.project().clone();
-    if let Some(inst2) = project2.instruments.iter_mut().find(|i| i.id == inst_id) {
-        if let Some(ModuleKind::Sampler(s)) = inst2.rack.zones[0]
+    if let Some(patch2) = project2.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
+        if let Some(ModuleKind::Sampler(s)) = patch2.zones[0]
             .modules
             .iter_mut()
             .map(|m| &mut m.kind)
@@ -390,10 +383,15 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
 
     let mut dst = Outcome {
         changed: false,
-        midi_connect: Some(MidiConnectRequest {
-            input: Some(Some("MiniLab".into())),
-            output: None,
+        audition: Some(cadence_app::AuditionCommand::RackNote {
+            rack_id: 1,
+            midi: 60,
+            velocity: 0.85,
         }),
+        midi_connect: MidiConnectRequest {
+            input: Some(MidiPort::Connected("MiniLab".into())),
+            output: None,
+        },
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
@@ -401,30 +399,35 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         changed: true,
         samples_changed: true,
         project_boundary: true,
+        audition: Some(cadence_app::AuditionCommand::Stop),
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
             path: "out.wav".into(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
             sample_rate: 24_000,
-            mode: ExportMode::MasterWav,
-            use_take: false,
+            source: ExportSource::Arrangement {
+                mode: ExportMode::MasterWav,
+                start_step: 0,
+                steps: 16,
+            },
         }),
         file_dialog: Some(FileDialogRequest::OpenProject),
         midi_feedback: vec![MidiFeedback::InitDawMode(true)],
-        midi_connect: Some(MidiConnectRequest {
+        midi_connect: MidiConnectRequest {
             input: None,
-            output: Some(Some("MiniLab Out".into())),
-        }),
+            output: Some(MidiPort::Connected("MiniLab Out".into())),
+        },
         midi_rescan: true,
-        clear_mixer_meters: Some(Some(ChannelRef::Master)),
+        clear_mixer_meters: Some(Some(RackRef::Master)),
         quit: true,
         ..Outcome::default()
     };
     dst.merge(src);
 
     assert!(dst.changed && dst.samples_changed && dst.project_boundary);
+    assert!(
+        dst.audition.as_ref().is_some_and(|c| c.is_stop()),
+        "Outcome::merge must apply last-write-wins Stop over earlier audition Start"
+    );
     assert!(dst.bounce.is_some(), "Outcome::merge must preserve bounce");
     assert!(dst.export.is_some(), "Outcome::merge must preserve export");
     assert_eq!(dst.file_dialog, Some(FileDialogRequest::OpenProject));
@@ -436,9 +439,9 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         Some(None),
         "Clear-all meters must not be narrowed to single channel"
     );
-    let conn = dst.midi_connect.expect("merged midi_connect");
-    assert_eq!(conn.input, Some(Some("MiniLab".into())));
-    assert_eq!(conn.output, Some(Some("MiniLab Out".into())));
+    let conn = dst.midi_connect;
+    assert_eq!(conn.input, Some(MidiPort::Connected("MiniLab".into())));
+    assert_eq!(conn.output, Some(MidiPort::Connected("MiniLab Out".into())));
 }
 
 #[test]
@@ -451,8 +454,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
 
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-    App::new_with_library(proj, proj_path.clone(), lib)
-        .unwrap()
+    crate::common::app_with_os_io(proj, proj_path.clone(), lib)
         .save_project(&proj_path)
         .unwrap();
 
@@ -505,16 +507,16 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .samples::<i16>()
         .any(|s| s.unwrap().unsigned_abs() > 500));
 
-    // Bounced WAV & new Sampler instrument must be present in saved project!
-    let after = load_project(&out_proj).unwrap();
-    assert_eq!(after.bpm, 134.0);
-    let bounced_inst = after
-        .instruments
-        .iter()
-        .find(|i| i.name == "ResampledBass")
-        .expect("headless --script bounce must create the Sampler instrument");
-    let (_, _, _, bounced_smp) = bounced_inst
-        .rack
+    // Bounced WAV & new Sampler Voice Rack must be present in saved project!
+    let after = cadence_formats::project::load_project(&out_proj).unwrap();
+    assert_eq!(after.bpm.as_f64(), 134.0);
+    let bounced_rack = after
+        .voice_racks()
+        .find(|r| r.name == "ResampledBass")
+        .expect("headless --script bounce must create the Sampler Voice Rack");
+    let (_, _, _, bounced_smp) = bounced_rack
+        .voice_patch()
+        .expect("bounced voice patch")
         .sampler_modules()
         .next()
         .expect("expected bounced Rack with Sampler module");
@@ -537,16 +539,16 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let stems_dir = dir.path().join("headless_stems");
     let stem_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     let mut stem_app =
-        App::new_with_library(build_loud_synth_project().0, proj_path, stem_lib).unwrap();
+        crate::common::app_with_os_io(build_loud_synth_project().0, proj_path, stem_lib);
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
             path: stems_dir.clone(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
             sample_rate: 24_000,
-            mode: ExportMode::MasterAndStems,
-            use_take: false,
+            source: ExportSource::Arrangement {
+                mode: ExportMode::MasterAndStems,
+                start_step: 0,
+                steps: 16,
+            },
         }),
         ..Outcome::default()
     };
@@ -555,12 +557,36 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     assert!(stems_dir.join("01-Bass.wav").is_file());
     assert!(stems_dir.join("02-Lead.wav").is_file());
     assert_eq!(
-        stem_app
-            .last_export_summary
-            .as_ref()
-            .map(|s| s.files_written),
+        stem_app.last_export_summary().map(|s| s.files_written),
         Some(3)
     );
+
+    let bass = stem_app
+        .project()
+        .voice_racks()
+        .find(|rack| rack.name == "Bass")
+        .unwrap()
+        .id;
+    stem_app
+        .apply(Action::SetRackMuted {
+            rack: RackRef::Rack(bass),
+            muted: true,
+        })
+        .unwrap();
+    let without_bass = dir.path().join("lead_stem");
+    let request = stem_app
+        .build_export_request(
+            without_bass.clone(),
+            ExportMode::MasterAndStems,
+            cadence_app::ExportScopeKind::CustomBars,
+            1,
+            24_000,
+        )
+        .unwrap();
+    let summary = cadence::host::execute_export_request(&mut stem_app, &request).unwrap();
+    assert_eq!(summary.files_written, 2);
+    assert!(without_bass.join("00-Master.wav").is_file());
+    assert!(without_bass.join("01-Lead.wav").is_file());
 }
 
 #[test]
@@ -586,7 +612,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
         "rejected standalone --output must not create output file"
     );
 
-    // 2. `--project foo.rbs --output bar.json` runs cleanly in batch mode (matching `--import-rbs`).
+    // 2. `--project foo.rbs --output bar.json` runs cleanly in batch mode (matching `--import`).
     #[cfg(feature = "rbs")]
     {
         let rbs_path = dir.path().join("batch_acid.rbs");
@@ -605,9 +631,9 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
             "--project foo.rbs --output bar.json must succeed in batch mode: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let converted = load_project(&json_path).unwrap();
-        assert_eq!(converted.title, "Synthetic RBS Test");
-        assert_eq!(converted.instruments.len(), 4);
+        let converted = cadence_formats::project::load_project(&json_path).unwrap();
+        assert_eq!(converted.title.as_str(), "Synthetic RBS Test");
+        assert_eq!(converted.voice_rack_count(), 4);
     }
 }
 
@@ -663,7 +689,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let host_wake = Arc::clone(&wake_pair);
     let host_thread = std::thread::spawn(move || {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&live_proj_path));
-        let mut app = App::new_with_library(project, live_proj_path, lib).unwrap();
+        let mut app = crate::common::app_with_os_io(project, live_proj_path, lib);
         let mut engine =
             AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
                 .unwrap();
@@ -719,7 +745,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         state.get("project").is_none(),
         "state --compact must omit full project JSON"
     );
-    assert!(state["channel_meters"].is_array());
+    assert!(state["rack_meters"].is_array());
     assert!(state["effect_meters"].is_array());
 
     // Auto-discovery via CADENCE_CTL_SOCK env var.
@@ -810,7 +836,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(listen["bars"][0]["bar"], 1);
     assert_eq!(listen["bars"][1]["bar"], 2);
     assert!(listen["bars"][0]["rms_db"].as_f64().unwrap() > -40.0);
-    assert!(listen["channels"].as_array().unwrap().len() >= 2);
+    assert!(listen["racks"].as_array().unwrap().len() >= 2);
     assert!(listen["effects"]
         .as_array()
         .unwrap()
@@ -846,7 +872,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     });
     assert_eq!(full_state["ok"], true);
     assert!(
-        full_state["flags"]["solo_channels"]
+        full_state["flags"]["solo_racks"]
             .as_array()
             .is_none_or(Vec::is_empty),
         "listen --bars --solo must NOT mutate live App flags: {}",
@@ -876,9 +902,9 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 e["device_id"] == comp_id && e["gain_reduction_db"].as_f64().unwrap_or(0.0) > 0.5
             })
         });
-        let has_peak = meters["channel_meters"].as_array().is_some_and(|arr| {
-            arr.iter().any(|c| {
-                c["output_peak"]
+        let has_peak = meters["rack_meters"].as_array().is_some_and(|arr| {
+            arr.iter().any(|r| {
+                r["output_peak"]
                     .as_array()
                     .is_some_and(|p| p[0].as_f64().unwrap_or(0.0) > 0.05)
             })
@@ -970,30 +996,29 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let state_before_keys = run_ctl(&["state", "--compact"]).1;
     let rev_before_keys = state_before_keys["revision"].as_u64().unwrap();
     let bpm_before_keys = state_before_keys["bpm"].as_f64().unwrap();
-    let (ok, keys_resp) = run_ctl(&["keys", "g", "G", "v"]);
-    assert!(ok, "ctl keys g G v failed: {keys_resp}");
-    assert_eq!(keys_resp["keys_sent"], 3);
+    let (ok, keys_resp) = run_ctl(&["keys", "g", "e", "2", "v", "e"]);
+    assert!(ok, "ctl keys g e 2 v e failed: {keys_resp}");
+    assert_eq!(keys_resp["keys_sent"], 5);
     assert_eq!(keys_resp["focused_deck"], "graph");
-    assert_eq!(keys_resp["mode"], "NORMAL");
+    assert_eq!(keys_resp["mode"], "STUDIO");
 
-    // Open Song Properties (`g P`), move to Tempo (`j`), open Value Entry (`Enter`),
-    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to NORMAL.
-    let (ok, open_bpm_resp) = run_ctl(&["keys", "g", "P", "j", "Enter"]);
-    assert!(ok, "ctl keys g P j Enter failed: {open_bpm_resp}");
+    // Open Song Properties (`Ctrl+i`), move to Tempo (`Down`), open Value Entry (`Enter`),
+    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to STUDIO.
+    let (ok, open_bpm_resp) = run_ctl(&["keys", "Ctrl+i", "Down", "Enter"]);
+    assert!(ok, "ctl keys Ctrl+i Down Enter failed: {open_bpm_resp}");
     assert_eq!(open_bpm_resp["mode"], "VALUE ENTRY");
     let (ok, text_keys_resp) = run_ctl(&["keys", "--text", "130", "Enter", "Esc"]);
     assert!(ok, "ctl keys --text failed: {text_keys_resp}");
     assert_eq!(text_keys_resp["bpm"], 130.0);
     assert_eq!(text_keys_resp["active_bpm"], 130.0);
     assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
-    assert_eq!(text_keys_resp["mode"], "NORMAL");
+    assert_eq!(text_keys_resp["mode"], "STUDIO");
 
-    // Undo via bare `u` keystroke and verify revision conflict fails cleanly without mutating.
-    let (ok, undo_key_resp) = run_ctl(&["keys", "u"]);
-    assert!(ok, "ctl keys u failed: {undo_key_resp}");
+    // Undo via `Ctrl+z` chord and verify revision conflict fails cleanly without mutating.
+    let (ok, undo_key_resp) = run_ctl(&["keys", "Ctrl+z"]);
+    assert!(ok, "ctl keys Ctrl+z failed: {undo_key_resp}");
     assert_eq!(undo_key_resp["bpm"], bpm_before_keys);
-    let (conflict_ok, conflict_keys_resp) =
-        run_ctl(&["keys", "g", "a", "--expected-revision", "999"]);
+    let (conflict_ok, conflict_keys_resp) = run_ctl(&["keys", "1", "--expected-revision", "999"]);
     assert!(!conflict_ok);
     assert!(conflict_keys_resp["error"]
         .as_str()
@@ -1006,13 +1031,9 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         &cadence::host::HostRequest {
             compact: true,
             keys: Some(
-                serde_json::from_value(serde_json::json!([
-                    "g",
-                    "j",
-                    { "key": "z", "kind": "press" },
-                    { "key": "z", "kind": "release" },
-                    "Esc"
-                ]))
+                cadence::host::protocol::wire::parse_key_sequence_json(
+                    r#"["Ctrl+j",{"key":"z","kind":"press"},{"key":"z","kind":"release"},"Esc"]"#,
+                )
                 .unwrap(),
             ),
             ..cadence::host::HostRequest::default()
@@ -1020,8 +1041,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     )
     .unwrap();
     assert_eq!(sustained_resp["ok"], true);
-    assert_eq!(sustained_resp["keys_sent"], 5);
-    assert_eq!(sustained_resp["mode"], "NORMAL");
+    assert_eq!(sustained_resp["keys_sent"], 4);
+    assert_eq!(sustained_resp["mode"], "STUDIO");
 
     // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
     //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG/WAV base64) to `--ctl`.
@@ -1068,6 +1089,75 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
         }
 
+        // `cadence ctl pointer` round-trips over the live Unix socket (CPU hit-testing needs no GPU).
+        let (ok, arr_keys_resp) = run_ctl(&["keys", "1"]);
+        assert!(ok, "ctl keys 1 before pointer failed: {arr_keys_resp}");
+        let (play_pos, arrange_pos) = {
+            let mut probe_app =
+                App::new_in_memory(build_loud_synth_project().0, "probe.json".into()).unwrap();
+            for &k in cadence_app::KeySequence::from_steps(["g", "e", "2", "v", "e", "1"])
+                .unwrap()
+                .decoded()
+            {
+                let _ = probe_app.dispatch_decoded_key(k).unwrap();
+            }
+            let probe_snap = cadence_core::runtime::AudioSnapshot::default();
+            let probe_frame = probe_app.frame_view(&probe_snap, "probe");
+            let theme = cadence_gui::theme::Theme::from_id(probe_frame.chrome.theme);
+            let dl =
+                cadence_gui::decks::build_display_list(&probe_frame, 1440.0, 900.0, 1.0, &theme);
+            let play = dl
+                .hits()
+                .find_target(cadence_gui::hit::HitTarget::Chrome(
+                    cadence_gui::hit::ChromeHit::PlayToggle,
+                ))
+                .expect("PlayToggle hit entry")
+                .shape
+                .anchor_point();
+            let arrange = dl
+                .hits()
+                .find_target(cadence_gui::hit::HitTarget::Arrange(
+                    cadence_gui::hit::ArrangeHit::TimelineBody,
+                ))
+                .expect("Arrange TimelineBody hit entry")
+                .shape
+                .anchor_point();
+            (play, arrange)
+        };
+        let px = format!("{:.1}", play_pos[0]);
+        let py = format!("{:.1}", play_pos[1]);
+        let ax = format!("{:.1}", arrange_pos[0]);
+        let ay = format!("{:.1}", arrange_pos[1]);
+
+        let (ok, ptr_click) = run_ctl(&["pointer", "click", &px, &py]);
+        assert!(ok, "ctl pointer click PlayToggle failed: {ptr_click}");
+        assert_eq!(ptr_click["ok"], true);
+        assert_eq!(ptr_click["pointer"]["cursor"], "pointer");
+        assert!(ptr_click["pointer"]["hovered"]
+            .as_str()
+            .is_some_and(|h| h.contains("PlayToggle")));
+        assert_eq!(ptr_click["pointer"]["redraw"], true);
+
+        let (ok, ptr_hzoom) = run_ctl(&["pointer", "wheel", &ax, &ay, "--dy", "2", "--ctrl"]);
+        assert!(ok, "ctl pointer wheel horizontal zoom failed: {ptr_hzoom}");
+        assert!(
+            ptr_hzoom["status"]
+                .as_str()
+                .is_some_and(|s| s.contains("Score zoom")),
+            "expected Score zoom status, got: {ptr_hzoom}"
+        );
+        assert_eq!(ptr_hzoom["pointer"]["redraw"], true);
+
+        let (ok, ptr_vzoom) = run_ctl(&["pointer", "wheel", &ax, &ay, "--dy", "2", "--alt"]);
+        assert!(ok, "ctl pointer wheel vertical zoom failed: {ptr_vzoom}");
+        assert!(
+            ptr_vzoom["status"]
+                .as_str()
+                .is_some_and(|s| s.contains("Score vertical zoom")),
+            "expected Score vertical zoom status, got: {ptr_vzoom}"
+        );
+        assert_eq!(ptr_vzoom["pointer"]["redraw"], true);
+
         // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
         let mcp_png_path = dir.path().join("mcp-shot.png");
         let mcp_wav_path = dir.path().join("mcp-listen.wav");
@@ -1076,14 +1166,17 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"g\",\"a\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"1\"]}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_action\",\"arguments\":{{\"action\":{{\"op\":\"set_tempo\",\"bpm\":132.0}},\"compact\":true}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n"
+                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_pointer\",\"arguments\":{{\"action\":\"click\",\"x\":{},\"y\":{}}}}}}}\n"
             ),
             serde_json::to_string(mcp_png_path.to_str().unwrap()).unwrap(),
             serde_json::to_string(mcp_wav_path.to_str().unwrap()).unwrap(),
+            play_pos[0],
+            play_pos[1],
         );
         let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
             .current_dir(dir.path())
@@ -1110,7 +1203,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(responses.len(), 7);
+        assert_eq!(responses.len(), 8);
         assert_eq!(responses[0]["id"], 1);
         assert_eq!(responses[0]["result"]["serverInfo"]["name"], "cadence");
         assert_eq!(responses[1]["id"], 2);
@@ -1126,6 +1219,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 "cadence_state",
                 "cadence_meters",
                 "cadence_keys",
+                "cadence_pointer",
                 "cadence_screenshot",
                 "cadence_action",
                 "cadence_listen",
@@ -1188,6 +1282,20 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         // Invalid stroke returns clean MCP tool error without crashing the server.
         assert_eq!(responses[6]["id"], 7);
         assert_eq!(responses[6]["result"]["isError"], true);
+        // `cadence_pointer` dispatches synthetic pointer gestures over MCP cleanly.
+        assert_eq!(responses[7]["id"], 8);
+        assert_eq!(responses[7]["result"]["isError"], false);
+        let ptr_payload: serde_json::Value = serde_json::from_str(
+            responses[7]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ptr_payload["ok"], true);
+        assert_eq!(ptr_payload["pointer"]["cursor"], "pointer");
+        assert!(ptr_payload["pointer"]["hovered"]
+            .as_str()
+            .is_some_and(|h| h.contains("PlayToggle")));
     }
 
     // 9. Shutdown server & verify `ctl.sock`, `ear.wav`, and `eye.png` are removed on drop!
@@ -1293,4 +1401,415 @@ fn rbs_header_peek_sanitizes_control_characters_in_title() {
             info.title
         );
     }
+}
+
+#[test]
+fn pointer_request_validation_rejects_invalid_payloads() {
+    let mut app = App::new_in_memory(Project::demo(), "pointer-val.json".into()).unwrap();
+    let mut ctx = HostRequestContext {
+        audio: None,
+        default_ear_path: "/virtual/ear.wav".into(),
+        default_eye_path: "/virtual/eye.png".into(),
+        live_tap_busy: None,
+        capture_screenshot: None,
+    };
+    let mut hooks = HeadlessOutcomeHooks;
+
+    // 1. Unknown field inside `pointer` rejected by `serde(deny_unknown_fields)`.
+    let unknown = execute_host_request_bytes(
+        &mut app,
+        br#"{"pointer":{"action":"click","x":10,"y":20,"extra_field":1}}"#,
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = unknown
+    else {
+        panic!("expected immediate error for unknown pointer field");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+    assert!(response["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("unknown field `extra_field`")));
+
+    // 2. Drag missing `to_x`/`to_y` rejected cleanly.
+    let missing_drag_end = execute_host_request_bytes(
+        &mut app,
+        br#"{"pointer":{"action":"drag","x":100,"y":100}}"#,
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = missing_drag_end
+    else {
+        panic!("expected immediate error for drag without to_x/to_y");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+    assert!(response["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("to_x") && e.contains("to_y")));
+
+    // 3. Non-finite coordinates and out-of-range viewport dimensions rejected cleanly.
+    let bad_requests = [
+        PointerRequest {
+            action: PointerAction::Click,
+            x: f32::NAN,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Move,
+            x: 10.0,
+            y: f32::INFINITY,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: 10.0,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: f32::NAN,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+        PointerRequest {
+            action: PointerAction::Click,
+            x: 10.0,
+            y: 10.0,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: Some(32),
+            height: None,
+        },
+    ];
+    for bad in bad_requests {
+        let out = execute_host_request(
+            &mut app,
+            HostRequest {
+                pointer: Some(bad),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response, failed, ..
+        } = out
+        else {
+            panic!("expected immediate validation error");
+        };
+        assert!(failed);
+        assert_eq!(response["ok"], false);
+    }
+
+    // 4. Combining `pointer` with another op fails single-op validation.
+    let multi = execute_host_request(
+        &mut app,
+        HostRequest {
+            meters: true,
+            pointer: Some(PointerRequest {
+                action: PointerAction::Move,
+                x: 10.0,
+                y: 10.0,
+                to_x: None,
+                to_y: None,
+                button: PointerButton::Left,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                delta: 0.0,
+                steps: None,
+                shift: false,
+                ctrl: false,
+                alt: false,
+                meta: false,
+                width: None,
+                height: None,
+            }),
+            ..HostRequest::default()
+        },
+        &mut ctx,
+        &mut hooks,
+    );
+    let HostRequestOutcome::Immediate {
+        response, failed, ..
+    } = multi
+    else {
+        panic!("expected immediate single-op conflict");
+    };
+    assert!(failed);
+    assert_eq!(response["ok"], false);
+
+    #[cfg(not(feature = "gui"))]
+    {
+        let no_gui = execute_host_request(
+            &mut app,
+            HostRequest {
+                pointer: Some(PointerRequest {
+                    action: PointerAction::Click,
+                    x: 10.0,
+                    y: 10.0,
+                    to_x: None,
+                    to_y: None,
+                    button: PointerButton::Left,
+                    delta_x: 0.0,
+                    delta_y: 0.0,
+                    delta: 0.0,
+                    steps: None,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    meta: false,
+                    width: None,
+                    height: None,
+                }),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response, failed, ..
+        } = no_gui
+        else {
+            panic!("expected immediate error without gui feature");
+        };
+        assert!(failed);
+        assert_eq!(response["ok"], false);
+        assert!(response["error"].as_str().is_some_and(
+            |e| e.contains("Pointer dispatch requires building with the 'gui' feature")
+        ));
+    }
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
+    let mut app = App::new_in_memory(Project::demo(), "headless-pointer.json".into()).unwrap();
+    assert!(!app.playing());
+
+    let snap = cadence_core::runtime::AudioSnapshot::default();
+    let frame = app.frame_view(&snap, "headless");
+    let theme = cadence_gui::theme::Theme::from_id(frame.chrome.theme);
+    let dl = cadence_gui::decks::build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let [px, py] = dl
+        .hits()
+        .find_target(cadence_gui::hit::HitTarget::Chrome(
+            cadence_gui::hit::ChromeHit::PlayToggle,
+        ))
+        .expect("chrome emits PlayToggle hit target")
+        .shape
+        .anchor_point();
+    let [ax, ay] = dl
+        .hits()
+        .find_target(cadence_gui::hit::HitTarget::Arrange(
+            cadence_gui::hit::ArrangeHit::TimelineBody,
+        ))
+        .expect("arrange emits TimelineBody hit target")
+        .shape
+        .anchor_point();
+
+    let mut ctx = HostRequestContext {
+        audio: None,
+        default_ear_path: "/virtual/ear.wav".into(),
+        default_eye_path: "/virtual/eye.png".into(),
+        live_tap_busy: None,
+        capture_screenshot: None,
+    };
+    let mut hooks = HeadlessOutcomeHooks;
+
+    let mut run_ptr = |app: &mut App, ctx: &mut HostRequestContext<'_, '_>, req: PointerRequest| {
+        let HostRequestOutcome::Immediate {
+            response,
+            mutated,
+            failed,
+            ..
+        } = execute_host_request(
+            app,
+            HostRequest {
+                compact: true,
+                pointer: Some(req),
+                ..HostRequest::default()
+            },
+            ctx,
+            &mut hooks,
+        )
+        else {
+            panic!("expected Immediate pointer outcome");
+        };
+        assert!(!failed, "pointer request failed: {response}");
+        assert_eq!(response["ok"], true);
+        (response, mutated)
+    };
+
+    // 1. Click Chrome PlayToggle -> starts playback, second click stops playback.
+    let click_play = PointerRequest {
+        action: PointerAction::Click,
+        x: px,
+        y: py,
+        to_x: None,
+        to_y: None,
+        button: PointerButton::Left,
+        delta_x: 0.0,
+        delta_y: 0.0,
+        delta: 0.0,
+        steps: None,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        width: Some(1440),
+        height: Some(900),
+    };
+    let (resp1, mutated1) = run_ptr(&mut app, &mut ctx, click_play.clone());
+    assert!(mutated1);
+    assert!(app.playing());
+    assert_eq!(resp1["playing"], true);
+    assert_eq!(resp1["pointer"]["cursor"], "pointer");
+    assert_eq!(resp1["pointer"]["redraw"], true);
+    assert!(resp1["pointer"]["hovered"]
+        .as_str()
+        .is_some_and(|h| h.contains("PlayToggle")));
+
+    let (resp2, _) = run_ptr(&mut app, &mut ctx, click_play);
+    assert!(!app.playing());
+    assert_eq!(resp2["playing"], false);
+
+    // 2. Ctrl+Wheel over Arrange timeline zooms Arrange horizontally.
+    let h_zoom_before = app.score_viewport().zoom;
+    let (h_resp, h_mutated) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: true,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(h_mutated);
+    assert_eq!(h_resp["pointer"]["redraw"], true);
+    assert!(
+        app.score_viewport().zoom > h_zoom_before,
+        "Ctrl+Wheel must zoom Arrange horizontally ({} -> {})",
+        h_zoom_before,
+        app.score_viewport().zoom
+    );
+
+    // 3. Alt/Option+Wheel over Arrange timeline zooms Arrange vertically.
+    let v_zoom_before = app.score_viewport().v_zoom;
+    let (v_resp, v_mutated) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::Wheel,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Left,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: true,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(v_mutated);
+    assert_eq!(v_resp["pointer"]["redraw"], true);
+    assert!(
+        app.score_viewport().v_zoom > v_zoom_before,
+        "Alt+Wheel must zoom Arrange vertically ({} -> {})",
+        v_zoom_before,
+        app.score_viewport().v_zoom
+    );
+
+    // 4. Right-click over Arrange timeline populates radial_target metadata.
+    let (rc_resp, _) = run_ptr(
+        &mut app,
+        &mut ctx,
+        PointerRequest {
+            action: PointerAction::RightClick,
+            x: ax,
+            y: ay,
+            to_x: None,
+            to_y: None,
+            button: PointerButton::Right,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta: 0.0,
+            steps: None,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            width: None,
+            height: None,
+        },
+    );
+    assert!(rc_resp["pointer"]["radial_target"]
+        .as_str()
+        .is_some_and(|t| !t.is_empty()));
 }

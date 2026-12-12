@@ -3,8 +3,6 @@
 //! All project, preset and take persistence goes through one buffered atomic
 //! write (size-checked before touching disk, temp file, fsync of file and
 //! parent directory, rename) and one bounded reader.
-use crate::material::{parse_document_json, write_document_json, Project};
-use crate::mixer::LiveFlags;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
@@ -16,7 +14,8 @@ use std::{
 
 static ATOMIC_COUNTER: AtomicU64 = AtomicU64::new(0);
 static TAKE_COUNTER: AtomicU64 = AtomicU64::new(0);
-pub const MAX_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_RECOVERY_BYTES: u64 = MAX_PROJECT_BYTES;
 pub const DEFAULT_UNKEPT_TAKES: usize = 20;
 
 /// Read a file up to `max_bytes`, failing before allocating unbounded memory.
@@ -50,6 +49,47 @@ pub struct DirEntryInfo {
     pub file_name: String,
     pub is_dir: bool,
     pub is_file: bool,
+}
+
+/// Metadata returned by a bounded file preview without loading the document.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileMetadataSummary {
+    UnsupportedProject {
+        reason: String,
+    },
+    Project {
+        title: String,
+        bars: usize,
+        bpm: f64,
+        racks: usize,
+        nodes: usize,
+    },
+    MidiProfile {
+        name: String,
+        mappings: usize,
+    },
+    FilterGrooveBank {
+        grooves: usize,
+    },
+    RackPreset {
+        name: String,
+        category: Option<String>,
+        zones: usize,
+    },
+    TooLarge {
+        bytes: u64,
+    },
+    Unparseable,
+    Unknown,
+}
+
+/// Summary returned after exporting a portable Cadence project bundle directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleReport {
+    pub project_path: PathBuf,
+    pub samples_dir: PathBuf,
+    pub samples_copied: usize,
+    pub missing_samples: Vec<String>,
 }
 
 pub fn current_dir() -> Result<PathBuf> {
@@ -134,6 +174,90 @@ pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>> {
     Ok(entries)
 }
 
+/// Shared symlink-cycle-safe, item-bounded recursive directory walker used by
+/// [`crate::presets::PresetCatalog`] and [`crate::sampler::SampleLibrary`].
+///
+/// Tracks canonicalized visited directories across roots so cyclic symlinks or
+/// overlapping search roots are never re-entered, caps total directory entries
+/// inspected across all roots to `max_items`, and yields each regular/symlinked
+/// file along with its resolved canonical path without redundant per-file `canonicalize`
+/// syscalls for regular files.
+pub struct BoundedFileWalker {
+    visited_dirs: std::collections::HashSet<PathBuf>,
+    scanned_items: usize,
+    max_items: usize,
+    pub hit_item_limit: bool,
+}
+
+impl BoundedFileWalker {
+    pub fn new(max_items: usize) -> Self {
+        Self {
+            visited_dirs: std::collections::HashSet::new(),
+            scanned_items: 0,
+            max_items,
+            hit_item_limit: false,
+        }
+    }
+
+    /// Walk `root` in deterministic lexicographic order, calling `on_file(path, canonical_path)`.
+    /// Returning `std::ops::ControlFlow::Break(())` stops traversal immediately.
+    pub fn walk_root(
+        &mut self,
+        root: &Path,
+        mut on_file: impl FnMut(PathBuf, PathBuf) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(real_dir) = dir.canonicalize() else {
+                continue;
+            };
+            if !self.visited_dirs.insert(real_dir.clone()) {
+                continue;
+            }
+            let Ok(read_dir) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let remaining = self.max_items.saturating_sub(self.scanned_items);
+            let mut children: Vec<PathBuf> = read_dir
+                .flatten()
+                .take(remaining.saturating_add(1))
+                .map(|entry| entry.path())
+                .collect();
+            let hit_limit_here = children.len() > remaining;
+            if hit_limit_here {
+                children.truncate(remaining);
+                self.hit_item_limit = true;
+            }
+            self.scanned_items = self.scanned_items.saturating_add(children.len());
+            children.sort();
+            for child in children {
+                let Ok(meta) = fs::symlink_metadata(&child) else {
+                    continue;
+                };
+                if meta.file_type().is_dir() {
+                    stack.push(child);
+                } else if child.is_file() {
+                    let canonical_child = if meta.file_type().is_symlink() {
+                        child.canonicalize().unwrap_or_else(|_| child.clone())
+                    } else if let Some(fname) = child.file_name() {
+                        real_dir.join(fname)
+                    } else {
+                        child.clone()
+                    };
+                    if on_file(child, canonical_child).is_break() {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+            }
+            if hit_limit_here || self.scanned_items >= self.max_items {
+                self.hit_item_limit = true;
+                return std::ops::ControlFlow::Break(());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing
 /// writes over `max_bytes` before touching disk.
 pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
@@ -211,15 +335,36 @@ pub struct SessionDir {
     root: PathBuf,
 }
 
-/// Exclusive process lock guarding a [`SessionDir`]. Removed on drop.
+/// Exclusive process lock guarding a [`SessionDir`]. Backed by an OS advisory lock
+/// (`flock` / `LockFileEx`) so crashed holders release atomically without TOCTOU unlink races.
 #[derive(Debug)]
 pub struct InstanceLock {
     path: PathBuf,
+    file: File,
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let same_file = self
+                .file
+                .metadata()
+                .ok()
+                .zip(fs::metadata(&self.path).ok())
+                .is_some_and(|(fd_meta, path_meta)| {
+                    fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
+                });
+            if same_file {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+        let _ = self.file.unlock();
+        #[cfg(not(unix))]
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -314,70 +459,70 @@ impl SessionDir {
         Ok(platform_state_dir()?.join("sessions"))
     }
 
-    /// Acquire the exclusive session lock, clearing any stale lock left by a dead PID.
+    /// Acquire the exclusive session lock via OS advisory locking, overwriting any
+    /// unlocked stale PID file left behind by a crashed process without TOCTOU unlink races.
     pub fn acquire_lock(&self) -> Result<InstanceLock> {
+        use std::io::{Seek, SeekFrom};
+
         fs::create_dir_all(&self.root)
             .with_context(|| format!("Creating session directory {}", self.root.display()))?;
         let lock_path = self.lock_path();
         let pid = std::process::id();
-        for attempt in 0..2 {
-            match OpenOptions::new()
+        for _ in 0..8 {
+            let mut file = OpenOptions::new()
+                .read(true)
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .open(&lock_path)
-            {
-                Ok(mut file) => {
+                .with_context(|| format!("Opening session lock {}", lock_path.display()))?;
+            match file.try_lock() {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        let fd_meta = file.metadata()?;
+                        let Ok(path_meta) = fs::metadata(&lock_path) else {
+                            continue;
+                        };
+                        if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+                            continue;
+                        }
+                    }
+                    file.set_len(0)?;
+                    file.seek(SeekFrom::Start(0))?;
                     writeln!(file, "{pid}")?;
                     file.sync_all()?;
                     sync_directory(&self.root);
-                    return Ok(InstanceLock { path: lock_path });
+                    return Ok(InstanceLock {
+                        path: lock_path,
+                        file,
+                    });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     let holder = read_lock_pid(&lock_path);
                     if let Some(holder_pid) = holder {
-                        if is_pid_alive(holder_pid) {
-                            bail!(
-                                "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
-                                lock_path.display()
-                            );
-                        }
+                        bail!(
+                            "Another Cadence instance (pid {holder_pid}) holds the session lock at {}",
+                            lock_path.display()
+                        );
                     }
-                    if attempt == 0 {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
-                    }
-                    bail!("Could not acquire session lock at {}", lock_path.display());
+                    bail!(
+                        "Another Cadence instance holds the session lock at {}",
+                        lock_path.display()
+                    );
                 }
-                Err(err) => {
+                Err(std::fs::TryLockError::Error(err)) => {
                     return Err(err)
-                        .with_context(|| format!("Creating session lock {}", lock_path.display()));
+                        .with_context(|| format!("Locking session lock {}", lock_path.display()));
                 }
             }
         }
         bail!("Could not acquire session lock at {}", lock_path.display())
     }
 
-    /// Atomically write a crash-recovery snapshot without touching the user's saved project.
-    pub fn write_recovery(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
-        project.validate()?;
-        write_atomic(&self.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-            write_document_json(&mut *buf, project, flags)
-        })
-    }
-
     pub fn has_recovery(&self) -> bool {
         self.recovery_path().is_file()
-    }
-
-    /// Load and validate a crash-recovery snapshot if one exists.
-    pub fn load_recovery(&self) -> Result<Option<(Project, LiveFlags)>> {
-        let path = self.recovery_path();
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let bytes = read_bounded(&path, MAX_RECOVERY_BYTES)?;
-        let (project, flags) = parse_document_json(&bytes).context("Invalid recovery snapshot")?;
-        Ok(Some((project, flags)))
     }
 
     pub fn clear_recovery(&self) {
@@ -485,27 +630,6 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
     text.trim().parse::<u32>().ok()
 }
 
-#[cfg(unix)]
-fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(not(unix))]
-fn is_pid_alive(pid: u32) -> bool {
-    pid == std::process::id()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,24 +677,18 @@ mod tests {
     }
 
     #[test]
-    fn recovery_snapshot_roundtrips_and_prune_keeps_newest_takes() {
+    fn session_dir_recovery_presence_and_prune_keeps_newest_takes() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
-        let mut project = Project::demo();
-        project.bpm = 142.0;
-        let flags = LiveFlags::default();
+        fs::create_dir_all(session.root()).unwrap();
 
         assert!(!session.has_recovery());
-        session.write_recovery(&project, &flags).unwrap();
+        write_atomic(&session.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
+            buf.extend_from_slice(b"{}\n");
+            Ok(())
+        })
+        .unwrap();
         assert!(session.has_recovery());
-        let raw = fs::read(session.recovery_path()).unwrap();
-        assert!(
-            raw.ends_with(b"\n") && !raw.ends_with(b"\n\n"),
-            "recovery.json should end with exactly one trailing newline"
-        );
-        let (loaded, loaded_flags) = session.load_recovery().unwrap().unwrap();
-        assert_eq!(loaded.bpm, 142.0);
-        assert_eq!(loaded_flags, flags);
         session.clear_recovery();
         assert!(!session.has_recovery());
 
@@ -631,5 +749,16 @@ mod tests {
             assert_eq!(expand_tilde("~"), home);
             assert_eq!(expand_tilde("~/Samples/Drums"), home.join("Samples/Drums"));
         }
+    }
+
+    #[test]
+    fn instance_lock_is_exclusive_while_held_and_releases_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionDir::at(dir.path().to_path_buf());
+        let lock = session.acquire_lock().unwrap();
+        assert!(session.acquire_lock().is_err());
+        drop(lock);
+        let reacquired = session.acquire_lock().unwrap();
+        drop(reacquired);
     }
 }

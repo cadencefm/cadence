@@ -1,9 +1,11 @@
-use cadence_app::load_project;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
-    assets::load_project_samples, dsp::lin_to_db_f64, sampler::SampleLibrary, score::ScoreWindow,
-    take::Take,
+    assets::load_project_samples, dsp::lin_to_db_f64, mixer::LiveFlags, sampler::SampleLibrary,
+    score::ScoreWindow,
 };
 use cadence_engine::audio::{render_schedule_measure, render_schedule_pcm, RenderReport};
+use cadence_formats::project::load_project;
+use cadence_formats::take::load_take;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -33,8 +35,12 @@ fn measure_example_window(
 ) -> RenderReport {
     let path = repo_root().join(rel);
     let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
+        repo_root().join("presets")
+    ])
+    .compiled_bank();
     let compiled = project
-        .compile()
+        .compile_with_grooves(&cadence_core::material::LiveFlags::default(), &[], grooves)
         .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
     let mut library = SampleLibrary::from_roots(&[], Some(&path));
     let samples = load_project_samples(&compiled, &mut library);
@@ -53,16 +59,31 @@ fn measure_example_window(
     .unwrap_or_else(|e| panic!("render {rel}: {e:#}"))
 }
 
-fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> RenderReport {
-    let project_path = repo_root().join("examples/fivefold-live/project.json");
-    let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
-    let take = Take::load(&take_path).expect("load fivefold take");
-    let scores = take.compile(2).expect("compile fivefold take");
+fn measure_take_window(
+    example: &str,
+    journal: &str,
+    start_step: Option<u64>,
+    tail_bars: u32,
+    sample_rate: u32,
+) -> RenderReport {
+    let base = repo_root().join("examples").join(example);
+    let project_path = base.join("project.json");
+    let take_path = base.join("takes").join(journal);
+    let take = load_take(&take_path).expect("load performance take");
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
+        repo_root().join("presets")
+    ])
+    .compiled_bank();
+    let scores = take
+        .compile_with_grooves(tail_bars, grooves)
+        .expect("compile performance take");
     let mut library = SampleLibrary::from_roots(&[], Some(&project_path));
     let mut bank = Vec::new();
     for (_, compiled) in &scores {
         let report = load_project_samples(compiled, &mut library);
-        report.ensure_ready().expect("fivefold take samples ready");
+        report
+            .ensure_ready()
+            .expect("performance take samples ready");
         for (id, sample) in report.bank {
             if !bank.iter().any(|(existing, _)| *existing == id) {
                 bank.push((id, sample));
@@ -70,11 +91,12 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
         }
     }
 
-    let full_end = take.header.start_step + take.steps() + 2 * take.steps_per_bar();
-    let from = start_step.unwrap_or(take.header.start_step);
+    let (first_step, duration) = take.render_step_span(tail_bars).unwrap();
+    let full_end = first_step + duration;
+    let from = start_step.unwrap_or(first_step);
     let steps = full_end
         .checked_sub(from)
-        .expect("fivefold take window start must precede end");
+        .expect("performance take window start must precede end");
 
     // Slice schedule cleanly to the active score at `from` plus all later transitions.
     let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
@@ -90,7 +112,7 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
     }
 
     render_schedule_measure(&schedule, from, steps, bank, sample_rate)
-        .expect("render fivefold take")
+        .expect("render performance take")
 }
 
 fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
@@ -130,14 +152,11 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
         "{name}: full-scale clipping detected ({} samples)",
         rep.output.full_scale_samples
     );
-    for ch in &rep.channels {
+    for rack in &rep.racks {
         assert!(
-            !ch.clipped,
-            "{name}: channel {:?} clipped or emitted non-finite samples (hot={}, in={:?}, out={:?})",
-            ch.name,
-            ch.hot,
-            ch.input_peak_hold,
-            ch.output_peak_hold
+            !rack.clipped,
+            "{name}: rack {:?} clipped or emitted non-finite samples (hot={}, in={:?}, out={:?})",
+            rack.name, rack.hot, rack.input_peak_hold, rack.output_peak_hold
         );
     }
 
@@ -171,7 +190,9 @@ const CANONICAL_EXAMPLES: &[&str] = &[
     "glass-cathedral",
     "iron-circuit",
     "fivefold-live",
+    "meridian",
     "material-lab",
+    "drum-machines",
 ];
 
 #[test]
@@ -212,7 +233,7 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
                         "{} contains an absolute path",
                         take_path.display()
                     );
-                    Take::load(&take_path)
+                    load_take(&take_path)
                         .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
                     checked += 1;
                 }
@@ -243,30 +264,29 @@ fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f6
 
 fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::material::Project {
     use cadence_core::material::{
-        InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint,
-        ValueUnit,
+        Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
     };
     use cadence_core::mixer::{
-        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, DelayMode,
-        DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch, ReverbPatch,
+        ChorusPatch, DelayMode, DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch,
+        OutParam, Rack, RackRef, RackSend, ReverbPatch,
     };
     use cadence_core::music::NoteEvent;
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
-    p.title = "SyntheticParity".into();
-    p.bpm = 124.0;
-    p.bars = 2;
+    p.title = cadence_core::domain::SongName::parse("SyntheticParity").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 0.85;
+    p.master.out.gain = 0.85;
 
-    let mut ch_synth = Channel::new(1, ChannelKind::Audio, "Synth");
-    ch_synth.sends.push(ChannelSend {
+    let mut r_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
+    r_synth.out.sends.push(RackSend {
         target: 3,
         amount: 0.3,
     });
-    ch_synth.inserts.push(EffectDevice {
+    r_synth.chain.push(EffectDevice {
         id: 10,
         name: "Chorus".into(),
         bypassed: false,
@@ -278,15 +298,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         }),
     });
 
-    let mut ch_smp = Channel::new(2, ChannelKind::Audio, "Sampler");
-    ch_smp.sends.push(ChannelSend {
-        target: 3,
-        amount: 0.25,
-    });
-
-    let mut ret_fx = Channel::new(3, ChannelKind::Return, "Space");
-    ret_fx.strip.gain = 0.5;
-    ret_fx.inserts.push(EffectDevice {
+    let mut ret_fx = Rack::return_rack(3, "Space");
+    ret_fx.out.gain = 0.5;
+    ret_fx.chain.push(EffectDevice {
         id: 11,
         name: "Delay".into(),
         bypassed: false,
@@ -297,7 +311,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             mix: 0.5,
         }),
     });
-    ret_fx.inserts.push(EffectDevice {
+    ret_fx.chain.push(EffectDevice {
         id: 12,
         name: "Reverb".into(),
         bypassed: false,
@@ -308,8 +322,23 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             ..ReverbPatch::default()
         }),
     });
-    p.mixer.channels = vec![ch_synth, ch_smp, ret_fx];
-    p.mixer.master.inserts.push(EffectDevice {
+
+    p.racks.push(r_synth);
+    if let Some(rel) = sample_rel_path {
+        let mut smp_rack = RackPatch::default_sampler();
+        for (_, _, smp) in smp_rack.sampler_modules_mut() {
+            smp.path = Some(rel.into());
+        }
+        let mut r_smp = Rack::voice(2, "Sampler", smp_rack);
+        r_smp.out.sends.push(RackSend {
+            target: 3,
+            amount: 0.25,
+        });
+        p.racks.push(r_smp);
+    }
+    p.racks.push(ret_fx);
+
+    p.master.chain.push(EffectDevice {
         id: 13,
         name: "Limiter".into(),
         bypassed: false,
@@ -330,16 +359,16 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     .into_iter()
     .map(|(step, deg, vel)| {
         NoteEvent::degree(step, deg)
-            .with_velocity(vel)
-            .with_gate(1.5)
+            .with_velocity(Velocity::new(vel).unwrap())
+            .with_gate(NoteGate::new(1.5).unwrap())
     })
     .collect();
     let smp_events: Vec<NoteEvent> = [2_u32, 6, 10, 14]
         .into_iter()
         .map(|step| {
             NoteEvent::degree(step, 1)
-                .with_velocity(0.85)
-                .with_gate(1.0)
+                .with_velocity(Velocity::new(0.85).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())
         })
         .collect();
     p.nodes = vec![
@@ -380,27 +409,11 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         ),
     ];
 
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Synth".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
     let mut lane1 = Lane::new(1, "Synth", 1);
     lane1.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane1);
 
-    if let Some(rel) = sample_rel_path {
-        let mut smp_rack = RackPatch::default_sampler();
-        for (_, _, smp) in smp_rack.sampler_modules_mut() {
-            smp.path = Some(rel.into());
-        }
-        p.instruments.push(InstrumentInstance {
-            id: 2,
-            name: "Sampler".into(),
-            rack: smp_rack,
-            channel: 2,
-        });
+    if sample_rel_path.is_some() {
         let mut lane2 = Lane::new(2, "Sampler", 2);
         lane2.placements.push(Placement::new(2, 2, 0, 32));
         p.lanes.push(lane2);
@@ -409,7 +422,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 1,
         name: "ChorusRate".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: 10,
             param: EffectParam::Rate,
         },
@@ -418,9 +431,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 2,
         name: "SynthGain".into(),
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(1),
-            param: ChannelParam::Gain,
+        target: ParamRef::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Gain,
         },
         node: 3,
     });
@@ -434,14 +447,11 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     for (_, _, smp) in bad_rack.sampler_modules_mut() {
         smp.path = Some("/tmp/not-portable.wav".into());
     }
-    project
-        .instruments
-        .push(cadence_core::material::InstrumentInstance {
-            id: 999,
-            name: "BadSampler".into(),
-            rack: bad_rack,
-            channel: project.mixer.channels[0].id,
-        });
+    project.racks.push(cadence_core::mixer::Rack::voice(
+        999,
+        "BadSampler",
+        bad_rack,
+    ));
     assert!(
         project.validate().is_err(),
         "absolute sample paths must fail validation"
@@ -458,16 +468,20 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     let p = synthetic_parity_project(Some("../kit/hit.wav"));
     let proj_path = proj_dir.join("project.json");
     let lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(p, proj_path.clone(), lib).unwrap();
+    let app = cadence_app::App::with_host_io(
+        p,
+        LiveFlags::default(),
+        proj_path.clone(),
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
     app.save_project(&proj_path).unwrap();
     let saved = std::fs::read_to_string(&proj_path).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());
     let reloaded = load_project(&proj_path).unwrap();
-    assert_eq!(
-        reloaded.instruments.last().unwrap().rack,
-        app.project().instruments.last().unwrap().rack
-    );
+    assert_eq!(reloaded.voice_patch(2), app.project().voice_patch(2));
 }
 
 #[test]
@@ -484,7 +498,7 @@ fn same_host_render_is_sample_deterministic() {
     let mut mutated = project.clone();
     if let cadence_core::material::NodeBody::Notes { events, .. } = &mut mutated.nodes[0].body {
         if let Some(ev) = events.first_mut() {
-            ev.velocity = (ev.velocity - 0.05).max(0.05);
+            ev.velocity = Velocity::new((ev.velocity.as_f32() - 0.05).max(0.05)).unwrap();
         }
     }
     let compiled_mut = mutated.compile().unwrap();
@@ -509,7 +523,14 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
     offline_samples.ensure_ready().unwrap();
 
     let live_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(project, proj_path, live_lib).unwrap();
+    let app = cadence_app::App::with_host_io(
+        project,
+        LiveFlags::default(),
+        proj_path,
+        live_lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
 
     let steps = 2 * 16;
     let (rep_offline, pcm_offline) =
@@ -532,7 +553,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
 }
 
 #[test]
-fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
+fn all_showcase_examples_and_takes_pass_signal_hygiene() {
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
@@ -653,7 +674,31 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
                     name: "fivefold_take",
                     tail: TailExpectation::Silent,
                 },
-                measure_fivefold_take_window(take_start, sr),
+                measure_take_window("fivefold-live", "set.take.jsonl", take_start, 2, sr),
+            )
+        });
+
+        let h_meridian = s.spawn(|| {
+            (
+                HygieneExpectation {
+                    name: "Meridian performance",
+                    tail: TailExpectation::Looping,
+                },
+                measure_take_window("meridian", "lead.take.jsonl", None, 0, sr),
+            )
+        });
+        let h_drums = s.spawn(|| {
+            let dm_start = if cfg!(debug_assertions) {
+                384_u64
+            } else {
+                0_u64
+            };
+            (
+                HygieneExpectation {
+                    name: "drum-machines",
+                    tail: TailExpectation::Looping,
+                },
+                measure_example_window("examples/drum-machines/project.json", dm_start, None, sr),
             )
         });
 
@@ -666,6 +711,8 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             h_lab.join().unwrap(),
             h_fivefold.join().unwrap(),
             h_take.join().unwrap(),
+            h_drums.join().unwrap(),
+            h_meridian.join().unwrap(),
         ]
     });
 
@@ -676,8 +723,8 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
 
 #[test]
 fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         module_sample_key, EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
@@ -687,28 +734,22 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
     use std::sync::Arc;
 
     let sr = 24_000u32;
-    let measure_power = |rack: RackPatch, bank: Vec<(u64, Arc<SampleData>)>| -> f64 {
+    let measure_power = |rack: RackPatch, bank: cadence_core::runtime::SampleBank| -> f64 {
         let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 1;
-        p.mixer.master.strip.gain = 1.0;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Pan"));
+        p.bpm = cadence_core::domain::Bpm::DEFAULT;
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
+        p.master.out.gain = 1.0;
+        p.racks.push(Rack::voice(1, "Src", rack));
         p.nodes.push(Node::named(
             1,
             "Hold",
             NodeBody::Notes {
                 length_steps: 4,
-                events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(4.0)],
+                events: vec![NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(4.0).unwrap())],
             },
         ));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Src".into(),
-            rack,
-            channel: 1,
-        });
         let mut lane = Lane::new(1, "Pan", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
@@ -737,6 +778,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -825,6 +868,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -891,8 +936,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
 
 #[test]
 fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, EffectDevice, EffectKind, LimiterPatch};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::{EffectDevice, EffectKind, LimiterPatch, Rack};
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
@@ -901,15 +946,16 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
 
     let sr = 24_000u32;
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Wall"));
+    p.master.out.gain = 1.0;
     let events: Vec<NoteEvent> = (0..16)
-        .map(|s| NoteEvent::degree(s, 1).with_velocity(1.0).with_gate(4.0))
+        .map(|s| {
+            NoteEvent::degree(s, 1)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(4.0).unwrap())
+        })
         .collect();
     p.nodes.push(Node::named(
         1,
@@ -932,6 +978,8 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -968,12 +1016,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "WallSynth".into(),
-        rack: wall_rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "WallSynth", wall_rack));
     let mut lane = Lane::new(1, "Wall", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
@@ -981,7 +1024,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     // Master Limiter at -3.0 dBFS with +12 dB drive must hit ceiling tightly with 0 clips.
     let ceiling_db = -3.0_f32;
     let ceiling_lin = f64::from(cadence_core::dsp::db_to_lin(ceiling_db));
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: 50,
         name: "Master Limiter".into(),
         bypassed: false,
@@ -1004,8 +1047,8 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
 
 #[test]
 fn rack_zone_velocity_split_gain_and_choke_invariants() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
@@ -1030,6 +1073,8 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         gain_db,
         pan: 0.0,
         choke_group,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -1084,27 +1129,21 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         panel_pins: Vec::new(),
     };
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
+    p.master.out.gain = 1.0;
+    p.racks.push(Rack::voice(1, "SplitKit", kit));
     p.nodes.push(Node::named(
         1,
         "Split",
         NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.5).with_gate(2.0)],
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.5).unwrap())
+                .with_gate(NoteGate::new(2.0).unwrap())],
         },
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "SplitKit".into(),
-        rack: kit,
-        channel: 1,
-    });
     let mut lane = Lane::new(1, "Kit", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
@@ -1128,12 +1167,16 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         env.sustain = 0.0;
         env.release_ms = 5.0;
     }
-    p.instruments[0].rack.zones.push(z_choker);
+    p.racks[0].voice_patch_mut().unwrap().zones.push(z_choker);
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 4,
         events: vec![
-            NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(3.5),
-            NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(0.25),
+            NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(3.5).unwrap()),
+            NoteEvent::degree(1, 2)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(0.25).unwrap()),
         ],
     };
     let choke_score = p.compile().unwrap();
@@ -1153,10 +1196,9 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
 #[test]
 fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     use cadence_core::material::{
-        ConductorSlots, InstrumentInstance, Item, Lane, Node, NodeBody, Placement, Project,
-        Section, SectionInstance,
+        ConductorSlots, Item, Lane, Node, NodeBody, Placement, Project, Section, SectionInstance,
     };
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::{NoteEvent, TimeSignature};
     use cadence_core::rack::{RackPatch, RackTemplate};
 
@@ -1166,22 +1208,17 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     let meter_6_8 = TimeSignature::new(6, 8).unwrap();
 
     let mut project = Project::empty();
-    project.title = "Mixed Meter Timing".into();
-    project.bpm = 120.0;
+    project.title = cadence_core::domain::SongName::parse("Mixed Meter Timing").unwrap();
+    project.bpm = cadence_core::domain::Bpm::DEFAULT;
     project.time_signature = meter_4_4;
-    project.bars = 6; // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
+    project.bars = cadence_core::domain::BarCount::new(6).unwrap(); // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
     project.root_midi = 60;
-    project.mixer.master.strip.gain = 0.8;
-    project
-        .mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    project.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::from_template(RackTemplate::Synth),
-        channel: 1,
-    });
+    project.master.out.gain = 0.8;
+    project.racks.push(Rack::voice(
+        1,
+        "Lead",
+        RackPatch::from_template(RackTemplate::Synth),
+    ));
 
     // Node 1: 16-step 4/4 figure with fractional triplet sub-step hits on step 0 and flam on step 4.
     project.nodes.push(Node::named(
@@ -1190,22 +1227,30 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 16,
             events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.85).with_gate(0.3),
+                NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 64)
                     .with_offset(1.0 / 3.0)
-                    .with_velocity(0.75)
-                    .with_gate(0.3),
+                    .with_velocity(Velocity::new(0.75).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 67)
                     .with_offset(2.0 / 3.0)
-                    .with_velocity(0.80)
-                    .with_gate(0.3),
-                NoteEvent::midi(4, 62).with_velocity(0.82).with_gate(0.4),
+                    .with_velocity(Velocity::new(0.80).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
+                NoteEvent::midi(4, 62)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.4).unwrap()),
                 NoteEvent::midi(4, 69)
                     .with_offset(0.5)
-                    .with_velocity(0.78)
-                    .with_gate(0.4),
-                NoteEvent::midi(8, 65).with_velocity(0.85).with_gate(0.75),
-                NoteEvent::midi(12, 67).with_velocity(0.82).with_gate(0.75),
+                    .with_velocity(Velocity::new(0.78).unwrap())
+                    .with_gate(NoteGate::new(0.4).unwrap()),
+                NoteEvent::midi(8, 65)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
+                NoteEvent::midi(12, 67)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
             ],
         },
     ));
@@ -1216,10 +1261,18 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 14,
             events: vec![
-                NoteEvent::midi(0, 62).with_velocity(0.86).with_gate(0.5),
-                NoteEvent::midi(4, 65).with_velocity(0.82).with_gate(0.5),
-                NoteEvent::midi(8, 69).with_velocity(0.84).with_gate(0.5),
-                NoteEvent::midi(12, 72).with_velocity(0.88).with_gate(0.5),
+                NoteEvent::midi(0, 62)
+                    .with_velocity(Velocity::new(0.86).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(4, 65)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(8, 69)
+                    .with_velocity(Velocity::new(0.84).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(12, 72)
+                    .with_velocity(Velocity::new(0.88).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
             ],
         },
     ));
@@ -1230,8 +1283,12 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 12,
             events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.88).with_gate(0.8),
-                NoteEvent::midi(6, 67).with_velocity(0.84).with_gate(0.8),
+                NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.88).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
+                NoteEvent::midi(6, 67)
+                    .with_velocity(Velocity::new(0.84).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
             ],
         },
     ));
@@ -1340,4 +1397,326 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         max_diff > 1000,
         "nudging sub-step offset 0.5 -> 0.25 must audibly shift transient (max_diff={max_diff})"
     );
+}
+
+fn radix2_fft_magnitudes(samples: &[f64]) -> Vec<f64> {
+    let n = samples.len();
+    assert!(n.is_power_of_two());
+    let mut re = samples.to_vec();
+    let mut im = vec![0.0_f64; n];
+
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= n {
+        let half = len / 2;
+        let ang = -2.0 * std::f64::consts::PI / (len as f64);
+        let wlen_re = ang.cos();
+        let wlen_im = ang.sin();
+        for i in (0..n).step_by(len) {
+            let mut w_re = 1.0_f64;
+            let mut w_im = 0.0_f64;
+            for k in 0..half {
+                let u_re = re[i + k];
+                let u_im = im[i + k];
+                let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
+                let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
+                re[i + k] = u_re + v_re;
+                im[i + k] = u_im + v_im;
+                re[i + k + half] = u_re - v_re;
+                im[i + k + half] = u_im - v_im;
+                let next_re = w_re * wlen_re - w_im * wlen_im;
+                let next_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_re;
+                w_im = next_im;
+            }
+        }
+        len <<= 1;
+    }
+
+    (0..=n / 2)
+        .map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt() + 1e-12)
+        .collect()
+}
+
+#[test]
+fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_multistyle_grooves() {
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
+    use cadence_core::music::NoteEvent;
+    use cadence_core::rack::drum_midi;
+
+    let root = repo_root();
+    let catalog = cadence_formats::presets::discover_from_roots(&[root.join("presets")]);
+
+    // 1. Verify lean module budgets, zone counts, and 16 panel pins across all 3 overhauled synth kits.
+    let mut kits = Vec::new();
+    for (slug, expected_zones, max_modules) in [
+        ("tr-909-synth", 11usize, 120usize),
+        ("tr-808-synth", 16usize, 140usize),
+        ("edm-kit-synth", 11usize, 120usize),
+    ] {
+        let entry = catalog
+            .entries()
+            .iter()
+            .find(|e| e.id == slug)
+            .unwrap_or_else(|| panic!("missing synth kit preset {slug}"));
+        entry.patch.validate().expect("validate synth kit patch");
+        assert_eq!(entry.patch.zones.len(), expected_zones, "{slug} zone count");
+        assert_eq!(entry.patch.panel_pins.len(), 16, "{slug} panel_pins");
+        let total_modules: usize = entry.patch.zones.iter().map(|z| z.modules.len()).sum();
+        assert!(
+            total_modules <= max_modules,
+            "{slug} exceeded module cap: {total_modules} > {max_modules}"
+        );
+        kits.push((slug, entry.patch.clone()));
+    }
+
+    // Verify all 3 authoritative `factory-sources/*/project.json` projects keep every dry voice
+    // strictly centered mono (`pan == 0.0`, `spread == 0.0`, `unison_width == 0.0`) with non-empty `panel_pins`.
+    for kit_dir in ["tr-909", "tr-808", "edm-kit"] {
+        let src_path = root
+            .join("factory-sources")
+            .join(kit_dir)
+            .join("project.json");
+        let (src_proj, _) = cadence_formats::project::load_document(&src_path)
+            .expect("load factory-sources project");
+        for rack in src_proj.voice_racks() {
+            let patch = rack.voice_patch().expect("voice rack patch");
+            assert_eq!(
+                patch.pan, 0.0,
+                "{kit_dir} {} rack pan must be 0.0",
+                rack.name
+            );
+            assert!(
+                !patch.panel_pins.is_empty(),
+                "{kit_dir} {} must define at least 1 panel_pin",
+                rack.name
+            );
+            for z in &patch.zones {
+                assert_eq!(
+                    z.pan, 0.0,
+                    "{kit_dir} {} zone {} pan must be 0.0",
+                    rack.name, z.name
+                );
+                for m in &z.modules {
+                    match &m.kind {
+                        cadence_core::rack::ModuleKind::Out(out_m) => {
+                            assert_eq!(
+                                out_m.pan, 0.0,
+                                "{kit_dir} {} Out.pan must be 0.0",
+                                rack.name
+                            );
+                            assert_eq!(
+                                out_m.spread, 0.0,
+                                "{kit_dir} {} Out.spread must be 0.0",
+                                rack.name
+                            );
+                        }
+                        cadence_core::rack::ModuleKind::Vco(vco_m) => {
+                            assert_eq!(
+                                vco_m.unison_width, 0.0,
+                                "{kit_dir} {} VCO '{}' unison_width must be 0.0",
+                                rack.name, m.name
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let render_kit_events = |rack: cadence_core::rack::RackPatch,
+                             events: Vec<NoteEvent>,
+                             steps: u32,
+                             sr: u32|
+     -> (RenderReport, Vec<f64>) {
+        let mut proj = Project::empty();
+        proj.bpm = cadence_core::domain::Bpm::DEFAULT;
+        proj.bars = cadence_core::domain::BarCount::new(4).unwrap();
+        let mut kit_rack = Rack::voice(2, "Kit", rack);
+        kit_rack.out.gain = 0.85;
+        proj.racks.push(kit_rack);
+        proj.master.out.gain = 0.90;
+        proj.nodes.push(Node::named(
+            3,
+            "Test",
+            NodeBody::Notes {
+                length_steps: steps,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(4, "Kit", 2);
+        lane.placements.push(Placement::new(5, 3, 0, steps));
+        proj.lanes.push(lane);
+        let score = proj.compile().expect("compile kit test project");
+        let (rep, pcm) = render_schedule_pcm(&[(0, &score)], 0, u64::from(steps), Vec::new(), sr)
+            .expect("render kit pcm");
+        let mono: Vec<f64> = pcm
+            .iter()
+            .map(|f| f[0] as f64 / (i16::MAX as f64))
+            .collect();
+        (rep, mono)
+    };
+
+    // 2. TR-909 Synth CR Crash (MIDI 44) acoustic & spectral quality:
+    //    - Monotonic multi-window RMS decay without a 495ms hold plateau
+    //    - 1-12 kHz spectral flatness >= 0.25 across body (150ms) and tail (550ms)
+    //    - Spectral centroid >= 8.0 kHz
+    let sr_crash = 48_000u32;
+    let rack_909 = kits[0].1.clone();
+    let (rep_cr, mono_cr) = render_kit_events(
+        rack_909,
+        vec![NoteEvent::midi(0, drum_midi::CB_OR_CR)
+            .with_velocity(Velocity::new(0.92).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())],
+        16,
+        sr_crash,
+    );
+    assert_eq!(rep_cr.output.full_scale_samples, 0);
+    let window_rms = |t0_ms: usize, t1_ms: usize| -> f64 {
+        let i0 = t0_ms * (sr_crash as usize) / 1000;
+        let i1 = (t1_ms * (sr_crash as usize) / 1000).min(mono_cr.len());
+        let slice = &mono_cr[i0..i1];
+        (slice.iter().map(|x| x * x).sum::<f64>() / (slice.len() as f64)).sqrt()
+    };
+    let rms_0_120 = window_rms(0, 120);
+    let rms_200_320 = window_rms(200, 320);
+    let rms_450_570 = window_rms(450, 570);
+    assert!(
+        rms_0_120 > rms_200_320 * 1.5 && rms_200_320 > rms_450_570 * 1.8,
+        "909 CR must decay monotonically without a hold plateau: rms(0..120ms)={rms_0_120:.4}, rms(200..320ms)={rms_200_320:.4}, rms(450..570ms)={rms_450_570:.4}"
+    );
+
+    let n_fft = 4096usize;
+    for (label, start_ms) in [("body 150ms", 150usize), ("tail 550ms", 550usize)] {
+        let i0 = start_ms * (sr_crash as usize) / 1000;
+        let windowed: Vec<f64> = (0..n_fft)
+            .map(|i| {
+                let s = mono_cr.get(i0 + i).copied().unwrap_or(0.0);
+                let w = 0.5
+                    * (1.0
+                        - (2.0 * std::f64::consts::PI * (i as f64) / ((n_fft - 1) as f64)).cos());
+                s * w
+            })
+            .collect();
+        let mag = radix2_fft_magnitudes(&windowed);
+        let mut weighted_freq = 0.0_f64;
+        let mut total_mag = 0.0_f64;
+        let mut band_powers = Vec::new();
+        for (k, &m) in mag.iter().enumerate() {
+            let freq = (k as f64) * (sr_crash as f64) / (n_fft as f64);
+            weighted_freq += freq * m;
+            total_mag += m;
+            if (1_000.0..=12_000.0).contains(&freq) {
+                band_powers.push(m * m);
+            }
+        }
+        let centroid = weighted_freq / total_mag.max(1e-12);
+        let mean_log = band_powers.iter().map(|p| p.ln()).sum::<f64>() / (band_powers.len() as f64);
+        let arith_mean = band_powers.iter().sum::<f64>() / (band_powers.len() as f64);
+        let flatness = mean_log.exp() / arith_mean.max(1e-24);
+        assert!(
+            flatness >= 0.25,
+            "909 CR [{label}] 1-12 kHz spectral flatness {flatness:.3} < 0.25 (comb whistle risk)"
+        );
+        assert!(
+            centroid >= 8_000.0,
+            "909 CR [{label}] spectral centroid {centroid:.1} Hz < 8000 Hz"
+        );
+    }
+
+    // 3. Clean CH (MIDI 42) -> OH (MIDI 46) choke group 1 attenuation across all 3 synth kits.
+    let sr_choke = 24_000u32;
+    let step_frames = 3_000usize; // 120 BPM -> 0.125s per 16th step = 3000 frames @ 24 kHz
+    for (slug, patch) in &kits {
+        let (_, open_mono) = render_kit_events(
+            patch.clone(),
+            vec![NoteEvent::midi(0, drum_midi::OH)
+                .with_velocity(Velocity::new(0.90).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
+            8,
+            sr_choke,
+        );
+        let (_, choked_mono) = render_kit_events(
+            patch.clone(),
+            vec![
+                NoteEvent::midi(0, drum_midi::OH)
+                    .with_velocity(Velocity::new(0.90).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
+                NoteEvent::midi(1, drum_midi::CH)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+            ],
+            8,
+            sr_choke,
+        );
+        // Compare post-CH-decay tail energy across 195ms..338ms (~1.55..2.7 steps):
+        let tail_start = (step_frames * 31) / 20;
+        let tail_end = (step_frames * 27) / 10;
+        let rms_open = (open_mono[tail_start..tail_end]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>()
+            / ((tail_end - tail_start) as f64))
+            .sqrt();
+        let rms_choked = (choked_mono[tail_start..tail_end]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>()
+            / ((tail_end - tail_start) as f64))
+            .sqrt();
+        assert!(
+            rms_open > 0.0004 && rms_choked < rms_open * 0.08,
+            "{slug}: CH must choke OH tail cleanly (rms_open={rms_open:.5}, rms_choked={rms_choked:.5})"
+        );
+    }
+
+    // 4. Multi-style groove renders across all 4 sections of `examples/drum-machines/project.json`
+    //    (`909 Warehouse`, `808 Electro`, `Club Break`, `Machine Jam`).
+    let sr_groove = 24_000u32;
+    for (sec_name, start_step) in [
+        ("909 Warehouse", 0_u64),
+        ("808 Electro", 128_u64),
+        ("Club Break", 256_u64),
+        ("Machine Jam", 384_u64),
+    ] {
+        let rep = measure_example_window(
+            "examples/drum-machines/project.json",
+            start_step,
+            Some(64),
+            sr_groove,
+        );
+        assert_eq!(
+            rep.output.full_scale_samples, 0,
+            "{sec_name}: clipped samples detected"
+        );
+        for ch in 0..2 {
+            assert!(rep.output.peak[ch].is_finite() && rep.output.rms[ch].is_finite());
+            assert!(
+                rep.output.dc[ch].abs() < 0.005,
+                "{sec_name}: ch {ch} DC {:.6} >= 0.005",
+                rep.output.dc[ch]
+            );
+            assert!(
+                rep.output.peak[ch] > 0.20 && rep.output.rms[ch] > 0.02,
+                "{sec_name}: expected healthy groove dynamics on ch {ch}, got peak={:.4} rms={:.4}",
+                rep.output.peak[ch],
+                rep.output.rms[ch]
+            );
+        }
+    }
 }

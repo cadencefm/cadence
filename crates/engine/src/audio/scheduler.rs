@@ -1,12 +1,13 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
+use cadence_core::material::MAX_LINKS;
+use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;
-pub(super) const MAX_INLINE_LOCKS: usize = 16;
 
 const EMPTY_LOCK: ParamLock = ParamLock {
     target: InstrumentParam::Rack {
@@ -21,8 +22,9 @@ struct PendingSubEvent {
     abs_step: u64,
     sub_ord: u32,
     seed: u32,
+    rack_id: u64,
     event: ScoreEvent,
-    locks: [ParamLock; MAX_INLINE_LOCKS],
+    locks: [ParamLock; MAX_LINKS],
     lock_count: usize,
 }
 
@@ -74,6 +76,26 @@ impl StepScheduler {
             self.pending_count = 0;
         }
         self.earliest_fire_frame = u64::MAX;
+    }
+
+    /// A queued fractional hit belongs to the rack that scheduled it, even if live editing
+    /// reorders or removes racks between the downbeat and the delayed onset.
+    pub(super) fn remap_tracks(&mut self, project: &ScoreWindow) {
+        if self.pending_count == 0 {
+            return;
+        }
+        self.earliest_fire_frame = u64::MAX;
+        self.pending_count = 0;
+        for slot in &mut self.pending_sub {
+            let Some(hit) = slot else { continue };
+            let Some(index) = voice_rack_index(project, hit.rack_id) else {
+                *slot = None;
+                continue;
+            };
+            hit.event.rack_idx = index as u8;
+            self.earliest_fire_frame = self.earliest_fire_frame.min(hit.fire_frame);
+            self.pending_count += 1;
+        }
     }
 
     #[cfg(test)]
@@ -205,7 +227,9 @@ impl StepScheduler {
         let Some(slot) = project.step_slot(abs_step) else {
             return;
         };
-        let (start, end) = project.step_ranges[slot];
+        let Some(&(start, end)) = project.step_ranges.get(slot) else {
+            return;
+        };
         if start == end {
             return;
         }
@@ -213,41 +237,48 @@ impl StepScheduler {
         // Clamp sub-step delay strictly inside the current step so offset=0.9999
         // always fires before the next downbeat.
         let max_delay = (step_frames.floor() as u64).saturating_sub(1).max(1);
-        let mut sub_counts = [0_u32; MAX_INSTRUMENTS];
+        let mut sub_counts = [0_u32; MAX_RACKS];
         for idx in start as usize..end as usize {
-            let Some(ev) = project.events.get(idx).cloned() else {
+            let Some(ev) = project.events.get(idx) else {
                 continue;
             };
-            let inst_idx = usize::from(ev.inst_idx);
-            let Some(inst) = project.instruments.get(inst_idx) else {
+            let rack_idx = usize::from(ev.rack_idx);
+            let Some(sr) = project.racks.get(rack_idx) else {
                 continue;
             };
-            let inst_id = inst.id as u32;
-            let sub_ord = sub_counts[inst_idx];
-            sub_counts[inst_idx] = sub_ord.wrapping_add(1);
+            let rack_id = sr.rack.id as u32;
+            let Some(count_slot) = sub_counts.get_mut(rack_idx) else {
+                continue;
+            };
+            let sub_ord = *count_slot;
+            *count_slot = sub_ord.wrapping_add(1);
             let seed = mix_seed(0, abs_step as u32)
-                ^ inst_id
+                ^ rack_id
                 ^ sub_ord.wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32);
-            let mut inline_locks = [EMPTY_LOCK; MAX_INLINE_LOCKS];
-            let lock_slice = project.event_locks(&ev);
-            let lock_count = lock_slice.len().min(MAX_INLINE_LOCKS);
-            inline_locks[..lock_count].copy_from_slice(&lock_slice[..lock_count]);
-
+            let locks = project.event_locks(ev);
+            if locks.len() > MAX_LINKS {
+                event_overflows.fetch_add(1, Ordering::Relaxed);
+            }
+            let locks = &locks[..locks.len().min(MAX_LINKS)];
             if ev.offset <= 1e-4 {
-                on_immediate(&ev, &inline_locks[..lock_count], seed, abs_step as f64);
+                on_immediate(ev, locks, seed, abs_step as f64);
             } else {
                 let delay =
                     ((f64::from(ev.offset) * step_frames).round() as u64).clamp(1, max_delay);
                 let fire_frame = self.frame.saturating_add(delay);
                 if let Some(queue_slot) = self.pending_sub.iter_mut().find(|s| s.is_none()) {
+                    // Delayed hits outlive this score borrow and any intervening publication.
+                    let mut inline_locks = [EMPTY_LOCK; MAX_LINKS];
+                    inline_locks[..locks.len()].copy_from_slice(locks);
                     *queue_slot = Some(PendingSubEvent {
                         fire_frame,
                         abs_step,
                         sub_ord,
                         seed,
-                        event: ev,
+                        rack_id: sr.id(),
+                        event: ev.clone(),
                         locks: inline_locks,
-                        lock_count,
+                        lock_count: locks.len(),
                     });
                     self.pending_count += 1;
                     self.earliest_fire_frame = self.earliest_fire_frame.min(fire_frame);
@@ -296,7 +327,7 @@ impl StepScheduler {
                             (
                                 p.fire_frame,
                                 p.event.offset.max(0.0).to_bits(),
-                                p.event.inst_idx,
+                                p.event.rack_idx,
                                 p.sub_ord,
                             )
                         })
@@ -308,7 +339,7 @@ impl StepScheduler {
             if let Some(pending) = self.pending_sub[idx].take() {
                 self.pending_count = self.pending_count.saturating_sub(1);
                 let mod_pos = pending.abs_step as f64 + f64::from(pending.event.offset);
-                let count = pending.lock_count.min(MAX_INLINE_LOCKS);
+                let count = pending.lock_count.min(MAX_LINKS);
                 on_due(
                     &pending.event,
                     &pending.locks[..count],

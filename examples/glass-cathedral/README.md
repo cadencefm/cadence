@@ -17,11 +17,12 @@ cargo run --release -- --project examples/glass-cathedral/project.json --render 
 cargo run --release --example build-glass-cathedral -- --analyze
 ```
 
-Once open:
-- Press **`Space`** to play from Bar 1, or jump directly to **`⌥1` Nave**, **`⌥2` Refraction**, **`⌥3` Resonance**, or **`⌥4` Stillness** on the next bar boundary.
-- Press **`gk`** to open the **Macros Deck** and perform **`M2 Glass Shimmer`**, **`M3 Echo Orbit`**, and **`M4 Cello Depth`** in real time while **`M1 Vault Bloom`** glides across its automated 32-bar arc.
-- Press **`gG`** to inspect the Signal Graph, including the dedicated `Glass` / `Chimes` silk EQs, `Tap` 5/16 delay, `Cathedral` 5.8s reverb, and 4-stage `Master` chain.
-- Press **`:`** (Fuzzy Action Palette), type **`Cathedral Bells`**, and press **`Enter`** to inspect the sub-step crystalline chimes.
+In Studio, try the following.
+
+- Press **Space** to play, or jump with **Alt+1** for Nave, **Alt+2** for Refraction, **Alt+3** for Resonance and **Alt+4** for Stillness.
+- Press **`g e 1`** for Macros. Ride **Glass Shimmer**, **Echo Orbit** and **Cello Depth** while **Vault Bloom** follows its 32-bar curve.
+- Open Graph with **`g e 2`** and choose Signal with **`v w`**. Trace the Glass and Chimes EQs, Tap delay, Cathedral reverb and four-stage Master chain.
+- Press **Ctrl+K**, type **Cathedral Bells** and press **Enter** to inspect the chimes in Material Rack.
 
 ## Musical Structure (4 Sections × 8 Bars)
 

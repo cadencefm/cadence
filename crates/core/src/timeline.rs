@@ -1,19 +1,16 @@
 //! Pure musical timeline mapping transport steps onto song steps, loop passes,
 //! and end-of-song rules.
 use crate::music::EndRule;
-use serde::{Deserialize, Serialize};
 
 /// One contiguous mapping from transport steps onto the song.
 ///
 /// Starting at transport step `from`, the song is at `song`. If `region` is
 /// `Some((start, length))`, song steps at or past `start` repeat `[start, start + length)`.
 /// Otherwise `end` decides what happens once the song reaches its length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub from: u64,
     pub song: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<(u64, u64)>,
     pub end: EndRule,
 }
@@ -26,6 +23,17 @@ impl Segment {
             region,
             end,
         }
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some((start, len)) = self.region {
+            anyhow::ensure!(len > 0, "Timeline segment loop region length must be > 0");
+            anyhow::ensure!(
+                start.checked_add(len).is_some(),
+                "Timeline segment loop region overflows step range"
+            );
+        }
+        Ok(())
     }
 
     /// The song step heard at `transport`, or `None` past a continuing/stopping end

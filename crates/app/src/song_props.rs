@@ -1,10 +1,10 @@
-//! Song / Project Properties modal (`gP` and Action Palette):
+//! Song / Project Properties modal (`Cmd/Ctrl+I` and Action Palette):
 //! Title, Tempo (BPM), Key Root, Scale (13-scale `cadence_core::music::NAMED_SCALES` SPOT),
 //! the harmony and feel every lane inherits, Length (Bars), End Rule, and Project Live
 //! Timing — all landing cleanly on the `u` undo stack.
 use super::*;
 use cadence_core::material::{EditTiming, MAX_BARS, MAX_LATE_TOLERANCE};
-use cadence_core::music::{cycle_scale, note_name, scale_label, EndRule};
+use cadence_core::music::{cycle_scale, key_prefers_flats, note_name_in_key, scale_label, EndRule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SongPropRow {
@@ -60,6 +60,7 @@ impl SongPropRow {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SongPropertiesState {
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub title_buf: Option<String>,
     pub editing_values: bool,
 }
@@ -71,12 +72,12 @@ pub struct SongPropRowView {
     pub value: String,
     pub detail: &'static str,
     pub selected: bool,
-    pub adjustable: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct SongPropertiesView {
     pub rows: Vec<SongPropRowView>,
+    pub scroll_offset: Option<usize>,
     pub title_editing: Option<String>,
     pub dirty: bool,
     pub summary: String,
@@ -86,19 +87,17 @@ impl App {
     pub(crate) fn open_song_properties(&mut self, initial_row: SongPropRow, edit_title: bool) {
         let mut state = SongPropertiesState {
             cursor: initial_row.index(),
+            scroll_offset: None,
             title_buf: None,
             editing_values: false,
         };
         if edit_title && initial_row == SongPropRow::Title {
-            state.title_buf = Some(self.doc.project().title.clone());
-            self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
+            state.title_buf = Some(self.doc.project().title.to_string());
+            self.feedback.show("Rename Song".into());
         } else {
-            self.status =
-                "Song Properties · j/k row · e edit values · Enter exact · Esc close".into();
+            self.feedback.show("Song Properties".into());
         }
-        self.modal = ActiveModal::SongProperties(state);
-        self.input.count = None;
-        self.input.mode = Mode::SongProperties;
+        self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
 
     /// What every lane inherits at `song_step`, for the chrome line: `follows Harmony ·
@@ -116,7 +115,7 @@ impl App {
         let feel = project.conductor_feel_at(
             song_step,
             project.conductor_at(song_step),
-            self.live.live_values(),
+            self.session.performance().live_values(),
         );
         if feel > 0.0 {
             parts.push(format!("swing {:.0}%", feel * 100.0));
@@ -163,27 +162,22 @@ impl App {
     }
 
     pub fn song_properties_view(&self) -> Option<SongPropertiesView> {
-        if self.input.mode != Mode::SongProperties {
-            return None;
-        }
-        let state = self.modal.song_props()?;
+        let state = self.overlays.song_props()?;
         let p = self.doc.project();
         let rows = SongPropRow::ALL
             .into_iter()
             .enumerate()
             .map(|(i, row)| {
-                let (label, value, detail, adjustable) = match row {
+                let (label, value, detail) = match row {
                     SongPropRow::Title => (
                         "Title",
-                        p.title.clone(),
-                        "Song title shown in chrome and saved project metadata (Enter edits inline)",
-                        false,
+                        p.title.to_string(),
+                        "Song title shown in chrome and saved project metadata (Click to edit)",
                     ),
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
-                        format!("{:.1} BPM", p.bpm),
-                        "Song tempo (20–300 BPM · e edit: h/l ±1 · H/L ±10 · Enter exact)",
-                        true,
+                        format!("{:.1} BPM", p.bpm.as_f64()),
+                        "Song tempo (20–300 BPM · Click for exact · ←/→ ±1)",
                     ),
                     SongPropRow::TimeSignature => (
                         "Time Signature",
@@ -192,28 +186,28 @@ impl App {
                             p.time_signature,
                             p.time_signature.steps_per_bar()
                         ),
-                        "Default song meter (e edit: h/l presets · Enter N/D · section overrides)",
-                        true,
+                        "Default song meter (Click for N/D · ←/→ presets · section overrides)",
                     ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
-                        format!("{} (MIDI {})", note_name(p.root_midi), p.root_midi),
-                        "Tonic pitch class & octave (e edit: h/l ±1 st · H/L ±1 oct · Enter exact)",
-                        true,
+                        format!(
+                            "{} (MIDI {})",
+                            note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
+                            p.root_midi
+                        ),
+                        "Tonic pitch class & octave (Click for exact · ←/→ ±1 st)",
                     ),
                     SongPropRow::Scale => (
                         "Scale",
                         scale_label(&p.scale).to_string(),
-                        "Musical scale across 13 named scales (e edit: h/l cycle · H/L jump)",
-                        true,
+                        "Musical scale across 13 named scales (Click to cycle)",
                     ),
                     SongPropRow::Harmony => (
                         "Harmony",
                         p.harmony
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
-                        "Default degree curve for all lanes unless overridden (e edit: h/l cycle)",
-                        true,
+                        "Default degree curve for all lanes unless overridden (Click to cycle)",
                     ),
                     SongPropRow::Feel => (
                         "Feel",
@@ -221,14 +215,12 @@ impl App {
                             || "straight".into(),
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
-                        "Default swing for all lanes (0–45% · e edit: h/l ±1% · H/L ±5%)",
-                        true,
+                        "Default swing for all lanes (0–45% · Click or ←/→ ±1%)",
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
-                        format!("{} bars ({} steps)", p.bars, p.arrangement_steps()),
-                        "Arrangement length (e edit: h/l ±1 bar · H/L ±8 bars · Enter exact)",
-                        true,
+                        format!("{} bars ({} steps)", p.bars.get(), p.arrangement_steps()),
+                        "Arrangement length (Click for exact · ←/→ ±1 bar)",
                     ),
                     SongPropRow::EndRule => (
                         "End Rule",
@@ -237,14 +229,12 @@ impl App {
                             EndRule::Stop => "Stop".into(),
                             EndRule::Continue => "Continue".into(),
                         },
-                        "Behavior at the end of the song arrangement (Loop / Stop / Continue)",
-                        true,
+                        "Behavior at the end of the song arrangement (Click to cycle)",
                     ),
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Boundary for live launches & cues (e edit: h/l cycle · c pick Cycle)",
-                        true,
+                        "Boundary for live launches & cues (Click to cycle)",
                     ),
                     SongPropRow::EditTiming => (
                         "Edit Timing",
@@ -252,8 +242,7 @@ impl App {
                             EditTiming::Now => "Immediate (next step)".into(),
                             EditTiming::Launch => "Follow Launch Quantize".into(),
                         },
-                        "When live song edits land during playback",
-                        true,
+                        "When live song edits land during playback (Click to toggle)",
                     ),
                     SongPropRow::LateTolerance => (
                         "Late Tolerance",
@@ -266,8 +255,7 @@ impl App {
                                 "s"
                             }
                         ),
-                        "Grace window (0–4 steps) after a boundary that still lands immediately · Enter exact",
-                        true,
+                        "Grace window (0–4 steps) after a boundary · Click for exact",
                     ),
                 };
                 SongPropRowView {
@@ -276,21 +264,21 @@ impl App {
                     value,
                     detail,
                     selected: i == state.cursor,
-                    adjustable,
                 }
             })
             .collect();
         let summary = format!(
             "{}  ·  {:.1} BPM  ·  {}  ·  {} {}  ·  {} bars",
             p.title,
-            p.bpm,
+            p.bpm.as_f64(),
             p.time_signature,
-            note_name(p.root_midi),
+            note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
             scale_label(&p.scale),
-            p.bars
+            p.bars.get()
         );
         Some(SongPropertiesView {
             rows,
+            scroll_offset: state.scroll_offset,
             title_editing: state.title_buf.clone(),
             dirty: self.dirty(),
             summary,
@@ -303,21 +291,18 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.modal.song_props().map_or(0, |sp| sp.cursor));
+        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
-            SongPropRow::Tempo => {
-                let delta = f64::from(direction) * if coarse { 10.0 } else { 1.0 };
-                let bpm = ((p.bpm + delta) * 10.0).round() / 10.0;
-                let bpm = bpm.clamp(20.0, 300.0);
-                self.commit_coalesced(
-                    vec![Edit::SetTempo { bpm }],
-                    format!("Tempo → {bpm:.1} BPM"),
-                    document::CoalesceKey::SongTempo,
-                    coalesce,
-                )
-            }
+            SongPropRow::Tempo => self.nudge_param(
+                ParamRef::Song {
+                    slot: ConductorSlotParam::Tempo,
+                },
+                direction,
+                coarse,
+                coalesce,
+            ),
             SongPropRow::TimeSignature => {
                 let steps = if coarse { 3 } else { 1 };
                 let mut ts = p.time_signature;
@@ -336,7 +321,11 @@ impl App {
                 let delta = i16::from(direction) * if coarse { 12 } else { 1 };
                 let root_midi = (i16::from(p.root_midi) + delta).clamp(0, 127) as u8;
                 let scale = p.scale.clone();
-                let label = format!("Key → {} {}", note_name(root_midi), scale_label(&scale));
+                let label = format!(
+                    "Key → {} {}",
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, &scale)),
+                    scale_label(&scale)
+                );
                 self.commit_coalesced(
                     vec![Edit::SetKey { root_midi, scale }],
                     label,
@@ -353,7 +342,11 @@ impl App {
                     spec = cycle_scale(current, direction);
                 }
                 let root_midi = p.root_midi;
-                let label = format!("Key → {} {}", note_name(root_midi), spec.label);
+                let label = format!(
+                    "Key → {} {}",
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, spec.intervals)),
+                    spec.label
+                );
                 self.commit_coalesced(
                     vec![Edit::SetKey {
                         root_midi,
@@ -375,16 +368,17 @@ impl App {
                 let next = (at + isize::from(direction)).rem_euclid(choices.len() as isize);
                 self.set_song_harmony(choices[next as usize])
             }
-            SongPropRow::Feel => {
-                let step = if coarse { 5.0 } else { 1.0 };
-                let percent = (p.feel.unwrap_or(0.0) * 100.0).round() + f32::from(direction) * step;
-                let bounds = cadence_core::material::SWING_AMOUNT;
-                let amount = (percent / 100.0).clamp(*bounds.start(), *bounds.end());
-                self.set_song_feel(Some(amount), coalesce)
-            }
+            SongPropRow::Feel => self.nudge_param(
+                ParamRef::Song {
+                    slot: ConductorSlotParam::Feel,
+                },
+                direction,
+                coarse,
+                coalesce,
+            ),
             SongPropRow::Bars => {
                 let delta = isize::from(direction) * if coarse { 8 } else { 1 };
-                let bars = (p.bars as isize + delta).clamp(1, MAX_BARS as isize) as usize;
+                let bars = (p.bars.get() as isize + delta).clamp(1, MAX_BARS as isize) as usize;
                 self.commit_coalesced(
                     vec![Edit::SetBars { bars }],
                     format!("Arrangement length → {bars} bars"),
@@ -441,16 +435,15 @@ impl App {
         }
     }
 
-    fn reset_song_property(&mut self) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.modal.song_props().map_or(0, |sp| sp.cursor));
+    pub(crate) fn reset_song_property(&mut self) -> Result<Outcome> {
+        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
         let defaults = Project::default();
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
-            SongPropRow::Tempo => self.commit(
-                vec![Edit::SetTempo { bpm: defaults.bpm }],
-                format!("Reset Tempo → {:.1} BPM", defaults.bpm),
-            ),
+            SongPropRow::Tempo => self.reset_param_default(ParamRef::Song {
+                slot: ConductorSlotParam::Tempo,
+            }),
             SongPropRow::TimeSignature => {
                 let edits = self.song_time_signature_edits(defaults.time_signature);
                 self.commit(
@@ -462,7 +455,10 @@ impl App {
                 let scale = p.scale.clone();
                 let label = format!(
                     "Reset Key Root → {} {}",
-                    note_name(defaults.root_midi),
+                    note_name_in_key(
+                        defaults.root_midi,
+                        key_prefers_flats(defaults.root_midi, &scale)
+                    ),
                     scale_label(&scale)
                 );
                 self.commit(
@@ -477,7 +473,7 @@ impl App {
                 let root_midi = p.root_midi;
                 let label = format!(
                     "Reset Scale → {} {}",
-                    note_name(root_midi),
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, &defaults.scale)),
                     scale_label(&defaults.scale)
                 );
                 self.commit(
@@ -489,12 +485,23 @@ impl App {
                 )
             }
             SongPropRow::Harmony => self.set_song_harmony(None),
-            SongPropRow::Feel => self.set_song_feel(None, false),
+            SongPropRow::Feel => {
+                let addr = ParamRef::Song {
+                    slot: ConductorSlotParam::Feel,
+                };
+                if self.session.performance().live_value(addr).is_some() {
+                    let name = self.param_label(addr);
+                    if let Some(released) = self.release_live_value(addr, &name)? {
+                        return Ok(released);
+                    }
+                }
+                self.set_song_feel(None, false)
+            }
             SongPropRow::Bars => self.commit(
                 vec![Edit::SetBars {
-                    bars: defaults.bars,
+                    bars: defaults.bars.get(),
                 }],
-                format!("Reset Arrangement length → {} bars", defaults.bars),
+                format!("Reset Arrangement length → {} bars", defaults.bars.get()),
             ),
             SongPropRow::EndRule => self.set_end_rule(defaults.end),
             SongPropRow::LaunchQuantize => {
@@ -528,24 +535,24 @@ impl App {
     pub(super) fn handle_song_properties(&mut self, key: KeyEvent) -> Result<Outcome> {
         let repeat = key.kind == KeyEventKind::Repeat;
         if let Some(mut buf) = self
-            .modal
+            .overlays
             .song_props_mut()
             .and_then(|sp| sp.title_buf.take())
         {
             match key.code {
-                KeyCode::Esc => {
-                    self.status = "Song rename cancelled".into();
+                crate::commands::dialog::CANCEL => {
+                    self.feedback.show("Song rename cancelled".into());
                     return Ok(Outcome::default());
                 }
-                KeyCode::Enter if !repeat => {
+                crate::commands::dialog::ACCEPT if !repeat => {
                     let trimmed =
                         match drafts::form::validate_printable_name("Song title", &buf, 120) {
                             Ok(valid) => valid,
                             Err(err) => {
-                                if let Some(sp) = self.modal.song_props_mut() {
+                                if let Some(sp) = self.overlays.song_props_mut() {
                                     sp.title_buf = Some(buf);
                                 }
-                                self.status = format!("{err:#}");
+                                self.feedback.show(format!("{err:#}"));
                                 return Ok(Outcome::default());
                             }
                         };
@@ -557,7 +564,7 @@ impl App {
                     )?;
                     return Ok(out);
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.clear();
                 }
                 KeyCode::Backspace => {
@@ -574,36 +581,35 @@ impl App {
                 }
                 _ => {}
             }
-            if let Some(sp) = self.modal.song_props_mut() {
+            if let Some(sp) = self.overlays.song_props_mut() {
                 sp.title_buf = Some(buf);
             }
             return Ok(Outcome::default());
         }
 
-        // Unbound Ctrl chords are ignored (Ctrl+z / Ctrl+Shift+z / Ctrl+r dispatch via CHORD_BINDINGS).
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Unbound Ctrl/Alt chords are ignored (Ctrl+z / Ctrl+Shift+z / Ctrl+r dispatch via CHORD_BINDINGS).
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
             return Ok(Outcome::default());
         }
 
-        if key.code == KeyCode::Esc {
-            if let Some(sp) = self.modal.song_props_mut() {
+        if key.code == crate::commands::dialog::CANCEL {
+            if let Some(sp) = self.overlays.song_props_mut() {
                 if sp.editing_values {
                     sp.editing_values = false;
-                    self.status = "Song Properties · browse mode".into();
+                    self.feedback.show("Song Properties · browse mode".into());
                     return Ok(Outcome::default());
                 }
             }
-            self.modal = ActiveModal::None;
-            self.input.mode = Mode::Normal;
-            self.status = "Closed Song Properties".into();
+            self.overlays.close_song_properties();
+            self.feedback.show("Closed Song Properties".into());
             return Ok(Outcome::default());
         }
 
-        let max_idx = SongPropRow::ALL.len() - 1;
-        let groups = SongPropRow::ALL.map(SongPropRow::group);
-
         let Some((cursor, editing_values)) = self
-            .modal
+            .overlays
             .song_props()
             .map(|sp| (sp.cursor, sp.editing_values))
         else {
@@ -611,104 +617,58 @@ impl App {
         };
         let active_row = SongPropRow::from_index(cursor);
         let sub_mode = if editing_values {
-            crate::keymap::OverlaySubMode::Edit
+            crate::commands::OverlaySubMode::Edit
         } else {
-            crate::keymap::OverlaySubMode::Browse
+            crate::commands::OverlaySubMode::Browse
         };
-        let Some(binding) = crate::keymap::resolve_song_props_binding(sub_mode, key.code) else {
+        let Some(binding) = crate::commands::resolve_property_binding(sub_mode, key.code) else {
             return Ok(Outcome::default());
         };
         if repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
 
-        use crate::keymap::SongPropsVerb;
+        use crate::commands::PropertyVerb;
         match binding.verb {
-            SongPropsVerb::Undo => return self.apply(Action::Undo),
-            SongPropsVerb::Redo => return self.apply(Action::Redo),
-            SongPropsVerb::EnterEdit => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.editing_values = true;
-                }
-                self.status =
-                    "SONG PROPS · EDIT · h/l adjust (H/L coarse) · j/k row · Bksp reset · Esc browse"
-                        .into();
-            }
-            SongPropsVerb::NextRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = (sp.cursor + 1).min(max_idx);
+            PropertyVerb::Navigate(movement) => {
+                if let Some(sp) = self.overlays.song_props_mut() {
+                    PropertySheet::move_cursor(
+                        &mut sp.cursor,
+                        &SongPropRow::ALL.map(SongPropRow::group),
+                        movement,
+                    );
                 }
             }
-            SongPropsVerb::PrevRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = sp.cursor.saturating_sub(1);
-                }
-            }
-            SongPropsVerb::FirstRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = 0;
-                }
-            }
-            SongPropsVerb::LastRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = max_idx;
-                }
-            }
-            SongPropsVerb::PageUp => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = sp.cursor.saturating_sub(6);
-                }
-            }
-            SongPropsVerb::PageDown => {
-                if let Some(sp) = self.modal.song_props_mut() {
-                    sp.cursor = (sp.cursor + 6).min(max_idx);
-                }
-            }
-            SongPropsVerb::NextGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, cursor, true) {
-                    if let Some(sp) = self.modal.song_props_mut() {
-                        sp.cursor = next;
-                    }
-                }
-            }
-            SongPropsVerb::PrevGroup => {
-                if let Some(next) = crate::jump_group_index(&groups, cursor, false) {
-                    if let Some(sp) = self.modal.song_props_mut() {
-                        sp.cursor = next;
-                    }
-                }
-            }
-            SongPropsVerb::PickCycleBoundary => {
+            PropertyVerb::PickCycleBoundary => {
                 if active_row == SongPropRow::LaunchQuantize {
                     return self.open_cycle_boundary_picker();
                 }
             }
-            SongPropsVerb::ActivateRow => return self.activate_song_property(active_row),
-            SongPropsVerb::Adjust { direction, coarse } => {
-                return self.adjust_song_property(direction, coarse, repeat);
+            PropertyVerb::ActivateRow => return self.activate_song_property(active_row),
+            PropertyVerb::Adjust(direction) => {
+                let is_coarse = key.modifiers.contains(KeyModifiers::SHIFT);
+                return self.adjust_song_property(direction, is_coarse, repeat);
             }
-            SongPropsVerb::ResetRow => return self.reset_song_property(),
+            PropertyVerb::ResetRow => return self.reset_song_property(),
         }
         Ok(Outcome::default())
     }
 
-    fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
+    pub(crate) fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
         match active_row {
             SongPropRow::Title => {
-                let title = self.doc.project().title.clone();
-                if let Some(sp) = self.modal.song_props_mut() {
+                let title = self.doc.project().title.to_string();
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.title_buf = Some(title);
                 }
-                self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
+                self.feedback.show("Rename Song".into());
                 Ok(Outcome::default())
             }
             SongPropRow::Tempo => self.begin_song_bpm_value_input(String::new()),
             SongPropRow::TimeSignature => self.begin_song_time_signature_value_input(String::new()),
             SongPropRow::KeyRoot => self.begin_song_key_root_value_input(String::new()),
             SongPropRow::Bars => self.begin_song_bars_value_input(String::new()),
-            SongPropRow::LateTolerance => {
-                self.begin_late_tolerance_value_input(String::new(), Mode::SongProperties)
-            }
+            SongPropRow::LateTolerance => self.begin_late_tolerance_value_input(String::new()),
             _ => self.adjust_song_property(1, false, false),
         }
     }

@@ -1,13 +1,21 @@
-//! Feature-gated third-party song format importers and exporters for Cadence.
+//! Edge persistence codecs (strict on-disk JSON/JSONL DTOs) and feature-gated
+//! third-party song format importers and exporters for Cadence.
 //!
-//! Each format lives in its own isolated submodule behind an explicit Cargo
-//! feature (e.g., `rbs` for clean-room ReBirth RB-338 `.rbs` import) and
-//! constructs strictly public [`cadence_core::material::Project`] values with
-//! zero runtime hooks into `cadence-core` or `cadence-engine`.
-//!
-//! Host and UI layers can route through the format-agnostic façade in this
-//! module so adding future formats (such as Standard MIDI `.mid`) does not
-//! require scattering per-format `#[cfg]` ladders across `cadence-app`.
+//! All on-disk `serde` schemas live here and construct strictly validated public
+//! `cadence-core` domain values with zero runtime hooks into `cadence-core`,
+//! `cadence-engine`, `cadence-app`, or `cadence-gui`.
+
+pub mod bundle;
+pub mod config;
+pub mod dto;
+pub mod filter_grooves;
+pub mod midi_profile;
+pub mod presets;
+pub mod preview;
+pub mod project;
+pub mod resources;
+pub mod samples;
+pub mod take;
 
 #[cfg(feature = "rbs")]
 pub mod rbs;
@@ -72,13 +80,72 @@ pub fn find_import_format_for_path(path: &Path) -> Option<&'static ImportFormatS
         .and_then(find_import_format_by_ext)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KnownFormatId {
+    Rbs,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KnownImportFormat {
+    id: KnownFormatId,
+    extensions: &'static [&'static str],
+    #[cfg_attr(feature = "rbs", allow(dead_code))]
+    label: &'static str,
+    #[cfg_attr(feature = "rbs", allow(dead_code))]
+    feature_flag: &'static str,
+}
+
+const KNOWN_IMPORT_FORMATS: &[KnownImportFormat] = &[KnownImportFormat {
+    id: KnownFormatId::Rbs,
+    extensions: &["rbs"],
+    label: "ReBirth .rbs",
+    feature_flag: "rbs",
+}];
+
+fn find_known_format_by_ext(ext: &str) -> Option<&'static KnownImportFormat> {
+    let trimmed = ext.trim_start_matches('.');
+    KNOWN_IMPORT_FORMATS.iter().find(|fmt| {
+        fmt.extensions
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+    })
+}
+
+fn require_known_format(
+    ext: &str,
+    context_path: Option<&Path>,
+) -> Result<&'static KnownImportFormat> {
+    let trimmed = ext.trim_start_matches('.');
+    if let Some(fmt) = find_known_format_by_ext(trimmed) {
+        return Ok(fmt);
+    }
+    let ext_lower = trimmed.to_ascii_lowercase();
+    match context_path {
+        Some(path) => bail!(
+            "Unsupported import format '.{ext_lower}' for {}",
+            path.display()
+        ),
+        None => bail!("Unsupported import format '.{ext_lower}'"),
+    }
+}
+
+#[cfg(not(feature = "rbs"))]
+fn disabled_format_err(fmt: &KnownImportFormat) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} support is disabled in this build (compile with --features {})",
+        fmt.label,
+        fmt.feature_flag
+    )
+}
+
 /// Returns true if `path` has a file extension belonging to a known external song
 /// import format, even when that format's Cargo feature is disabled in this build
 /// (allowing CLI/UI callers to surface actionable feature-enable diagnostics).
 pub fn is_known_import_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("rbs"))
+        .and_then(find_known_format_by_ext)
+        .is_some()
 }
 
 /// Maximum bounded read size for `path` if its extension matches an enabled import format.
@@ -88,10 +155,10 @@ pub fn max_import_bytes_for_path(path: &Path) -> Option<u64> {
 
 /// Format a concise human-readable header preview line for an external format payload.
 pub fn peek_import_header_bytes(ext: &str, bytes: &[u8], fallback_title: &str) -> Result<String> {
-    let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
-    match ext_lower.as_str() {
+    let fmt = require_known_format(ext, None)?;
+    match fmt.id {
         #[cfg(feature = "rbs")]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let info = rbs::peek_rbs_header_bytes(bytes, fallback_title)?;
             Ok(format!(
                 "ReBirth v{}.{} · \"{}\" · {} bars @ {:.1} BPM · {}",
@@ -108,11 +175,10 @@ pub fn peek_import_header_bytes(ext: &str, bytes: &[u8], fallback_title: &str) -
             ))
         }
         #[cfg(not(feature = "rbs"))]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let _ = (bytes, fallback_title);
-            bail!("ReBirth .rbs support is disabled in this build (compile with --features rbs)")
+            Err(disabled_format_err(fmt))
         }
-        other => bail!("Unsupported import format '.{other}'"),
     }
 }
 
@@ -123,57 +189,49 @@ pub fn import_bytes_with_presets(
     fallback_title: &str,
     catalog: &PresetCatalog,
 ) -> Result<ImportedProject> {
-    let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
-    match ext_lower.as_str() {
+    let fmt = require_known_format(ext, None)?;
+    match fmt.id {
         #[cfg(feature = "rbs")]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let (project, summary) =
                 rbs::import_rbs_bytes_with_presets(bytes, fallback_title, catalog)?;
             let status_line = summary.status_line();
             Ok(ImportedProject {
-                format_id: "rbs",
+                format_id: RBS_SPEC.id,
                 project,
                 status_line,
                 notices: summary.notices,
             })
         }
         #[cfg(not(feature = "rbs"))]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let _ = (bytes, fallback_title, catalog);
-            bail!("ReBirth .rbs support is disabled in this build (compile with --features rbs)")
+            Err(disabled_format_err(fmt))
         }
-        other => bail!("Unsupported import format '.{other}'"),
     }
 }
 
 /// Import an external song file from disk using `catalog` into a validated Cadence [`Project`].
 pub fn import_file_with_presets(path: &Path, catalog: &PresetCatalog) -> Result<ImportedProject> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let fmt = require_known_format(ext, Some(path))?;
+    match fmt.id {
         #[cfg(feature = "rbs")]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let (project, summary) = rbs::import_rbs_file_with_presets(path, catalog)?;
             let status_line = summary.status_line();
             Ok(ImportedProject {
-                format_id: "rbs",
+                format_id: RBS_SPEC.id,
                 project,
                 status_line,
                 notices: summary.notices,
             })
         }
         #[cfg(not(feature = "rbs"))]
-        "rbs" => {
+        KnownFormatId::Rbs => {
             let _ = catalog;
-            bail!("ReBirth .rbs support is disabled in this build (compile with --features rbs)")
+            Err(disabled_format_err(fmt))
         }
-        other => bail!(
-            "Unsupported import format '.{other}' for {}",
-            path.display()
-        ),
     }
 }
 

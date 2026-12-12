@@ -1,11 +1,18 @@
 //! Semantic Pattern deck view (sparse NoteEvents, Rhythm, Values, Variation, Apply transforms, smooth multi-use playheads).
-use crate::{kind_label, App, EditScope, Mode};
-use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
+use crate::layout::{MaterialEditScope, MaterialRackState, MaterialRackTab};
+use crate::{kind_label, App, EditScope};
+use cadence_core::material::{
+    Boundary, ContextMode, EvalContext, Id, NodeBody, NodeOverrideScope, NodeType, NodeValue,
+    Project, StepResolution, TransformOp, ValueUnit,
+};
 use cadence_core::mixer::EffectKind;
-use cadence_core::music::{note_name, scale_label, NoteEvent};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::music::{
+    analyze_chord, key_prefers_flats, note_name_in_key, scale_label, scale_short_label, NoteEvent,
+};
+use cadence_core::params::{NodeParam, ParamRef, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct PatternDeckView {
@@ -33,36 +40,285 @@ pub struct PatternDeckView {
     pub page_start: usize,
     pub page_steps: usize,
     pub cursor: usize,
-    pub insert_mode: bool,
-    pub edit_mode: bool,
+    pub phrase_bloom_active: bool,
     pub selected_voice: usize,
     pub voice_readout: Option<String>,
     pub focused: bool,
     pub root_note: String,
     pub scale_name: &'static str,
+    pub scale_short_name: &'static str,
     pub root_pc: u8,
+    pub prefers_flats: bool,
     pub scale_pcs: [bool; 12],
     pub playback_status: String,
     pub playheads: Vec<PatternPlayhead>,
     pub sources: Vec<PatternSourceChip>,
     pub consumers: Vec<PatternConsumerChip>,
-    pub source_previews: Vec<SourcePreviewStrip>,
+    pub selected_step_range: Option<(usize, usize)>,
+    pub selected_pitch_range: Option<(u8, u8)>,
+    pub selected_notes: Vec<(usize, u8)>,
+    /// True while the vertical pitch viewport is locked during pointer note authoring so the
+    /// piano roll does not auto-recenter around newly painted notes.
+    pub pitch_viewport_locked: bool,
+    pub material_rack: Option<Box<MaterialRackView>>,
+    pub transform_stage: Option<Box<TransformStageView>>,
     pub content: PatternContentView,
+}
+
+/// Typed musical stream carried between Material Rack stages and Patchbay ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaterialStreamKind {
+    Notes,
+    Rhythm,
+    Degrees,
+    Normalized,
+}
+
+impl MaterialStreamKind {
+    pub fn from_node_type(ty: NodeType) -> Self {
+        match ty {
+            NodeType::Notes => Self::Notes,
+            NodeType::Rhythm => Self::Rhythm,
+            NodeType::Values(ValueUnit::Degrees) => Self::Degrees,
+            NodeType::Values(ValueUnit::Normalized) => Self::Normalized,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Notes => "Notes",
+            Self::Rhythm => "Rhythm",
+            Self::Degrees => "Degrees",
+            Self::Normalized => "Values",
+        }
+    }
+}
+
+/// One clickable stage chip in the Material Rack top strip (root source -> transforms -> output).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialStageChipView {
+    pub authored_id: Id,
+    pub id: Id,
+    pub name: String,
+    pub kind_tag: &'static str,
+    pub detail: String,
+    pub stream_kind: MaterialStreamKind,
+    pub bypassed: bool,
+    pub can_bypass: bool,
+    pub pointer_count: usize,
+    pub active: bool,
+    pub is_output: bool,
+    pub is_side_source: bool,
+    pub pinned_monitor: bool,
+    pub override_badge: Option<&'static str>,
+    pub mini_activity: Vec<f32>,
+}
+
+/// One typed side-input pill exposed alongside the focused transform stage in the Material Rack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialSideInputPillView {
+    pub side_index: usize,
+    pub role_label: &'static str,
+    pub authored_id: Id,
+    pub id: Id,
+    pub name: String,
+    pub kind_tag: &'static str,
+    pub stream_kind: MaterialStreamKind,
+    pub override_badge: Option<&'static str>,
+}
+
+/// One stage entry inside the collapsible `Trace step` provenance ribbon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialTraceStageView {
+    pub node_id: Id,
+    pub name: String,
+    pub kind_tag: &'static str,
+    pub stage_step: usize,
+    pub status_text: String,
+    pub muted_here: bool,
+    pub active: bool,
+}
+
+/// Lens-level live bottom monitor strip (`Placement Out` + up to 2 user-pinned stages).
+#[derive(Clone, Debug)]
+pub struct MaterialMonitorStripView {
+    pub id: Id,
+    pub name: String,
+    pub badge: &'static str,
+    pub kind_label: &'static str,
+    pub stream_kind: MaterialStreamKind,
+    pub period: usize,
+    pub is_output: bool,
+    pub kind: SourcePreviewKind,
+}
+
+/// One typed input port on a Material Patchbay node card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialPatchbayPortView {
+    pub role_label: &'static str,
+    pub stream_kind: MaterialStreamKind,
+    /// The indexed side slot when repatching is available in this edit scope.
+    pub side_index: Option<usize>,
+}
+
+/// One node card inside the Material Patchbay DAG view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialPatchbayNodeView {
+    pub id: Id,
+    pub name: String,
+    pub kind_tag: &'static str,
+    pub summary: String,
+    pub stream_kind: MaterialStreamKind,
+    pub col: usize,
+    pub row: usize,
+    pub pointer_count: usize,
+    pub bypassed: bool,
+    pub can_bypass: bool,
+    pub active: bool,
+    pub is_output: bool,
+    pub pinned_monitor: bool,
+    pub inputs: Vec<MaterialPatchbayPortView>,
+    /// Peak reading for this stage at the inspected output step. A missing
+    /// reading is distinct from a sampled rest (`Some(0.0)`).
+    pub activity: Option<f32>,
+}
+
+/// One typed cable connecting two upstream/downstream nodes inside the Material Patchbay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialPatchbayCableView {
+    pub from_node: Id,
+    pub to_node: Id,
+    pub from_col: usize,
+    pub from_row: usize,
+    pub to_col: usize,
+    pub to_row: usize,
+    pub to_input_index: usize,
+    pub is_side_input: bool,
+    pub role_label: &'static str,
+    pub stream_kind: MaterialStreamKind,
+    pub bypassed: bool,
+    pub highlighted: bool,
+}
+
+/// Topological left-to-right Patchbay DAG view of the Material Rack's upstream composition graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialPatchbayView {
+    pub viewport: crate::layout::GraphViewport,
+    pub col_count: usize,
+    pub nodes: Vec<MaterialPatchbayNodeView>,
+    pub cables: Vec<MaterialPatchbayCableView>,
+    pub output_node_id: Id,
+}
+
+impl MaterialPatchbayView {
+    /// Read each participating branch once per distinct source clock. A
+    /// shared motif reached at multiple phases shows the strongest onset.
+    fn sample(&mut self, project: &Project, ctx: &EvalContext<'_>, step: i64) {
+        let mut levels = HashMap::<Id, f32>::with_capacity(self.nodes.len());
+        let result = project.visit_material_step(ctx, self.output_node_id, step, |id, value| {
+            if let Some(level) = material_level(value) {
+                let peak = levels.entry(id).or_default();
+                *peak = peak.max(level);
+            }
+        });
+        if result.is_ok() {
+            for node in &mut self.nodes {
+                node.activity = levels.get(&node.id).copied();
+            }
+        }
+    }
+}
+
+fn material_level(value: &NodeValue) -> Option<f32> {
+    match value {
+        NodeValue::Notes(events) => Some(
+            events
+                .iter()
+                .flat_map(|event| {
+                    std::iter::once(event.velocity.as_f32())
+                        .chain(event.chord.iter().map(|tone| tone.velocity.as_f32()))
+                })
+                .fold(0.0, f32::max),
+        ),
+        NodeValue::Rhythm(hit) => Some(if *hit { 1.0 } else { 0.0 }),
+        NodeValue::Value(value) => value.is_finite().then(|| value.abs() / (1.0 + value.abs())),
+    }
+}
+
+/// Complete Material Rack Lens header, stage chain, provenance trace, live monitors, and Patchbay.
+#[derive(Clone, Debug)]
+pub struct MaterialRackView {
+    pub destination: Option<super::SoundDestination>,
+    pub tab: MaterialRackTab,
+    pub output_node_id: Id,
+    pub output_name: String,
+    pub focused_stage_id: Id,
+    pub focused_authored_id: Id,
+    pub stages: Vec<MaterialStageChipView>,
+    pub side_inputs: Vec<MaterialSideInputPillView>,
+    pub edit_scope: MaterialEditScope,
+    pub available_section: Option<(Id, String)>,
+    pub available_visit: Option<(Id, String)>,
+    pub available_placement: Option<Id>,
+    pub has_active_scope_override: bool,
+    pub uses_count: usize,
+    pub trace_open: bool,
+    pub trace_summary: Option<String>,
+    pub trace_ribbon: Vec<MaterialTraceStageView>,
+    pub pin_output_monitor: bool,
+    pub monitors: Vec<MaterialMonitorStripView>,
+    pub patchbay: Option<MaterialPatchbayView>,
+}
+
+/// One live rotary control dial exposed inside the Pattern Lens Transform Split View.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformControlView {
+    pub param: NodeParam,
+    pub address: ParamRef,
+    pub label: &'static str,
+    pub value_label: String,
+    pub base_norm: f32,
+    pub effective_norm: Option<f32>,
+    pub bipolar: bool,
+    pub controlled: bool,
+}
+
+/// Compact upstream source visualization paired above live transformed output in Transform Split View.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformUpstreamPreview {
+    Notes {
+        /// `(step_rel, midi, gate)` evaluated from the upstream source across the visible page.
+        notes: Vec<(usize, u8, f32)>,
+        pitch_range: (u8, u8),
+    },
+    Rhythm {
+        hits: Vec<bool>,
+    },
+    Values {
+        points: Vec<f32>,
+    },
+}
+
+/// Structured Transform / Variation split-stage model pairing an Upstream Source mini-roll
+/// above live evaluated output with bottom rotary transform dials and toggles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformStageView {
+    pub node_id: Id,
+    pub is_apply: bool,
+    pub bypassed: bool,
+    pub op_label: String,
+    pub mode_label: Option<String>,
+    pub source_node_id: Id,
+    pub source_name: String,
+    pub source_kind_label: String,
+    pub upstream_preview: TransformUpstreamPreview,
+    pub controls: Vec<TransformControlView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatternConsumerChip {
     pub label: String,
     pub detail: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct SourcePreviewStrip {
-    pub id: Id,
-    pub name: String,
-    pub kind_label: &'static str,
-    pub period: usize,
-    pub kind: SourcePreviewKind,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +356,13 @@ pub enum PatternContentView {
         steps: Vec<PatternNoteStep>,
         /// Sub-step resolved events across the visible page (for subdivided slots, retriggers, Arp, Ratchet, Swing, TimeScale, Stack).
         sub_notes: Vec<SubStepNoteView>,
+        /// Concurrent pitched ghost notes from unmuted non-kit sibling lanes.
+        ghost_notes: Vec<GhostNoteView>,
+        ghosts_visible: bool,
+        /// Persistent non-blocking 10-petal `Phrase Bloom` polar continuation ring (`W E R T` / `S D F G` / `A` / `X`).
+        compose_halo: Option<ComposeContinuationView>,
+        /// True when the `/` rational Tuplet Subdivision Prompt (`÷2..5`) is active.
+        tuplet_split_prompt: bool,
         pitch_range: (u8, u8),
         /// Compact `(midi, zone_name)` labels for multi-zone Kit instruments, sorted ascending by MIDI.
         zone_labels: Vec<(u8, String)>,
@@ -111,7 +374,7 @@ pub enum PatternContentView {
         unit: ValueUnit,
         mode: ValueMode,
         range: (f32, f32),
-        /// Dense sampled curve `(relative_step, value)` across `0..=page_steps`.
+        /// Curve vertices across `0..=page_steps`. Holds include both sides of each discontinuity.
         curve: Vec<(f64, f32)>,
         /// Authored breakpoint diamonds `(relative_step, value)` inside the visible page.
         points: Vec<(f64, f32)>,
@@ -130,9 +393,44 @@ impl PatternContentView {
     }
 }
 
+/// Pitched sibling-lane ghost capsule rendered softly behind foreground notes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GhostNoteView {
+    pub step_rel: usize,
+    pub offset: f32,
+    pub midi: u8,
+    pub gate: f32,
+    pub lane_id: Id,
+}
+
+/// One petal of the 10-petal `Phrase Bloom` polar continuation ring.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposePetalView {
+    pub key: char,
+    pub angle_deg: f32,
+    pub label: &'static str,
+    pub degree_delta: Option<i16>,
+    pub preview_label: String,
+    pub target_pitches: Vec<u8>,
+}
+
+/// Persistent note-anchored 10-petal `Phrase Bloom` Compose Halo view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposeContinuationView {
+    pub anchor_step_rel: Option<usize>,
+    pub anchor_offset: f32,
+    pub anchor_midi: u8,
+    pub dur_ticks: u32,
+    pub dur_label: String,
+    pub dotted: bool,
+    pub petals: Vec<ComposePetalView>,
+}
+
 /// One resolved note event with fractional sub-step timing `offset ∈ [0.0, 1.0)`.
 #[derive(Clone, Debug)]
 pub struct SubStepNoteView {
+    /// Pitch-sorted index in the owning step. Retriggers share the same authored voice.
+    pub voice: usize,
     pub step_rel: usize,
     pub step_index: usize,
     pub offset: f32,
@@ -169,6 +467,8 @@ pub struct PatternNoteStep {
     pub chord: Vec<(u8, f32, f32)>,
     /// All active voices at this step sorted ascending by MIDI pitch (`0` = lowest).
     pub voices: Vec<PatternVoiceView>,
+    /// Recognized harmonic chord symbol (`"Cmaj7"`, `"Dm9"`, `"C/E"`) when `voices.len() >= 2` on melodic instruments.
+    pub chord_symbol: Option<String>,
     /// True when this step is authored in `Placement.exceptions` or `Variation.changes`.
     pub overridden: bool,
     /// True when viewing a `Placement` exception scope or a `Variation` and this step inherits from base.
@@ -194,12 +494,12 @@ pub struct PatternRhythmStep {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct PatternViewTarget {
+pub(super) struct PatternViewTarget<'a> {
+    pub state: &'a crate::layout::DeckState,
     pub node_id: Option<Id>,
     pub scope: EditScope,
-    pub cursor: usize,
-    pub source_cursor: usize,
     pub focused: bool,
+    pub pinned: bool,
 }
 
 fn format_step_event_badge(
@@ -224,85 +524,106 @@ fn format_step_event_badge(
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-struct SubNoteCollector<'a> {
-    min_midi: &'a mut u8,
-    max_midi: &'a mut u8,
-    sub_notes: &'a mut Vec<SubStepNoteView>,
-}
-
-impl SubNoteCollector<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn push_event(
-        &mut self,
-        project: &Project,
-        rel: usize,
-        step_index: usize,
-        ev_idx: usize,
-        offset: f32,
-        ev: &NoteEvent,
-        selected: bool,
-        focused_slot: Option<crate::editing::StepVoiceSlot>,
-    ) {
-        let emidi = project.midi_of(ev.pitch);
-        *self.min_midi = (*self.min_midi).min(emidi);
-        *self.max_midi = (*self.max_midi).max(emidi);
-        self.sub_notes.push(SubStepNoteView {
-            step_rel: rel,
-            step_index,
-            offset: offset.clamp(0.0, 0.9999),
-            midi: emidi,
-            note_name: note_name(emidi),
-            velocity: ev.velocity,
-            gate: ev.gate,
-            primary: true,
-            selected,
-            focused_voice: focused_slot == Some(crate::editing::StepVoiceSlot::Event(ev_idx)),
-        });
-        for (tone_idx, tone) in ev.chord.iter().enumerate() {
-            let cmidi = project.midi_of(tone.pitch);
-            *self.min_midi = (*self.min_midi).min(cmidi);
-            *self.max_midi = (*self.max_midi).max(cmidi);
-            self.sub_notes.push(SubStepNoteView {
+/// Project the exact voice order used by the editor. A repeated pitch may name
+/// multiple distinct voices within the same step.
+fn append_sub_notes(
+    sub_notes: &mut Vec<SubStepNoteView>,
+    sorted: &[crate::editing::StepVoiceInfo],
+    voices: &[PatternVoiceView],
+    rel: usize,
+    step_index: usize,
+    selected: bool,
+    expand_retriggers: bool,
+) {
+    let start = sub_notes.len();
+    for (voice, (item, view)) in sorted.iter().zip(voices).enumerate() {
+        let offset = item.properties.offset;
+        let repeats = if expand_retriggers {
+            item.properties.retrigger.max(1)
+        } else {
+            1
+        };
+        let span = if repeats > 1 {
+            sorted
+                .iter()
+                .map(|v| v.properties.offset)
+                .filter(|&other| other > offset + 1e-6)
+                .fold(1.0, f32::min)
+                - offset
+        } else {
+            0.0
+        };
+        for repeat in 0..repeats {
+            let t = offset + span.max(1e-4) * (f32::from(repeat) / f32::from(repeats));
+            sub_notes.push(SubStepNoteView {
+                voice,
                 step_rel: rel,
                 step_index,
-                offset: offset.clamp(0.0, 0.9999),
-                midi: cmidi,
-                note_name: note_name(cmidi),
-                velocity: tone.velocity,
-                gate: tone.gate,
-                primary: false,
+                offset: t.clamp(0.0, 0.9999),
+                midi: view.midi,
+                note_name: view.note_name.clone(),
+                velocity: view.velocity,
+                gate: view.gate,
+                primary: matches!(item.slot, crate::editing::StepVoiceSlot::Event(_)),
                 selected,
-                focused_voice: focused_slot
-                    == Some(crate::editing::StepVoiceSlot::Chord {
-                        event: ev_idx,
-                        tone: tone_idx,
-                    }),
+                focused_voice: repeat == 0 && view.selected,
             });
         }
     }
+    sub_notes[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
 }
 
 impl App {
     pub(super) fn build_pattern_view(
         &self,
-        target: PatternViewTarget,
+        target: PatternViewTarget<'_>,
         snapshot: &AudioSnapshot,
     ) -> PatternDeckView {
         let PatternViewTarget {
+            state,
             node_id,
             scope,
-            cursor,
-            source_cursor,
             focused,
+            pinned,
         } = target;
+        let selection = state.position.selection();
+        let cursor = state.position.step();
+        let note_voice = state.position.voice();
+        let source_cursor = state.position.source();
+        let zoom = state.pattern_zoom();
+        let step_scroll = state.pattern_step_scroll;
+        let free_pan = state.pattern_free_pan;
+        let material = state.material;
         let project = self.project();
-        let root_pc = project.root_midi % 12;
+        let fallback_step = material.occurrence.map_or_else(
+            || self.live_query_time(snapshot).max(0.0).floor() as u64,
+            |at| u64::from(at.song_step),
+        );
+        let key_for_step = |step_index: usize| -> (u8, &[i8]) {
+            match scope {
+                EditScope::Placement(pid) => self
+                    .block(pid)
+                    .and_then(|block| {
+                        let pl = block.as_play()?;
+                        let song_step =
+                            (i64::from(pl.start_step) + step_index as i64).max(0) as u64;
+                        let owner =
+                            project.conductor_owner(song_step, pl.context, block.home.instance());
+                        Some(project.key_for(song_step, owner))
+                    })
+                    .unwrap_or_else(|| project.key_at(fallback_step)),
+                EditScope::Definition => project.key_at(fallback_step),
+            }
+        };
+        let (key_root, key_scale) = key_for_step(cursor);
+        let prefers_flats = key_prefers_flats(key_root, key_scale);
+        let root_pc = key_root % 12;
         let mut scale_pcs = [false; 12];
-        for &interval in &project.scale {
-            let pc = (i16::from(project.root_midi) + i16::from(interval)).rem_euclid(12) as usize;
+        for &interval in key_scale {
+            let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
             scale_pcs[pc] = true;
         }
-        let meter = self.editing_time_signature();
+        let meter = self.material_meter(material.occurrence);
         let steps_per_bar = meter.steps_per_bar();
         let steps_per_beat = meter.steps_per_beat();
         let Some(node) = node_id.and_then(|id| self.node(id)) else {
@@ -317,33 +638,39 @@ impl App {
                 bypassed: false,
                 pointer_count: 0,
                 is_placement_scope: false,
-                zoom: self.view_state.pattern_zoom,
+                zoom,
                 period: steps_per_bar,
                 steps_per_bar,
                 steps_per_beat,
                 page_start: 0,
                 page_steps: steps_per_bar,
                 cursor: 0,
-                insert_mode: false,
-                edit_mode: false,
+                phrase_bloom_active: false,
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
-                root_note: note_name(project.root_midi),
-                scale_name: scale_label(&project.scale),
+                root_note: note_name_in_key(key_root, prefers_flats),
+                scale_name: scale_label(key_scale),
+                scale_short_name: scale_short_label(key_scale),
                 root_pc,
+                prefers_flats,
                 scale_pcs,
                 playback_status: String::new(),
                 playheads: Vec::new(),
                 sources: Vec::new(),
                 consumers: Vec::new(),
-                source_previews: Vec::new(),
+                selected_step_range: None,
+                selected_pitch_range: None,
+                selected_notes: Vec::new(),
+                pitch_viewport_locked: false,
+                material_rack: None,
+                transform_stage: None,
                 content: PatternContentView::Empty,
             };
         };
 
         let length = self.length_of(Some(node.id), scope).max(1);
-        let visible_steps = self.pattern_visible_steps(length);
+        let (visible_steps, effective_zoom) = Self::pattern_window(length, steps_per_bar, zoom);
         let observed_step = self.observed_transport_step(snapshot);
         let request = self.playback_request_of(Some(node.id), scope, observed_step);
         let projection = request.and_then(|req| {
@@ -356,13 +683,28 @@ impl App {
             .ok()
         });
         let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
-            self.follow
+            self.session
+                .follow()
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
-        let page_start = page
-            .map_or((cursor / visible_steps) * visible_steps, |p| p.start)
-            .min(length.saturating_sub(1));
+        // Only active Follow may move an unfocused, unpinned tile. Keep its
+        // independent scroll origin intact when pinning or suspending Follow.
+        let follow_active = self.session.follow().active();
+        let local_viewport = if focused {
+            !follow_active
+                && free_pan
+                && Some(node.id) == self.selected_node()
+                && scope == self.workspace.pattern_scope()
+        } else {
+            pinned || !follow_active
+        };
+        let page_start = if local_viewport {
+            step_scroll.min(length.saturating_sub(visible_steps))
+        } else {
+            page.map_or((cursor / visible_steps) * visible_steps, |p| p.start)
+                .min(length.saturating_sub(1))
+        };
         let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
 
         let markers = projection.map(|p| p.markers).unwrap_or_default();
@@ -434,7 +776,10 @@ impl App {
 
         let content = match &node.body {
             NodeBody::Values {
-                unit, mode, points, ..
+                unit,
+                mode,
+                points,
+                period,
             } => {
                 let (low, high) = if *unit == ValueUnit::Degrees {
                     let mut lo = -7.0_f32;
@@ -447,8 +792,7 @@ impl App {
                 } else {
                     (0.0_f32, 1.0_f32)
                 };
-                let curve = sample_value_curve(project, node.id, page_start, page_steps);
-                let visible_points = points
+                let visible_points: Vec<_> = points
                     .iter()
                     .filter(|p| {
                         let s = p.step as usize;
@@ -456,7 +800,18 @@ impl App {
                     })
                     .map(|p| ((p.step as usize - page_start) as f64, p.value))
                     .collect();
-                let cursor_value = project.value_at(node.id, cursor as f64).unwrap_or(0.0);
+                let at = |step: usize| {
+                    cadence_core::material::eval_value_points(*period, *mode, points, step as f64)
+                        .unwrap_or_default()
+                };
+                let curve = authored_curve(
+                    *mode,
+                    &visible_points,
+                    page_steps,
+                    at(page_start),
+                    at(page_start + page_steps),
+                );
+                let cursor_value = at(cursor);
                 let cursor_authored = points.iter().any(|p| p.step as usize == cursor);
                 PatternContentView::Values {
                     unit: *unit,
@@ -536,7 +891,6 @@ impl App {
                     let mut steps = Vec::with_capacity(page_steps);
                     let mut sub_notes = Vec::new();
                     let mut has_substep_detail = false;
-                    let mut ev_buf = Vec::with_capacity(4);
                     let mut min_midi = 127u8;
                     let mut max_midi = 0u8;
                     let base_period = if is_variation {
@@ -550,26 +904,30 @@ impl App {
                     };
 
                     for (rel, step_index) in (page_start..page_start + page_steps).enumerate() {
+                        let (step_root, step_scale) = key_for_step(step_index);
+                        let step_prefers_flats = key_prefers_flats(step_root, step_scale);
                         let events: Vec<NoteEvent> =
                             match self.value_of(Some(node.id), scope, step_index) {
                                 Ok(NodeValue::Notes(evs)) => evs,
                                 _ => Vec::new(),
                             };
                         let active = !events.is_empty();
-                        let sorted_voices = crate::editing::step_voices_sorted(project, &events);
+                        let sorted_voices = crate::editing::step_voices_sorted_in_key(
+                            step_root, step_scale, &events,
+                        );
                         let clamped_voice = if sorted_voices.is_empty() {
                             0
                         } else {
-                            self.note_voice.min(sorted_voices.len() - 1)
+                            note_voice.min(sorted_voices.len() - 1)
                         };
                         let voices: Vec<PatternVoiceView> = sorted_voices
                             .iter()
                             .enumerate()
                             .map(|(vi, v)| PatternVoiceView {
                                 midi: v.midi,
-                                note_name: v.name(),
-                                velocity: v.velocity,
-                                gate: v.gate,
+                                note_name: v.name_in_key(step_prefers_flats),
+                                velocity: v.properties.velocity.as_f32(),
+                                gate: v.properties.gate.as_f32(),
                                 is_root: v.slot.is_root(),
                                 selected: step_index == cursor && vi == clamped_voice,
                             })
@@ -577,30 +935,30 @@ impl App {
 
                         let mut chord = Vec::new();
                         let (midi, velocity, gate) = if let Some(first) = events.first() {
-                            let primary_midi = project.midi_of(first.pitch);
+                            let primary_midi = first.pitch.midi(step_root, step_scale);
                             min_midi = min_midi.min(primary_midi);
                             max_midi = max_midi.max(primary_midi);
                             for tone in &first.chord {
-                                let cmidi = project.midi_of(tone.pitch);
+                                let cmidi = tone.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(cmidi);
                                 max_midi = max_midi.max(cmidi);
-                                chord.push((cmidi, tone.velocity, tone.gate));
+                                chord.push((cmidi, tone.velocity.as_f32(), tone.gate.as_f32()));
                             }
                             for extra in events.iter().skip(1) {
-                                let emidi = project.midi_of(extra.pitch);
+                                let emidi = extra.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(emidi);
                                 max_midi = max_midi.max(emidi);
-                                chord.push((emidi, extra.velocity, extra.gate));
+                                chord.push((emidi, extra.velocity.as_f32(), extra.gate.as_f32()));
                                 for tone in &extra.chord {
-                                    let cmidi = project.midi_of(tone.pitch);
+                                    let cmidi = tone.pitch.midi(step_root, step_scale);
                                     min_midi = min_midi.min(cmidi);
                                     max_midi = max_midi.max(cmidi);
-                                    chord.push((cmidi, tone.velocity, tone.gate));
+                                    chord.push((cmidi, tone.velocity.as_f32(), tone.gate.as_f32()));
                                 }
                             }
-                            (primary_midi, first.velocity, first.gate)
+                            (primary_midi, first.velocity.as_f32(), first.gate.as_f32())
                         } else {
-                            (project.root_midi, 0.8, 1.0)
+                            (step_root, 0.8, 1.0)
                         };
 
                         let first_cond = events.iter().find(|e| !e.condition.is_always());
@@ -631,83 +989,39 @@ impl App {
                                 node.body,
                                 NodeBody::Notes { .. } | NodeBody::Variation { .. }
                             );
-                        let mut collector = SubNoteCollector {
-                            min_midi: &mut min_midi,
-                            max_midi: &mut max_midi,
-                            sub_notes: &mut sub_notes,
-                        };
-                        let focused_slot = (step_index == cursor)
-                            .then(|| sorted_voices.get(clamped_voice).map(|v| v.slot))
-                            .flatten();
-                        if (is_placement_scope && overridden) || authored_definition {
-                            if events.len() > 1
-                                || events.iter().any(|e| e.offset > 0.001 || e.retrigger > 1)
-                            {
-                                has_substep_detail = true;
-                            }
-                            for (ev_idx, ev) in events.iter().enumerate() {
-                                let repeats = ev.retrigger.max(1);
-                                let span = (1.0 - ev.offset.clamp(0.0, 0.9999)).max(0.05);
-                                for r in 0..repeats {
-                                    let off =
-                                        ev.offset + span * (f32::from(r) / f32::from(repeats));
-                                    collector.push_event(
-                                        project,
-                                        rel,
-                                        step_index,
-                                        ev_idx,
-                                        off,
-                                        ev,
-                                        step_index == cursor,
-                                        if r == 0 { focused_slot } else { None },
-                                    );
-                                }
-                            }
+                        let expand_retriggers =
+                            (is_placement_scope && overridden) || authored_definition;
+                        has_substep_detail |= events.len() > 1
+                            || events.iter().any(|event| {
+                                event.offset > 0.001 || (expand_retriggers && event.retrigger > 1)
+                            });
+                        append_sub_notes(
+                            &mut sub_notes,
+                            &sorted_voices,
+                            &voices,
+                            rel,
+                            step_index,
+                            step_index == cursor,
+                            expand_retriggers,
+                        );
+
+                        let chord_symbol = if voices.len() >= 2 {
+                            let voice_midis: Vec<u8> = voices.iter().map(|v| v.midi).collect();
+                            analyze_chord(&voice_midis).map(|c| c.name_in_key(step_prefers_flats))
                         } else {
-                            let eval_time = match scope {
-                                EditScope::Definition => Some(step_index as i64),
-                                EditScope::Placement(pid) => self.placement(pid).map(|(_, pl)| {
-                                    pl.pattern_time(i64::from(pl.start_step) + step_index as i64)
-                                }),
-                            };
-                            if let Some(t) = eval_time {
-                                ev_buf.clear();
-                                if cadence_core::evaluate::evaluate_notes_into(
-                                    project,
-                                    node.id,
-                                    t,
-                                    &mut ev_buf,
-                                )
-                                .is_ok()
-                                {
-                                    if ev_buf.len() > 1 || ev_buf.iter().any(|e| e.offset > 0.001) {
-                                        has_substep_detail = true;
-                                    }
-                                    for (ev_idx, ev) in ev_buf.iter().enumerate() {
-                                        collector.push_event(
-                                            project,
-                                            rel,
-                                            step_index,
-                                            ev_idx,
-                                            ev.offset,
-                                            &ev.event,
-                                            step_index == cursor,
-                                            None,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                            None
+                        };
 
                         steps.push(PatternNoteStep {
                             step_index,
                             active,
                             midi,
-                            note_name: note_name(midi),
+                            note_name: note_name_in_key(midi, step_prefers_flats),
                             velocity,
                             gate,
                             chord,
                             voices,
+                            chord_symbol,
                             overridden,
                             inherited,
                             conditional,
@@ -722,38 +1036,64 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
-                    let node_inst = self.node_instrument_id(node.id, scope);
+                    let node_rack = self.workspace.material_rack_destination(
+                        project,
+                        node.id,
+                        scope,
+                        Some(&state.material),
+                    );
                     let kit_layout =
-                        node_inst.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-                    let zone_labels = node_inst
+                        node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+                    let zone_labels = node_rack
                         .map(|id| crate::navigation::kit_zone_labels(project, id))
                         .unwrap_or_default();
-                    let pitch_range = if min_midi <= max_midi {
-                        if let Some(kit) = kit_layout.filter(|k| {
-                            k.is_compact() && min_midi <= k.max_midi && max_midi >= k.min_midi
-                        }) {
-                            let (kit_lo, kit_hi) = kit.empty_pitch_range();
-                            (
-                                min_midi.saturating_sub(1).min(kit_lo),
-                                max_midi.saturating_add(1).max(kit_hi).min(127),
-                            )
-                        } else {
-                            (
-                                min_midi.saturating_sub(3),
-                                max_midi.saturating_add(3).min(127),
-                            )
+                    if !zone_labels.is_empty() {
+                        for st in &mut steps {
+                            st.chord_symbol = None;
                         }
-                    } else if let Some(kit) = kit_layout {
-                        kit.empty_pitch_range()
-                    } else {
-                        (
-                            project.root_midi.saturating_sub(5),
-                            project.root_midi.saturating_add(14).min(127),
+                    }
+                    let ghost_notes = if state.bloom.ghosts_visible() && zone_labels.is_empty() {
+                        self.collect_sibling_ghost_notes(
+                            node.id,
+                            scope,
+                            state.material.occurrence,
+                            page_start,
+                            page_steps,
+                            (&mut min_midi, &mut max_midi),
                         )
+                    } else {
+                        Vec::new()
                     };
+                    let compose_halo = if focused {
+                        self.build_pattern_compose_halo(
+                            node.id, scope, page_start, page_steps, cursor, length,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(ref halo) = compose_halo {
+                        min_midi = min_midi.min(halo.anchor_midi);
+                        max_midi = max_midi.max(halo.anchor_midi);
+                    }
+                    let natural_pitch_range = resolve_notes_pitch_range(
+                        min_midi,
+                        max_midi,
+                        kit_layout.as_ref(),
+                        key_root,
+                    );
+                    let pitch_range = state
+                        .position
+                        .locked_range(node.id, scope)
+                        .unwrap_or(natural_pitch_range);
+                    let tuplet_split_prompt =
+                        compose_halo.is_some() && state.bloom.choosing_tuplet();
                     PatternContentView::Notes {
                         steps,
                         sub_notes,
+                        ghost_notes,
+                        ghosts_visible: state.bloom.ghosts_visible(),
+                        compose_halo,
+                        tuplet_split_prompt,
                         pitch_range,
                         zone_labels,
                     }
@@ -761,98 +1101,20 @@ impl App {
             },
         };
 
-        let pointer_count = project.pointer_counts().get(&node.id).copied().unwrap_or(0);
-        let scope_label = match scope {
-            EditScope::Definition => match (is_variation, pointer_count >= 2) {
-                (true, true) => "SHARED VARIATION".into(),
-                (true, false) => "VARIATION".into(),
-                (false, true) => "SHARED DEFINITION".into(),
-                (false, false) => "DEFINITION".into(),
-            },
-            EditScope::Placement(id) => format!("PLACEMENT {id} · local steps"),
-        };
-
-        let source_previews: Vec<SourcePreviewStrip> = node
-            .body
-            .sources()
-            .into_iter()
-            .take(3)
-            .filter_map(|src_id| {
-                let src = self.node(src_id)?;
-                let src_period = self.node_period(src_id);
-                let steps = page_steps.clamp(1, 64);
-                let preview = match project.node_type(src_id).ok()? {
-                    NodeType::Rhythm => {
-                        let hits = (0..steps)
-                            .map(|i| {
-                                project
-                                    .evaluate_node(src_id, (page_start + i) as i64)
-                                    .is_ok_and(|v| v.active())
-                            })
-                            .collect();
-                        SourcePreviewKind::Rhythm(hits)
-                    }
-                    NodeType::Values(_) => {
-                        let raw: Vec<f32> = (0..steps)
-                            .map(
-                                |i| match project.evaluate_node(src_id, (page_start + i) as i64) {
-                                    Ok(NodeValue::Value(v)) => v,
-                                    _ => 0.0,
-                                },
-                            )
-                            .collect();
-                        let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
-                        let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                        let span = (hi - lo).max(1e-4);
-                        let norm = raw
-                            .into_iter()
-                            .map(|v| ((v - lo) / span).clamp(0.0, 1.0))
-                            .collect();
-                        SourcePreviewKind::Values(norm)
-                    }
-                    NodeType::Notes => {
-                        let mut midis = Vec::with_capacity(steps);
-                        let mut lo = 127u8;
-                        let mut hi = 0u8;
-                        for i in 0..steps {
-                            let m = match project.evaluate_node(src_id, (page_start + i) as i64) {
-                                Ok(NodeValue::Notes(evs)) => evs.first().map(|ev| {
-                                    let midi = project.midi_of(ev.pitch);
-                                    lo = lo.min(midi);
-                                    hi = hi.max(midi);
-                                    midi
-                                }),
-                                _ => None,
-                            };
-                            midis.push(m);
-                        }
-                        let span = f32::from(hi.saturating_sub(lo).max(1));
-                        let norm = midis
-                            .into_iter()
-                            .map(|opt| opt.map(|m| (f32::from(m - lo) / span).clamp(0.0, 1.0)))
-                            .collect();
-                        SourcePreviewKind::Notes(norm)
-                    }
-                };
-                Some(SourcePreviewStrip {
-                    id: src_id,
-                    name: src.display_name(),
-                    kind_label: kind_label(&src.body),
-                    period: src_period,
-                    kind: preview,
-                })
-            })
-            .collect();
-
+        let pointer_counts = project.pointer_counts();
+        let pointer_count = pointer_counts.get(&node.id).copied().unwrap_or(0);
         let (selected_voice, voice_readout) = match self.value_of(Some(node.id), scope, cursor) {
             Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                let voices = crate::editing::step_voices_sorted(project, &evs);
+                let voices = crate::editing::step_voices_sorted_in_key(key_root, key_scale, &evs);
                 let idx = if voices.is_empty() {
                     0
                 } else {
-                    self.note_voice.min(voices.len() - 1)
+                    note_voice.min(voices.len() - 1)
                 };
-                (idx, crate::editing::format_voice_readout(&voices, idx))
+                (
+                    idx,
+                    crate::editing::format_voice_readout(&voices, idx, prefers_flats),
+                )
             }
             _ => (0, None),
         };
@@ -873,6 +1135,62 @@ impl App {
             kind_summary.push_str(" (bypassed)");
         }
 
+        let (selected_step_range, selected_pitch_range, selected_notes) =
+            if selection.matches_context(Some(node.id), scope) {
+                (
+                    selection.step_range,
+                    selection.note_box.map(|(_, pr)| pr),
+                    selection.selected_notes.iter().copied().collect(),
+                )
+            } else {
+                (None, None, Vec::new())
+            };
+
+        let rack = self.build_material_rack_view(
+            node.id,
+            scope,
+            cursor,
+            page_start,
+            page_steps,
+            material,
+            &pointer_counts,
+            &key_for_step,
+            snapshot,
+        );
+        let named_scope = |label: &str, context: &Option<(Id, String)>| {
+            context
+                .as_ref()
+                .map_or_else(|| label.to_owned(), |(_, name)| format!("{label} · {name}"))
+        };
+        let scope_label = match rack.edit_scope {
+            MaterialEditScope::ThisVisit(_) => named_scope("Visit", &rack.available_visit),
+            MaterialEditScope::SharedSection(_) => named_scope("Section", &rack.available_section),
+            MaterialEditScope::PlacementLocal(_) => "Local steps".into(),
+            MaterialEditScope::SharedSource => match (is_variation, pointer_count >= 2) {
+                (true, true) => "SHARED VARIATION",
+                (true, false) => "VARIATION",
+                (false, true) => "SHARED DEFINITION",
+                (false, false) => "DEFINITION",
+            }
+            .into(),
+        };
+        let material_rack = Some(Box::new(rack));
+        let output_pitch_range = match &content {
+            PatternContentView::Notes { pitch_range, .. } => Some(*pitch_range),
+            _ => None,
+        };
+        let transform_stage = self
+            .build_transform_stage_view(
+                node.id,
+                page_start,
+                page_steps,
+                output_pitch_range,
+                &key_for_step,
+                snapshot,
+            )
+            .map(Box::new);
+
+        let pitch_viewport_locked = state.position.locked_range(node.id, scope).is_some();
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -884,29 +1202,1000 @@ impl App {
             bypassed,
             pointer_count,
             is_placement_scope,
-            zoom: self.pattern_effective_zoom(length),
+            zoom: effective_zoom,
             period: length,
             steps_per_bar,
             steps_per_beat,
             page_start,
             page_steps,
             cursor,
-            insert_mode: focused && self.input.mode == Mode::Insert,
-            edit_mode: focused && self.input.mode == Mode::Edit,
+            phrase_bloom_active: focused && self.is_compose_halo_active(),
             selected_voice,
             voice_readout,
             focused,
-            root_note: note_name(project.root_midi),
-            scale_name: scale_label(&project.scale),
+            root_note: note_name_in_key(key_root, prefers_flats),
+            scale_name: scale_label(key_scale),
+            scale_short_name: scale_short_label(key_scale),
             root_pc,
+            prefers_flats,
             scale_pcs,
             playback_status,
             playheads,
             sources,
             consumers,
-            source_previews,
+            selected_step_range,
+            selected_pitch_range,
+            selected_notes,
+            pitch_viewport_locked,
+            material_rack,
+            transform_stage,
             content,
         }
+    }
+
+    /// Snapshot and freeze the active Pattern Notes vertical pitch viewport before a pointer
+    /// note edit so consecutive note placements stay pinned under the pointer without jumping.
+    pub(crate) fn lock_pattern_pitch_viewport_for_edit(&mut self, midi: Option<u8>) {
+        let Some(node_id) = self.selected_node() else {
+            return;
+        };
+        let scope = self.workspace.pattern_scope();
+        if let Some(bounds) = self
+            .workspace
+            .pattern_state()
+            .position
+            .locked_range(node_id, scope)
+        {
+            self.workspace
+                .lock_pitch_range(node_id, scope, bounds, midi);
+            return;
+        }
+        let project = self.project();
+        let (key_root, key_scale) = self.editing_key();
+        let length = self.length_of(Some(node_id), scope).max(1);
+        let visible_steps = self
+            .pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom());
+        let page_start = if self.workspace.pattern_state().pattern_free_pan {
+            self.workspace
+                .pattern_state()
+                .pattern_step_scroll
+                .min(length.saturating_sub(visible_steps))
+        } else {
+            ((self.cursor() / visible_steps) * visible_steps).min(length.saturating_sub(1))
+        };
+        let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
+        let mut min_midi = 127u8;
+        let mut max_midi = 0u8;
+        for step_index in page_start..page_start + page_steps {
+            if let Ok(NodeValue::Notes(evs)) = self.value_of(Some(node_id), scope, step_index) {
+                for ev in &evs {
+                    let m = ev.pitch.midi(key_root, key_scale);
+                    min_midi = min_midi.min(m);
+                    max_midi = max_midi.max(m);
+                    for ct in &ev.chord {
+                        let cm = ct.pitch.midi(key_root, key_scale);
+                        min_midi = min_midi.min(cm);
+                        max_midi = max_midi.max(cm);
+                    }
+                }
+            }
+        }
+        let node_rack = self.node_rack_id(node_id, scope);
+        let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+        if kit_layout.is_none() && self.workspace.bloom().ghosts_visible() {
+            let _ = self.collect_sibling_ghost_notes(
+                node_id,
+                scope,
+                self.workspace.material_state().occurrence,
+                page_start,
+                page_steps,
+                (&mut min_midi, &mut max_midi),
+            );
+        }
+        let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
+        self.workspace
+            .lock_pitch_range(node_id, scope, (lo, hi), midi);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_material_rack_view<'a>(
+        &self,
+        focused_id: Id,
+        scope: EditScope,
+        cursor: usize,
+        page_start: usize,
+        page_steps: usize,
+        material: MaterialRackState,
+        pointer_counts: &HashMap<Id, usize>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+        snapshot: &AudioSnapshot,
+    ) -> MaterialRackView {
+        let project = self.project();
+        let available_placement = self.available_pattern_placement(focused_id, scope, &material);
+        let visit_inst_id = material
+            .occurrence
+            .and_then(|at| at.visit)
+            .filter(|&iid| project.instance(iid).is_some())
+            .or_else(|| {
+                available_placement
+                    .and_then(|pid| self.block(pid))
+                    .and_then(|b| b.home.instance())
+                    .map(|ia| ia.id)
+            })
+            .or_else(|| self.section_at_cursor().map(|s| s.instance));
+
+        let available_visit =
+            visit_inst_id.and_then(|id| self.visit_label(id).map(|label| (id, label)));
+
+        let available_section = visit_inst_id
+            .and_then(|iid| project.instance(iid))
+            .and_then(|inst| project.section(inst.section))
+            .map(|sec| (sec.id, sec.name.clone()));
+
+        let edit_scope = match scope {
+            EditScope::Placement(pid) => MaterialEditScope::PlacementLocal(pid),
+            EditScope::Definition => match material.edit_scope {
+                MaterialEditScope::ThisVisit(iid) if project.instance(iid).is_some() => {
+                    MaterialEditScope::ThisVisit(iid)
+                }
+                MaterialEditScope::SharedSection(sid) if project.section(sid).is_some() => {
+                    MaterialEditScope::SharedSection(sid)
+                }
+                _ => MaterialEditScope::SharedSource,
+            },
+        };
+
+        let override_scope = edit_scope.override_scope();
+
+        let output_node_id = material
+            .with_scope(edit_scope)
+            .output_for(project, focused_id);
+        let output_name = self
+            .node(output_node_id)
+            .map_or_else(|| "Material".into(), |n| n.display_name());
+
+        let (key_root, key_scale) = key_for_step(cursor);
+        let query_step = material.occurrence.map_or_else(
+            || self.live_query_time(snapshot).max(0.0).floor() as u64,
+            |at| u64::from(at.song_step),
+        );
+        let eval_ctx = EvalContext {
+            root_midi: key_root,
+            scale: key_scale,
+            harmony: 0,
+            song_step: Some(query_step),
+            context_mode: ContextMode::Follow,
+            sheet_owner: None,
+            override_scope,
+            live_values: self.session.performance().live_values(),
+        };
+
+        // Follow every stage allowed by the material graph depth bound.
+        let mut chain_rev: Vec<(Id, Id, Option<NodeOverrideScope>)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = Some(output_node_id);
+        while let Some(authored) = cur {
+            if chain_rev.len() >= cadence_core::material::MAX_DEPTH {
+                break;
+            }
+            let (effective, ov_scope) = project.resolve_node_override(override_scope, authored);
+            if !seen.insert(effective) {
+                break;
+            }
+            chain_rev.push((authored, effective, ov_scope));
+            cur = self.node(effective).and_then(|n| match &n.body {
+                NodeBody::Apply { main, .. } => Some(*main),
+                NodeBody::Variation { base, .. } => Some(*base),
+                _ => None,
+            });
+        }
+        chain_rev.reverse();
+
+        let make_chip = |authored: Id,
+                         effective: Id,
+                         ov_scope: Option<NodeOverrideScope>,
+                         is_output: bool,
+                         is_side_source: bool|
+         -> MaterialStageChipView {
+            let period = self.node_period(effective).max(1);
+            let stream_kind = project
+                .node_type_in(effective, override_scope)
+                .map(MaterialStreamKind::from_node_type)
+                .unwrap_or(MaterialStreamKind::Notes);
+            let (name, kind_tag, detail, bypassed, can_bypass) = self.node(effective).map_or_else(
+                || ("Missing".into(), "NODE", String::new(), false, false),
+                |n| {
+                    (
+                        n.display_name(),
+                        stage_kind_tag(&n.body),
+                        stage_detail(&n.body, period),
+                        n.body.is_bypassed(),
+                        matches!(n.body, NodeBody::Apply { .. }),
+                    )
+                },
+            );
+            let override_badge = match ov_scope {
+                Some(NodeOverrideScope::Instance(_)) => Some("VISIT"),
+                Some(NodeOverrideScope::Section(_)) => Some("SEC"),
+                None => None,
+            };
+            let pinned_monitor = material.monitor_pinned(effective, is_output);
+            let mini_activity = match material.tab {
+                MaterialRackTab::Panel => {
+                    self.evaluate_mini_activity(effective, page_start, page_steps, &eval_ctx)
+                }
+                MaterialRackTab::Patchbay => Vec::new(),
+            };
+            MaterialStageChipView {
+                authored_id: authored,
+                id: effective,
+                name,
+                kind_tag,
+                detail,
+                stream_kind,
+                bypassed,
+                can_bypass: can_bypass && edit_scope.local_placement().is_none(),
+                pointer_count: pointer_counts.get(&effective).copied().unwrap_or(0),
+                active: effective == focused_id || authored == focused_id,
+                is_output,
+                is_side_source,
+                pinned_monitor,
+                override_badge,
+                mini_activity,
+            }
+        };
+
+        let mut stages: Vec<MaterialStageChipView> = chain_rev
+            .iter()
+            .map(|&(authored, effective, ov_scope)| {
+                make_chip(
+                    authored,
+                    effective,
+                    ov_scope,
+                    authored == output_node_id,
+                    false,
+                )
+            })
+            .collect();
+
+        // If the focused stage lives on a side-input branch (e.g. Harmony Degrees or Rhythm Mask),
+        // include it as a marked branch chip right next to the primary chain so it stays selectable.
+        let mut focused_authored_id = focused_id;
+        if let Some(found) = stages.iter().find(|s| s.active) {
+            focused_authored_id = found.authored_id;
+        } else {
+            let (eff, ov) = project.resolve_node_override(override_scope, focused_id);
+            stages.insert(0, make_chip(focused_id, eff, ov, false, true));
+        }
+
+        // Typed side-input pills for the currently focused transform stage.
+        let mut side_inputs = Vec::new();
+        if let Some(focused_node) = self.node(focused_id) {
+            if matches!(focused_node.body, NodeBody::Apply { .. }) {
+                for (side_index, (authored_side, role_label)) in focused_node
+                    .body
+                    .source_roles()
+                    .into_iter()
+                    .skip(1)
+                    .enumerate()
+                {
+                    let (eff_side, ov_scope) =
+                        project.resolve_node_override(override_scope, authored_side);
+                    let stream_kind = project
+                        .node_type_in(eff_side, override_scope)
+                        .map(MaterialStreamKind::from_node_type)
+                        .unwrap_or(MaterialStreamKind::Normalized);
+                    let (name, kind_tag) = self.node(eff_side).map_or_else(
+                        || ("Missing".into(), "NODE"),
+                        |n| (n.display_name(), stage_kind_tag(&n.body)),
+                    );
+                    let override_badge = match ov_scope {
+                        Some(NodeOverrideScope::Instance(_)) => Some("VISIT"),
+                        Some(NodeOverrideScope::Section(_)) => Some("SEC"),
+                        None => None,
+                    };
+                    side_inputs.push(MaterialSideInputPillView {
+                        side_index,
+                        role_label,
+                        authored_id: authored_side,
+                        id: eff_side,
+                        name,
+                        kind_tag,
+                        stream_kind,
+                        override_badge,
+                    });
+                }
+            }
+        }
+
+        // Check whether the focused stage currently has a scoped override active in `edit_scope`.
+        let has_active_scope_override = match edit_scope {
+            MaterialEditScope::ThisVisit(iid) => project.instance(iid).is_some_and(|inst| {
+                inst.node_overrides
+                    .iter()
+                    .any(|&(t, r)| t == focused_authored_id || r == focused_id)
+            }),
+            MaterialEditScope::SharedSection(sid) => project.section(sid).is_some_and(|sec| {
+                sec.node_overrides
+                    .iter()
+                    .any(|&(t, r)| t == focused_authored_id || r == focused_id)
+            }),
+            _ => false,
+        };
+
+        let uses_count = self.material_uses(focused_id).len();
+
+        // Collapsible `Trace step` provenance ribbon powered by `cadence-core` trace APIs.
+        let (trace_summary, trace_ribbon) = if material.trace_open {
+            self.build_material_trace_ribbon(
+                output_node_id,
+                focused_id,
+                cursor,
+                material,
+                &eval_ctx,
+                key_for_step,
+            )
+        } else {
+            (None, Vec::new())
+        };
+
+        // Lens-level live bottom monitors (`Placement Out` + up to 2 user-pinned stages).
+        let mut monitors = Vec::new();
+        if material.output_pinned()
+            && (material.occurrence.is_some() || output_node_id != focused_id)
+        {
+            if let Some(at) = material.occurrence {
+                if let Some(strip) = self.placement_output_monitor(at, page_steps) {
+                    monitors.push(strip);
+                }
+            } else if let Some(m) = self.build_material_monitor_strip(
+                output_node_id,
+                "OUT",
+                true,
+                page_start,
+                page_steps,
+                &eval_ctx,
+                key_for_step,
+            ) {
+                monitors.push(m);
+            }
+        }
+        for pinned_id in material.pinned_stages() {
+            if pinned_id != focused_id
+                && pinned_id != output_node_id
+                && !monitors.iter().any(|m| m.id == pinned_id)
+            {
+                if let Some(m) = self.build_material_monitor_strip(
+                    pinned_id,
+                    "PIN",
+                    false,
+                    page_start,
+                    page_steps,
+                    &eval_ctx,
+                    key_for_step,
+                ) {
+                    monitors.push(m);
+                }
+            }
+        }
+
+        // Material Patchbay DAG view (computed lazily only when `tab == Patchbay`).
+        let patchbay = (material.tab == MaterialRackTab::Patchbay).then(|| {
+            let mut graph = self.build_material_patchbay_view(
+                output_node_id,
+                focused_id,
+                &stages,
+                material.with_scope(edit_scope),
+                pointer_counts,
+                &eval_ctx,
+            );
+            if let Some((ctx, step)) = self.patchbay_clock(
+                output_node_id,
+                material.occurrence,
+                cursor,
+                eval_ctx,
+                snapshot,
+            ) {
+                graph.sample(project, &ctx, step);
+            }
+            graph
+        });
+
+        MaterialRackView {
+            destination: material
+                .occurrence
+                .and_then(|at| super::SoundDestination::for_lane(project, at.lane)),
+            tab: material.tab,
+            output_node_id,
+            output_name,
+            focused_stage_id: focused_id,
+            focused_authored_id,
+            stages,
+            side_inputs,
+            edit_scope,
+            available_section,
+            available_visit,
+            available_placement,
+            has_active_scope_override,
+            uses_count,
+            trace_open: material.trace_open,
+            trace_summary,
+            trace_ribbon,
+            pin_output_monitor: material.output_pinned(),
+            monitors,
+            patchbay,
+        }
+    }
+
+    /// Placement Out follows the audible sheet, even while inspecting the
+    /// shared source, an intermediate stage, or a masked passage.
+    fn placement_output_monitor(
+        &self,
+        at: crate::layout::MaterialOccurrence,
+        visible_steps: usize,
+    ) -> Option<MaterialMonitorStripView> {
+        let project = self.project();
+        let lane = project.lane(at.lane)?;
+        let block = project.block(at.placement, at.visit)?;
+        let placement = block.as_play()?;
+        let start = placement.start_step.max(0) as u32;
+        let end = placement.end_step()?.max(0) as u32;
+        // The output is on the occurrence clock. Keep four bars of surrounding
+        // context at close zoom, and widen the window with the inspected stage.
+        let meter = self.material_meter(Some(at));
+        let width = visible_steps.max(meter.steps_per_bar() * 4) as u32;
+        let page = start + at.song_step.saturating_sub(start) / width * width;
+        let sheets = project.sheets();
+        let mut notes = Vec::new();
+        let mut pitches = Vec::new();
+        for step in page..end.min(page.saturating_add(width)) {
+            notes.clear();
+            if let Some(played) = sheets
+                .at(lane.id, u64::from(step))
+                .filter(|p| p.id() == at.placement)
+            {
+                if let Some(place) = played.as_play() {
+                    project
+                        .placement_notes_at(
+                            lane,
+                            place,
+                            played.instance,
+                            played.from,
+                            step,
+                            self.session.performance().live_values(),
+                            &mut notes,
+                        )
+                        .ok()?;
+                }
+            }
+            pitches.push(notes.first().map(|n| n.midi));
+        }
+        let node = project.node(placement.node)?;
+        Some(MaterialMonitorStripView {
+            id: node.id,
+            name: node.display_name(),
+            badge: "OUT",
+            kind_label: kind_label(&node.body),
+            stream_kind: MaterialStreamKind::Notes,
+            period: placement.length_steps as usize,
+            is_output: true,
+            kind: Self::pitch_preview(pitches),
+        })
+    }
+
+    fn pitch_preview(midis: Vec<Option<u8>>) -> SourcePreviewKind {
+        let lo = midis.iter().flatten().min().copied().unwrap_or(0);
+        let hi = midis.iter().flatten().max().copied().unwrap_or(lo);
+        let span = f32::from(hi.saturating_sub(lo).max(1));
+        SourcePreviewKind::Notes(
+            midis
+                .into_iter()
+                .map(|v| v.map(|m| f32::from(m - lo) / span))
+                .collect(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_material_monitor_strip<'a>(
+        &self,
+        node_id: Id,
+        badge: &'static str,
+        is_output: bool,
+        page_start: usize,
+        page_steps: usize,
+        eval_ctx: &EvalContext<'_>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+    ) -> Option<MaterialMonitorStripView> {
+        let project = self.project();
+        let (eff_id, _) = project.resolve_node_override(eval_ctx.override_scope, node_id);
+        let node = self.node(eff_id)?;
+        let node_ty = project.node_type_in(eff_id, eval_ctx.override_scope).ok()?;
+        let kind =
+            self.evaluate_preview_kind(eff_id, page_start, page_steps, eval_ctx, key_for_step)?;
+        Some(MaterialMonitorStripView {
+            id: eff_id,
+            name: node.display_name(),
+            badge,
+            kind_label: kind_label(&node.body),
+            stream_kind: MaterialStreamKind::from_node_type(node_ty),
+            period: self.node_period(eff_id).max(1),
+            is_output,
+            kind,
+        })
+    }
+
+    fn evaluate_preview_kind<'a>(
+        &self,
+        node_id: Id,
+        page_start: usize,
+        page_steps: usize,
+        eval_ctx: &EvalContext<'_>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+    ) -> Option<SourcePreviewKind> {
+        let project = self.project();
+        let steps = page_steps.max(1);
+        match project
+            .node_type_in(node_id, eval_ctx.override_scope)
+            .ok()?
+        {
+            NodeType::Rhythm => {
+                let hits = (0..steps)
+                    .map(|i| {
+                        project
+                            .evaluate_node_in(eval_ctx, node_id, (page_start + i) as i64)
+                            .is_ok_and(|v| v.active())
+                    })
+                    .collect();
+                Some(SourcePreviewKind::Rhythm(hits))
+            }
+            NodeType::Values(_) => {
+                let raw: Vec<f32> = (0..steps)
+                    .map(|i| {
+                        match project.evaluate_node_in(eval_ctx, node_id, (page_start + i) as i64) {
+                            Ok(NodeValue::Value(v)) => v,
+                            _ => 0.0,
+                        }
+                    })
+                    .collect();
+                let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
+                let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let span = (hi - lo).max(1e-4);
+                let norm = raw
+                    .into_iter()
+                    .map(|v| ((v - lo) / span).clamp(0.0, 1.0))
+                    .collect();
+                Some(SourcePreviewKind::Values(norm))
+            }
+            NodeType::Notes => {
+                let mut midis = Vec::with_capacity(steps);
+                for i in 0..steps {
+                    let (step_root, step_scale) = key_for_step(page_start + i);
+                    let m = match project.evaluate_node_in(
+                        eval_ctx,
+                        node_id,
+                        (page_start + i) as i64,
+                    ) {
+                        Ok(NodeValue::Notes(evs)) => {
+                            evs.first().map(|ev| ev.pitch.midi(step_root, step_scale))
+                        }
+                        _ => None,
+                    };
+                    midis.push(m);
+                }
+                Some(Self::pitch_preview(midis))
+            }
+        }
+    }
+
+    fn evaluate_mini_activity(
+        &self,
+        node_id: Id,
+        page_start: usize,
+        page_steps: usize,
+        eval_ctx: &EvalContext<'_>,
+    ) -> Vec<f32> {
+        const BARS: usize = 8;
+        let count = page_steps.min(BARS);
+        (0..count)
+            .map(|bar| {
+                let step = page_start + bar * page_steps / count;
+                self.project()
+                    .evaluate_node_in(eval_ctx, node_id, step as i64)
+                    .ok()
+                    .as_ref()
+                    .and_then(material_level)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    fn build_material_trace_ribbon<'a>(
+        &self,
+        output_node_id: Id,
+        focused_id: Id,
+        cursor: usize,
+        material: MaterialRackState,
+        eval_ctx: &EvalContext<'_>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+    ) -> (Option<String>, Vec<MaterialTraceStageView>) {
+        let project = self.project();
+        let (key_root, key_scale) = key_for_step(cursor);
+        let prefers_flats = key_prefers_flats(key_root, key_scale);
+
+        let (summary, stages) = if let Some(at) = material.occurrence {
+            let Ok(trace) = project.trace_step(
+                at.lane,
+                at.song_step,
+                self.session.performance().live_values(),
+            ) else {
+                return (Some("Placement unavailable".into()), Vec::new());
+            };
+            let resolution = match trace.resolution {
+                StepResolution::Sounded => "Sounded",
+                StepResolution::MaterialRest => "Rest",
+                StepResolution::ExplicitSilence { .. } => "Explicit silence",
+                StepResolution::Empty => "Empty",
+            };
+            let position = project.bar_map().format_pos(u64::from(at.song_step));
+            (format!("{position} · {resolution}"), trace.stages)
+        } else {
+            let Ok(stages) = project.trace_node_chain(eval_ctx, output_node_id, cursor as i64)
+            else {
+                return (None, Vec::new());
+            };
+            (format!("Pattern step {}", cursor + 1), stages)
+        };
+        let ribbon = stages
+            .into_iter()
+            .map(|stage| {
+                let id = stage.effective_node;
+                let kind_tag = self.node(id).map_or("NODE", |n| stage_kind_tag(&n.body));
+                let muted_here =
+                    stage.input.as_ref().is_some_and(|i| i.active()) && !stage.output.active();
+                let status_text = if stage.bypassed {
+                    "bypassed".into()
+                } else {
+                    format_trace_node_value(&stage.output, key_root, key_scale, prefers_flats)
+                };
+                // The ribbon's header uses song time. Stage buttons navigate
+                // the editor's local period, including wrapped negative pickups.
+                let stage_step = project
+                    .editor_step(id, stage.stage_time)
+                    .unwrap_or_default();
+                MaterialTraceStageView {
+                    node_id: id,
+                    name: stage.node_name,
+                    kind_tag,
+                    stage_step,
+                    status_text,
+                    muted_here,
+                    active: id == focused_id,
+                }
+            })
+            .collect();
+        (Some(summary), ribbon)
+    }
+
+    /// A stopped rack inspects its bound use, or the definition cursor.
+    /// During playback only the original visit may drive a held occurrence.
+    fn patchbay_clock<'a>(
+        &'a self,
+        output: Id,
+        occurrence: Option<crate::layout::MaterialOccurrence>,
+        cursor: usize,
+        edit_context: EvalContext<'a>,
+        snapshot: &AudioSnapshot,
+    ) -> Option<(EvalContext<'a>, i64)> {
+        let project = self.project();
+        let (lane, placement, song_step, reading) = if snapshot.playing {
+            let observed = self.observed_transport_step(snapshot);
+            let request =
+                self.playback_request_of(Some(output), EditScope::Definition, observed)?;
+            let playback = playback::pattern_playback_live(
+                project,
+                self.flags(),
+                self.live_projection(observed),
+                request,
+            )
+            .ok()?;
+            let marker = playback.markers.iter().find(|marker| {
+                occurrence.is_none_or(|at| {
+                    marker.placement == Some(at.placement) && marker.lane == Some(at.lane)
+                })
+            })?;
+            if marker.local_exception {
+                return None;
+            }
+            let time = marker.source_time.floor() as i64;
+            let (Some(lane), Some(placement)) = (marker.lane, marker.placement) else {
+                return Some((edit_context, time));
+            };
+            (
+                lane,
+                placement,
+                self.song_position_opt(observed)?,
+                Some(time),
+            )
+        } else if let Some(at) = occurrence {
+            (at.lane, at.placement, u64::from(at.song_step), None)
+        } else {
+            return Some((edit_context, cursor as i64));
+        };
+        let sheets = project.sheets();
+        let played = sheets.at(lane, song_step)?;
+        let place = played.as_play()?;
+        let visit = played.instance.map(|owner| owner.id).or_else(|| {
+            project
+                .instance_at(song_step)
+                .map(|(instance, _)| instance.id)
+        });
+        if place.id != placement || occurrence.is_some_and(|at| at.visit != visit) {
+            return None;
+        }
+        let context =
+            project.placement_context(place, played.instance, song_step, edit_context.live_values);
+        Some((
+            context,
+            reading.unwrap_or_else(|| place.pattern_time(song_step as i64)),
+        ))
+    }
+
+    fn build_material_patchbay_view(
+        &self,
+        output_node_id: Id,
+        focused_id: Id,
+        stages: &[MaterialStageChipView],
+        material: MaterialRackState,
+        pointer_counts: &HashMap<Id, usize>,
+        eval_ctx: &EvalContext<'_>,
+    ) -> MaterialPatchbayView {
+        let project = self.project();
+        let scope = eval_ctx.override_scope;
+        let resolve = |id| project.resolve_node_override(scope, id).0;
+        let output = resolve(output_node_id);
+        let editable = material.edit_scope.local_placement().is_none();
+        let stages: HashMap<_, _> = stages.iter().map(|s| (s.id, s)).collect();
+
+        let mut positions: HashMap<Id, usize> = HashMap::new();
+        let mut nodes: Vec<MaterialPatchbayNodeView> = Vec::new();
+        let mut cables = Vec::new();
+        let rows =
+            MaterialRackState::patchbay_columns(project, output, scope, |node, col, row, ports| {
+                let id = node.id;
+                let bypassed = node.body.is_bypassed();
+                let mut inputs = Vec::with_capacity(ports.len());
+                for (index, &(source, role_label)) in ports.iter().enumerate() {
+                    let Some(&source_index) = positions.get(&source) else {
+                        continue;
+                    };
+                    let from = &nodes[source_index];
+                    inputs.push(MaterialPatchbayPortView {
+                        role_label,
+                        stream_kind: from.stream_kind,
+                        side_index: index.checked_sub(1).filter(|_| editable),
+                    });
+                    cables.push(MaterialPatchbayCableView {
+                        from_node: source,
+                        to_node: id,
+                        from_col: from.col,
+                        from_row: from.row,
+                        to_col: col,
+                        to_row: row,
+                        to_input_index: index,
+                        is_side_input: index > 0,
+                        role_label,
+                        stream_kind: from.stream_kind,
+                        bypassed,
+                        highlighted: source == focused_id || id == focused_id,
+                    });
+                }
+
+                let stage = stages.get(&id);
+                let stream_kind = stage.map_or_else(
+                    || {
+                        project
+                            .node_type_in(id, scope)
+                            .map(MaterialStreamKind::from_node_type)
+                            .unwrap_or(MaterialStreamKind::Notes)
+                    },
+                    |s| s.stream_kind,
+                );
+                let is_output = id == output;
+                positions.insert(id, nodes.len());
+                nodes.push(MaterialPatchbayNodeView {
+                    id,
+                    name: node.display_name(),
+                    kind_tag: stage_kind_tag(&node.body),
+                    summary: node.body.summary(),
+                    stream_kind,
+                    col,
+                    row,
+                    pointer_count: pointer_counts.get(&id).copied().unwrap_or(0),
+                    bypassed,
+                    can_bypass: editable && matches!(node.body, NodeBody::Apply { .. }),
+                    active: id == focused_id,
+                    is_output,
+                    pinned_monitor: material.monitor_pinned(id, is_output),
+                    inputs,
+                    activity: None,
+                });
+            });
+
+        MaterialPatchbayView {
+            viewport: material.patchbay_viewport(),
+            col_count: rows.len(),
+            nodes,
+            cables,
+            output_node_id: output,
+        }
+    }
+
+    fn build_transform_stage_view<'a>(
+        &self,
+        node_id: Id,
+        page_start: usize,
+        page_steps: usize,
+        output_pitch_range: Option<(u8, u8)>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+        snapshot: &AudioSnapshot,
+    ) -> Option<TransformStageView> {
+        let project = self.project();
+        let node = self.node(node_id)?;
+        let (is_apply, bypassed, op_label, mode_label, source_node_id) = match &node.body {
+            NodeBody::Apply {
+                op, bypassed, main, ..
+            } => {
+                let (op_lbl, mode_lbl) = match op {
+                    TransformOp::Follow => ("Follow".into(), None),
+                    TransformOp::Mask => ("Mask".into(), None),
+                    TransformOp::Transpose { .. } => ("Transpose".into(), None),
+                    TransformOp::Velocity { .. } => ("Velocity".into(), None),
+                    TransformOp::Shape => ("Shape".into(), None),
+                    TransformOp::Control { target } => (format!("Control · {target}"), None),
+                    TransformOp::NotesFromValues { .. } => ("Notes From Values".into(), None),
+                    TransformOp::TimeScale { num, den } => {
+                        (format!("Time Scale ×{num}/{den}"), None)
+                    }
+                    TransformOp::Swing { .. } => ("Swing".into(), None),
+                    TransformOp::Ratchet { .. } => ("Ratchet".into(), None),
+                    TransformOp::Shift { .. } => ("Shift".into(), None),
+                    TransformOp::Reverse => ("Reverse".into(), None),
+                    TransformOp::Chance { .. } => ("Chance".into(), None),
+                    TransformOp::Every { interval } => (format!("Every {interval}"), None),
+                    TransformOp::Arp { mode, .. } => ("Arp".into(), Some(mode.label().to_string())),
+                    TransformOp::RangeFold { .. } => ("Range Fold".into(), None),
+                    TransformOp::Concat => ("Concat".into(), None),
+                    TransformOp::Stack => ("Stack".into(), None),
+                };
+                (true, *bypassed, op_lbl, mode_lbl, *main)
+            }
+            NodeBody::Variation { base, changes } => (
+                false,
+                false,
+                format!("Variation ({} Δ)", changes.len()),
+                None,
+                *base,
+            ),
+            _ => return None,
+        };
+
+        let (source_name, source_kind_label) = self.node(source_node_id).map_or_else(
+            || ("Source".into(), String::new()),
+            |src| (src.display_name(), src.body.summary()),
+        );
+
+        let steps = page_steps.max(1);
+        let upstream_preview = match project.node_type(source_node_id).ok() {
+            Some(NodeType::Rhythm) => {
+                let hits = (0..steps)
+                    .map(|i| {
+                        project
+                            .evaluate_node(source_node_id, (page_start + i) as i64)
+                            .is_ok_and(|v| v.active())
+                    })
+                    .collect();
+                TransformUpstreamPreview::Rhythm { hits }
+            }
+            Some(NodeType::Values(_)) => {
+                let raw: Vec<f32> = (0..steps)
+                    .map(
+                        |i| match project.evaluate_node(source_node_id, (page_start + i) as i64) {
+                            Ok(NodeValue::Value(v)) => v,
+                            _ => 0.0,
+                        },
+                    )
+                    .collect();
+                let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
+                let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let span = (hi - lo).max(1e-4);
+                let points = raw
+                    .into_iter()
+                    .map(|v| ((v - lo) / span).clamp(0.0, 1.0))
+                    .collect();
+                TransformUpstreamPreview::Values { points }
+            }
+            _ => {
+                let mut notes = Vec::new();
+                let mut lo = 127u8;
+                let mut hi = 0u8;
+                for i in 0..steps {
+                    let (step_root, step_scale) = key_for_step(page_start + i);
+                    if let Ok(NodeValue::Notes(evs)) =
+                        project.evaluate_node(source_node_id, (page_start + i) as i64)
+                    {
+                        for ev in &evs {
+                            let m = ev.pitch.midi(step_root, step_scale);
+                            lo = lo.min(m);
+                            hi = hi.max(m);
+                            notes.push((i, m, ev.gate.as_f32()));
+                            for ct in &ev.chord {
+                                let cm = ct.pitch.midi(step_root, step_scale);
+                                lo = lo.min(cm);
+                                hi = hi.max(cm);
+                                notes.push((i, cm, ct.gate.as_f32()));
+                            }
+                        }
+                    }
+                }
+                let pitch_range = if let Some((out_lo, out_hi)) = output_pitch_range {
+                    if lo <= hi {
+                        (lo.min(out_lo), hi.max(out_hi))
+                    } else {
+                        (out_lo, out_hi)
+                    }
+                } else if lo <= hi {
+                    (lo.saturating_sub(2), hi.saturating_add(2).min(127))
+                } else {
+                    (48, 72)
+                };
+                TransformUpstreamPreview::Notes { notes, pitch_range }
+            }
+        };
+
+        let query_time = self.live_query_time(snapshot);
+        let controls = node
+            .body
+            .supported_params()
+            .iter()
+            .copied()
+            .map(|param| {
+                let address = ParamRef::Node {
+                    node: node_id,
+                    param,
+                };
+                let base_norm = self.read_param_normalized(address).unwrap_or(0.5);
+                let driven = self.driven_value_at(address, query_time);
+                let effective_norm = driven.as_ref().map(|d| d.value);
+                let controlled = driven.is_some() || self.param_is_controlled(address);
+                let (lo, hi) = param.bounds();
+                let bipolar = lo < 0.0 && hi > 0.0;
+                let value_label = self
+                    .format_param_normalized_value(address, effective_norm.unwrap_or(base_norm));
+                TransformControlView {
+                    param,
+                    address,
+                    label: param.label(),
+                    value_label,
+                    base_norm,
+                    effective_norm,
+                    bipolar,
+                    controlled,
+                }
+            })
+            .collect();
+
+        Some(TransformStageView {
+            node_id,
+            is_apply,
+            bypassed,
+            op_label,
+            mode_label,
+            source_node_id,
+            source_name,
+            source_kind_label,
+            upstream_preview,
+            controls,
+        })
     }
 
     fn pattern_playback_status(
@@ -953,7 +2242,7 @@ impl App {
                         if !self.flags().lane_enabled(lane.id) {
                             return "Lane muted".into();
                         }
-                        if self.live.lane_state(lane.id).is_some() {
+                        if self.session.performance().lane_state(lane.id).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -991,7 +2280,7 @@ impl App {
                     .iter()
                     .filter(|m| roots.contains(&m.node))
                     .collect();
-                let drives_filter_env = project.all_inserts().any(|dev| {
+                let drives_filter_env = project.all_effects().any(|dev| {
                     matches!(
                         dev.kind,
                         EffectKind::Filter(patch)
@@ -1013,7 +2302,7 @@ impl App {
                         .any(|i| i.conductor.harmony.is_some_and(|id| roots.contains(&id)));
 
                 let macro_index = modulations.iter().find_map(|m| match m.target {
-                    ParamAddress::Macro { index } => Some(index),
+                    ParamRef::Macro { index } => Some(index),
                     _ => None,
                 });
 
@@ -1048,10 +2337,9 @@ impl App {
                         {
                             return "Lane muted".into();
                         }
-                        if covering
-                            .iter()
-                            .any(|&lane_id| self.live.lane_state(lane_id).is_some())
-                        {
+                        if covering.iter().any(|&lane_id| {
+                            self.session.performance().lane_state(lane_id).is_some()
+                        }) {
                             return "Lane overridden".into();
                         }
                         if covering
@@ -1062,7 +2350,7 @@ impl App {
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.live.active().iter().any(|ov| {
+                    if self.session.performance().active().iter().any(|ov| {
                         roots.contains(&ov.entry.node) && !self.flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();
@@ -1101,13 +2389,90 @@ impl App {
     }
 }
 
+/// Authoritative natural vertical pitch span `(lo, hi)` for a Pattern `Notes` page, shared by
+/// `build_pattern_view_for_tile` and `lock_pattern_pitch_viewport_for_edit` (SPOT).
+fn resolve_notes_pitch_range(
+    min_midi: u8,
+    max_midi: u8,
+    kit_layout: Option<&crate::navigation::KitZoneLayout>,
+    key_root: u8,
+) -> (u8, u8) {
+    if min_midi <= max_midi {
+        if let Some(kit) = kit_layout.filter(|k| {
+            k.is_compact()
+                && min_midi <= k.max_midi.saturating_add(6)
+                && max_midi.saturating_add(6) >= k.min_midi
+        }) {
+            let (kit_lo, kit_hi) = kit.empty_pitch_range();
+            (
+                min_midi.saturating_sub(1).min(kit_lo),
+                max_midi.saturating_add(1).max(kit_hi).min(127),
+            )
+        } else {
+            let mut lo = min_midi.saturating_sub(3);
+            let mut hi = max_midi.saturating_add(3).min(127);
+            // Maintain a stable >=20-row (19-semitone) melodic frame so painting
+            // a first note never triggers sudden vertical auto-zoom jumps.
+            let min_span = 19u8;
+            if hi.saturating_sub(lo) < min_span {
+                let deficit = min_span - hi.saturating_sub(lo);
+                let add_lo = deficit / 2;
+                let add_hi = deficit - add_lo;
+                lo = lo.saturating_sub(add_lo);
+                hi = hi.saturating_add(add_hi).min(127);
+                if hi.saturating_sub(lo) < min_span {
+                    lo = hi.saturating_sub(min_span);
+                }
+            }
+            (lo, hi)
+        }
+    } else if let Some(kit) = kit_layout {
+        kit.empty_pitch_range()
+    } else {
+        (
+            key_root.saturating_sub(5),
+            key_root.saturating_add(14).min(127),
+        )
+    }
+}
+
+/// A literal curve is piecewise linear or held. Exact breakpoints preserve
+/// even single-step excursions across a full song, including the loop seam.
+fn authored_curve(
+    mode: ValueMode,
+    visible: &[(f64, f32)],
+    page_steps: usize,
+    first: f32,
+    last: f32,
+) -> Vec<(f64, f32)> {
+    let mut curve = Vec::with_capacity(visible.len() + 2);
+    curve.push((0.0, first));
+    let mut previous = first;
+    for &(step, value) in visible
+        .iter()
+        .chain(std::iter::once(&(page_steps as f64, last)))
+    {
+        if step == 0.0 {
+            continue;
+        }
+        if mode == ValueMode::Hold && value != previous {
+            curve.push((step, previous));
+        }
+        curve.push((step, value));
+        previous = value;
+    }
+    curve
+}
+
 fn sample_value_curve(
     project: &Project,
     node_id: Id,
     page_start: usize,
     page_steps: usize,
 ) -> Vec<(f64, f32)> {
-    let samples = (page_steps * 4).clamp(32, 256);
+    // Include each integer step even when the page spans an entire phrase.
+    let subdivisions = (256 / page_steps.max(1)).clamp(1, 4);
+    let samples = (page_steps * subdivisions).max(32);
     let mut curve = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let rel = page_steps as f64 * (i as f64 / samples as f64);
@@ -1155,14 +2520,161 @@ fn format_placed_bars(spans: &[(u32, u32)], bar_map: &cadence_core::material::Ba
     }
 }
 
+fn stage_kind_tag(body: &NodeBody) -> &'static str {
+    match body {
+        NodeBody::Notes { .. } => "NOTES",
+        NodeBody::Rhythm { .. } => "RHYTHM",
+        NodeBody::Euclidean { .. } => "EUCLID",
+        NodeBody::Values {
+            unit: ValueUnit::Degrees,
+            ..
+        } => "DEGREES",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            ..
+        } => "VALUES",
+        NodeBody::SeededValues {
+            unit: ValueUnit::Degrees,
+            ..
+        } => "SEED°",
+        NodeBody::SeededValues {
+            unit: ValueUnit::Normalized,
+            ..
+        } => "SEEDED",
+        NodeBody::Variation { .. } => "VARY",
+        NodeBody::Apply { op, .. } => match op {
+            TransformOp::Follow => "FOLLOW",
+            TransformOp::Mask => "MASK",
+            TransformOp::Transpose { .. } => "XPOSE",
+            TransformOp::Velocity { .. } => "VEL",
+            TransformOp::Shape => "SHAPE",
+            TransformOp::Control { .. } => "CTRL",
+            TransformOp::NotesFromValues { .. } => "DEG→N",
+            TransformOp::TimeScale { .. } => "TIME",
+            TransformOp::Swing { .. } => "SWING",
+            TransformOp::Ratchet { .. } => "RATCH",
+            TransformOp::Shift { .. } => "SHIFT",
+            TransformOp::Reverse => "REV",
+            TransformOp::Chance { .. } => "CHANCE",
+            TransformOp::Every { .. } => "EVERY",
+            TransformOp::Arp { .. } => "ARP",
+            TransformOp::RangeFold { .. } => "FOLD",
+            TransformOp::Concat => "CONCAT",
+            TransformOp::Stack => "STACK",
+        },
+    }
+}
+
+fn stage_detail(body: &NodeBody, period: usize) -> String {
+    match body {
+        NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. } => {
+            format!("{period} stp")
+        }
+        NodeBody::Euclidean {
+            pulses,
+            steps,
+            rotation,
+        } => {
+            if *rotation == 0 {
+                format!("{pulses}/{steps}")
+            } else {
+                format!("{pulses}/{steps} +{rotation}")
+            }
+        }
+        NodeBody::SeededValues { period, .. } => format!("{period} stp"),
+        NodeBody::Variation { changes, .. } => format!("{} Δ", changes.len()),
+        NodeBody::Apply { op, bypassed, .. } => {
+            if *bypassed {
+                return "BYP".into();
+            }
+            match op {
+                TransformOp::Transpose { semitones } => {
+                    if *semitones >= 0 {
+                        format!("+{semitones}st")
+                    } else {
+                        format!("{semitones}st")
+                    }
+                }
+                TransformOp::Velocity { scale } => format!("{:.0}%", scale * 100.0),
+                TransformOp::TimeScale { num, den } => format!("×{num}/{den}"),
+                TransformOp::Swing { amount } => format!("{:.0}%", amount * 100.0),
+                TransformOp::Ratchet { count } => format!("×{count}"),
+                TransformOp::Shift { steps } => {
+                    if *steps >= 0 {
+                        format!("+{steps}")
+                    } else {
+                        format!("{steps}")
+                    }
+                }
+                TransformOp::Chance { probability, .. } => format!("{:.0}%", probability * 100.0),
+                TransformOp::Every { interval } => format!("q{interval}"),
+                TransformOp::Arp { mode, rate } => format!("{} ×{rate}", mode.label()),
+                TransformOp::RangeFold {
+                    low_midi,
+                    high_midi,
+                } => format!("{low_midi}..{high_midi}"),
+                TransformOp::Control { target } => target.to_string(),
+                TransformOp::Follow
+                | TransformOp::Mask
+                | TransformOp::Shape
+                | TransformOp::NotesFromValues { .. }
+                | TransformOp::Reverse
+                | TransformOp::Concat
+                | TransformOp::Stack => format!("{period} stp"),
+            }
+        }
+    }
+}
+
+fn format_trace_node_value(
+    value: &NodeValue,
+    root_midi: u8,
+    scale: &[i8],
+    prefers_flats: bool,
+) -> String {
+    match value {
+        NodeValue::Notes(evs) => {
+            if evs.is_empty() {
+                "rest".into()
+            } else {
+                let mut names = Vec::new();
+                for ev in evs.iter().take(2) {
+                    names.push(note_name_in_key(
+                        ev.pitch.midi(root_midi, scale),
+                        prefers_flats,
+                    ));
+                    for ct in ev.chord.iter().take(2) {
+                        names.push(note_name_in_key(
+                            ct.pitch.midi(root_midi, scale),
+                            prefers_flats,
+                        ));
+                    }
+                }
+                names.truncate(3);
+                names.join(" ")
+            }
+        }
+        NodeValue::Rhythm(true) => "hit".into(),
+        NodeValue::Rhythm(false) => "rest".into(),
+        NodeValue::Value(v) => {
+            if (v - v.round()).abs() < 0.05 {
+                format!("{:+.0}", v)
+            } else {
+                format!("{v:.2}")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::host_io::MemoryHostIo;
     use crate::view::DeckView;
     use crate::Action;
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{
-        InstrumentInstance, Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
+        Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
     };
     use cadence_core::music::{NoteEvent, StepChange};
     use cadence_core::rack::{RackPatch, RackZone};
@@ -1323,15 +2835,6 @@ mod tests {
     fn empty_kit_pattern_centers_on_kit_zone_range_and_exposes_zone_labels() {
         let mut project = Project::empty();
         project.root_midi = 62; // D4
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
         let kit_id = 10;
         let synth_id = 11;
         let zones = [
@@ -1351,23 +2854,21 @@ mod tests {
             z
         })
         .collect();
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "TR-909 Synth".into(),
-            channel: ch_id,
-            rack: RackPatch {
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            kit_id,
+            "TR-909 Synth",
+            RackPatch {
                 kit_name: "TR-909 Synth".into(),
                 zones,
                 panel_pins: Vec::new(),
                 ..RackPatch::default_synth()
             },
-        });
-        project.instruments.push(InstrumentInstance {
-            id: synth_id,
-            name: "Lead Synth".into(),
-            channel: ch_id,
-            rack: RackPatch::default_synth(),
-        });
+        ));
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            synth_id,
+            "Lead Synth",
+            RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             20,
             "Kit Roll",
@@ -1445,22 +2946,12 @@ mod tests {
     #[test]
     fn definition_scope_badge_distinguishes_single_vs_shared_consumers() {
         let mut project = Project::empty();
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
-        let inst_id = 10;
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            channel: ch_id,
-            rack: RackPatch::default_synth(),
-        });
+        let rack_id = 10;
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            rack_id,
+            "Lead",
+            RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             20,
             "Unused Node",
@@ -1485,10 +2976,10 @@ mod tests {
                 events: Vec::new(),
             },
         ));
-        let mut lane_a = Lane::new(30, "Lane A", inst_id);
+        let mut lane_a = Lane::new(30, "Lane A", rack_id);
         lane_a.placements.push(Placement::new(40, 21, 0, 16));
         lane_a.placements.push(Placement::new(41, 22, 16, 16));
-        let mut lane_b = Lane::new(31, "Lane B", inst_id);
+        let mut lane_b = Lane::new(31, "Lane B", rack_id);
         lane_b.placements.push(Placement::new(42, 22, 0, 16));
         project.lanes.push(lane_a);
         project.lanes.push(lane_b);
@@ -1585,5 +3076,420 @@ mod tests {
         let bv = open_pattern_view(&mut app, "BypassedVel");
         assert!(bv.bypassed);
         assert!(bv.kind_label.contains("bypassed"));
+    }
+
+    #[test]
+    fn unfocused_material_follows_transport_only_while_unpinned_and_follow_is_active() {
+        let mut app = App::new_in_memory(Project::demo(), "material-follow.json".into()).unwrap();
+        // Moving lead plays at song step 83, outside the independently scrolled window.
+        use crate::layout::{Deck, DeckKind, Target};
+        let mut deck = Deck::new(DeckKind::Pattern, Target::Node(4));
+        deck.state.pattern_step_scroll = 7;
+        let snap = AudioSnapshot {
+            playing: true,
+            absolute_step: 83,
+            sample_rate: 48_000,
+            ..AudioSnapshot::default()
+        };
+        let page = |app: &App, pinned| {
+            let tile = crate::layout::Tile::new(app.layout().focus(), deck.clone(), pinned);
+            let DeckView::Pattern(pattern) = app.build_deck_view(&tile, false, &snap) else {
+                panic!("expected a Material Rack");
+            };
+            assert!(!pattern.focused);
+            pattern.page_start
+        };
+        app.apply(crate::Action::SetFollow { enabled: true })
+            .unwrap();
+        assert_eq!(page(&app, false), 80);
+        assert_eq!(page(&app, true), 7);
+        app.apply(crate::Action::SetFollow { enabled: false })
+            .unwrap();
+        assert_eq!(page(&app, false), 7);
+        assert_eq!(page(&app, true), 7);
+    }
+
+    #[test]
+    fn placement_pattern_view_resolves_degree_pitches_in_section_override_key() {
+        use cadence_core::material::{Key, Section, SectionInstance};
+        use cadence_core::music::{ChordTone, Pitch};
+
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+        project.root_midi = 60; // C4
+        project.scale = vec![0, 2, 4, 5, 7, 9, 11]; // Major
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            10,
+            "Lead",
+            RackPatch::default_synth(),
+        ));
+        project.nodes.push(Node::named(
+            20,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::degree(0, 1)
+                        .with_offset(0.0)
+                        .with_chord(vec![ChordTone {
+                            pitch: Pitch::degree(3),
+                            velocity: Velocity::new(0.7).unwrap(),
+                            gate: NoteGate::new(1.0).unwrap(),
+                        }]),
+                    NoteEvent::degree(0, 5).with_offset(0.5),
+                ],
+            },
+        ));
+        let mut lane = Lane::new(30, "Lead", 10);
+        // Placement starts at step 16 (inside Chorus section which overrides key to G4 minor).
+        lane.placements.push(Placement::new(40, 20, 16, 16));
+        project.lanes.push(lane);
+
+        let mut chorus = Section::new(50, "Chorus", 16);
+        chorus.conductor.key = Some(Key {
+            root_midi: 67,                     // G4
+            scale: vec![0, 2, 3, 5, 7, 8, 10], // Natural minor
+        });
+        project.sections.push(chorus);
+        project.instances.push(SectionInstance::new(60, 50, 16));
+
+        let app = App::new_in_memory(project, "section-key-pattern.json".into()).unwrap();
+        let pv = app.build_pattern_view(
+            PatternViewTarget {
+                state: &crate::layout::DeckState::default(),
+                node_id: Some(20),
+                scope: EditScope::Placement(40),
+                focused: true,
+                pinned: false,
+            },
+            &AudioSnapshot::default(),
+        );
+        assert_eq!(pv.root_note, "G4");
+        let PatternContentView::Notes {
+            steps, sub_notes, ..
+        } = pv.content
+        else {
+            panic!("expected Notes content");
+        };
+        // Degree 1 in G4 minor = G4 (67), degree 3 = Bb4 (70), degree 5 = D5 (74) — NOT C4/E4/G4!
+        assert_eq!(steps[0].midi, 67);
+        assert_eq!(steps[0].note_name, "G4");
+        let chord_midis: Vec<u8> = steps[0].chord.iter().map(|&(m, _, _)| m).collect();
+        assert_eq!(chord_midis, vec![70, 74]);
+        let voice_midis: Vec<u8> = steps[0].voices.iter().map(|v| v.midi).collect();
+        assert_eq!(voice_midis, vec![67, 70, 74]);
+        let sub_midis: Vec<u8> = sub_notes
+            .iter()
+            .filter(|n| n.step_index == 0)
+            .map(|n| n.midi)
+            .collect();
+        assert_eq!(sub_midis, vec![67, 70, 74]);
+        assert!(
+            pv.voice_readout
+                .as_deref()
+                .is_some_and(|r| r.contains("G4")),
+            "voice readout must resolve in section key, got {:?}",
+            pv.voice_readout
+        );
+    }
+
+    #[test]
+    fn patchbay_keeps_deep_chains_and_every_port_of_a_shared_scoped_input() {
+        let mut project = Project::empty();
+        project.nodes.push(Node::named(
+            1,
+            "Phrase",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        for id in [2, 28] {
+            project.nodes.push(Node::named(
+                id,
+                format!("Gate {id}"),
+                NodeBody::Rhythm {
+                    steps: vec![true, false, true, false],
+                },
+            ));
+        }
+        for id in 3..=27 {
+            project.nodes.push(Node::named(
+                id,
+                format!("Mask {id}"),
+                NodeBody::Apply {
+                    op: TransformOp::Mask,
+                    bypassed: id == 8,
+                    main: if id == 3 { 1 } else { id - 1 },
+                    side: vec![2],
+                },
+            ));
+        }
+        let mut section = cadence_core::material::Section::new(30, "A", 16);
+        section.node_overrides.push((2, 28));
+        project.sections.push(section);
+        let app = App::new_in_memory(project, "masks.json".into()).unwrap();
+        let mut context = app.project().definition_context();
+        context.override_scope = Some(NodeOverrideScope::Section(30));
+        let counts = app.project().pointer_counts();
+        let project_graph = |edit_scope| {
+            app.build_material_patchbay_view(
+                27,
+                8,
+                &[],
+                MaterialRackState::default().with_scope(edit_scope),
+                &counts,
+                &context,
+            )
+        };
+        let graph = project_graph(MaterialEditScope::SharedSection(30));
+        assert_eq!(graph.nodes.len(), 27);
+        assert_eq!(graph.col_count, 26);
+        assert_eq!(graph.cables.len(), 50);
+        assert_eq!(graph.nodes.iter().filter(|n| n.id == 28).count(), 1);
+        assert!(!graph.nodes.iter().any(|n| n.id == 2));
+        for cable in &graph.cables {
+            assert!(cable.from_col < cable.to_col);
+            let destination = graph.nodes.iter().find(|n| n.id == cable.to_node).unwrap();
+            let port = &destination.inputs[cable.to_input_index];
+            assert_eq!(destination.row, 0);
+            assert_eq!(destination.col, cable.to_col);
+            assert_eq!(cable.bypassed, destination.id == 8);
+            assert_eq!(port.stream_kind, cable.stream_kind);
+            assert_eq!(port.side_index, cable.is_side_input.then_some(0));
+            if cable.is_side_input {
+                assert_eq!(cable.from_node, 28);
+                assert_eq!(cable.stream_kind, MaterialStreamKind::Rhythm);
+            }
+        }
+        let local = project_graph(MaterialEditScope::PlacementLocal(101));
+        assert_eq!(local.cables, graph.cables);
+        assert!(local
+            .nodes
+            .iter()
+            .all(|n| !n.can_bypass && n.inputs.iter().all(|port| port.side_index.is_none())));
+    }
+
+    #[test]
+    fn patchbay_tracks_only_the_held_visit_and_its_own_phase() {
+        use crate::layout::MaterialOccurrence;
+        use cadence_core::material::{Item, Section, SectionInstance};
+        use cadence_core::mixer::Rack;
+
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+        project
+            .racks
+            .push(Rack::voice(1, "Pads", RackPatch::default_synth()));
+        project.lanes.push(Lane::new(2, "Chords", 1));
+        project.nodes.push(Node::new(
+            3,
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(1, 1)],
+            },
+        ));
+        let mut section = Section::new(4, "Verse", 16);
+        section.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::in_section(5, 3, 0, 16),
+        });
+        project.sections.push(section);
+        project.instances = vec![
+            SectionInstance::new(6, 4, 0),
+            SectionInstance::new(7, 4, 16),
+        ];
+        let mut app = App::new_in_memory(project, "visits.json".into()).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        let at = MaterialOccurrence {
+            visit: Some(7),
+            lane: 2,
+            placement: 5,
+            song_step: 17,
+        };
+        let context = app.project().definition_context();
+        let read = |playing, absolute_step| {
+            let snapshot = AudioSnapshot {
+                playing,
+                absolute_step,
+                ..Default::default()
+            };
+            app.patchbay_clock(3, Some(at), 0, context, &snapshot)
+                .map(|(_, step)| step)
+        };
+        assert_eq!(read(false, 0), Some(1));
+        assert_eq!(read(true, 1), None);
+        assert_eq!(read(true, 17), Some(1));
+        assert_eq!(read(true, 18), Some(2));
+    }
+
+    #[test]
+    fn patchbay_distinguishes_sampled_rests_from_unselected_concat_inputs() {
+        let mut project = Project::empty();
+        for (id, steps) in [(1, vec![true, false]), (2, vec![false, true, false])] {
+            project
+                .nodes
+                .push(Node::new(id, NodeBody::Rhythm { steps }));
+        }
+        project.nodes.push(Node::new(
+            3,
+            NodeBody::Apply {
+                main: 1,
+                side: vec![2],
+                op: TransformOp::Concat,
+                bypassed: false,
+            },
+        ));
+        let app = App::new_in_memory(project, "alternating.json".into()).unwrap();
+        let project = app.project();
+        let context = project.definition_context();
+        let mut graph = app.build_material_patchbay_view(
+            3,
+            3,
+            &[],
+            MaterialRackState::default(),
+            &project.pointer_counts(),
+            &context,
+        );
+        for (step, expected) in [
+            (0, [Some(1.0), None, Some(1.0)]),
+            (1, [Some(0.0), None, Some(0.0)]),
+            (2, [None, Some(0.0), Some(0.0)]),
+            (3, [None, Some(1.0), Some(1.0)]),
+        ] {
+            graph.sample(project, &context, step);
+            assert_eq!(
+                graph.nodes.iter().map(|n| n.activity).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn material_rack_projects_stage_chain_side_inputs_monitors_trace_and_patchbay() {
+        use crate::layout::{DeckKind, MaterialEditScope, MaterialRackTab, WorkspacePreset};
+        use cadence_core::material::{ArpMode, Node, NodeBody, TransformOp, ValuePoint, ValueUnit};
+        use cadence_core::music::NoteEvent;
+        use cadence_core::params::ValueMode;
+
+        let mut project = Project::empty();
+        let chords_id = 10;
+        let harmony_id = 11;
+        let follow_id = 12;
+        let arp_id = 13;
+        project.nodes.push(Node::named(
+            chords_id,
+            "Chord Cell",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![NoteEvent::degree(0, 1), NoteEvent::degree(4, 5)],
+            },
+        ));
+        project.nodes.push(Node::named(
+            harmony_id,
+            "Harmony",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                mode: ValueMode::Hold,
+                period: 8,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    ValuePoint {
+                        step: 4,
+                        value: 2.0,
+                    },
+                ],
+            },
+        ));
+        project.nodes.push(Node::named(
+            follow_id,
+            "Pad Chords",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: chords_id,
+                side: vec![harmony_id],
+            },
+        ));
+        project.nodes.push(Node::named(
+            arp_id,
+            "Sparkle Arp",
+            NodeBody::Apply {
+                op: TransformOp::Arp {
+                    mode: ArpMode::Up,
+                    rate: 2,
+                },
+                bypassed: false,
+                main: follow_id,
+                side: Vec::new(),
+            },
+        ));
+
+        let mut app = App::new_in_memory(project, "material-rack.json".into()).unwrap();
+        app.apply_pointer_op(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::Compose,
+        ))
+        .unwrap();
+        let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        app.apply_pointer_op(crate::pointer::MaterialOp::SelectMaterialStage {
+            tile,
+            node_id: arp_id,
+            step: None,
+        })
+        .unwrap();
+
+        // Step upstream to `Pad Chords` -> `output_node` stays anchored at `Sparkle Arp`,
+        // `Placement Out` live monitor appears, and `Harmony` shows as a typed side input!
+        app.apply_pointer_op(crate::pointer::MaterialOp::SelectMaterialStage {
+            tile,
+            node_id: follow_id,
+            step: None,
+        })
+        .unwrap();
+        app.apply_pointer_op(crate::pointer::MaterialOp::ToggleMaterialTrace { tile })
+            .unwrap();
+        app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialRackTab {
+            tile,
+            tab: MaterialRackTab::Patchbay,
+        })
+        .unwrap();
+
+        let fv = app.frame_view(&AudioSnapshot::default(), "");
+        let pat = fv
+            .decks
+            .iter()
+            .find(|d| d.id == tile)
+            .and_then(|d| match &d.view {
+                DeckView::Pattern(p) => Some(p),
+                _ => None,
+            })
+            .expect("Material Rack view");
+        let mr = pat.material_rack.as_ref().expect("MaterialRackView");
+        assert_eq!(mr.tab, MaterialRackTab::Patchbay);
+        assert_eq!(mr.output_node_id, arp_id);
+        assert_eq!(mr.focused_stage_id, follow_id);
+        assert_eq!(mr.stages.len(), 3);
+        assert_eq!(mr.stages[0].id, chords_id);
+        assert_eq!(mr.stages[1].id, follow_id);
+        assert!(mr.stages[1].active);
+        assert_eq!(mr.stages[2].id, arp_id);
+        assert!(mr.stages[2].is_output);
+        assert_eq!(mr.side_inputs.len(), 1);
+        assert_eq!(mr.side_inputs[0].id, harmony_id);
+        assert_eq!(mr.side_inputs[0].role_label, "Degrees");
+        assert_eq!(mr.monitors.len(), 1);
+        assert_eq!(mr.monitors[0].id, arp_id);
+        assert!(mr.monitors[0].is_output);
+        assert!(mr.trace_open);
+        assert_eq!(mr.trace_ribbon.len(), 3);
+
+        let pb = mr.patchbay.as_ref().expect("MaterialPatchbayView");
+        assert_eq!(pb.col_count, 3);
+        assert_eq!(pb.nodes.len(), 4);
+        assert_eq!(pb.cables.len(), 3);
+        assert_eq!(mr.edit_scope, MaterialEditScope::SharedSource);
     }
 }

@@ -1,28 +1,92 @@
 //! Narrow host I/O abstraction owned by `cadence-app`.
 //!
-//! All filesystem, environment, config, preset, bundle, and sample-file I/O
-//! inside `cadence-app` routes through [`HostIo`], keeping the controller free
-//! of direct OS filesystem calls and 100% testable in memory via
-//! [`MemoryHostIo`].
+//! All filesystem, environment, document, preset, groove bank, MIDI profile,
+//! config, take, bundle, and sample-file I/O inside `cadence-app` routes
+//! through [`HostIo`] via typed domain snapshots, keeping the controller free
+//! of direct OS filesystem calls and on-disk serialization codecs, and 100%
+//! testable in memory via [`MemoryHostIo`].
+
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::bundle::{self, BundleReport};
 use cadence_core::config::UserConfig;
-use cadence_core::filter_patterns::FilterGrooveCatalog;
+use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
+use cadence_core::midi_map::MidiProfile;
 use cadence_core::mixer::LiveFlags;
-use cadence_core::presets::PresetCatalog;
+use cadence_core::presets::{PresetCatalog, RackPreset};
+use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use cadence_core::store;
-use cadence_core::take::{self, MemoryJournalSink, TakeJournalSink};
+use cadence_core::store::BundleReport;
+use cadence_core::take::{MemoryJournalSink, Take, TakeJournalSink};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-pub use cadence_core::store::DirEntryInfo;
+pub use cadence_core::store::{DirEntryInfo, FileMetadataSummary};
+
+/// Static metadata describing an enabled external song import format exposed by [`HostIo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportFormatSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub badge: &'static str,
+    pub extensions: &'static [&'static str],
+    pub max_bytes: u64,
+}
+
+/// Result of importing an external song format into a validated Cadence [`Project`].
+#[derive(Clone, Debug)]
+pub struct ImportedProject {
+    pub format_id: &'static str,
+    pub project: Project,
+    pub status_line: String,
+    pub notices: Vec<String>,
+}
+
+/// Look up an enabled external import format by file extension (case-insensitive, without leading dot).
+pub fn find_import_format_by_ext(io: &dyn HostIo, ext: &str) -> Option<ImportFormatSpec> {
+    let trimmed = ext.trim_start_matches('.');
+    io.supported_import_formats().into_iter().find(|spec| {
+        spec.extensions
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+    })
+}
+
+/// Look up an enabled external import format for `path` from its file extension.
+pub fn find_import_format_for_path(io: &dyn HostIo, path: &Path) -> Option<ImportFormatSpec> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(|ext| find_import_format_by_ext(io, ext))
+}
+
+pub(crate) struct SampleFolders<'a>(pub &'a dyn HostIo);
+
+impl cadence_core::sampler::SampleFolders for SampleFolders<'_> {
+    fn canonical(&self, path: &Path) -> PathBuf {
+        self.0
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.0.is_dir(path)
+    }
+    fn children(&self, dir: &Path) -> Result<Vec<(PathBuf, bool)>> {
+        Ok(self
+            .0
+            .read_dir(dir)?
+            .into_iter()
+            .map(|entry| (entry.path, entry.is_dir))
+            .collect())
+    }
+}
 
 /// Narrow host I/O trait injected into [`crate::App`].
 pub trait HostIo: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
+    /// Installed example directory, independent of the open document and launch directory.
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        None
+    }
     fn home_dir(&self) -> Option<PathBuf>;
     fn exists(&self, path: &Path) -> bool;
     fn is_dir(&self, path: &Path) -> bool;
@@ -37,152 +101,257 @@ pub trait HostIo: Send + Sync {
 
     fn config_path(&self) -> PathBuf;
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf>;
+
+    fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)>;
+    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()>;
+
+    fn load_preset(&self, path: &Path) -> Result<RackPreset>;
+    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()>;
     fn discover_presets(
         &self,
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> PresetCatalog;
+
     fn discover_samples(
         &self,
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> SampleLibrary;
+
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog;
+    fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog>;
+    fn save_filter_grooves_file(
+        &self,
+        path: &Path,
+        grooves: &[FilterEnvPreset],
+    ) -> Result<FilterGrooveCatalog>;
+
+    fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile>;
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()>;
+
     fn save_portable_bundle(
         &self,
         project: &Project,
         flags: &LiveFlags,
         asset_base: &Path,
         library: &SampleLibrary,
-        resolved: &HashMap<u64, PathBuf>,
+        resolved: &HashMap<ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport>;
+
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf>;
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>>;
+    fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
+    fn save_take(&self, path: &Path, take: &Take) -> Result<()>;
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
+
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
+
+    /// Summarize a persisted JSON file for File Hub previews without exposing raw JSON to `cadence-app`.
+    fn peek_file_summary(&self, _path: &Path) -> Option<FileMetadataSummary> {
+        None
+    }
+
+    /// External song import formats enabled by the host shell.
+    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
+        Vec::new()
+    }
+
+    /// True if `path` has a file extension belonging to a known external song format
+    /// (even if its feature is disabled in this build).
+    fn is_known_import_path(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Format a concise human-readable header preview line for an external format payload.
+    fn peek_import_header_bytes(
+        &self,
+        ext: &str,
+        _bytes: &[u8],
+        _fallback_title: &str,
+    ) -> Result<String> {
+        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        bail!("Unsupported import format '.{ext_lower}'")
+    }
+
+    /// Import an in-memory external song payload into a validated Cadence [`Project`].
+    fn import_bytes_with_presets(
+        &self,
+        ext: &str,
+        _bytes: &[u8],
+        _fallback_title: &str,
+        _catalog: &PresetCatalog,
+    ) -> Result<ImportedProject> {
+        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        bail!("Unsupported import format '.{ext_lower}'")
+    }
 }
 
-/// Default host I/O adapter delegating to `cadence-core`'s bounded OS persistence helpers.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CoreHostIo;
-
-impl HostIo for CoreHostIo {
+impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn current_dir(&self) -> Result<PathBuf> {
-        store::current_dir()
+        (**self).current_dir()
     }
-
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        (**self).bundled_examples_dir()
+    }
     fn home_dir(&self) -> Option<PathBuf> {
-        store::home_dir()
+        (**self).home_dir()
     }
-
     fn exists(&self, path: &Path) -> bool {
-        store::path_exists(path)
+        (**self).exists(path)
     }
-
     fn is_dir(&self, path: &Path) -> bool {
-        store::is_dir(path)
+        (**self).is_dir(path)
     }
-
     fn is_file(&self, path: &Path) -> bool {
-        store::is_file(path)
+        (**self).is_file(path)
     }
-
     fn file_len(&self, path: &Path) -> Result<u64> {
-        store::file_len(path)
+        (**self).file_len(path)
     }
-
     fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
-        store::canonicalize(path)
+        (**self).canonicalize(path)
     }
-
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
-        store::read_dir_entries(path)
+        (**self).read_dir(path)
     }
-
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-        store::read_bounded(path, max_bytes)
+        (**self).read_bounded(path, max_bytes)
     }
-
     fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-        store::write_atomic_bytes(path, max_bytes, payload)
+        (**self).write_atomic(path, max_bytes, payload)
     }
-
     fn create_dir_all(&self, path: &Path) -> Result<()> {
-        store::create_dir_all(path)
+        (**self).create_dir_all(path)
     }
-
     fn remove_file(&self, path: &Path) -> Result<()> {
-        store::remove_file(path)
+        (**self).remove_file(path)
     }
-
     fn config_path(&self) -> PathBuf {
-        UserConfig::default_path()
+        (**self).config_path()
     }
-
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
-        config.save_default()
+        (**self).save_user_config(config)
     }
-
+    fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
+        (**self).load_document(path)
+    }
+    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
+        (**self).save_document(path, project, flags)
+    }
+    fn load_preset(&self, path: &Path) -> Result<RackPreset> {
+        (**self).load_preset(path)
+    }
+    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
+        (**self).save_preset(path, preset)
+    }
     fn discover_presets(
         &self,
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> PresetCatalog {
-        PresetCatalog::discover(extra_dirs, project_path, config)
+        (**self).discover_presets(extra_dirs, project_path, config)
     }
-
     fn discover_samples(
         &self,
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> SampleLibrary {
-        SampleLibrary::discover_with_config(extra_dirs, project_path, config)
+        (**self).discover_samples(extra_dirs, project_path, config)
     }
-
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
-        FilterGrooveCatalog::load_from_roots(roots)
+        (**self).load_filter_grooves(roots)
     }
-
+    fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog> {
+        (**self).load_filter_grooves_file(path)
+    }
+    fn save_filter_grooves_file(
+        &self,
+        path: &Path,
+        grooves: &[FilterEnvPreset],
+    ) -> Result<FilterGrooveCatalog> {
+        (**self).save_filter_grooves_file(path, grooves)
+    }
+    fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
+        (**self).load_midi_profile(path)
+    }
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
+        (**self).save_midi_profile(path, profile)
+    }
     fn save_portable_bundle(
         &self,
         project: &Project,
         flags: &LiveFlags,
         asset_base: &Path,
         library: &SampleLibrary,
-        resolved: &HashMap<u64, PathBuf>,
+        resolved: &HashMap<ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport> {
-        bundle::save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+        (**self).save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
     }
-
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
-        store::next_session_take_path(takes_dir)
+        (**self).next_session_take_path(takes_dir)
     }
-
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        take::open_disk_journal_sink(path.to_path_buf())
+        (**self).open_take_sink(path)
     }
-
+    fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
+        (**self).load_take(path, recover)
+    }
+    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
+        (**self).save_take(path, take)
+    }
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
-        store::prune_takes_dir(takes_dir, max_keep)
+        (**self).prune_takes_dir(takes_dir, max_keep)
     }
-
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
-        cadence_core::sampler::load_sample_file(path, label)
+        (**self).load_sample_file(path, label)
+    }
+    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
+        (**self).peek_file_summary(path)
+    }
+    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
+        (**self).supported_import_formats()
+    }
+    fn is_known_import_path(&self, path: &Path) -> bool {
+        (**self).is_known_import_path(path)
+    }
+    fn peek_import_header_bytes(
+        &self,
+        ext: &str,
+        bytes: &[u8],
+        fallback_title: &str,
+    ) -> Result<String> {
+        (**self).peek_import_header_bytes(ext, bytes, fallback_title)
+    }
+    fn import_bytes_with_presets(
+        &self,
+        ext: &str,
+        bytes: &[u8],
+        fallback_title: &str,
+        catalog: &PresetCatalog,
+    ) -> Result<ImportedProject> {
+        (**self).import_bytes_with_presets(ext, bytes, fallback_title, catalog)
     }
 }
 
 #[derive(Default)]
 struct MemoryFs {
     cwd: PathBuf,
+    bundled_examples: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
+    documents: BTreeMap<PathBuf, (Project, LiveFlags)>,
+    presets_by_path: BTreeMap<PathBuf, RackPreset>,
+    midi_profiles: BTreeMap<PathBuf, MidiProfile>,
+    filter_grooves_by_path: BTreeMap<PathBuf, FilterGrooveCatalog>,
+    takes: BTreeMap<PathBuf, Take>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
     saved_config: Option<UserConfig>,
     presets: PresetCatalog,
@@ -190,7 +359,47 @@ struct MemoryFs {
     take_seq: u64,
 }
 
-/// 100% pure in-memory [`HostIo`] implementation for deterministic, disk-free tests.
+impl MemoryFs {
+    fn has_file(&self, norm: &Path) -> bool {
+        self.files.contains_key(norm)
+            || self.documents.contains_key(norm)
+            || self.presets_by_path.contains_key(norm)
+            || self.midi_profiles.contains_key(norm)
+            || self.filter_grooves_by_path.contains_key(norm)
+            || self.takes.contains_key(norm)
+    }
+
+    fn all_file_paths(&self) -> BTreeSet<PathBuf> {
+        self.files
+            .keys()
+            .chain(self.documents.keys())
+            .chain(self.presets_by_path.keys())
+            .chain(self.midi_profiles.keys())
+            .chain(self.filter_grooves_by_path.keys())
+            .chain(self.takes.keys())
+            .cloned()
+            .collect()
+    }
+
+    fn remove_all_at(&mut self, norm: &Path) {
+        self.files.remove(norm);
+        self.documents.remove(norm);
+        self.presets_by_path.remove(norm);
+        self.midi_profiles.remove(norm);
+        self.filter_grooves_by_path.remove(norm);
+        self.takes.remove(norm);
+        self.samples.remove(norm);
+    }
+
+    fn ensure_parent_dirs(&mut self, norm: &Path) {
+        if let Some(parent) = norm.parent() {
+            insert_ancestors(&mut self.dirs, parent);
+        }
+    }
+}
+
+/// 100% pure in-memory [`HostIo`] implementation for deterministic, disk-free,
+/// serialization-free controller tests.
 pub struct MemoryHostIo {
     state: Arc<RwLock<MemoryFs>>,
 }
@@ -209,26 +418,89 @@ impl MemoryHostIo {
         Self {
             state: Arc::new(RwLock::new(MemoryFs {
                 cwd,
-                home_dir: None,
                 dirs,
-                files: BTreeMap::new(),
-                samples: HashMap::new(),
-                saved_config: None,
-                presets: PresetCatalog::default(),
-                filter_grooves: FilterGrooveCatalog::default(),
-                take_seq: 0,
+                ..MemoryFs::default()
             })),
         }
+    }
+
+    pub fn set_bundled_examples_dir(&self, path: impl AsRef<Path>) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        fs.bundled_examples = Some(normalize_path(&fs.cwd, path.as_ref()));
     }
 
     pub fn insert_file(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path.as_ref());
-        if let Some(parent) = norm.parent() {
-            insert_ancestors(&mut fs.dirs, parent);
-        }
+        fs.ensure_parent_dirs(&norm);
         fs.samples.remove(&norm);
         fs.files.insert(norm, bytes.into());
+    }
+
+    pub fn insert_document(&self, path: impl AsRef<Path>, project: Project, flags: LiveFlags) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.ensure_parent_dirs(&norm);
+        fs.documents.insert(norm, (project, flags));
+    }
+
+    pub fn saved_document(&self, path: impl AsRef<Path>) -> Option<(Project, LiveFlags)> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.documents.get(&norm).cloned()
+    }
+
+    pub fn insert_preset(&self, path: impl AsRef<Path>, preset: RackPreset) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.ensure_parent_dirs(&norm);
+        fs.presets_by_path.insert(norm, preset);
+    }
+
+    pub fn saved_preset(&self, path: impl AsRef<Path>) -> Option<RackPreset> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.presets_by_path.get(&norm).cloned()
+    }
+
+    pub fn insert_midi_profile(&self, path: impl AsRef<Path>, profile: MidiProfile) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.ensure_parent_dirs(&norm);
+        fs.midi_profiles.insert(norm, profile);
+    }
+
+    pub fn saved_midi_profile(&self, path: impl AsRef<Path>) -> Option<MidiProfile> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.midi_profiles.get(&norm).cloned()
+    }
+
+    pub fn insert_filter_grooves_file(&self, path: impl AsRef<Path>, catalog: FilterGrooveCatalog) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.ensure_parent_dirs(&norm);
+        fs.filter_grooves_by_path
+            .insert(norm.clone(), catalog.with_source_path(norm));
+    }
+
+    pub fn saved_filter_grooves(&self, path: impl AsRef<Path>) -> Option<FilterGrooveCatalog> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.filter_grooves_by_path.get(&norm).cloned()
+    }
+
+    pub fn insert_take(&self, path: impl AsRef<Path>, take: Take) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.ensure_parent_dirs(&norm);
+        fs.takes.insert(norm, take);
+    }
+
+    pub fn saved_take(&self, path: impl AsRef<Path>) -> Option<Take> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path.as_ref());
+        fs.takes.get(&norm).cloned()
     }
 
     pub fn create_dir(&self, path: impl AsRef<Path>) {
@@ -252,7 +524,7 @@ impl MemoryHostIo {
 
     pub fn file_paths(&self) -> Vec<PathBuf> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        fs.files.keys().cloned().collect()
+        fs.all_file_paths().into_iter().collect()
     }
 
     pub fn saved_config(&self) -> Option<UserConfig> {
@@ -273,9 +545,7 @@ impl MemoryHostIo {
     pub fn insert_sample(&self, path: impl AsRef<Path>, sample: Arc<SampleData>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path.as_ref());
-        if let Some(parent) = norm.parent() {
-            insert_ancestors(&mut fs.dirs, parent);
-        }
+        fs.ensure_parent_dirs(&norm);
         fs.files.entry(norm.clone()).or_default();
         fs.samples.insert(norm, sample);
     }
@@ -287,6 +557,14 @@ impl HostIo for MemoryHostIo {
         Ok(fs.cwd.clone())
     }
 
+    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        self.state
+            .read()
+            .expect("MemoryHostIo lock")
+            .bundled_examples
+            .clone()
+    }
+
     fn home_dir(&self) -> Option<PathBuf> {
         let fs = self.state.read().expect("MemoryHostIo lock");
         fs.home_dir.clone()
@@ -295,7 +573,7 @@ impl HostIo for MemoryHostIo {
     fn exists(&self, path: &Path) -> bool {
         let fs = self.state.read().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.files.contains_key(&norm) || fs.dirs.contains(&norm)
+        fs.has_file(&norm) || fs.dirs.contains(&norm)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
@@ -307,17 +585,21 @@ impl HostIo for MemoryHostIo {
     fn is_file(&self, path: &Path) -> bool {
         let fs = self.state.read().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.files.contains_key(&norm)
+        fs.has_file(&norm)
     }
 
     fn file_len(&self, path: &Path) -> Result<u64> {
         let fs = self.state.read().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        let bytes = fs
-            .files
-            .get(&norm)
-            .with_context(|| format!("Missing virtual file {}", path.display()))?;
-        Ok(bytes.len() as u64)
+        if let Some(bytes) = fs.files.get(&norm) {
+            return Ok(bytes.len() as u64);
+        }
+        ensure!(
+            fs.has_file(&norm),
+            "Missing virtual file {}",
+            path.display()
+        );
+        Ok(1)
     }
 
     fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
@@ -346,12 +628,13 @@ impl HostIo for MemoryHostIo {
                 }
             }
         }
-        for f in fs.files.keys() {
+        for f in fs.all_file_paths() {
             if f.parent() == Some(dir.as_path()) {
-                if let Some(name) = f.file_name().and_then(|n| n.to_str()) {
+                if let Some(file_name) = f.file_name().and_then(|n| n.to_str()).map(str::to_string)
+                {
                     entries.push(DirEntryInfo {
-                        path: f.clone(),
-                        file_name: name.to_string(),
+                        path: f,
+                        file_name,
                         is_dir: false,
                         is_file: true,
                     });
@@ -385,9 +668,7 @@ impl HostIo for MemoryHostIo {
         );
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        if let Some(parent) = norm.parent() {
-            insert_ancestors(&mut fs.dirs, parent);
-        }
+        fs.ensure_parent_dirs(&norm);
         fs.samples.remove(&norm);
         fs.files.insert(norm, payload.to_vec());
         Ok(())
@@ -403,7 +684,7 @@ impl HostIo for MemoryHostIo {
     fn remove_file(&self, path: &Path) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.files.remove(&norm);
+        fs.remove_all_at(&norm);
         Ok(())
     }
 
@@ -413,23 +694,101 @@ impl HostIo for MemoryHostIo {
     }
 
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
+        config.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let path = fs.cwd.join("config.json");
-        let mut bytes = serde_json::to_vec_pretty(config)?;
-        bytes.push(b'\n');
         fs.saved_config = Some(config.clone());
-        fs.files.insert(path.clone(), bytes);
         Ok(path)
+    }
+
+    fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        let (project, flags) = fs
+            .documents
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening {}", path.display()))?;
+        project.validate()?;
+        project.validate_flags(&flags)?;
+        Ok((project, flags))
+    }
+
+    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
+        project.validate()?;
+        let mut pruned = flags.clone();
+        project.prune_flags(&mut pruned);
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.ensure_parent_dirs(&norm);
+        fs.documents.insert(norm, (project.clone(), pruned));
+        Ok(())
+    }
+
+    fn load_preset(&self, path: &Path) -> Result<RackPreset> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        let preset = fs
+            .presets_by_path
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening preset {}", path.display()))?;
+        preset.validate()?;
+        Ok(preset)
+    }
+
+    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
+        preset.validate()?;
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.ensure_parent_dirs(&norm);
+        fs.presets_by_path.insert(norm, preset.clone());
+        Ok(())
     }
 
     fn discover_presets(
         &self,
-        _extra_dirs: &[PathBuf],
-        _project_path: Option<&Path>,
-        _config: &UserConfig,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+        config: &UserConfig,
     ) -> PresetCatalog {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        fs.presets.clone()
+        if fs.presets_by_path.is_empty() {
+            return fs.presets.clone();
+        }
+        let mut roots: Vec<PathBuf> = fs.presets.roots().to_vec();
+        for dir in extra_dirs {
+            roots.push(normalize_path(&fs.cwd, dir));
+        }
+        for dir in &config.preset_dirs {
+            roots.push(normalize_path(&fs.cwd, Path::new(dir)));
+        }
+        if let Some(proj) = project_path {
+            let norm_proj = normalize_path(&fs.cwd, proj);
+            if let Some(parent) = norm_proj.parent() {
+                roots.push(parent.join("presets"));
+            }
+        }
+        let mut entries: Vec<cadence_core::presets::PresetEntry> = fs.presets.entries().to_vec();
+        for (path, preset) in &fs.presets_by_path {
+            if !roots.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            let id = cadence_core::presets::preset_id_from_path(path);
+            entries.retain(|e| e.path != *path);
+            entries.push(cadence_core::presets::PresetEntry {
+                id,
+                name: preset.name.clone(),
+                category: preset.category.clone(),
+                path: path.clone(),
+                patch: preset.patch.clone(),
+            });
+        }
+        PresetCatalog::from_entries(
+            fs.presets.roots().to_vec(),
+            entries,
+            fs.presets.warnings().to_vec(),
+        )
     }
 
     fn discover_samples(
@@ -438,27 +797,109 @@ impl HostIo for MemoryHostIo {
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> SampleLibrary {
-        let mut roots: Vec<PathBuf> = extra_dirs.to_vec();
-        for dir in &config.sample_dirs {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                roots.push(PathBuf::from(trimmed));
+        let (project_dir, roots) = {
+            let fs = self.state.read().expect("MemoryHostIo lock");
+            let project_dir = project_path
+                .and_then(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| normalize_path(&fs.cwd, p))
+                .unwrap_or_else(|| fs.cwd.clone());
+            let mut roots: Vec<(Option<String>, PathBuf)> = Vec::new();
+            let mut push_if_dir = |prefix: Option<&str>, candidate: PathBuf| {
+                let norm = normalize_path(&fs.cwd, &candidate);
+                if fs.dirs.contains(&norm) && !roots.iter().any(|(_, existing)| existing == &norm) {
+                    roots.push((prefix.map(str::to_string), norm));
+                }
+            };
+            for dir in extra_dirs {
+                push_if_dir(None, dir.clone());
             }
-        }
-        SampleLibrary::from_roots(&roots, project_path)
+            for raw_dir in &config.sample_dirs {
+                let trimmed = raw_dir.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let expanded = if let Some(rest) = trimmed
+                    .strip_prefix("~/")
+                    .or_else(|| trimmed.strip_prefix("~\\"))
+                {
+                    fs.home_dir
+                        .as_ref()
+                        .map(|h| h.join(rest))
+                        .unwrap_or_else(|| PathBuf::from(trimmed))
+                } else if trimmed == "~" {
+                    fs.home_dir
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from(trimmed))
+                } else {
+                    PathBuf::from(trimmed)
+                };
+                push_if_dir(None, expanded);
+            }
+            push_if_dir(None, fs.cwd.join("samples"));
+            push_if_dir(Some("factory-samples"), fs.cwd.join("factory-samples"));
+            if let Some(home) = &fs.home_dir {
+                push_if_dir(None, home.join("Music").join("Samples"));
+                push_if_dir(None, home.join("Samples"));
+            }
+            (project_dir, roots)
+        };
+        SampleLibrary::from_virtual_roots_with(roots, &project_dir, true, &SampleFolders(self))
     }
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
         let fs = self.state.read().expect("MemoryHostIo lock");
         for root in roots {
             let candidate = normalize_path(&fs.cwd, &root.join("filter_grooves.json"));
-            if let Some(bytes) = fs.files.get(&candidate) {
-                if let Ok(cat) = FilterGrooveCatalog::parse_bytes(bytes) {
-                    return cat.with_source_path(candidate);
-                }
+            if let Some(cat) = fs.filter_grooves_by_path.get(&candidate) {
+                return cat.clone();
             }
         }
         fs.filter_grooves.clone()
+    }
+
+    fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.filter_grooves_by_path
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening Filter Groove Bank {}", path.display()))
+    }
+
+    fn save_filter_grooves_file(
+        &self,
+        path: &Path,
+        grooves: &[FilterEnvPreset],
+    ) -> Result<FilterGrooveCatalog> {
+        let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.ensure_parent_dirs(&norm);
+        let stored = catalog.with_source_path(norm.clone());
+        fs.filter_grooves_by_path.insert(norm, stored.clone());
+        Ok(stored)
+    }
+
+    fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        let profile = fs
+            .midi_profiles
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening MIDI profile {}", path.display()))?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
+        profile.validate()?;
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.ensure_parent_dirs(&norm);
+        fs.midi_profiles.insert(norm, profile.clone());
+        Ok(())
     }
 
     fn save_portable_bundle(
@@ -467,18 +908,16 @@ impl HostIo for MemoryHostIo {
         flags: &LiveFlags,
         _asset_base: &Path,
         _library: &SampleLibrary,
-        _resolved: &HashMap<u64, PathBuf>,
+        _resolved: &HashMap<ModuleSampleKey, PathBuf>,
         target_dir: &Path,
     ) -> Result<BundleReport> {
         project.validate()?;
-        let mut buf = Vec::new();
-        cadence_core::material::write_document_json(&mut buf, project, flags)?;
         let dir = self.canonicalize(target_dir)?;
         self.create_dir_all(&dir)?;
         let samples_dir = dir.join("samples");
         self.create_dir_all(&samples_dir)?;
         let project_path = dir.join("project.json");
-        self.write_atomic(&project_path, crate::MAX_PROJECT_BYTES, &buf)?;
+        self.save_document(&project_path, project, flags)?;
         Ok(BundleReport {
             project_path,
             samples_dir,
@@ -502,29 +941,43 @@ impl HostIo for MemoryHostIo {
             let fs = self.state.read().expect("MemoryHostIo lock");
             normalize_path(&fs.cwd, path)
         };
-        Ok(Box::new(MemoryJournalSink::with_on_seal(move |bytes| {
+        Ok(Box::new(MemoryJournalSink::with_on_seal(move |take| {
             let mut fs = state.write().expect("MemoryHostIo lock");
-            if let Some(parent) = target.parent() {
-                insert_ancestors(&mut fs.dirs, parent);
-            }
-            fs.files.insert(target, bytes);
+            fs.ensure_parent_dirs(&target);
+            fs.takes.insert(target, take);
             Ok(())
         })))
+    }
+
+    fn load_take(&self, path: &Path, _recover: bool) -> Result<Take> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.takes
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening take {}", path.display()))
+    }
+
+    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.ensure_parent_dirs(&norm);
+        fs.takes.insert(norm, take.clone());
+        Ok(())
     }
 
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let dir = normalize_path(&fs.cwd, takes_dir);
         let mut take_files: Vec<PathBuf> = fs
-            .files
-            .keys()
+            .all_file_paths()
+            .into_iter()
             .filter(|p| {
                 p.parent() == Some(dir.as_path())
                     && p.file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| n.ends_with(".take.jsonl"))
             })
-            .cloned()
             .collect();
         if take_files.len() <= max_keep {
             return Ok(0);
@@ -532,7 +985,7 @@ impl HostIo for MemoryHostIo {
         take_files.sort();
         let remove_count = take_files.len() - max_keep;
         for old in take_files.into_iter().take(remove_count) {
-            fs.files.remove(&old);
+            fs.remove_all_at(&old);
         }
         Ok(remove_count)
     }
@@ -552,6 +1005,37 @@ impl HostIo for MemoryHostIo {
             return cadence_core::sampler::decode_sample_bytes(bytes, name, path_label, norm);
         }
         bail!("Virtual sample not found: {}", path.display())
+    }
+
+    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        if let Some((proj, _)) = fs.documents.get(&norm) {
+            return Some(FileMetadataSummary::Project {
+                title: proj.title.to_string(),
+                bars: proj.bars.get(),
+                bpm: proj.bpm.as_f64(),
+                racks: proj.racks.len(),
+                nodes: proj.nodes.len(),
+            });
+        }
+        if let Some(prof) = fs.midi_profiles.get(&norm) {
+            return Some(FileMetadataSummary::MidiProfile {
+                name: prof.name.clone(),
+                mappings: prof.mappings.len(),
+            });
+        }
+        if let Some(cat) = fs.filter_grooves_by_path.get(&norm) {
+            return Some(FileMetadataSummary::FilterGrooveBank { grooves: cat.len() });
+        }
+        if let Some(preset) = fs.presets_by_path.get(&norm) {
+            return Some(FileMetadataSummary::RackPreset {
+                name: preset.name.clone(),
+                category: preset.category.clone(),
+                zones: preset.patch.zones.len(),
+            });
+        }
+        None
     }
 }
 
@@ -585,5 +1069,59 @@ fn insert_ancestors(dirs: &mut BTreeSet<PathBuf>, dir: &Path) {
         if !anc.as_os_str().is_empty() {
             dirs.insert(anc.to_path_buf());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_switch_replaces_local_samples_and_keeps_explicit_roots() {
+        let io = MemoryHostIo::new("/virtual/session");
+        io.insert_file("/virtual/first/samples/kick.wav", b"RIFF");
+        io.insert_file("/virtual/second/samples/snare.wav", b"RIFF");
+        io.insert_file("/virtual/shared/hat.wav", b"RIFF");
+        let mut library = io.discover_samples(
+            &[PathBuf::from("/virtual/shared")],
+            Some(Path::new("/virtual/first/project.json")),
+            &UserConfig::default(),
+        );
+        let names = |lib: &SampleLibrary| {
+            lib.visible_entries()
+                .map(|(_, e)| e.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&library), ["hat", "kick"]);
+        library.rebase_with(Path::new("/virtual/second"), &SampleFolders(&io));
+        assert_eq!(names(&library), ["hat", "snare"]);
+        assert_eq!(
+            library.project_directory(),
+            Some(Path::new("/virtual/second"))
+        );
+    }
+
+    #[test]
+    fn memory_host_io_discover_samples_scans_virtual_dirs_via_rescan_with() {
+        let io = MemoryHostIo::new("/virtual/work");
+        io.insert_file("/virtual/work/samples/kick.wav", b"RIFF");
+        io.insert_file("/virtual/extra/snare.wav", b"RIFF");
+        io.insert_file("/virtual/cfg/hat.flac", b"fLaC");
+        io.insert_file("/virtual/work/samples/notes.txt", b"ignore");
+
+        let cfg = UserConfig {
+            sample_dirs: vec!["/virtual/cfg".into()],
+            ..UserConfig::default()
+        };
+        let lib = io.discover_samples(
+            &[PathBuf::from("/virtual/extra")],
+            Some(Path::new("/virtual/work/project.json")),
+            &cfg,
+        );
+        let names: Vec<&str> = lib
+            .visible_entries()
+            .map(|(_, e)| e.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["hat", "kick", "snare"]);
     }
 }

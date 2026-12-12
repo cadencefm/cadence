@@ -1,10 +1,12 @@
 //! Eurorack Patchbay column, node, and cable view projection.
+use super::super::live_params::LiveParamCache;
 use super::{
-    module_card_detail, sanitize_wave, PatchbayCableKind, PatchbayCableView, PatchbayColumnView,
-    PatchbayDeckView, PatchbayNodeView,
+    module_card_detail, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
+    PatchbayNodeView,
 };
 use crate::rack::patchbay_columns;
 use crate::App;
+use cadence_core::dsp::sanitize_sample;
 use cadence_core::material::Id;
 use cadence_core::params::InstrumentParam;
 use cadence_core::rack::{
@@ -13,18 +15,26 @@ use cadence_core::rack::{
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
 
-fn port_y_for(target_tag: ModuleKindTag, port: InPort) -> f32 {
-    let ports = target_tag.in_ports();
-    if ports.len() <= 1 {
-        return 0.5;
+/// Normalized vertical Y anchor (`0.0..=1.0`) for the `port_index`-th input jack out of
+/// `port_count` total input jacks on a Patchbay module card (SPOT shared by view & GPU renderer).
+#[inline]
+pub fn patchbay_input_port_y(port_index: usize, port_count: usize) -> f32 {
+    if port_count <= 1 {
+        0.5
+    } else {
+        0.24 + (port_index as f32 / (port_count - 1) as f32) * 0.52
     }
-    let idx = ports.iter().position(|&p| p == port).unwrap_or(0);
-    let frac = idx as f32 / (ports.len() - 1) as f32;
-    0.24 + frac * 0.52
 }
 
-pub(super) fn empty_patchbay_view(live: &[f32]) -> PatchbayDeckView {
+fn port_y_for(target_tag: ModuleKindTag, port: InPort) -> f32 {
+    let ports = target_tag.in_ports();
+    let idx = ports.iter().position(|&p| p == port).unwrap_or(0);
+    patchbay_input_port_y(idx, ports.len())
+}
+
+pub(super) fn empty_patchbay_view(live_waveform: Vec<f32>) -> PatchbayDeckView {
     PatchbayDeckView {
+        viewport: Default::default(),
         columns: PATCHBAY_COLUMNS
             .iter()
             .map(|&title| PatchbayColumnView {
@@ -41,35 +51,26 @@ pub(super) fn empty_patchbay_view(live: &[f32]) -> PatchbayDeckView {
         selected_summary: "No zones".into(),
         has_feedback: false,
         feedback_badge: "z-1",
-        live_waveform: sanitize_wave(live),
+        live_waveform,
     }
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_patchbay_view(
         &self,
-        inst_id: Id,
+        rack_id: Id,
         zone: &RackZone,
-        live: &[f32],
+        rack_ui: &crate::RackUiState,
+        live_waveform: Vec<f32>,
         snapshot: &AudioSnapshot,
         query_time: f64,
+        live_cache: &mut LiveParamCache,
     ) -> PatchbayDeckView {
         let cols_ids = patchbay_columns(zone);
-        let mut sel_col = self
-            .rack_ui
-            .patchbay_col
-            .min(cols_ids.len().saturating_sub(1));
-        if cols_ids[sel_col].is_empty() {
-            sel_col = cols_ids.iter().position(|c| !c.is_empty()).unwrap_or(0);
-        }
-        let sel_row = if cols_ids[sel_col].is_empty() {
-            0
-        } else {
-            self.rack_ui.patchbay_row.min(cols_ids[sel_col].len() - 1)
-        };
+        let (sel_col, sel_row) = rack_ui.patchbay_position(&cols_ids);
         let selected_module = cols_ids[sel_col].get(sel_row).copied();
-        let selected_cable = self
-            .rack_ui
+        let selected_cable = rack_ui
             .patchbay_cable_id
             .filter(|&cid| zone.cable(cid).is_some());
 
@@ -109,22 +110,36 @@ impl App {
                     continue;
                 };
                 let tag = module.kind.tag();
-                let activity = snapshot.rack_module_peak(inst_id, zone.id, mid);
+                let activity = snapshot.rack_module_peak(rack_id, zone.id, mid);
                 let is_audio_module = !matches!(tag, ModuleKindTag::Env | ModuleKindTag::Lfo);
+                let activity_norm = if is_audio_module {
+                    cadence_core::dsp::lin_to_meter_norm(activity)
+                } else {
+                    sanitize_sample(activity).clamp(0.0, 1.0)
+                };
+                let (eff_module, _) =
+                    self.live_effective_module(rack_id, zone.id, module, query_time, live_cache);
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
                     row: r,
                     name: module.name.clone(),
                     badge: tag.short_badge(),
-                    detail: module_card_detail(module),
+                    detail: module_card_detail(&eff_module),
                     kind: tag,
                     activity,
+                    activity_norm,
                     hot: is_audio_module && activity > 1.0,
                     selected: selected_cable.is_none() && selected_module == Some(mid),
+                    bypassed: module.bypassed,
                     in_path: path_modules.contains(&mid),
                     incoming_ports: tag.in_ports().to_vec(),
                     has_output: tag.has_output(),
+                    output_cable_kind: tag.has_output().then_some(if is_audio_module {
+                        PatchbayCableKind::Audio
+                    } else {
+                        PatchbayCableKind::Cv
+                    }),
                 };
                 flat_nodes.push(node.clone());
                 nodes.push(node);
@@ -152,12 +167,13 @@ impl App {
                 .is_some_and(|cc| cc.feedback);
             let live_amount = self
                 .resolve_live_rack_param(
-                    inst_id,
+                    rack_id,
                     InstrumentParam::Cable {
                         zone: zone.id,
                         cable: cable.id,
                     },
                     query_time,
+                    live_cache,
                 )
                 .map(|norm| {
                     cadence_core::rack::denormalize_cable_amount(dst_tag, cable.to_port, norm)
@@ -172,7 +188,12 @@ impl App {
                 || (selected_cable.is_none()
                     && selected_module
                         .is_some_and(|mid| cable.from_module == mid || cable.to_module == mid));
-            let cable_activity = snapshot.rack_cable_peak(inst_id, zone.id, cable.id);
+            let cable_activity = snapshot.rack_cable_peak(rack_id, zone.id, cable.id);
+            let cable_kind = PatchbayCableKind::from_port(cable.to_port);
+            let cable_activity_norm = match cable_kind {
+                PatchbayCableKind::Audio => cadence_core::dsp::lin_to_meter_norm(cable_activity),
+                _ => sanitize_sample(cable_activity).clamp(0.0, 1.0),
+            };
             cables.push(PatchbayCableView {
                 cable_id: cable.id,
                 from_module: cable.from_module,
@@ -183,9 +204,10 @@ impl App {
                 to_col: tc,
                 to_row: tr,
                 to_port_y: port_y_for(dst_tag, cable.to_port),
-                kind: PatchbayCableKind::from_port(cable.to_port),
+                kind: cable_kind,
                 amount: live_amount,
                 activity: cable_activity,
+                activity_norm: cable_activity_norm,
                 label,
                 feedback,
                 selected,
@@ -194,9 +216,10 @@ impl App {
         }
 
         let selected_summary =
-            format_patchbay_summary(zone, &cables, selected_cable, selected_module);
+            format_patchbay_summary(zone, &flat_nodes, &cables, selected_cable, selected_module);
 
         PatchbayDeckView {
+            viewport: rack_ui.patchbay_viewport(),
             columns,
             nodes: flat_nodes,
             cables,
@@ -207,13 +230,14 @@ impl App {
             selected_summary,
             has_feedback,
             feedback_badge: "z-1",
-            live_waveform: sanitize_wave(live),
+            live_waveform,
         }
     }
 }
 
 fn format_patchbay_summary(
     zone: &RackZone,
+    nodes: &[PatchbayNodeView],
     cables: &[PatchbayCableView],
     selected_cable: Option<u16>,
     selected_module: Option<u16>,
@@ -234,16 +258,19 @@ fn format_patchbay_summary(
         if let Some(m) = zone.module(mid) {
             let out_n = zone.cables.iter().filter(|c| c.from_module == mid).count();
             let in_n = zone.cables.iter().filter(|c| c.to_module == mid).count();
+            let live_detail = nodes
+                .iter()
+                .find(|n| n.module_id == mid)
+                .map_or_else(|| module_card_detail(m), |n| n.detail.clone());
             format!(
-                "{} ({}) · {} · {in_n} in / {out_n} out · c patch · Enter panel",
+                "{} ({}) · {live_detail} · {in_n} in / {out_n} out · Drag port to patch",
                 m.name,
                 m.kind.tag().short_badge(),
-                module_card_detail(m)
             )
         } else {
             "Empty Patchbay".into()
         }
     } else {
-        "Empty Patchbay · press a to add a module".into()
+        "Empty Patchbay".into()
     }
 }

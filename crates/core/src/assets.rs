@@ -3,19 +3,18 @@
 //! Structural project validity is independent of whether its external assets
 //! can be loaded. Keep the score intact while reporting every unavailable part.
 
-use crate::rack::module_sample_key;
+use crate::rack::{module_sample_key, ModuleSampleKey};
 use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
 use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
 use crate::score::ScoreWindow;
 use anyhow::{bail, Result};
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleIssue {
-    pub instrument_id: u64,
-    pub instrument_name: String,
+    pub key: ModuleSampleKey,
+    pub rack_name: String,
     pub path: Option<String>,
     pub message: String,
 }
@@ -27,6 +26,21 @@ pub struct SampleLoadReport {
 }
 
 impl SampleLoadReport {
+    pub fn ensure_ready(&self) -> Result<()> {
+        ensure_samples_ready(&self.issues)
+    }
+}
+
+/// Per-segment cumulative sample banks for a multi-segment schedule (e.g. a recorded
+/// [`crate::take::Take`]), preserving earlier sampler voices' release tails while overwriting
+/// mid-take sample swaps on the same `(instrument, zone, module)` slot without collision.
+#[derive(Debug)]
+pub struct ScheduleSampleLoadReport {
+    pub segments: Vec<SampleBank>,
+    pub issues: Vec<SampleIssue>,
+}
+
+impl ScheduleSampleLoadReport {
     pub fn ensure_ready(&self) -> Result<()> {
         ensure_samples_ready(&self.issues)
     }
@@ -64,16 +78,18 @@ pub fn load_project_samples_with(
         bank: Vec::new(),
         issues: Vec::new(),
     };
-    for inst in &score.instruments {
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
+    for sr in &score.racks {
+        let Some(voice) = sr.voice() else {
+            continue;
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
+            let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.as_deref();
             let message = match path {
                 Some(path) => match library.load_with(path, &is_file, &canonicalize, &load_file) {
                     Ok(sample) => {
-                        report
-                            .bank
-                            .push((module_sample_key(inst.id, zone_id, mod_id), sample));
+                        report.bank.push((key, sample));
                         continue;
                     }
                     Err(error) => format!("{error:#}"),
@@ -87,8 +103,8 @@ pub fn load_project_samples_with(
                 }
             };
             report.issues.push(SampleIssue {
-                instrument_id: inst.id,
-                instrument_name: issue_label(&inst.name, zone_count, &zone.name),
+                key,
+                rack_name: issue_label(sr.name(), zone_count, &zone.name),
                 path: path.map(str::to_string),
                 message,
             });
@@ -98,41 +114,50 @@ pub fn load_project_samples_with(
     report
 }
 
-/// Prepare and merge all sampler assets across a sequence of compiled [`ScoreWindow`]s
-/// (such as every segment of a recorded [`crate::take::Take`]), preserving samples from
-/// earlier segments whose sampler instruments were later replaced or removed.
-pub fn load_schedule_samples<'a>(
-    scores: impl IntoIterator<Item = &'a ScoreWindow>,
-    library: &mut SampleLibrary,
-) -> SampleLoadReport {
-    let mut report = SampleLoadReport {
-        bank: Vec::new(),
-        issues: Vec::new(),
-    };
-    for score in scores {
-        let segment = load_project_samples(score, library);
-        report.bank.extend(segment.bank);
-        for issue in segment.issues {
-            if !report.issues.contains(&issue) {
-                report.issues.push(issue);
+/// Prepare cumulative per-segment sample banks across a sequence of compiled [`ScoreWindow`]s
+/// (such as every segment of a recorded [`crate::take::Take`]). Each segment bank retains
+/// earlier segments' keys (so ringing release tails on removed or replaced instruments continue
+/// smoothly) while overwriting any `(instrument, zone, module)` key whose WAV changed in that
+/// segment.
+impl FromIterator<SampleLoadReport> for ScheduleSampleLoadReport {
+    fn from_iter<T: IntoIterator<Item = SampleLoadReport>>(segments: T) -> Self {
+        let mut report = ScheduleSampleLoadReport {
+            segments: Vec::new(),
+            issues: Vec::new(),
+        };
+        let mut cumulative: SampleBank = Vec::new();
+        for segment in segments {
+            for (key, sample) in segment.bank {
+                match cumulative.binary_search_by_key(&key, |(k, _)| *k) {
+                    Ok(idx) => cumulative[idx].1 = sample,
+                    Err(idx) => cumulative.insert(idx, (key, sample)),
+                }
+            }
+            report.segments.push(cumulative.clone());
+            for issue in segment.issues {
+                if !report.issues.contains(&issue) {
+                    report.issues.push(issue);
+                }
             }
         }
+        report
     }
-    sort_sample_bank(&mut report.bank);
-    report
 }
 
 /// Defend public DSP/export APIs against incomplete caller-provided banks.
 pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Result<()> {
     let sorted = bank.is_sorted_by_key(|(id, _)| *id);
     let mut issues = Vec::new();
-    for inst in &score.instruments {
-        if !score.required_instrument_ids.contains(&inst.id) {
+    for sr in &score.racks {
+        if !score.required_rack_ids.contains(&sr.id()) {
             continue;
         }
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
-            let key = module_sample_key(inst.id, zone_id, mod_id);
+        let Some(voice) = sr.voice() else {
+            continue;
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
+            let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.clone();
             let found = if sorted {
                 lookup_sample_in_bank(bank, key).map(|(_, s)| s)
@@ -152,8 +177,8 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
             };
             if let Some(message) = message {
                 issues.push(SampleIssue {
-                    instrument_id: inst.id,
-                    instrument_name: issue_label(&inst.name, zone_count, &zone.name),
+                    key,
+                    rack_name: issue_label(sr.name(), zone_count, &zone.name),
                     path,
                     message: message.to_string(),
                 });
@@ -172,9 +197,9 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
         .iter()
         .map(|issue| {
             format!(
-                "{} (instrument {}, {}): {}",
-                issue.instrument_name,
-                issue.instrument_id,
+                "{} (rack {}, {}): {}",
+                issue.rack_name,
+                issue.key.rack_id,
                 issue.path.as_deref().unwrap_or("unassigned"),
                 issue.message,
             )
@@ -187,7 +212,8 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{InstrumentInstance, Project};
+    use crate::material::Project;
+    use crate::mixer::Rack;
     use crate::rack::RackPatch;
     use std::fs;
 
@@ -197,27 +223,18 @@ mod tests {
         let invalid = folder.path().join("broken.wav");
         fs::write(&invalid, b"not an audio file").unwrap();
         let mut project = Project::empty();
-        project.mixer.channels.push(crate::mixer::Channel::new(
-            1,
-            crate::mixer::ChannelKind::Audio,
-            "Kit",
-        ));
-        let ch = project.mixer.channels[0].id;
         for (id, path) in [
             (1, Some("./missing.wav")),
             (2, Some("./broken.wav")),
             (3, None),
         ] {
-            let mut rack = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+            let mut voice = RackPatch::default_sampler();
+            if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
                 smp.path = path.map(str::to_string);
             }
-            project.instruments.push(InstrumentInstance {
-                id,
-                name: format!("Sampler {id}"),
-                rack,
-                channel: ch,
-            });
+            project
+                .racks
+                .push(Rack::voice(id, format!("Sampler {id}"), voice));
         }
         let score = project.compile().unwrap();
         let before = score.clone();
@@ -250,5 +267,51 @@ mod tests {
         assert!(report.issues.is_empty());
         assert!(report.ensure_ready().is_ok());
         assert!(ensure_sample_bank_ready(&score, &report.bank).is_ok());
+    }
+
+    #[test]
+    fn schedule_segment_sample_loading_preserves_mid_take_sample_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav_a = dir.path().join("a.wav");
+        let wav_b = dir.path().join("b.wav");
+        let bytes_a = crate::sampler::encode_wav_with_metadata_bytes(
+            &vec![0.1f32; 64],
+            None,
+            48_000,
+            &crate::sampler::SampleMetadata::default(),
+        )
+        .unwrap();
+        let bytes_b = crate::sampler::encode_wav_with_metadata_bytes(
+            &vec![0.2f32; 128],
+            None,
+            48_000,
+            &crate::sampler::SampleMetadata::default(),
+        )
+        .unwrap();
+        fs::write(&wav_a, bytes_a).unwrap();
+        fs::write(&wav_b, bytes_b).unwrap();
+
+        let mk_score = |path: &str| {
+            let mut project = Project::empty();
+            let mut voice = RackPatch::default_sampler();
+            voice.sampler_modules_mut().next().unwrap().2.path = Some(path.into());
+            project.racks.push(Rack::voice(1, "Smp", voice));
+            project.compile().unwrap()
+        };
+        let score_a = mk_score("./a.wav");
+        let score_b = mk_score("./b.wav");
+        let mut library =
+            SampleLibrary::from_roots_only(&[], Some(&dir.path().join("project.json")));
+        let report: ScheduleSampleLoadReport = [&score_a, &score_b]
+            .into_iter()
+            .map(|s| load_project_samples(s, &mut library))
+            .collect();
+        report.ensure_ready().unwrap();
+        assert_eq!(report.segments.len(), 2);
+        let key = crate::rack::module_sample_key(1, 1, 1);
+        let (_, data_a) = crate::runtime::lookup_sample_in_bank(&report.segments[0], key).unwrap();
+        let (_, data_b) = crate::runtime::lookup_sample_in_bank(&report.segments[1], key).unwrap();
+        assert_eq!(data_a.frames, 64);
+        assert_eq!(data_b.frames, 128);
     }
 }

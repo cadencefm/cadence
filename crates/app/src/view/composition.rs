@@ -2,7 +2,7 @@
 //!
 //! Where the Signal Graph follows sound from lanes to the master, this view follows music
 //! from where it is written to where it is played. Columns run left to right: `SOURCES`,
-//! one `STAGE` per level of visible transforms, `LANES`, and `INSTRUMENTS`. Named or shared
+//! one `STAGE` per level of visible transforms, `LANES`, and `RACKS`. Named or shared
 //! (`>= 2` pointers) nodes occupy first-class cards, while unnamed single-consumer nodes
 //! collapse compactly inline inside their consumer while preserving both main and side wires.
 use super::graph::connected_path;
@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 pub enum CompositionTarget {
     Node(Id),
     Lane(Id),
-    Instrument(Id),
+    Rack(Id),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +33,13 @@ pub enum CompositionEdgeKind {
     Sound,
 }
 
+/// One compact inline stage pill collapsed inside a `CompositionNode`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineChainPill {
+    pub label: String,
+    pub bypassed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct CompositionNode {
     pub target: CompositionTarget,
@@ -41,6 +48,8 @@ pub struct CompositionNode {
     pub detail: String,
     /// Compact inline unnamed single-consumer steps collapsed into this consumer (source -> consumer).
     pub inline_chain: Vec<String>,
+    /// Pre-flattened typed stage pills corresponding to `inline_chain`.
+    pub inline_pills: Vec<InlineChainPill>,
     pub color_index: usize,
     /// True while the node is part of what is sounding at the playhead.
     pub sounding: bool,
@@ -71,6 +80,7 @@ pub struct CompositionEdge {
 
 #[derive(Clone, Debug)]
 pub struct CompositionDeckView {
+    pub viewport: crate::layout::GraphViewport,
     pub columns: Vec<CompositionColumn>,
     pub edges: Vec<CompositionEdge>,
     pub selected_col: usize,
@@ -78,11 +88,25 @@ pub struct CompositionDeckView {
     pub selected_summary: String,
 }
 
-/// First-class visibility rule: named nodes or shared nodes with `>= 2` pointers.
+/// Pre-flatten `inline_chain` entries (`"A |> B (byp)"`) into typed stage pills so `cadence-gui`
+/// never splits `" |> "` or parses `"(byp)"` suffixes.
+pub fn build_inline_chain_pills(inline_chain: &[String]) -> Vec<InlineChainPill> {
+    let mut pills = Vec::new();
+    for entry in inline_chain {
+        for step in entry.split(" |> ").map(str::trim).filter(|s| !s.is_empty()) {
+            pills.push(InlineChainPill {
+                label: step.to_owned(),
+                bypassed: step.contains("(byp)"),
+            });
+        }
+    }
+    pills
+}
+
 pub(super) fn is_visible_node(project: &Project, pointers: &HashMap<Id, usize>, id: Id) -> bool {
     project
         .node(id)
-        .is_some_and(|node| node.is_named() || pointers.get(&id).copied().unwrap_or(0) >= 2)
+        .is_some_and(|node| crate::workspace::is_bank_material(node, pointers))
 }
 
 /// Compact label for one unnamed single-consumer node collapsed inline.
@@ -376,7 +400,8 @@ fn sounding_lanes(
         .iter()
         .filter_map(|lane| {
             let (node, context, owner) = app
-                .live
+                .session
+                .performance()
                 .lane_state(lane.id)
                 .map(|state| (state.entry.node, ContextMode::Follow, None))
                 .or_else(|| {
@@ -384,7 +409,7 @@ fn sounding_lanes(
                     let placement = played.as_play()?;
                     Some((placement.node, placement.context, played.instance))
                 })?;
-            Some((lane.id, lane.instrument, node, context, owner))
+            Some((lane.id, lane.rack, node, context, owner))
         })
         .collect()
 }
@@ -406,7 +431,10 @@ fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> 
             continue;
         };
         any_audible_placement = true;
-        if !(project.inheritance(placement.node).harmony
+        let owner =
+            project.conductor_owner(u64::from(played.from), placement.context, played.instance);
+        let scope = project.override_scope_for(owner);
+        if !(project.inheritance_in(placement.node, scope).harmony
             && project.plays_degree_notes(placement.node))
         {
             continue;
@@ -496,22 +524,19 @@ fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> 
     harmonies
 }
 
-impl App {
+impl CompositionTarget {
     /// The Composition Graph's columns: visible sources (`SOURCES`), one column per stage of
-    /// visible transforms (`STAGE 1..N`), `LANES`, and `INSTRUMENTS`. Rows follow lane order;
+    /// visible transforms (`STAGE 1..N`), `LANES`, and `RACKS`. Rows follow lane order;
     /// what no lane reaches comes last.
-    pub(crate) fn composition_columns(&self) -> Vec<Vec<CompositionTarget>> {
-        let sheets = self.project().sheets();
-        let pointers = self.project().pointer_counts();
-        self.composition_columns_with(&sheets, &pointers)
+    pub(crate) fn columns(project: &Project) -> Vec<Vec<Self>> {
+        Self::columns_with(project, &project.sheets(), &project.pointer_counts())
     }
 
-    fn composition_columns_with(
-        &self,
+    fn columns_with(
+        project: &Project,
         sheets: &Sheets<'_>,
         pointers: &HashMap<Id, usize>,
-    ) -> Vec<Vec<CompositionTarget>> {
-        let project = self.project();
+    ) -> Vec<Vec<Self>> {
         let visible_ids: Vec<Id> = project
             .nodes
             .iter()
@@ -547,7 +572,7 @@ impl App {
             }
         }
 
-        let mut instruments = Vec::new();
+        let mut racks = Vec::new();
         for lane in &project.lanes {
             for node_id in lane_nodes(project, sheets, lane) {
                 let walk = walk_inline_input(project, pointers, node_id);
@@ -571,19 +596,18 @@ impl App {
                     visit_visible(project, pointers, src, &memo, &mut seen, &mut node_cols);
                 }
             }
-            let inst_target = CompositionTarget::Instrument(lane.instrument);
-            if project.instrument(lane.instrument).is_some() && !instruments.contains(&inst_target)
-            {
-                instruments.push(inst_target);
+            let rack_target = CompositionTarget::Rack(lane.rack);
+            if project.rack(lane.rack).is_some() && !racks.contains(&rack_target) {
+                racks.push(rack_target);
             }
         }
         for &id in &visible_ids {
             visit_visible(project, pointers, id, &memo, &mut seen, &mut node_cols);
         }
-        for instrument in &project.instruments {
-            let target = CompositionTarget::Instrument(instrument.id);
-            if !instruments.contains(&target) {
-                instruments.push(target);
+        for rack in project.racks.iter().filter(|r| r.is_voice()) {
+            let target = CompositionTarget::Rack(rack.id);
+            if !racks.contains(&target) {
+                racks.push(target);
             }
         }
         let lanes: Vec<CompositionTarget> = project
@@ -593,22 +617,17 @@ impl App {
             .collect();
 
         let mut columns = node_cols;
-        columns.extend([lanes, instruments]);
+        columns.extend([lanes, racks]);
         columns
     }
+}
 
+impl App {
     /// The node under the Composition Graph's cursor.
     pub(crate) fn selected_composition_target(&self) -> Option<CompositionTarget> {
-        let columns = self.composition_columns();
-        let col = self
-            .view_state
-            .composition_col
-            .min(columns.len().saturating_sub(1));
-        let rows = columns.get(col)?;
-        if rows.is_empty() {
-            return columns.iter().find_map(|column| column.first().copied());
-        }
-        Some(rows[self.view_state.composition_row.min(rows.len() - 1)])
+        let columns = CompositionTarget::columns(self.project());
+        let (col, row) = self.workspace.graph().composition().resolve(&columns);
+        columns.get(col)?.get(row).copied()
     }
 
     /// Where a transform can be added above `node`, or the transform removed: the one
@@ -660,30 +679,57 @@ impl App {
         }
     }
 
-    pub(super) fn build_composition_view(&self) -> CompositionDeckView {
+    pub(super) fn resolve_composition_follow_cell(
+        &self,
+        raw_columns: &[Vec<CompositionTarget>],
+    ) -> Option<(usize, usize)> {
+        let find_target = |needle| crate::workspace::GraphPage::locate(raw_columns, needle);
+        let focused_kind = self.layout().focused().map(|d| d.kind);
+        let primary = match focused_kind {
+            Some(crate::layout::DeckKind::Pattern) => self
+                .selected_node()
+                .and_then(|id| find_target(CompositionTarget::Node(id))),
+            Some(crate::layout::DeckKind::Rack) => self
+                .selected_voice_rack_id()
+                .and_then(|id| find_target(CompositionTarget::Rack(id))),
+            Some(crate::layout::DeckKind::Arrange) => self
+                .selected_lane()
+                .and_then(|id| find_target(CompositionTarget::Lane(id))),
+            _ => None,
+        };
+        primary
+            .or_else(|| {
+                self.selected_node()
+                    .and_then(|id| find_target(CompositionTarget::Node(id)))
+            })
+            .or_else(|| {
+                self.selected_lane()
+                    .and_then(|id| find_target(CompositionTarget::Lane(id)))
+            })
+            .or_else(|| {
+                self.selected_voice_rack_id()
+                    .and_then(|id| find_target(CompositionTarget::Rack(id)))
+            })
+    }
+
+    pub(super) fn build_composition_view(
+        &self,
+        follow_selection: bool,
+        page: &crate::workspace::GraphPage,
+    ) -> CompositionDeckView {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
-        let raw_columns = self.composition_columns_with(&sheets, &pointers);
+        let raw_columns = CompositionTarget::columns_with(self.project(), &sheets, &pointers);
         let stages = raw_columns.len().saturating_sub(3);
         let mut titles = vec!["SOURCES".to_string()];
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
-        titles.extend(["LANES".into(), "INSTRUMENTS".into()]);
+        titles.extend(["LANES".into(), "RACKS".into()]);
 
-        let mut selected_col = self
-            .view_state
-            .composition_col
-            .min(raw_columns.len().saturating_sub(1));
-        if raw_columns[selected_col].is_empty() {
-            selected_col = raw_columns
-                .iter()
-                .position(|column| !column.is_empty())
-                .unwrap_or(0);
-        }
-        let selected_row = self
-            .view_state
-            .composition_row
-            .min(raw_columns[selected_col].len().saturating_sub(1));
+        let (selected_col, selected_row) = follow_selection
+            .then(|| self.resolve_composition_follow_cell(&raw_columns))
+            .flatten()
+            .unwrap_or_else(|| page.resolve(&raw_columns));
         let selected = raw_columns[selected_col].get(selected_row).copied();
 
         let position: HashMap<CompositionTarget, (usize, usize)> = raw_columns
@@ -776,10 +822,10 @@ impl App {
                 }
             }
 
-            if project.instrument(lane.instrument).is_some() {
+            if project.rack(lane.rack).is_some() {
                 push_edge(
                     to,
-                    CompositionTarget::Instrument(lane.instrument),
+                    CompositionTarget::Rack(lane.rack),
                     CompositionEdgeKind::Sound,
                 );
             }
@@ -794,16 +840,19 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.transport.playing {
+        if self.session.performance().playing {
             let heard = self.song_step_heard();
-            for (lane_id, inst_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
+            for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
             {
                 sounding.insert(CompositionTarget::Lane(lane_id));
-                sounding.insert(CompositionTarget::Instrument(inst_id));
+                sounding.insert(CompositionTarget::Rack(rack_id));
 
                 let mut pending = vec![node_id];
-                if project.inheritance(node_id).harmony && project.plays_degree_notes(node_id) {
-                    let conductor_owner = project.conductor_owner(heard, context, owner);
+                let conductor_owner = project.conductor_owner(heard, context, owner);
+                let scope = project.override_scope_for(conductor_owner);
+                if project.inheritance_in(node_id, scope).harmony
+                    && project.plays_degree_notes(node_id)
+                {
                     if let Some((harmony, _)) = project.harmony_for(heard, conductor_owner) {
                         pending.push(harmony);
                     }
@@ -863,6 +912,7 @@ impl App {
                     .enumerate()
                     .map(|(row, &target)| {
                         let inline = inline_chains.get(&target).cloned().unwrap_or_default();
+                        let inline_pills = build_inline_chain_pills(&inline);
                         let (name, badge, detail, unused, bypassed) =
                             self.describe_composition_node(target, &pointers, &sheets);
                         CompositionNode {
@@ -871,6 +921,7 @@ impl App {
                             badge,
                             detail,
                             inline_chain: inline,
+                            inline_pills,
                             color_index: color(target),
                             sounding: sounding.contains(&target),
                             unused,
@@ -884,6 +935,7 @@ impl App {
             .collect();
 
         CompositionDeckView {
+            viewport: page.viewport(),
             columns,
             edges,
             selected_col,
@@ -904,7 +956,7 @@ impl App {
         for (index, lane) in project.lanes.iter().enumerate() {
             colors.insert(CompositionTarget::Lane(lane.id), index);
             colors
-                .entry(CompositionTarget::Instrument(lane.instrument))
+                .entry(CompositionTarget::Rack(lane.rack))
                 .or_insert(index);
             let mut pending = lane_nodes(project, sheets, lane);
             let mut visited = HashSet::new();
@@ -968,7 +1020,7 @@ impl App {
                         false,
                     );
                 };
-                let live = self.live.lane_state(id).is_some();
+                let live = self.session.performance().lane_state(id).is_some();
                 let badge = if self.flags().lane_muted(id) {
                     "MUTED"
                 } else if live {
@@ -980,24 +1032,20 @@ impl App {
                 let detail = format!("{placed} placed · {} launch", lane.launch.len());
                 (lane.name.clone(), badge.into(), detail, false, false)
             }
-            CompositionTarget::Instrument(id) => {
-                let Some(instrument) = project.instrument(id) else {
+            CompositionTarget::Rack(id) => {
+                let Some(rack) = project.rack(id) else {
                     return (
-                        format!("Instrument {id}"),
+                        format!("Rack {id}"),
                         String::new(),
                         String::new(),
                         true,
                         false,
                     );
                 };
-                let lanes = project
-                    .lanes
-                    .iter()
-                    .filter(|lane| lane.instrument == id)
-                    .count();
+                let lanes = project.lanes.iter().filter(|lane| lane.rack == id).count();
                 (
-                    instrument.name.clone(),
-                    if instrument.rack.is_kit() {
+                    rack.name.clone(),
+                    if rack.voice_patch().is_some_and(|p| p.is_kit()) {
                         "KIT"
                     } else {
                         "RACK"
@@ -1046,7 +1094,7 @@ impl App {
                     format!("{name} · {detail} · {}", inline_chain.join(" · "))
                 }
             }
-            CompositionTarget::Instrument(_) => format!("{name} · {detail}"),
+            CompositionTarget::Rack(_) => format!("{name} · {detail}"),
         }
     }
 }
@@ -1094,10 +1142,9 @@ mod tests {
     use super::*;
     use crate::Action;
     use cadence_core::material::{
-        InstrumentInstance, Item, Launchable, PhaseMode, Placement, Section, SectionInstance,
-        ValuePoint, ValueUnit,
+        Item, Launchable, PhaseMode, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
     };
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::params::ValueMode;
     use cadence_core::rack::RackPatch;
@@ -1146,27 +1193,21 @@ mod tests {
     }
 
     fn add_lane_with_inst(project: &mut Project, alloc: &mut impl FnMut() -> Id, name: &str) -> Id {
-        let ch_id = alloc();
-        project
-            .mixer
-            .channels
-            .push(Channel::new(ch_id, ChannelKind::Audio, name));
-        let inst_id = alloc();
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: format!("{name} Inst"),
-            rack: RackPatch::default_synth(),
-            channel: ch_id,
-        });
+        let rack_id = alloc();
+        project.racks.push(Rack::voice(
+            rack_id,
+            format!("{name} Rack"),
+            RackPatch::default_synth(),
+        ));
         let lane_id = alloc();
-        project.lanes.push(Lane::new(lane_id, name, inst_id));
+        project.lanes.push(Lane::new(lane_id, name, rack_id));
         lane_id
     }
 
     #[test]
     fn composition_graph_folds_inline_nodes_and_marks_bypassed_stages() {
         let mut project = Project::empty();
-        project.bars = 8;
+        project.bars = cadence_core::domain::BarCount::new(8).unwrap();
         let mut next_id = 1u64;
         let mut alloc = || {
             let id = next_id;
@@ -1264,10 +1305,10 @@ mod tests {
             .push(Placement::new(alloc(), bypassed_id, 0, 64));
 
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
-        let view = app.build_composition_view();
+        let view = app.build_composition_view(false, app.workspace.graph().composition());
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "INSTRUMENTS"]);
+        assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "RACKS"]);
 
         // Unnamed 1-pointer transforms must NOT appear as top-level graph cards.
         let all_targets: Vec<CompositionTarget> = view
@@ -1351,7 +1392,7 @@ mod tests {
     #[test]
     fn composition_graph_wires_section_harmony_for_captured_and_uncaptured_song_placements() {
         let mut project = Project::empty();
-        project.bars = 12;
+        project.bars = cadence_core::domain::BarCount::new(12).unwrap();
         let mut next_id = 1u64;
         let mut alloc = || {
             let id = next_id;
@@ -1567,7 +1608,7 @@ mod tests {
             .push(SectionInstance::new(alloc(), break_id, 96));
 
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
-        let view = app.build_composition_view();
+        let view = app.build_composition_view(false, app.workspace.graph().composition());
 
         let lead_lane_node = view
             .columns
@@ -1598,7 +1639,7 @@ mod tests {
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
-            app.build_composition_view()
+            app.build_composition_view(false, app.workspace.graph().composition())
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)

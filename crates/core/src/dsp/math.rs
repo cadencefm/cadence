@@ -6,6 +6,11 @@
 pub const DB_FLOOR_F32: f32 = -120.0;
 pub const DB_FLOOR_F64: f64 = -120.0;
 
+/// Upper decibel cap applied by `db_to_lin` / `db_to_lin_f64` so huge finite dB values
+/// never overflow `10^(db / 20)` to `+Inf`.
+pub const DB_CEILING_F32: f32 = 300.0;
+pub const DB_CEILING_F64: f64 = 300.0;
+
 /// Linear amplitude corresponding to `-120.0 dB` (`10^(-120/20) == 1e-6`).
 pub const LIN_FLOOR_F32: f32 = 1e-6;
 pub const LIN_FLOOR_F64: f64 = 1e-6;
@@ -58,22 +63,24 @@ pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
     }
 }
 
-/// Convert decibels to linear amplitude (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude (`10^(db / 20)`). Non-finite values map to `0.0`,
+/// and huge finite values clamp at [`DB_CEILING_F32`] (`+300 dB`) so output stays strictly finite.
 #[inline]
 pub fn db_to_lin(db: f32) -> f32 {
     if !db.is_finite() || db <= -300.0 {
         return 0.0;
     }
-    10.0_f32.powf(db / 20.0)
+    10.0_f32.powf(db.min(DB_CEILING_F32) / 20.0)
 }
 
-/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`). Non-finite values map to `0.0`.
+/// Convert decibels to linear amplitude in `f64` (`10^(db / 20)`). Non-finite values map to `0.0`,
+/// and huge finite values clamp at [`DB_CEILING_F64`] (`+300 dB`) so output stays strictly finite.
 #[inline]
 pub fn db_to_lin_f64(db: f64) -> f64 {
     if !db.is_finite() || db <= -300.0 {
         return 0.0;
     }
-    10.0_f64.powf(db / 20.0)
+    10.0_f64.powf(db.min(DB_CEILING_F64) / 20.0)
 }
 
 /// Convert linear amplitude to decibels with a `-120.0 dB` floor.
@@ -92,6 +99,63 @@ pub fn lin_to_db_f64(lin: f64) -> f64 {
         return DB_FLOOR_F64;
     }
     (20.0 * lin.log10()).max(DB_FLOOR_F64)
+}
+
+/// Calibrated studio level-meter floor (`-60 dBFS`).
+pub const METER_MIN_DB: f32 = -60.0;
+/// Calibrated studio level-meter ceiling (`+6 dBFS` float headroom).
+pub const METER_MAX_DB: f32 = 6.0;
+/// Normalized `0 dBFS` unity position on the `-60..+6 dBFS` studio meter scale.
+pub const METER_ZERO_DB_NORM: f32 = (0.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB);
+/// Standard studio dB graticule tick marks (`-48`, `-24`, `-12`, `-6` dBFS).
+pub const METER_GRATICULE_DB: [f32; 4] = [-48.0, -24.0, -12.0, -6.0];
+/// Pre-normalized `[0.0, 1.0]` graticule positions matching [`METER_GRATICULE_DB`].
+pub const METER_GRATICULE_NORMS: [f32; 4] = [
+    (-48.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-24.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-12.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+    (-6.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+];
+/// Pre-normalized `(norm, is_headroom_or_zero, label)` console strip dB scale marks.
+pub const METER_SCALE_MARKS: [(f32, bool, bool, &str); 5] = [
+    (1.0, true, false, "+6"),
+    (METER_ZERO_DB_NORM, false, true, "0"),
+    (
+        (-12.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-12",
+    ),
+    (
+        (-24.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-24",
+    ),
+    (
+        (-48.0 - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB),
+        false,
+        false,
+        "-48",
+    ),
+];
+
+/// Map decibels onto `[0.0, 1.0]` across the calibrated `-60..+6 dBFS` studio meter scale.
+#[inline]
+pub fn db_to_meter_norm(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)).clamp(0.0, 1.0)
+}
+
+/// Map a linear peak/RMS sample amplitude onto `[0.0, 1.0]` on the `-60..+6 dBFS` scale.
+#[inline]
+pub fn lin_to_meter_norm(amplitude: f32) -> f32 {
+    if !amplitude.is_finite() || amplitude <= LIN_FLOOR_F32 {
+        return 0.0;
+    }
+    db_to_meter_norm(lin_to_db(amplitude))
 }
 
 /// Map a value in `[lo, hi]` logarithmically onto normalized `[0.0, 1.0]`.
@@ -884,11 +948,20 @@ impl PeakHold {
         hold_decay: f32,
         zero_floor: f32,
     ) -> f32 {
+        if !self.value.is_finite() || self.value < 0.0 {
+            self.value = 0.0;
+        }
         let peak = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
         let floor = if floor.is_finite() {
             floor.max(0.0)
         } else {
             0.0
+        };
+        let hold_decay = sanitize_clamp_f32(hold_decay, 0.0, 1.0, 0.0);
+        let zero_floor = if zero_floor.is_finite() {
+            zero_floor.max(0.0)
+        } else {
+            Self::DEFAULT_ZERO_FLOOR
         };
         if peak >= self.value && peak > 0.0 {
             self.value = peak;
@@ -897,10 +970,171 @@ impl PeakHold {
             self.timer -= 1;
         } else {
             let decayed = (self.value * hold_decay).max(floor);
-            self.value = if decayed < zero_floor { 0.0 } else { decayed };
+            self.value = if !decayed.is_finite() || decayed < zero_floor {
+                0.0
+            } else {
+                decayed
+            };
         }
         self.value
     }
+}
+
+/// Maximum signed integer magnitude for 24-bit PCM quantization (`2²³ - 1`).
+pub const PCM_24_MAX: f64 = 8_388_607.0;
+
+/// Quantize a single 32-bit float sample at the final DAC / 16-bit WAV boundary.
+///
+/// Sanitizes non-finite values to `0.0`, hard-clamps to `[-1.0, 1.0]`, and rounds
+/// symmetrically against `i16::MAX` (`32767`).
+#[inline]
+pub fn quantize_pcm_i16(sample: f32) -> i16 {
+    (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
+/// Quantize a single 32-bit float sample at the final 24-bit PCM WAV boundary.
+///
+/// Sanitizes non-finite values to `0.0`, hard-clamps to `[-1.0, 1.0]`, and rounds
+/// symmetrically against [`PCM_24_MAX`] (`8_388_607`).
+#[inline]
+pub fn quantize_pcm_i24(sample: f32) -> i32 {
+    (f64::from(sanitize_sample(sample).clamp(-1.0, 1.0)) * PCM_24_MAX).round() as i32
+}
+
+/// Authoritative musical tempo bounds (`20.0..=300.0 BPM`) shared across DSP, score, and config.
+pub const MIN_TEMPO_BPM: f64 = 20.0;
+pub const MAX_TEMPO_BPM: f64 = 300.0;
+pub const DEFAULT_TEMPO_BPM: f64 = 120.0;
+
+/// Sanitize and clamp a tempo value into [`MIN_TEMPO_BPM..=MAX_TEMPO_BPM`], defaulting non-finite
+/// inputs to [`DEFAULT_TEMPO_BPM`].
+#[inline]
+pub fn sanitize_bpm(bpm: f64) -> f64 {
+    sanitize_clamp_f64(bpm, MIN_TEMPO_BPM, MAX_TEMPO_BPM, DEFAULT_TEMPO_BPM)
+}
+
+/// Duration in seconds of one 16th-note step (`15.0 / bpm`) for `bpm` clamped to `20..=300 BPM`.
+#[inline]
+pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
+    15.0 / sanitize_bpm(bpm)
+}
+
+/// One-pole exponential decay multiplier `exp(-dt / tau)` for positive `dt_secs` and `tau_secs`.
+#[inline]
+pub fn decay_factor_secs(dt_secs: f64, tau_secs: f64) -> f64 {
+    if !dt_secs.is_finite() || dt_secs <= 0.0 {
+        return 1.0;
+    }
+    if !tau_secs.is_finite() || tau_secs <= 0.0 {
+        return 0.0;
+    }
+    (-dt_secs / tau_secs).exp().clamp(0.0, 1.0)
+}
+
+/// One-pole exponential smoothing coefficient `1 - exp(-dt / tau)` for positive `dt_secs` and `tau_secs`.
+#[inline]
+pub fn one_pole_alpha_secs(dt_secs: f64, tau_secs: f64) -> f64 {
+    (1.0 - decay_factor_secs(dt_secs, tau_secs)).clamp(0.0, 1.0)
+}
+
+/// Linear interpolation `a + (b - a) * t` (`t` clamped to `[0.0, 1.0]`, non-finite inputs sanitized).
+#[inline]
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    let a = sanitize_sample(a);
+    let b = sanitize_sample(b);
+    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    a + (b - a) * u
+}
+
+/// Stereo linear interpolation across two frames (`t` clamped to `[0.0, 1.0]`).
+#[inline]
+pub fn lerp_stereo_f32(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    [
+        sanitize_sample(a[0]) + (sanitize_sample(b[0]) - sanitize_sample(a[0])) * u,
+        sanitize_sample(a[1]) + (sanitize_sample(b[1]) - sanitize_sample(a[1])) * u,
+    ]
+}
+
+/// Single-step peak follower update `(prev * decay).max(abs_sample)` with denormal silence flush.
+#[inline]
+pub fn peak_follower_step(prev: f32, abs_sample: f32, decay: f32) -> f32 {
+    let prev = if prev.is_finite() { prev.max(0.0) } else { 0.0 };
+    let abs = if abs_sample.is_finite() {
+        abs_sample.abs()
+    } else {
+        0.0
+    };
+    let d = sanitize_clamp_f32(decay, 0.0, 1.0, 0.0);
+    let next = (prev * d).max(abs);
+    if next < TAIL_SILENCE_FLOOR_F32 {
+        0.0
+    } else {
+        next
+    }
+}
+
+/// Linear fade-out gain in `[0.0, 1.0]` for frame index `idx` within a tail of `fade_frames` frames.
+#[inline]
+pub fn linear_fade_out_gain(idx: usize, fade_frames: usize) -> f32 {
+    if fade_frames == 0 {
+        return 1.0;
+    }
+    let rem = fade_frames.saturating_sub(idx);
+    (rem as f32 / fade_frames as f32).clamp(0.0, 1.0)
+}
+
+/// Apply an in-place linear fade-out over the final `fade_frames` of a stereo buffer.
+pub fn apply_stereo_fade_out(samples: &mut [[f32; 2]], fade_frames: usize) {
+    let fade = fade_frames.min(samples.len());
+    if fade == 0 {
+        return;
+    }
+    let start = samples.len() - fade;
+    for (idx, frame) in samples[start..].iter_mut().enumerate() {
+        let g = linear_fade_out_gain(idx, fade);
+        frame[0] *= g;
+        frame[1] *= g;
+    }
+}
+
+/// Apply in-place linear fade-in and fade-out ramps at the edges of a stereo buffer.
+pub fn apply_stereo_edge_fades(
+    samples: &mut [[f32; 2]],
+    fade_in_frames: usize,
+    fade_out_frames: usize,
+) {
+    let total = samples.len();
+    if total == 0 {
+        return;
+    }
+    let half = total / 2;
+    let fade_in = fade_in_frames.min(half);
+    if fade_in > 0 {
+        let denom = fade_in as f32;
+        for (i, frame) in samples[..fade_in].iter_mut().enumerate() {
+            let g = i as f32 / denom;
+            frame[0] *= g;
+            frame[1] *= g;
+        }
+    }
+    let fade_out = fade_out_frames.min(half);
+    if fade_out > 0 {
+        let start = total - fade_out;
+        let denom = fade_out as f32;
+        for (i, frame) in samples[start..].iter_mut().enumerate() {
+            let g = (fade_out - 1 - i) as f32 / denom;
+            frame[0] *= g;
+            frame[1] *= g;
+        }
+    }
+}
+
+/// Cubic Hermite smoothstep (`3t² - 2t³`) over `[0.0, 1.0]`, sanitizing non-finite inputs to `0.0`.
+#[inline]
+pub fn smoothstep_f32(t: f32) -> f32 {
+    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 #[cfg(test)]
@@ -921,8 +1155,68 @@ mod tests {
         assert_eq!(lin_to_db_f64(0.0), DB_FLOOR_F64);
         assert_eq!(db_to_lin(f32::NAN), 0.0);
         assert_eq!(db_to_lin(f32::INFINITY), 0.0);
+        assert!(db_to_lin(10_000.0).is_finite());
+        assert_eq!(db_to_lin(10_000.0), db_to_lin(DB_CEILING_F32));
+        assert!(db_to_lin_f64(10_000.0).is_finite());
+        assert_eq!(db_to_lin_f64(10_000.0), db_to_lin_f64(DB_CEILING_F64));
         assert!((db_to_lin(0.0) - 1.0).abs() < 1e-7);
         assert!((db_to_lin(-6.0206) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn peak_hold_sanitizes_bad_decay_and_zero_floor() {
+        let mut hold = PeakHold::new();
+        assert_eq!(hold.observe(0.8, 0.0, 0, 0.99, 1e-6), 0.8);
+        // Oversized or non-finite hold_decay must never grow peak above 1x or latch Inf/NaN.
+        let v_hi = hold.observe(0.0, 0.0, 0, 5.0, 1e-6);
+        assert!(v_hi.is_finite() && v_hi <= 0.8);
+        let v_inf = hold.observe(0.0, 0.0, 0, f32::INFINITY, 1e-6);
+        assert_eq!(v_inf, 0.0);
+        assert_eq!(hold.observe(0.5, 0.0, 0, 0.9, 1e-6), 0.5);
+        // NaN zero_floor falls back to DEFAULT_ZERO_FLOOR and still decays cleanly.
+        let v_nan_floor = hold.observe(0.0, 0.0, 0, 0.5, f32::NAN);
+        assert!((v_nan_floor - 0.25).abs() < 1e-6);
+        let v_neg_decay = hold.observe(0.0, 0.0, 0, -2.0, 1e-6);
+        assert_eq!(v_neg_decay, 0.0);
+    }
+
+    #[test]
+    fn quantize_pcm_i16_and_timing_helpers_guard_edges() {
+        assert_eq!(quantize_pcm_i16(0.0), 0);
+        assert_eq!(quantize_pcm_i16(1.0), i16::MAX);
+        assert_eq!(quantize_pcm_i16(-1.0), -i16::MAX);
+        assert_eq!(quantize_pcm_i16(2.5), i16::MAX);
+        assert_eq!(quantize_pcm_i16(f32::NAN), 0);
+        assert_eq!(quantize_pcm_i24(0.0), 0);
+        assert_eq!(quantize_pcm_i24(1.0), 8_388_607);
+        assert_eq!(quantize_pcm_i24(-1.0), -8_388_607);
+        assert_eq!(quantize_pcm_i24(2.5), 8_388_607);
+        assert_eq!(quantize_pcm_i24(f32::NAN), 0);
+        assert_eq!(sanitize_bpm(f64::NAN), DEFAULT_TEMPO_BPM);
+        assert_eq!(sanitize_bpm(5.0), MIN_TEMPO_BPM);
+        assert_eq!(sanitize_bpm(999.0), MAX_TEMPO_BPM);
+        assert!((decay_factor_secs(0.6, 0.6) - (-1.0_f64).exp()).abs() < 1e-12);
+        assert!((one_pole_alpha_secs(0.6, 0.6) - (1.0 - (-1.0_f64).exp())).abs() < 1e-12);
+        assert_eq!(peak_follower_step(1e-10, 0.0, 0.5), 0.0);
+        assert_eq!(lerp_stereo_f32([0.0, 2.0], [2.0, 0.0], 0.5), [1.0, 1.0]);
+        let mut buf = [[1.0_f32, -1.0]; 4];
+        apply_stereo_fade_out(&mut buf, 2);
+        assert_eq!(buf[0], [1.0, -1.0]);
+        assert_eq!(buf[2], [1.0, -1.0]);
+        assert!((buf[3][0] - 0.5).abs() < 1e-6);
+        let mut edge = [[1.0_f32, 1.0]; 6];
+        apply_stereo_edge_fades(&mut edge, 2, 2);
+        assert_eq!(edge[0], [0.0, 0.0]);
+        assert!((edge[1][0] - 0.5).abs() < 1e-6);
+        assert_eq!(edge[2], [1.0, 1.0]);
+        assert!((edge[4][0] - 0.5).abs() < 1e-6);
+        assert_eq!(edge[5], [0.0, 0.0]);
+        assert!((step_seconds_at_bpm(120.0) - 0.125).abs() < 1e-12);
+        assert!((step_seconds_at_bpm(f64::NAN) - 0.125).abs() < 1e-12);
+        assert_eq!(smoothstep_f32(0.0), 0.0);
+        assert_eq!(smoothstep_f32(0.5), 0.5);
+        assert_eq!(smoothstep_f32(1.0), 1.0);
+        assert_eq!(smoothstep_f32(f32::NAN), 0.0);
     }
 
     #[test]

@@ -3,17 +3,17 @@
 //! path, muted-channel metering path, silent sleep window, and live modulation
 //! lane — with zero dependency on `Project::demo()` or bundled `examples/`.
 
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp,
-    ValuePoint, ValueUnit,
+    Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, CompressorPatch,
-    DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectKindTag,
-    EffectParam, EqPatch, FilterPatch, LimiterPatch, LiveFlags, ReverbPatch,
+    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
+    EffectKind, EffectKindTag, EffectParam, EqPatch, FilterPatch, LimiterPatch, LiveFlags,
+    OutParam, Rack, RackRef, RackSend, ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
-use cadence_core::params::{ParamAddress, RackParam, ValueMode};
+use cadence_core::params::{ParamRef, RackParam, ValueMode};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape,
     ModuleKind, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
@@ -67,11 +67,11 @@ fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
 
 fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(velocity).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
-fn drum_kit_rack() -> RackPatch {
+fn kit_rack() -> RackPatch {
     let kick_zone = RackZone {
         id: 1,
         name: "Kick".into(),
@@ -83,6 +83,8 @@ fn drum_kit_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -142,6 +144,8 @@ fn drum_kit_rack() -> RackPatch {
         gain_db: -3.0,
         pan: 0.25,
         choke_group: Some(1),
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -187,6 +191,8 @@ fn drum_kit_rack() -> RackPatch {
         gain_db: -4.0,
         pan: -0.2,
         choke_group: Some(1),
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -255,6 +261,8 @@ fn poly_air_rack() -> RackPatch {
             gain_db: -3.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Poly,
                 ..VoiceSettings::default()
@@ -338,6 +346,8 @@ fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
             gain_db: -3.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -398,31 +408,34 @@ fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
 }
 
 /// Build a 4-bar (`64`-step) synthetic project exercising every studio effect kind,
-/// chained Groups (`Group 2 -> Group 1 -> Master`), multi-Return sends, parallel +
-/// send + sidechain-duck PDC, muted-channel live input metering, late-entering
+/// chained Buses (`MusicBus -> DrumsBus -> Master`), multi-Return sends, parallel +
+/// send + sidechain-duck PDC, muted-rack live input metering, late-entering
 /// `Chorus` & clocked `RhythmicFilter` sleeping across bars under live automation,
 /// sub-step fractional offsets, chokes, mono legato glide, and P-locks.
 pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     let mut p = Project::empty();
-    p.title = "KitchenSink".into();
-    p.bpm = 126.0;
-    p.bars = 4;
+    p.title = cadence_core::domain::SongName::parse("KitchenSink").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(126.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.root_midi = 48;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 0.85;
+    p.master.out.gain = 0.85;
 
-    // Channel IDs:
-    // Audio: 10 (Kick), 11 (Bass), 12 (Air), 13 (Sampler), 14 (MutedFX)
-    // Group: 30 (Drums -> Master), 31 (Music -> Drums)
+    let sample_frames = (sample_rate as usize / 8).max(1024);
+    let sample = synthetic_stereo_sample(sample_frames, sample_rate);
+
+    // Unified Rack IDs:
+    // Voice:  1 (KickKit), 2 (Bass), 3 (Air), 4 (Sampler), 5 (MutedFX)
+    // Bus:    30 (DrumsBus -> Master), 31 (MusicBus -> DrumsBus)
     // Return: 40 (DelayRet -> Master), 41 (VerbRet -> Master)
-    let mut ch_kick = Channel::new(10, ChannelKind::Audio, "Kick");
-    ch_kick.output = ChannelRef::Channel(30);
-    ch_kick.strip.gain = 0.8;
-    ch_kick.sends.push(ChannelSend {
+    let mut rk_kick = Rack::voice(1, "KickKit", kit_rack());
+    rk_kick.out.output = RackRef::Rack(30);
+    rk_kick.out.gain = 0.8;
+    rk_kick.out.sends.push(RackSend {
         target: 40,
         amount: 0.25,
     });
-    ch_kick.inserts.push(EffectDevice {
+    rk_kick.chain.push(EffectDevice {
         id: 101,
         name: "KickComp".into(),
         bypassed: false,
@@ -436,11 +449,11 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ch_bass = Channel::new(11, ChannelKind::Audio, "Bass");
-    ch_bass.output = ChannelRef::Channel(30);
-    ch_bass.strip.gain = 0.72;
-    ch_bass.strip.pan = -0.15;
-    ch_bass.inserts.push(EffectDevice {
+    let mut rk_bass = Rack::voice(2, "Bass", mono_acid_bass_rack());
+    rk_bass.out.output = RackRef::Rack(30);
+    rk_bass.out.gain = 0.72;
+    rk_bass.out.pan = -0.15;
+    rk_bass.chain.push(EffectDevice {
         id: 102,
         name: "BassDrive".into(),
         bypassed: false,
@@ -453,7 +466,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             mix: 0.75,
         }),
     });
-    ch_bass.inserts.push(EffectDevice {
+    rk_bass.chain.push(EffectDevice {
         id: 103,
         name: "BassEq".into(),
         bypassed: false,
@@ -466,8 +479,8 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             high_db: 1.5,
         }),
     });
-    // Per-channel Limiter forces parallel PDC on Audio 1, Group 2, Sends, and Ducking!
-    ch_bass.inserts.push(EffectDevice {
+    // Per-rack Limiter forces parallel PDC on KickKit, MusicBus, Sends, and Ducking!
+    rk_bass.chain.push(EffectDevice {
         id: 104,
         name: "BassLim".into(),
         bypassed: false,
@@ -479,11 +492,11 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ch_air = Channel::new(12, ChannelKind::Audio, "Air");
-    ch_air.output = ChannelRef::Channel(31);
-    ch_air.strip.gain = 0.7;
-    ch_air.strip.pan = 0.2;
-    ch_air.inserts.push(EffectDevice {
+    let mut rk_air = Rack::voice(3, "Air", poly_air_rack());
+    rk_air.out.output = RackRef::Rack(31);
+    rk_air.out.gain = 0.7;
+    rk_air.out.pan = 0.2;
+    rk_air.chain.push(EffectDevice {
         id: 105,
         name: "AirChorus".into(),
         bypassed: false,
@@ -494,7 +507,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             mix: 0.65,
         }),
     });
-    ch_air.inserts.push(EffectDevice {
+    rk_air.chain.push(EffectDevice {
         id: 106,
         name: "AirFilter".into(),
         bypassed: false,
@@ -511,18 +524,18 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ch_sampler = Channel::new(13, ChannelKind::Audio, "Sampler");
-    ch_sampler.output = ChannelRef::Channel(31);
-    ch_sampler.strip.gain = 0.68;
-    ch_sampler.sends.push(ChannelSend {
+    let mut rk_sampler = Rack::voice(4, "Sampler", sampler_resonator_rack(sample_frames));
+    rk_sampler.out.output = RackRef::Rack(31);
+    rk_sampler.out.gain = 0.68;
+    rk_sampler.out.sends.push(RackSend {
         target: 41,
         amount: 0.35,
     });
 
-    let mut ch_muted = Channel::new(14, ChannelKind::Audio, "MutedFX");
-    ch_muted.output = ChannelRef::Master;
-    ch_muted.strip.gain = 0.75;
-    ch_muted.inserts.push(EffectDevice {
+    let mut rk_muted = Rack::voice(5, "MutedFX", RackPatch::default_synth());
+    rk_muted.out.output = RackRef::Master;
+    rk_muted.out.gain = 0.75;
+    rk_muted.chain.push(EffectDevice {
         id: 107,
         name: "MutedDelay".into(),
         bypassed: false,
@@ -533,7 +546,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             mix: 0.5,
         }),
     });
-    ch_muted.inserts.push(EffectDevice {
+    rk_muted.chain.push(EffectDevice {
         id: 108,
         name: "MutedEq".into(),
         bypassed: false,
@@ -547,10 +560,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut grp_drums = Channel::new(30, ChannelKind::Group, "DrumsBus");
-    grp_drums.output = ChannelRef::Master;
-    grp_drums.strip.gain = 0.88;
-    grp_drums.inserts.push(EffectDevice {
+    let mut bus_drums = Rack::bus(30, "DrumsBus");
+    bus_drums.out.output = RackRef::Master;
+    bus_drums.out.gain = 0.88;
+    bus_drums.chain.push(EffectDevice {
         id: 109,
         name: "DrumsComp".into(),
         bypassed: false,
@@ -564,15 +577,15 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    // Chained group: MusicBus -> DrumsBus -> Master!
-    let mut grp_music = Channel::new(31, ChannelKind::Group, "MusicBus");
-    grp_music.output = ChannelRef::Channel(30);
-    grp_music.strip.gain = 0.85;
-    grp_music.sends.push(ChannelSend {
+    // Chained bus: MusicBus -> DrumsBus -> Master!
+    let mut bus_music = Rack::bus(31, "MusicBus");
+    bus_music.out.output = RackRef::Rack(30);
+    bus_music.out.gain = 0.85;
+    bus_music.out.sends.push(RackSend {
         target: 41,
         amount: 0.25,
     });
-    grp_music.inserts.push(EffectDevice {
+    bus_music.chain.push(EffectDevice {
         id: 110,
         name: "MusicEq".into(),
         bypassed: false,
@@ -586,9 +599,9 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ret_delay = Channel::new(40, ChannelKind::Return, "DelayRet");
-    ret_delay.strip.gain = 0.5;
-    ret_delay.inserts.push(EffectDevice {
+    let mut ret_delay = Rack::return_rack(40, "DelayRet");
+    ret_delay.out.gain = 0.5;
+    ret_delay.chain.push(EffectDevice {
         id: 111,
         name: "RetDelay".into(),
         bypassed: false,
@@ -600,9 +613,9 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ret_verb = Channel::new(41, ChannelKind::Return, "VerbRet");
-    ret_verb.strip.gain = 0.45;
-    ret_verb.inserts.push(EffectDevice {
+    let mut ret_verb = Rack::return_rack(41, "VerbRet");
+    ret_verb.out.gain = 0.45;
+    ret_verb.chain.push(EffectDevice {
         id: 112,
         name: "RetVerb".into(),
         bypassed: false,
@@ -615,7 +628,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             width: 0.9,
         }),
     });
-    ret_verb.inserts.push(EffectDevice {
+    ret_verb.chain.push(EffectDevice {
         id: 113,
         name: "RetLim".into(),
         bypassed: false,
@@ -627,10 +640,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    p.mixer.channels = vec![
-        ch_kick, ch_bass, ch_air, ch_sampler, ch_muted, grp_drums, grp_music, ret_delay, ret_verb,
+    p.racks = vec![
+        rk_kick, rk_bass, rk_air, rk_sampler, rk_muted, bus_drums, bus_music, ret_delay, ret_verb,
     ];
-    p.mixer.master.inserts = vec![
+    p.master.chain = vec![
         EffectDevice {
             id: 114,
             name: "MasterComp".into(),
@@ -657,12 +670,11 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         },
     ];
     let mut flags = LiveFlags::default();
-    flags.muted_channels.insert(14);
+    flags.muted_racks.insert(5);
 
     // Exhaustive self-check: every EffectKindTag::ALL must exist and be un-bypassed in this rig.
     let present: HashSet<EffectKindTag> = p
-        .mixer
-        .all_inserts()
+        .all_effects()
         .filter(|d| !d.bypassed)
         .map(|d| d.kind.tag())
         .collect();
@@ -673,42 +685,6 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         );
     }
 
-    // Instruments (IDs 1..=5).
-    let sample_frames = (sample_rate as usize / 8).max(1024);
-    let sample = synthetic_stereo_sample(sample_frames, sample_rate);
-    p.instruments = vec![
-        InstrumentInstance {
-            id: 1,
-            name: "KickKit".into(),
-            rack: drum_kit_rack(),
-            channel: 10,
-        },
-        InstrumentInstance {
-            id: 2,
-            name: "Bass".into(),
-            rack: mono_acid_bass_rack(),
-            channel: 11,
-        },
-        InstrumentInstance {
-            id: 3,
-            name: "Air".into(),
-            rack: poly_air_rack(),
-            channel: 12,
-        },
-        InstrumentInstance {
-            id: 4,
-            name: "Sampler".into(),
-            rack: sampler_resonator_rack(sample_frames),
-            channel: 13,
-        },
-        InstrumentInstance {
-            id: 5,
-            name: "MutedSrc".into(),
-            rack: RackPatch::default_synth(),
-            channel: 14,
-        },
-    ];
-
     // Nodes:
     // 1: Drum kit pattern (Kick + OpenHat choked by ClosedHat) using fixed MIDI pitches.
     let mut kit_events = Vec::new();
@@ -716,22 +692,22 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for s in [0u32, 4, 8, 12] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::BD)
-                .with_velocity(0.95)
-                .with_gate(0.5),
+                .with_velocity(Velocity::new(0.95).unwrap())
+                .with_gate(NoteGate::new(0.5).unwrap()),
         );
     }
     for s in [2u32, 10] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::OH)
-                .with_velocity(0.8)
-                .with_gate(0.5),
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(0.5).unwrap()),
         );
     }
     for s in [3u32, 11] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::CH)
-                .with_velocity(0.85)
-                .with_gate(0.25),
+                .with_velocity(Velocity::new(0.85).unwrap())
+                .with_gate(NoteGate::new(0.25).unwrap()),
         );
     }
     // Node 2: Mono legato bass with overlapping gates and velocity accents (> 0.85).
@@ -753,16 +729,16 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                 degree: 10,
                 accidental: 0,
             },
-            velocity: 0.8,
-            gate: 3.5,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(3.5).unwrap(),
         },
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 12,
                 accidental: 0,
             },
-            velocity: 0.78,
-            gate: 3.5,
+            velocity: Velocity::new(0.78).unwrap(),
+            gate: NoteGate::new(3.5).unwrap(),
         },
     ];
     let air_events = vec![
@@ -912,12 +888,12 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
 
     p.lanes = vec![lane_kick, lane_bass, lane_air, lane_sampler, lane_muted];
 
-    // Sidechain duck from Kick Lane (1) ducking Group 2 (MusicBus, id=31).
+    // Sidechain duck from Kick Lane (1) ducking MusicBus (id=31).
     p.ducks.push(Duck {
         id: 1,
         name: "KickDuckMusic".into(),
         source_lane: 1,
-        target: ChannelRef::Channel(31),
+        target: RackRef::Rack(31),
         depth: 0.6,
         recovery_ms: 140.0,
     });
@@ -927,7 +903,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 1,
             name: "ChorusRate".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 105,
                 param: EffectParam::Rate,
             },
@@ -936,7 +912,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 2,
             name: "AirFilterCutoff".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 106,
                 param: EffectParam::Cutoff,
             },
@@ -945,7 +921,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 3,
             name: "DelayFeedback".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 111,
                 param: EffectParam::Feedback,
             },
@@ -954,7 +930,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 4,
             name: "VerbDamping".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 112,
                 param: EffectParam::Damping,
             },
@@ -963,17 +939,17 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 5,
             name: "BassGain".into(),
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(11),
-                param: ChannelParam::Gain,
+            target: ParamRef::Out {
+                rack: RackRef::Rack(2),
+                param: OutParam::Gain,
             },
             node: 206,
         },
         Modulation {
             id: 6,
             name: "KickDelaySend".into(),
-            target: ParamAddress::Send {
-                channel: ChannelRef::Channel(10),
+            target: ParamRef::Send {
+                rack: RackRef::Rack(1),
                 target: 40,
             },
             node: 207,
@@ -981,8 +957,8 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 7,
             name: "AirRackCutoff".into(),
-            target: ParamAddress::Rack {
-                instrument: 3,
+            target: ParamRef::Rack {
+                rack: 3,
                 param: RackParam::Cutoff,
             },
             node: 203,
@@ -999,7 +975,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             score
                 .events
                 .iter()
-                .any(|ev| ev.inst_idx == 0 && ev.lane_id == Some(1) && ev.midi == required_midi),
+                .any(|ev| ev.rack_idx == 0 && ev.lane_id == Some(1) && ev.midi == required_midi),
             "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events"
         );
     }
@@ -1016,10 +992,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
 /// score replacement parity tests.
 pub(crate) fn kitchen_sink_hotswap_variant(base: &Project) -> ScoreWindow {
     let mut next = base.clone();
-    next.bpm = 134.0;
+    next.bpm = cadence_core::domain::Bpm::new(134.0).unwrap();
     let mut flags = LiveFlags::default();
-    flags.muted_channels.insert(13);
-    for dev in next.mixer.all_inserts_mut() {
+    flags.muted_racks.insert(4);
+    for dev in next.all_effects_mut() {
         match dev.id {
             102 => {
                 if let EffectKind::Drive(ref mut d) = dev.kind {

@@ -2,22 +2,25 @@
 //! for all 8 native studio insert FX (EQ, Filter/PCF, Compressor, Limiter,
 //! Drive, Delay, Chorus, Reverb) plus live Compressor/Limiter gain-reduction
 //! metering from `AudioSnapshot`.
-use super::instrument::map_controls;
-use super::ControlView;
+use super::instrument::map_controls_with_cache;
+use super::instrument::pods::build_effect_pods;
+use super::live_params::LiveParamCache;
+use super::{ControlPodView, ControlView};
 use crate::{App, Detail};
-use cadence_core::dsp::chorus::eval_quadrature;
+use cadence_core::dsp::eval_quadrature;
 use cadence_core::dsp::{
-    db_to_lin_f64, drive_transfer_sample, eq_response_db, filter_mix_magnitude_db, lin_to_db_f64,
-    log_to_norm, norm_to_log, octaves_to_ratio_f32, reverb_hf_rt60_envelope, reverb_rt60_envelope,
-    sanitize_sample_rate, soft_knee_gr_db_f64, RhythmicEnv, TptOnePoleLpf, COMPRESSOR_KNEE_DB,
-    LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO,
+    db_to_lin_f64, drive_transfer_sample, eq_band_half_gain_edges, eq_response_db,
+    filter_mix_magnitude_db, lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f32,
+    reverb_hf_rt60_envelope, reverb_rt60_envelope, sanitize_sample_rate, soft_knee_gr_db_f64,
+    step_seconds_at_bpm, RhythmicEnv, TptOnePoleLpf, COMPRESSOR_KNEE_DB, EQ_HIGH_SHELF_HZ,
+    EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO,
 };
 use cadence_core::material::Id;
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectKind,
     EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
 };
-use cadence_core::params::{format_hz, ParamAddress};
+use cadence_core::params::{format_hz, ParamRef};
 use cadence_core::runtime::AudioSnapshot;
 
 const FREQ_MIN_HZ: f32 = 20.0;
@@ -41,9 +44,10 @@ pub struct EffectDeckView {
     pub id: Id,
     pub name: String,
     pub kind_label: String,
-    pub channel_name: String,
+    pub rack_name: String,
     pub bypassed: bool,
     pub controls: Vec<ControlView>,
+    pub pods: Vec<ControlPodView>,
     pub control_cursor: usize,
     pub visual: EffectVisualView,
 }
@@ -78,6 +82,7 @@ pub enum EffectVisualView {
     Eq {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`).
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 128 log-spaced points (`20 Hz..freq_high_hz`) of combined RBJ magnitude in dB clamped to `[-18.0, 18.0]`.
         curve_db: Vec<f32>,
         /// Optional live modulated response curve when any EQ band is automated.
@@ -99,11 +104,14 @@ pub enum EffectVisualView {
         high_db: f32,
         /// Normalized log-frequency x positions of Low (120 Hz), Mid (`mid_hz`), High (6 kHz).
         band_norms: [f32; 3],
+        mid_callout: String,
+        hp_callout: Option<String>,
         summary: String,
     },
     Filter {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`).
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         mode_label: &'static str,
         cutoff_hz: f32,
         resonance: f32,
@@ -118,6 +126,8 @@ pub enum EffectVisualView {
         /// Live modulated cutoff log-frequency x position `[0..1]`.
         mod_cutoff_norm: Option<f32>,
         mod_cutoff_hz: Option<f32>,
+        base_callout: String,
+        mod_callout: Option<String>,
         /// Active rhythmic envelope pattern & live step state when `env_amount != 0`.
         env: Option<FilterEnvVisual>,
         summary: String,
@@ -163,6 +173,7 @@ pub enum EffectVisualView {
         mode: DriveMode,
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`) for the tone LPF plot.
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 160 `(x in -1..=1, y in -1.25..=1.25)` saturator/wavefolder transfer curve points.
         curve: Vec<(f32, f32)>,
         /// 64 log-spaced points (`20 Hz..freq_high_hz`) of post-saturation warmth tone filter in dB `[-24..3]`.
@@ -174,6 +185,7 @@ pub enum EffectVisualView {
         tone_hz: f32,
         output_db: f32,
         mix: f32,
+        tone_summary: String,
         summary: String,
     },
     Delay {
@@ -201,6 +213,7 @@ pub enum EffectVisualView {
     Reverb {
         /// Upper frequency axis bound in Hz (`min(20_000.0, sample_rate * 0.45)`) for the HF damping plot.
         freq_high_hz: f32,
+        freq_axis: super::FreqAxisView,
         /// 96 samples in `[0.0, 1.0]` of full-band RT60 decay envelope (including predelay gap).
         decay_curve: Vec<f32>,
         /// 96 samples in `[0.0, 1.0]` of high-frequency damped decay envelope.
@@ -216,22 +229,18 @@ pub enum EffectVisualView {
         predelay_ms: f32,
         width: f32,
         mix: f32,
+        damping_summary: String,
         summary: String,
     },
     Missing,
 }
 
 fn effective_sr(sample_rate: u32) -> f64 {
-    if sample_rate < 8_000 {
-        48_000.0
-    } else {
-        sanitize_sample_rate(f64::from(sample_rate))
-    }
+    super::effective_visual_sr(sample_rate)
 }
 
 fn freq_high_hz(sr: f64) -> f32 {
-    let sr = sanitize_sample_rate(sr);
-    (sr * NYQUIST_SAFE_RATIO).clamp(4_000.0, 20_000.0) as f32
+    super::visual_freq_high_hz(sr)
 }
 
 fn sample_eq_curve(patch: &EqPatch, sr: f64) -> Vec<f32> {
@@ -255,21 +264,19 @@ pub fn build_eq_visual(patch: &EqPatch, mod_patch: Option<&EqPatch>, sr: f64) ->
     let high_hz = freq_high_hz(sr);
     let curve_db = sample_eq_curve(patch, sr);
     let live_curve_db = mod_patch.map(|p| sample_eq_curve(p, sr));
-    let hpf_active = patch.hpf_hz > 21.0;
-    let mid_hz = patch.mid_hz.clamp(160.0, 6000.0);
-    let mid_q = patch.mid_q.clamp(0.3, 8.0);
+    let hpf_active = patch.hpf_hz > EQ_HPF_BYPASS_HZ;
+    let (mid_min, mid_max) = EffectParam::MidFreq.range();
+    let (q_min, q_max) = EffectParam::MidQ.range();
+    let mid_hz = patch.mid_hz.clamp(mid_min, mid_max);
+    let mid_q = patch.mid_q.clamp(q_min, q_max);
     let mid_hz_norm = log_to_norm(mid_hz, FREQ_MIN_HZ, high_hz);
-    // Exact half-gain Q bandwidth edges: f_hi/f0 - f_lo/f0 = 1/Q, f_lo * f_hi = f0^2.
-    let inv_2q = 0.5 / f64::from(mid_q);
-    let root = (1.0 + inv_2q * inv_2q).sqrt();
-    let f_lo = (f64::from(mid_hz) * (root - inv_2q)) as f32;
-    let f_hi = (f64::from(mid_hz) * (root + inv_2q)) as f32;
+    let (f_lo, f_hi) = eq_band_half_gain_edges(mid_hz, mid_q);
     let mid_q_span = (
         log_to_norm(f_lo, FREQ_MIN_HZ, high_hz),
         log_to_norm(f_hi, FREQ_MIN_HZ, high_hz),
     );
     let mod_mid_hz_norm =
-        mod_patch.map(|p| log_to_norm(p.mid_hz.clamp(160.0, 6000.0), FREQ_MIN_HZ, high_hz));
+        mod_patch.map(|p| log_to_norm(p.mid_hz.clamp(mid_min, mid_max), FREQ_MIN_HZ, high_hz));
 
     let fmt_signed = |db: f32| {
         if db.abs() < 0.05 {
@@ -291,8 +298,20 @@ pub fn build_eq_visual(patch: &EqPatch, mod_patch: Option<&EqPatch>, sr: f64) ->
         mid_q,
         fmt_signed(patch.high_db),
     );
+    let mid_callout = if patch.mid_db.abs() >= 0.05 {
+        format!(
+            "M {} · {:+.1}dB · Q{:.1}",
+            format_hz(mid_hz),
+            patch.mid_db,
+            mid_q
+        )
+    } else {
+        format!("M {} · Q{:.1}", format_hz(mid_hz), mid_q)
+    };
+    let hp_callout = hpf_active.then(|| format!("HP {}", format_hz(patch.hpf_hz)));
     EffectVisualView::Eq {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         curve_db,
         live_curve_db,
         hpf_norm: log_to_norm(patch.hpf_hz, FREQ_MIN_HZ, high_hz),
@@ -307,10 +326,12 @@ pub fn build_eq_visual(patch: &EqPatch, mod_patch: Option<&EqPatch>, sr: f64) ->
         mod_mid_hz_norm,
         high_db: patch.high_db,
         band_norms: [
-            log_to_norm(120.0, FREQ_MIN_HZ, high_hz),
+            log_to_norm(EQ_LOW_SHELF_HZ as f32, FREQ_MIN_HZ, high_hz),
             mid_hz_norm,
-            log_to_norm(6000.0, FREQ_MIN_HZ, high_hz),
+            log_to_norm(EQ_HIGH_SHELF_HZ as f32, FREQ_MIN_HZ, high_hz),
         ],
+        mid_callout,
+        hp_callout,
         summary,
     }
 }
@@ -390,8 +411,22 @@ pub fn build_filter_visual(
             patch.mix * 100.0
         ),
     };
+    let base_callout = format!(
+        "{} · {:.0}%",
+        format_hz(patch.cutoff_hz),
+        effective_base.resonance * 100.0
+    );
+    let mod_callout = swept_cutoff_hz.map(|mhz| {
+        format!(
+            "{} → {} · {:.0}%",
+            format_hz(patch.cutoff_hz),
+            format_hz(mhz),
+            effective_base.resonance * 100.0
+        )
+    });
     EffectVisualView::Filter {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         mode_label: active_mode.label(),
         cutoff_hz: patch.cutoff_hz,
         resonance: effective_base.resonance,
@@ -402,6 +437,8 @@ pub fn build_filter_visual(
         cutoff_norm,
         mod_cutoff_norm,
         mod_cutoff_hz: swept_cutoff_hz,
+        base_callout,
+        mod_callout,
         env: env_visual,
         summary,
     }
@@ -417,11 +454,15 @@ pub fn build_compressor_visual(
     let span_db = max_db - min_db;
     let db_to_norm = |db: f64| ((db - min_db) / span_db).clamp(0.0, 1.0) as f32;
 
-    let thresh = f64::from(patch.threshold_db).clamp(-48.0, 0.0);
-    let ratio = f64::from(patch.ratio).clamp(1.0, 20.0);
+    let (th_min, th_max) = EffectParam::Threshold.range();
+    let (r_min, r_max) = EffectParam::Ratio.range();
+    let (mk_min, mk_max) = EffectParam::Makeup.range();
+    let (mx_min, mx_max) = EffectParam::Mix.range();
+    let thresh = f64::from(patch.threshold_db.clamp(th_min, th_max));
+    let ratio = f64::from(patch.ratio.clamp(r_min, r_max));
     let knee = f64::from(COMPRESSOR_KNEE_DB);
-    let makeup = f64::from(patch.makeup_db).clamp(-6.0, 24.0);
-    let mix = f64::from(patch.mix).clamp(0.0, 1.0);
+    let makeup = f64::from(patch.makeup_db.clamp(mk_min, mk_max));
+    let mix = f64::from(patch.mix.clamp(mx_min, mx_max));
     let gr = if gain_reduction_db.is_finite() {
         gain_reduction_db.clamp(0.0, 48.0)
     } else {
@@ -479,10 +520,14 @@ pub fn build_limiter_visual(
     gr_hold_db: f32,
     modulated: bool,
 ) -> EffectVisualView {
-    let ceiling_db = f64::from(patch.ceiling_db).clamp(-18.0, -0.1);
-    let drive_db = f64::from(patch.input_drive_db).clamp(0.0, 24.0);
-    let release_ms = patch.release_ms.clamp(10.0, 1000.0);
-    let mix = f64::from(patch.mix).clamp(0.0, 1.0);
+    let (cl_min, cl_max) = EffectParam::Ceiling.range();
+    let (dr_min, dr_max) = EffectParam::InputDrive.range();
+    let (rl_min, rl_max) = EffectParam::Release.range();
+    let (mx_min, mx_max) = EffectParam::Mix.range();
+    let ceiling_db = f64::from(patch.ceiling_db.clamp(cl_min, cl_max));
+    let drive_db = f64::from(patch.input_drive_db.clamp(dr_min, dr_max));
+    let release_ms = patch.release_ms.clamp(rl_min, rl_max);
+    let mix = f64::from(patch.mix.clamp(mx_min, mx_max));
     let knee = f64::from(LIMITER_KNEE_DB);
     let gr = if gain_reduction_db.is_finite() {
         gain_reduction_db.clamp(0.0, 48.0)
@@ -577,9 +622,16 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
             patch.mix * 100.0
         )
     };
+    let tone_summary = format!(
+        "{} · {:+.1}dB · {:.0}%",
+        format_hz(patch.tone_hz),
+        patch.output_db,
+        patch.mix * 100.0
+    );
     EffectVisualView::Drive {
         mode: patch.mode,
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         curve,
         tone_curve_db,
         tone_norm,
@@ -588,17 +640,19 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         tone_hz: patch.tone_hz,
         output_db: patch.output_db,
         mix: patch.mix,
+        tone_summary,
         summary,
     }
 }
 
 pub fn build_delay_visual(patch: &DelayPatch, bpm: f64) -> EffectVisualView {
-    let bpm = bpm.clamp(20.0, 300.0);
     let (min_steps, max_steps) = EffectParam::Time.range();
+    let (fb_min, fb_max) = EffectParam::Feedback.range();
+    let (mx_min, mx_max) = EffectParam::Mix.range();
     let steps = patch.steps.clamp(min_steps, max_steps);
-    let feedback = patch.feedback.clamp(0.0, 0.88);
-    let mix = patch.mix.clamp(0.0, 1.0);
-    let delay_ms = (15_000.0 / bpm * f64::from(steps)) as f32;
+    let feedback = patch.feedback.clamp(fb_min, fb_max);
+    let mix = patch.mix.clamp(mx_min, mx_max);
+    let delay_ms = (step_seconds_at_bpm(bpm) * 1_000.0 * f64::from(steps)) as f32;
     let raw_span = (steps * 6.0).clamp(16.0, 128.0);
     let grid_steps = (raw_span / 4.0).ceil() * 4.0;
 
@@ -649,13 +703,17 @@ pub fn build_chorus_visual(
     query_time_steps: f64,
     bpm: f64,
 ) -> EffectVisualView {
-    let rate = f64::from(patch.rate_hz).clamp(0.05, 6.0);
-    let depth = f64::from(patch.depth).clamp(0.0, 1.0);
-    let width = f64::from(patch.width).clamp(0.0, 1.0);
-    let mix = patch.mix.clamp(0.0, 1.0);
+    let (r_min, r_max) = EffectParam::Rate.range();
+    let (d_min, d_max) = EffectParam::Depth.range();
+    let (w_min, w_max) = EffectParam::Width.range();
+    let (mx_min, mx_max) = EffectParam::Mix.range();
+    let rate = f64::from(patch.rate_hz.clamp(r_min, r_max));
+    let depth = f64::from(patch.depth.clamp(d_min, d_max));
+    let width = f64::from(patch.width.clamp(w_min, w_max));
+    let mix = patch.mix.clamp(mx_min, mx_max);
     let cycles = (rate * 1.5).clamp(0.6, 5.0);
     let phase_cycles = if playing {
-        let sec = query_time_steps * 15.0 / bpm.clamp(20.0, 300.0);
+        let sec = query_time_steps * step_seconds_at_bpm(bpm);
         (sec * rate).fract()
     } else {
         0.0
@@ -672,8 +730,8 @@ pub fn build_chorus_visual(
     }
     let phase_deg = (width * 90.0) as f32;
     let summary = format!(
-        "{:.2} Hz · Depth {:.0}% · Width {:.0}% · Mix {:.0}%",
-        patch.rate_hz,
+        "{} · Depth {:.0}% · Width {:.0}% · Mix {:.0}%",
+        format_hz(patch.rate_hz),
         patch.depth * 100.0,
         patch.width * 100.0,
         mix * 100.0
@@ -692,12 +750,18 @@ pub fn build_chorus_visual(
 
 pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
     let sr = sanitize_sample_rate(sr);
-    let size = patch.size.clamp(0.0, 1.0);
-    let decay = patch.decay_seconds.clamp(0.2, 12.0);
-    let damping_hz = patch.damping_hz.clamp(500.0, 18_000.0);
-    let predelay_ms = patch.predelay_ms.clamp(0.0, 120.0);
-    let width = patch.width.clamp(0.0, 1.0);
-    let mix = patch.mix.clamp(0.0, 1.0);
+    let (sz_min, sz_max) = EffectParam::Size.range();
+    let (dc_min, dc_max) = EffectParam::Decay.range();
+    let (dp_min, dp_max) = EffectParam::Damping.range();
+    let (pd_min, pd_max) = EffectParam::Predelay.range();
+    let (w_min, w_max) = EffectParam::Width.range();
+    let (mx_min, mx_max) = EffectParam::Mix.range();
+    let size = patch.size.clamp(sz_min, sz_max);
+    let decay = patch.decay_seconds.clamp(dc_min, dc_max);
+    let damping_hz = patch.damping_hz.clamp(dp_min, dp_max);
+    let predelay_ms = patch.predelay_ms.clamp(pd_min, pd_max);
+    let width = patch.width.clamp(w_min, w_max);
+    let mix = patch.mix.clamp(mx_min, mx_max);
 
     let predelay_sec = predelay_ms * 0.001;
     let window_sec = (predelay_sec + decay * 1.1).clamp(0.8, 12.5);
@@ -728,8 +792,15 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
         format_hz(damping_hz),
         size * 100.0
     );
+    let damping_summary = format!(
+        "{} · Sz {:.0}% · Mix {:.0}%",
+        format_hz(damping_hz),
+        size * 100.0,
+        mix * 100.0
+    );
     EffectVisualView::Reverb {
         freq_high_hz: high_hz,
+        freq_axis: super::FreqAxisView::for_high_hz(high_hz),
         decay_curve,
         hf_decay_curve,
         damping_curve_db,
@@ -742,7 +813,33 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
         predelay_ms,
         width,
         mix,
+        damping_summary,
         summary,
+    }
+}
+
+/// Curated primary 2–3 hero dials surfaced on compact inline Sound Rack FX cards and
+/// offered first inside the Rack Modulator target picker.
+pub(crate) fn curated_effect_hero_params(kind: &EffectKind) -> &'static [EffectParam] {
+    match kind {
+        EffectKind::Eq(_) => &[EffectParam::Low, EffectParam::Mid, EffectParam::High],
+        EffectKind::Filter(_) => &[
+            EffectParam::Cutoff,
+            EffectParam::Resonance,
+            EffectParam::Mix,
+        ],
+        EffectKind::Compressor(_) => {
+            &[EffectParam::Threshold, EffectParam::Ratio, EffectParam::Mix]
+        }
+        EffectKind::Limiter(_) => &[
+            EffectParam::Ceiling,
+            EffectParam::InputDrive,
+            EffectParam::Release,
+        ],
+        EffectKind::Drive(_) => &[EffectParam::Drive, EffectParam::Tone, EffectParam::Mix],
+        EffectKind::Delay(_) => &[EffectParam::Time, EffectParam::Feedback, EffectParam::Mix],
+        EffectKind::Chorus(_) => &[EffectParam::Rate, EffectParam::Depth, EffectParam::Mix],
+        EffectKind::Reverb(_) => &[EffectParam::Size, EffectParam::Decay, EffectParam::Mix],
     }
 }
 
@@ -754,35 +851,82 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> EffectDeckView {
         let query_time = self.live_query_time(snapshot);
+        let mut live_cache = LiveParamCache::for_snapshot(snapshot);
+        self.build_effect_view_with_cache(id, cursor, query_time, snapshot, &mut live_cache)
+    }
+
+    /// Project an `EffectDeckView` for `id`, shared by both the standalone Effect deck and
+    /// inline Sound Rack FX editing (`RackChainFocus::Effect`).
+    pub(in crate::view) fn build_effect_view_with_cache(
+        &self,
+        id: Id,
+        cursor: usize,
+        query_time: f64,
+        snapshot: &AudioSnapshot,
+        live_cache: &mut LiveParamCache,
+    ) -> EffectDeckView {
         let raw_controls = self.control_descriptors_for(Detail::Effect(id));
         let (controls, control_cursor) =
-            map_controls(self, &raw_controls, cursor, Some(query_time));
+            map_controls_with_cache(self, &raw_controls, cursor, Some(query_time), live_cache);
 
         let Some((owner, device)) = self.effect(id) else {
             return EffectDeckView {
                 id,
                 name: format!("Effect {id}"),
                 kind_label: "EFFECT".into(),
-                channel_name: String::new(),
+                rack_name: String::new(),
                 bypassed: false,
                 controls,
+                pods: Vec::new(),
                 control_cursor,
                 visual: EffectVisualView::Missing,
             };
         };
 
-        let project = self.project();
-        let channel_name = self.channel_name(owner).to_string();
-        let sr = effective_sr(snapshot.sample_rate);
+        let rack_name = self.rack_name(owner).to_string();
+        let visual = self.build_effect_visual_for(id, query_time, snapshot, live_cache);
+        let pods = build_effect_pods(&device.kind, &controls);
+        EffectDeckView {
+            id,
+            name: device.name.clone(),
+            kind_label: device.kind.label().to_ascii_uppercase(),
+            rack_name,
+            bypassed: device.bypassed,
+            controls,
+            pods,
+            control_cursor,
+            visual,
+        }
+    }
 
-        // Resolve any active Effect parameter modulations or Macro bindings at the current transport step.
+    /// Build the live pre-sampled DSP visual for stereo insert effect `id`, shared by both
+    /// full-stage `EffectDeckView` and compact inline Sound Rack FX overview cards.
+    pub(in crate::view) fn build_effect_visual_for(
+        &self,
+        id: Id,
+        query_time: f64,
+        snapshot: &AudioSnapshot,
+        live_cache: &mut LiveParamCache,
+    ) -> EffectVisualView {
+        let Some((_, device)) = self.effect(id) else {
+            return EffectVisualView::Missing;
+        };
+
+        let project = self.project();
+        let sr = effective_sr(snapshot.sample_rate);
+        let query_step = query_time.max(0.0).floor() as u64;
+        let bpm = project.tempo_at(query_step, self.session.performance().live_values());
+
+        // Resolve any active Effect parameter modulations, Macro bindings, or Rack Modulators.
         let mut modulated_kind = device.kind;
         let mut any_modulated = false;
         let mut mod_cutoff_hz = None;
         for &param in device.params() {
-            if let Some(norm) =
-                self.evaluate_live_param_at(ParamAddress::Effect { device: id, param }, query_time)
-            {
+            if let Some(norm) = self.evaluate_live_param_cached(
+                ParamRef::Effect { device: id, param },
+                query_time,
+                live_cache,
+            ) {
                 param.write_kind(&mut modulated_kind, norm);
                 any_modulated = true;
                 if param == EffectParam::Cutoff {
@@ -793,7 +937,7 @@ impl App {
             }
         }
 
-        let visual = match device.kind {
+        match device.kind {
             EffectKind::Eq(patch) => {
                 let mod_patch = if any_modulated {
                     match modulated_kind {
@@ -818,9 +962,9 @@ impl App {
                 let env_visual = if eff.env_amount.abs() > 0.01 {
                     let (compiled, source_label) = match eff.env_node_id {
                         Some(pid) => {
-                            let c = project.compile_filter_node(pid).unwrap_or_else(|| {
-                                self.assets.filter_grooves.compiled(eff.env_pattern)
-                            });
+                            let c = project
+                                .compile_filter_node(pid)
+                                .unwrap_or_else(|| self.filter_grooves().compiled(eff.env_pattern));
                             let lbl = project.node(pid).map_or_else(
                                 || format!("Node #{pid}"),
                                 |n| format!("Node: {}", n.display_name()),
@@ -828,16 +972,16 @@ impl App {
                             (c, lbl)
                         }
                         None => (
-                            self.assets.filter_grooves.compiled(eff.env_pattern),
-                            self.assets.filter_grooves.preset(eff.env_pattern).name,
+                            self.filter_grooves().compiled(eff.env_pattern),
+                            self.filter_grooves().preset(eff.env_pattern).name,
                         ),
                     };
                     let (active_step, env_level) =
-                        compiled.preview_envelope(query_time, project.bpm, eff.env_decay_ms);
+                        compiled.preview_envelope(query_time, bpm, eff.env_decay_ms);
                     let env_curve = RhythmicEnv::preview(
                         &compiled,
                         eff.env_decay_ms,
-                        project.bpm,
+                        bpm,
                         FILTER_ENV_PREVIEW_PPS,
                     );
                     let steps = compiled
@@ -903,14 +1047,14 @@ impl App {
                     EffectKind::Delay(p) if any_modulated => p,
                     _ => patch,
                 };
-                build_delay_visual(&effective_patch, project.bpm)
+                build_delay_visual(&effective_patch, bpm)
             }
             EffectKind::Chorus(patch) => {
                 let effective_patch = match modulated_kind {
                     EffectKind::Chorus(p) if any_modulated => p,
                     _ => patch,
                 };
-                build_chorus_visual(&effective_patch, snapshot.playing, query_time, project.bpm)
+                build_chorus_visual(&effective_patch, snapshot.playing, query_time, bpm)
             }
             EffectKind::Reverb(patch) => {
                 let effective_patch = match modulated_kind {
@@ -919,17 +1063,6 @@ impl App {
                 };
                 build_reverb_visual(&effective_patch, sr)
             }
-        };
-
-        EffectDeckView {
-            id,
-            name: device.name.clone(),
-            kind_label: device.kind.label().to_ascii_uppercase(),
-            channel_name,
-            bypassed: device.bypassed,
-            controls,
-            control_cursor,
-            visual,
         }
     }
 }
@@ -940,35 +1073,26 @@ mod tests {
     use crate::view::DeckView;
     use cadence_core::filter_patterns::CompiledFilterPattern;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{ChannelRef, EffectDevice};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::mixer::{EffectDevice, RackRef};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::FilterMode;
 
     #[test]
     fn frame_view_emits_effect_deck_view_with_live_gr_and_pcf_sweep() {
         let mut project = Project::demo();
         let next_id = project
-            .mixer
-            .channels
+            .racks
             .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(project.mixer.master.inserts.iter())
+            .flat_map(|r| r.chain.iter())
+            .chain(project.master.chain.iter())
             .map(|d| d.id)
             .max()
             .unwrap_or(0)
             + 1;
         let comp_id = next_id;
         let filt_id = next_id + 1;
-        project
-            .mixer
-            .master
-            .inserts
-            .push(EffectDevice::compressor(comp_id));
-        project
-            .mixer
-            .master
-            .inserts
-            .push(EffectDevice::filter(filt_id));
+        project.master.chain.push(EffectDevice::compressor(comp_id));
+        project.master.chain.push(EffectDevice::filter(filt_id));
 
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
@@ -995,7 +1119,7 @@ mod tests {
             id: mod_id,
             name: "PCF Cut".into(),
             node: pat_id,
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Cutoff,
             },
@@ -1021,7 +1145,7 @@ mod tests {
                 _ => None,
             })
             .expect("Compressor EffectDeckView");
-        assert_eq!(comp_deck.channel_name, app.channel_name(ChannelRef::Master));
+        assert_eq!(comp_deck.rack_name, app.rack_name(RackRef::Master));
         assert!(!comp_deck.bypassed);
         match &comp_deck.visual {
             EffectVisualView::Compressor {
@@ -1159,7 +1283,7 @@ mod tests {
         }
 
         // Filter envelope modulation clamps to sr * 0.45.
-        let compiled = CompiledFilterPattern::from_preset(12);
+        let compiled = CompiledFilterPattern::neutral();
         let env_vis = FilterEnvVisual {
             source_label: "12 Velvet Arch".into(),
             resolution: compiled.resolution,
@@ -1487,11 +1611,11 @@ mod tests {
         use cadence_core::macros::{MacroBinding, MacroControl};
         use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
         use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch};
-        use cadence_core::params::{ParamAddress, ValueMode};
+        use cadence_core::params::{ParamRef, ValueMode};
 
         let mut project = Project::demo();
         let fx_id = project.max_id() + 1;
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: fx_id,
             name: "AcidFilter".into(),
             bypassed: false,
@@ -1520,7 +1644,7 @@ mod tests {
             id: mod_id,
             name: "SweepMod".into(),
             node: pat_id,
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: fx_id,
                 param: EffectParam::Cutoff,
             },
@@ -1530,7 +1654,7 @@ mod tests {
             name: "Resonator".into(),
             value: 0.85,
             bindings: vec![MacroBinding::new(
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: fx_id,
                     param: EffectParam::Resonance,
                 },
@@ -1610,10 +1734,10 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.control_cursor = macro_row;
+        app.set_control_cursor(macro_row);
         app.press_keys(["Enter"]).unwrap();
         assert!(app.macros_focused());
-        assert_eq!(app.view_state.macro_cursor, 2);
-        assert_eq!(app.view_state.macro_binding_cursor, Some(0));
+        assert_eq!(app.macro_ui().slot(), 2);
+        assert_eq!(app.macro_ui().binding(), Some(0));
     }
 }

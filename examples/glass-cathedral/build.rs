@@ -13,20 +13,20 @@
 
 use anyhow::Result;
 use cadence_core::assets::load_project_samples;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, ArpMode, Id, InstrumentInstance, Lane, Launchable, LiveFlags, LiveTiming,
-    MixerGraph, Modulation, Node, NodeBody, Placement, Project, Section, SectionInstance,
-    TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
+    ArpMode, Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement,
+    Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
-    channel_gain_to_norm, Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend,
-    ChannelStrip, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch, EffectDevice,
-    EffectKind, EffectParam, EqPatch, LimiterPatch, MasterChannel, ReverbPatch,
+    channel_gain_to_norm, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch,
+    EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch, OutParam, Rack, RackRef,
+    RackSend, ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     EnvMode, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, ModuleKind,
     ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
@@ -35,6 +35,7 @@ use cadence_core::rack::{
 };
 use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_formats::project::write_document_json;
 use std::path::PathBuf;
 
 // Stable module IDs referenced by Project Macros.
@@ -67,8 +68,8 @@ impl IdGen {
 
 fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(gate))
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
@@ -77,8 +78,8 @@ fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
             .iter()
             .map(|&d| ChordTone {
                 pitch: Pitch::degree(d),
-                velocity,
-                gate,
+                velocity: Velocity::clamped(velocity),
+                gate: NoteGate::clamped(gate),
             })
             .collect(),
     )
@@ -109,6 +110,8 @@ fn cathedral_pad_rack() -> RackPatch {
         gain_db: -4.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             phase_reset: false,
             ..VoiceSettings::default()
@@ -240,6 +243,8 @@ fn glass_marimba_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -370,6 +375,8 @@ fn crystal_chime_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -499,6 +506,8 @@ fn cello_bass_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -609,6 +618,8 @@ fn soft_pulse_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -722,6 +733,8 @@ fn micro_click_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -794,19 +807,21 @@ fn micro_click_rack() -> RackPatch {
 fn build_glass_cathedral() -> Result<Project> {
     let ids = IdGen::new();
 
-    let ch_pad = ids.next();
-    let ch_glass = ids.next();
-    let ch_chime = ids.next();
-    let ch_bass = ids.next();
-    let ch_perc = ids.next();
-    let ch_delay = ids.next();
-    let ch_reverb = ids.next();
+    let rack_pad = ids.next();
+    let rack_glass = ids.next();
+    let rack_chime = ids.next();
+    let rack_bass = ids.next();
+    let bus_micro = ids.next();
+    let rack_thump = ids.next();
+    let rack_click = ids.next();
+    let ret_delay = ids.next();
+    let ret_reverb = ids.next();
 
     let dev_delay = ids.next();
     let dev_delay_eq = ids.next();
-    let mut delay_ret = Channel::new(ch_delay, ChannelKind::Return, "Tap");
-    delay_ret.strip.gain = 0.64;
-    delay_ret.inserts = vec![
+    let mut delay_ret = Rack::return_rack(ret_delay, "Tap");
+    delay_ret.out.gain = 0.64;
+    delay_ret.chain = vec![
         fx(
             dev_delay,
             "Tap 5/16",
@@ -832,9 +847,9 @@ fn build_glass_cathedral() -> Result<Project> {
     ];
 
     let dev_reverb = ids.next();
-    let mut reverb_ret = Channel::new(ch_reverb, ChannelKind::Return, "Cathedral");
-    reverb_ret.strip.gain = 0.76;
-    reverb_ret.inserts = vec![
+    let mut reverb_ret = Rack::return_rack(ret_reverb, "Cathedral");
+    reverb_ret.out.gain = 0.76;
+    reverb_ret.chain = vec![
         fx(
             dev_reverb,
             "Vault Verb",
@@ -861,9 +876,9 @@ fn build_glass_cathedral() -> Result<Project> {
         ),
     ];
 
-    let mut pad_c = Channel::new(ch_pad, ChannelKind::Audio, "Pad");
-    pad_c.strip.gain = 0.94;
-    pad_c.inserts = vec![
+    let mut pad_r = Rack::voice(rack_pad, "Cathedral Pad", cathedral_pad_rack());
+    pad_r.out.gain = 0.94;
+    pad_r.chain = vec![
         fx(
             ids.next(),
             "Pad Chorus",
@@ -887,18 +902,16 @@ fn build_glass_cathedral() -> Result<Project> {
             }),
         ),
     ];
-    pad_c.sends = vec![ChannelSend {
-        target: ch_reverb,
+    pad_r.out.sends = vec![RackSend {
+        target: ret_reverb,
         amount: 0.54,
     }];
 
     let dev_glass_eq = ids.next();
-    let mut glass_c = Channel::new(ch_glass, ChannelKind::Audio, "Glass");
-    glass_c.strip = ChannelStrip {
-        gain: 0.80,
-        pan: -0.20,
-    };
-    glass_c.inserts = vec![fx(
+    let mut glass_r = Rack::voice(rack_glass, "Glass Marimba", glass_marimba_rack());
+    glass_r.out.gain = 0.80;
+    glass_r.out.pan = -0.20;
+    glass_r.chain = vec![fx(
         dev_glass_eq,
         "Glass Silk",
         EffectKind::Eq(EqPatch {
@@ -910,24 +923,22 @@ fn build_glass_cathedral() -> Result<Project> {
             high_db: -1.0,
         }),
     )];
-    glass_c.sends = vec![
-        ChannelSend {
-            target: ch_delay,
+    glass_r.out.sends = vec![
+        RackSend {
+            target: ret_delay,
             amount: 0.44,
         },
-        ChannelSend {
-            target: ch_reverb,
+        RackSend {
+            target: ret_reverb,
             amount: 0.48,
         },
     ];
 
     let dev_chime_eq = ids.next();
-    let mut chime_c = Channel::new(ch_chime, ChannelKind::Audio, "Chimes");
-    chime_c.strip = ChannelStrip {
-        gain: 0.72,
-        pan: 0.38,
-    };
-    chime_c.inserts = vec![fx(
+    let mut chime_r = Rack::voice(rack_chime, "Crystal Chime", crystal_chime_rack());
+    chime_r.out.gain = 0.72;
+    chime_r.out.pan = 0.38;
+    chime_r.chain = vec![fx(
         dev_chime_eq,
         "Chime Silk",
         EffectKind::Eq(EqPatch {
@@ -939,21 +950,21 @@ fn build_glass_cathedral() -> Result<Project> {
             high_db: -1.2,
         }),
     )];
-    chime_c.sends = vec![
-        ChannelSend {
-            target: ch_delay,
+    chime_r.out.sends = vec![
+        RackSend {
+            target: ret_delay,
             amount: 0.50,
         },
-        ChannelSend {
-            target: ch_reverb,
+        RackSend {
+            target: ret_reverb,
             amount: 0.56,
         },
     ];
 
     let dev_cello_eq = ids.next();
-    let mut bass_c = Channel::new(ch_bass, ChannelKind::Audio, "Cello");
-    bass_c.strip.gain = 0.84;
-    bass_c.inserts = vec![fx(
+    let mut bass_r = Rack::voice(rack_bass, "Warm Cello", cello_bass_rack());
+    bass_r.out.gain = 0.84;
+    bass_r.chain = vec![fx(
         dev_cello_eq,
         "Cello Warm",
         EffectKind::Eq(EqPatch {
@@ -966,123 +977,78 @@ fn build_glass_cathedral() -> Result<Project> {
         }),
     )];
 
-    let mut perc_c = Channel::new(ch_perc, ChannelKind::Audio, "Micro");
-    perc_c.strip.gain = 0.64;
-    perc_c.sends = vec![
-        ChannelSend {
-            target: ch_delay,
+    // Micro percussion Bus collecting Soft Pulse + Micro Click with shared sends.
+    let mut micro_bus = Rack::bus(bus_micro, "Micro");
+    micro_bus.out.gain = 0.64;
+    micro_bus.out.sends = vec![
+        RackSend {
+            target: ret_delay,
             amount: 0.25,
         },
-        ChannelSend {
-            target: ch_reverb,
+        RackSend {
+            target: ret_reverb,
             amount: 0.14,
         },
     ];
 
-    let mixer = MixerGraph {
-        channels: vec![
-            pad_c, glass_c, chime_c, bass_c, perc_c, delay_ret, reverb_ret,
-        ],
-        master: MasterChannel {
-            strip: ChannelStrip {
-                gain: 1.0,
-                pan: 0.0,
-            },
-            inserts: vec![
-                fx(
-                    ids.next(),
-                    "Tape Warmth",
-                    EffectKind::Drive(DrivePatch {
-                        mode: DriveMode::Tape,
-                        drive: 0.14,
-                        asymmetry: 0.0,
-                        tone_hz: 12_000.0,
-                        output_db: 0.0,
-                        mix: 0.55,
-                    }),
-                ),
-                fx(
-                    ids.next(),
-                    "Cathedral Glue",
-                    EffectKind::Compressor(CompressorPatch {
-                        threshold_db: -15.5,
-                        ratio: 1.75,
-                        attack_ms: 30.0,
-                        release_ms: 240.0,
-                        makeup_db: 1.4,
-                        mix: 0.80,
-                    }),
-                ),
-                fx(
-                    ids.next(),
-                    "Master Tone",
-                    EffectKind::Eq(EqPatch {
-                        hpf_hz: 26.0,
-                        low_db: 0.8,
-                        mid_hz: 3200.0,
-                        mid_q: 0.75,
-                        mid_db: -0.8,
-                        high_db: 0.5,
-                    }),
-                ),
-                fx(
-                    ids.next(),
-                    "Master Limiter",
-                    EffectKind::Limiter(LimiterPatch {
-                        ceiling_db: -1.5,
-                        input_drive_db: 1.6,
-                        release_ms: 150.0,
-                        mix: 1.0,
-                    }),
-                ),
-            ],
-        },
-    };
+    let mut thump_r = Rack::voice(rack_thump, "Soft Pulse", soft_pulse_rack());
+    thump_r.out.output = RackRef::Rack(bus_micro);
 
-    let inst_pad = ids.next();
-    let inst_glass = ids.next();
-    let inst_chime = ids.next();
-    let inst_bass = ids.next();
-    let inst_thump = ids.next();
-    let inst_click = ids.next();
+    let mut click_r = Rack::voice(rack_click, "Micro Click", micro_click_rack());
+    click_r.out.output = RackRef::Rack(bus_micro);
 
-    let instruments = vec![
-        InstrumentInstance {
-            id: inst_pad,
-            name: "Cathedral Pad".into(),
-            channel: ch_pad,
-            rack: cathedral_pad_rack(),
-        },
-        InstrumentInstance {
-            id: inst_glass,
-            name: "Glass Marimba".into(),
-            channel: ch_glass,
-            rack: glass_marimba_rack(),
-        },
-        InstrumentInstance {
-            id: inst_chime,
-            name: "Crystal Chime".into(),
-            channel: ch_chime,
-            rack: crystal_chime_rack(),
-        },
-        InstrumentInstance {
-            id: inst_bass,
-            name: "Warm Cello".into(),
-            channel: ch_bass,
-            rack: cello_bass_rack(),
-        },
-        InstrumentInstance {
-            id: inst_thump,
-            name: "Soft Pulse".into(),
-            channel: ch_perc,
-            rack: soft_pulse_rack(),
-        },
-        InstrumentInstance {
-            id: inst_click,
-            name: "Micro Click".into(),
-            channel: ch_perc,
-            rack: micro_click_rack(),
-        },
+    let racks = vec![
+        pad_r, glass_r, chime_r, bass_r, thump_r, click_r, micro_bus, delay_ret, reverb_ret,
+    ];
+    let mut master = Rack::master();
+    master.out.gain = 1.0;
+    master.chain = vec![
+        fx(
+            ids.next(),
+            "Tape Warmth",
+            EffectKind::Drive(DrivePatch {
+                mode: DriveMode::Tape,
+                drive: 0.14,
+                asymmetry: 0.0,
+                tone_hz: 12_000.0,
+                output_db: 0.0,
+                mix: 0.55,
+            }),
+        ),
+        fx(
+            ids.next(),
+            "Cathedral Glue",
+            EffectKind::Compressor(CompressorPatch {
+                threshold_db: -15.5,
+                ratio: 1.75,
+                attack_ms: 30.0,
+                release_ms: 240.0,
+                makeup_db: 1.4,
+                mix: 0.80,
+            }),
+        ),
+        fx(
+            ids.next(),
+            "Master Tone",
+            EffectKind::Eq(EqPatch {
+                hpf_hz: 26.0,
+                low_db: 0.8,
+                mid_hz: 3200.0,
+                mid_q: 0.75,
+                mid_db: -0.8,
+                high_db: 0.5,
+            }),
+        ),
+        fx(
+            ids.next(),
+            "Master Limiter",
+            EffectKind::Limiter(LimiterPatch {
+                ceiling_db: -1.5,
+                input_drive_db: 1.6,
+                release_ms: 150.0,
+                mix: 1.0,
+            }),
+        ),
     ];
 
     struct NodeList(Vec<Node>);
@@ -1174,8 +1140,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 7,
-                velocity: 0.74,
-                gate: 2.2,
+                velocity: Velocity::new(0.74).unwrap(),
+                gate: NoteGate::new(2.2).unwrap(),
             },
             node_seed_mel,
             vec![node_euc_11],
@@ -1277,8 +1243,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.78,
-                gate: 15.5,
+                velocity: Velocity::new(0.78).unwrap(),
+                gate: NoteGate::new(15.5).unwrap(),
             },
             node_harmony,
             vec![node_bass_rhy],
@@ -1324,8 +1290,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.72,
-                gate: 0.8,
+                velocity: Velocity::new(0.72).unwrap(),
+                gate: NoteGate::new(0.8).unwrap(),
             },
             node_zero,
             vec![node_thump_euc],
@@ -1492,7 +1458,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Pad".into(),
-            instrument: inst_pad,
+            rack: rack_pad,
             voice: voice_dyn(0.72),
             launch: vec![Launchable::new(node_chords)],
             // Ends after bar 31 so bar 32 lets the final Am7 chord dissolve naturally into the 5.8s Vault reverb tail.
@@ -1501,7 +1467,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Glass".into(),
-            instrument: inst_glass,
+            rack: rack_glass,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_glass_phasing),
@@ -1515,7 +1481,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Chimes".into(),
-            instrument: inst_chime,
+            rack: rack_chime,
             voice: voice_dyn(0.72),
             launch: vec![Launchable::new(node_chime_bells)],
             placements: vec![place(node_chime_bells, 8, 20)],
@@ -1523,7 +1489,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Cello".into(),
-            instrument: inst_bass,
+            rack: rack_bass,
             voice: voice_dyn(0.84),
             launch: vec![Launchable::new(node_cello_drone)],
             placements: vec![place(node_cello_drone, 4, 26)],
@@ -1531,7 +1497,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Pulse".into(),
-            instrument: inst_thump,
+            rack: rack_thump,
             voice: voice_dyn(0.82),
             launch: vec![Launchable::new(node_idm_pulse)],
             placements: vec![place(node_idm_pulse, 12, 16)],
@@ -1539,7 +1505,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Dust".into(),
-            instrument: inst_click,
+            rack: rack_click,
             voice: voice_dyn(0.72),
             launch: vec![Launchable::new(node_micro_dust)],
             placements: vec![place(node_micro_dust, 12, 16)],
@@ -1572,33 +1538,35 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.45,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_pad,
+                    ParamRef::Module {
+                        rack: rack_pad,
                         zone: 1,
                         module: PAD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(340.0),
-                    ModuleParam::Cutoff.normalize(3200.0),
+                    ModuleParam::Cutoff.normalize_with_frames(340.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_chime),
-                        target: ch_reverb,
+                    ParamRef::Send {
+                        rack: RackRef::Rack(rack_chime),
+                        target: ret_reverb,
                     },
                     0.36,
                     0.78,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_glass),
-                        target: ch_reverb,
+                    ParamRef::Send {
+                        rack: RackRef::Rack(rack_glass),
+                        target: ret_reverb,
                     },
                     0.32,
                     0.68,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_reverb,
                         param: EffectParam::Damping,
                     },
@@ -1613,27 +1581,35 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_glass,
+                    ParamRef::Module {
+                        rack: rack_glass,
                         zone: 1,
                         module: MARIMBA_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1150.0),
-                    ModuleParam::Cutoff.normalize(4600.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1150.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4600.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_chime,
+                    ParamRef::Module {
+                        rack: rack_chime,
                         zone: 1,
                         module: CHIME_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1050.0),
-                    ModuleParam::Cutoff.normalize(4200.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1050.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4200.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_glass_eq,
                         param: EffectParam::High,
                     },
@@ -1641,7 +1617,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     EffectParam::High.normalize(1.5),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_chime_eq,
                         param: EffectParam::High,
                     },
@@ -1656,7 +1632,7 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_delay,
                         param: EffectParam::Feedback,
                     },
@@ -1664,15 +1640,15 @@ fn build_glass_cathedral() -> Result<Project> {
                     EffectParam::Feedback.normalize(0.72),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Channel {
-                        channel: ChannelRef::Channel(ch_delay),
-                        param: ChannelParam::Gain,
+                    ParamRef::Out {
+                        rack: RackRef::Rack(ret_delay),
+                        param: OutParam::Gain,
                     },
                     (tap_gain_center - 0.18).clamp(0.0, 1.0),
                     (tap_gain_center + 0.18).clamp(0.0, 1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_delay_eq,
                         param: EffectParam::High,
                     },
@@ -1687,27 +1663,29 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_bass,
+                    ParamRef::Module {
+                        rack: rack_bass,
                         zone: 1,
                         module: CELLO_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(240.0),
-                    ModuleParam::Cutoff.normalize(1400.0),
+                    ModuleParam::Cutoff.normalize_with_frames(240.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1400.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_bass,
+                    ParamRef::Module {
+                        rack: rack_bass,
                         zone: 1,
                         module: CELLO_SUB_MOD,
                         param: ModuleParam::Level,
                     },
-                    ModuleParam::Level.normalize(0.18),
-                    ModuleParam::Level.normalize(0.66),
+                    ModuleParam::Level.normalize_with_frames(0.18, 0).unwrap(),
+                    ModuleParam::Level.normalize_with_frames(0.66, 0).unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_cello_eq,
                         param: EffectParam::Low,
                     },
@@ -1722,24 +1700,24 @@ fn build_glass_cathedral() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "Vault Bloom".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_vault_bloom,
         },
         Modulation {
             id: ids.next(),
             name: "Glass Tap Swell".into(),
-            target: ParamAddress::Send {
-                channel: ChannelRef::Channel(ch_glass),
-                target: ch_delay,
+            target: ParamRef::Send {
+                rack: RackRef::Rack(rack_glass),
+                target: ret_delay,
             },
             node: node_tap_swell,
         },
         Modulation {
             id: ids.next(),
             name: "Pad Vault Swell".into(),
-            target: ParamAddress::Send {
-                channel: ChannelRef::Channel(ch_pad),
-                target: ch_reverb,
+            target: ParamRef::Send {
+                rack: RackRef::Rack(rack_pad),
+                target: ret_reverb,
             },
             node: node_pad_verb_swell,
         },
@@ -1747,20 +1725,20 @@ fn build_glass_cathedral() -> Result<Project> {
 
     let project = Project {
         version: VERSION,
-        title: "Glass Cathedral".into(),
-        bpm: 108.0,
+        title: cadence_core::domain::SongName::parse("Glass Cathedral")?,
+        bpm: cadence_core::domain::Bpm::new(108.0)?,
         time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: 50, // D3 (D Dorian)
         scale: vec![0, 2, 3, 5, 7, 9, 10],
-        bars: 32,
+        bars: cadence_core::domain::BarCount::new(32)?,
         harmony: None,
         feel: None,
         nodes: nl.0,
-        instruments,
+        racks,
+        master,
         lanes,
         sections,
         instances,
-        mixer,
         ducks: Vec::new(),
         modulations,
         macros,
@@ -1781,12 +1759,13 @@ fn main() -> Result<()> {
     std::fs::write(&out_path, &json)?;
     let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Wrote {} ({} bytes · {} nodes ({} named) · {} instruments · {} lanes · {} macros · {} modulations)",
+        "Wrote {} ({} bytes · {} nodes ({} named) · {} racks ({} voice) · {} lanes · {} macros · {} modulations)",
         out_path.display(),
         json.len(),
         project.nodes.len(),
         named_nodes,
-        project.instruments.len(),
+        project.racks.len(),
+        project.voice_rack_count(),
         project.lanes.len(),
         project.macros.len(),
         project.modulations.len()
@@ -1814,7 +1793,7 @@ fn main() -> Result<()> {
             lin_to_db_f64(tail_peak),
             rep.output.full_scale_samples
         );
-        let total_steps = (project.bars * 16).max(1) as usize;
+        let total_steps = (project.bars.get() * 16).max(1) as usize;
         for (instance, sec) in project.form() {
             let start = (instance.start_step as usize * pcm.len()) / total_steps;
             let end = (((instance.start_step + sec.length_steps) as usize * pcm.len())

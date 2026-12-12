@@ -6,12 +6,19 @@ use super::controls::{
 };
 use cadence_core::dsp::{lin_to_db, norm_to_log};
 use cadence_core::filter_patterns::FILTER_ENV_PATTERN_COUNT;
+use cadence_core::mixer::EffectParam;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     compile_zone_graph, drum_midi, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
-    ModuleKind, PatchCable, RackModule, RackParam, RackPatch, RackZone, TriggerMode, VcaModule,
-    VoiceMode, Waveform, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    ModuleKind, ModuleParam, PatchCable, RackModule, RackParam, RackPatch, RackZone, TriggerMode,
+    VcaModule, VoiceMode, Waveform, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
+
+#[inline]
+fn clamp_effect(param: EffectParam, v: f32) -> f32 {
+    let (lo, hi) = param.range();
+    v.clamp(lo, hi)
+}
 
 // ---------------------------------------------------------------------------
 // TB-303 Calibration
@@ -99,22 +106,22 @@ pub(super) fn rbs_master_gain(v: u8) -> f32 {
 }
 
 pub(super) fn rbs_delay_feedback(v: u8) -> f32 {
-    (f32::from(v.min(127)) / 127.0 * 0.85).clamp(0.0, 0.88)
+    clamp_effect(EffectParam::Feedback, f32::from(v.min(127)) / 127.0 * 0.85)
 }
 
 pub(super) fn rbs_pcf_cutoff_hz(v: u8) -> f32 {
     let t = f32::from(v.min(127)) / 127.0;
     // ReBirth PCF base cutoff extends down into sub-bass (~22 Hz at 0, ~98 Hz at 37,
     // ~570 Hz at 78, ~4.4 kHz at 127), keeping BandPass bass grooves centered on the fundamental.
-    norm_to_log(t, 22.0, 4400.0).clamp(20.0, 18_000.0)
+    clamp_effect(EffectParam::Cutoff, norm_to_log(t, 22.0, 4400.0))
 }
 
 pub(super) fn rbs_pcf_resonance(v: u8) -> f32 {
-    (f32::from(v.min(127)) / 127.0 * 0.82).clamp(0.0, 0.95)
+    clamp_effect(EffectParam::Resonance, f32::from(v.min(127)) / 127.0 * 0.82)
 }
 
 pub(super) fn rbs_pcf_env_amount(v: u8) -> f32 {
-    (f32::from(v.min(127)) / 127.0 * 3.8).clamp(0.0, 4.0)
+    clamp_effect(EffectParam::EnvAmount, f32::from(v.min(127)) / 127.0 * 3.8).max(0.0)
 }
 
 pub(super) fn rbs_pcf_env_pattern(v: u8) -> u8 {
@@ -127,7 +134,7 @@ pub(super) fn rbs_pcf_env_pattern_f32(v: u8) -> f32 {
 
 pub(super) fn rbs_pcf_decay_ms(v: u8) -> f32 {
     let t = f32::from(v.min(127)) / 127.0;
-    norm_to_log(t, 25.0, 1200.0).clamp(15.0, 1500.0)
+    clamp_effect(EffectParam::EnvDecay, norm_to_log(t, 25.0, 1200.0))
 }
 
 pub(super) fn rbs_pcf_filter_mode(v: u8) -> FilterMode {
@@ -148,28 +155,41 @@ pub(super) fn rbs_dist_drive(amount: u8, shape: u8) -> f32 {
     let shp = f32::from(shape.min(127)) / 127.0;
     // ReBirth DIST `amount` drives clipping even at `shape == 0` (1.5 mode), while raising `shape`
     // pushes harder into aggressive odd-harmonic grit.
-    (amt * (0.72 + 0.28 * shp.powf(0.55))).clamp(0.0, 1.0)
+    clamp_effect(EffectParam::Drive, amt * (0.72 + 0.28 * shp.powf(0.55)))
 }
 
 pub(super) fn rbs_dist_tone_hz(shape: u8) -> f32 {
     let t = f32::from(shape.min(127)) / 127.0;
     // ReBirth DIST `shape` is a waveshaping grit control (not a dark low-pass filter): keep upper
     // harmonics wide open even at `shape == 0`, brightening further up to 18 kHz.
-    norm_to_log(t.powf(0.6), 9_500.0, 18_000.0).clamp(600.0, 18_000.0)
+    clamp_effect(
+        EffectParam::Tone,
+        norm_to_log(t.powf(0.6), 9_500.0, 18_000.0),
+    )
 }
 
 /// Output gain trim (dB) compensating `DriveMode::HardClip` overdrive so engaging ReBirth DIST
 /// adds dense harmonic bite without jumping +12 dB louder than clean synths and drums.
 pub(super) fn rbs_dist_output_db(drive: f32) -> f32 {
-    (-11.0 * drive.clamp(0.0, 1.0).powf(0.65)).clamp(-12.0, 0.0)
+    clamp_effect(
+        EffectParam::Output,
+        -11.0 * drive.clamp(0.0, 1.0).powf(0.65),
+    )
+    .min(0.0)
 }
 
 pub(super) fn rbs_comp_threshold_db(v: u8) -> f32 {
-    (-36.0 + (f32::from(v.min(127)) / 127.0) * 26.0).clamp(-48.0, 0.0)
+    clamp_effect(
+        EffectParam::Threshold,
+        -36.0 + (f32::from(v.min(127)) / 127.0) * 26.0,
+    )
 }
 
 pub(super) fn rbs_comp_ratio(v: u8) -> f32 {
-    (1.5 + (f32::from(v.min(127)) / 127.0) * 10.5).clamp(1.0, 20.0)
+    clamp_effect(
+        EffectParam::Ratio,
+        1.5 + (f32::from(v.min(127)) / 127.0) * 10.5,
+    )
 }
 
 pub(super) const RBS_SYNTH_CHANNEL_GAIN_SCALE: f32 = 1.0;
@@ -228,7 +248,7 @@ pub(super) fn rbs_drum_velocities(accent_knob: u8) -> DrumVelocities {
 /// while staying inside safe sub-step bounds (`0.035..=0.48` of a step).
 pub(super) fn rbs_909_flam_offset(flam_interval: u8, song_bpm: f64) -> f32 {
     let flam_ms = 10.0 + (f32::from(flam_interval.min(127)) / 127.0) * 32.0;
-    let step_ms = 15_000.0 / (super::clamp_bpm(song_bpm) as f32);
+    let step_ms = (cadence_core::dsp::step_seconds_at_bpm(song_bpm) * 1000.0) as f32;
     (flam_ms / step_ms).clamp(0.035, 0.48)
 }
 
@@ -502,11 +522,15 @@ pub(super) fn find_zone_sampler(zone: &RackZone) -> Option<u16> {
         .map(|m| m.id)
 }
 
-pub(super) fn find_zone_vco(zone: &RackZone) -> Option<u16> {
+/// Collect `(module_id, tune_semitones)` for every `Vco` module in `zone` in module order.
+pub(super) fn zone_vco_tunes(zone: &RackZone) -> Vec<(u16, f32)> {
     zone.modules
         .iter()
-        .find(|m| matches!(m.kind, ModuleKind::Vco(_)))
-        .map(|m| m.id)
+        .filter_map(|m| match &m.kind {
+            ModuleKind::Vco(vco) => Some((m.id, vco.tune_semitones)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(super) fn find_zone_filter(zone: &RackZone) -> Option<u16> {
@@ -714,9 +738,10 @@ fn apply_zone_tune(zone: &mut RackZone, semitones: f32) {
             }
         }
     } else {
+        let (min_tune, max_tune) = ModuleParam::Tune.range();
         for m in &mut zone.modules {
             if let ModuleKind::Vco(vco) = &mut m.kind {
-                vco.tune_semitones = (vco.tune_semitones + st).clamp(-48.0, 48.0);
+                vco.tune_semitones = (vco.tune_semitones + st).clamp(min_tune, max_tune);
             }
         }
     }
@@ -971,7 +996,7 @@ pub(super) fn tr808_kit_from_params(
     selector_modes: [Tr808SelectorMode; 5],
     catalog: &PresetCatalog,
     notices: &mut Vec<String>,
-) -> RackPatch {
+) -> anyhow::Result<RackPatch> {
     let mut kit = load_kit_preset_or_blank(catalog, "tr-808", "TR-808", notices);
     // Capture any built-in alt zones (`LC..=MA`) bundled inside `tr-808.json` before pruning
     // unused alt zones so static PrimaryOnly / AltOnly songs stay a clean 11-zone ReBirth layout.
@@ -993,6 +1018,8 @@ pub(super) fn tr808_kit_from_params(
     }
     apply_drum_sd_pair_static(&mut kit, params, TR808_SD_PAIR);
 
+    let mut ids = cadence_core::rack::ZoneIds::default();
+    ids.observe(&kit);
     // Honor TR-808 Voice Selectors: params[11, 14, 17, 19, 21] (LT->LC, MT->MC, HT->HC, RS->CL, CP->MA).
     for (sel_idx, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
         let maybe_tune = sel
@@ -1031,7 +1058,7 @@ pub(super) fn tr808_kit_from_params(
                     sel.alt_midi,
                     notices,
                 );
-                alt_zone.id = kit.next_zone_id();
+                alt_zone.id = ids.allocate()?;
                 alt_zone.gain_db = gain_db;
                 alt_zone.pan = 0.0;
                 alt_zone.choke_group = None;
@@ -1045,7 +1072,7 @@ pub(super) fn tr808_kit_from_params(
 
     kit.prune_invalid_pins();
     calibrate_drum_kit_headroom(&mut kit);
-    kit
+    Ok(kit)
 }
 
 pub(super) fn tr909_kit_from_params(

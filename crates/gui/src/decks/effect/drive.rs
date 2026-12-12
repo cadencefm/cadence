@@ -1,52 +1,41 @@
 //! Multi-mode Drive (`Tape` / `HardClip` / `Fold`) transfer curve and warmth tone filter visualizer.
 use super::{
-    draw_card_panel, draw_lp_response_card, draw_mode_badge_header, split_side_card,
+    draw_control_handle, draw_lp_response_card, draw_mode_badge_header, EffectPresentation,
     LpResponseSpec, ModeBadgeHeader,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget};
 use crate::theme::Theme;
-use cadence_app::view::EffectVisualView;
-use cadence_core::mixer::DriveMode;
-use cadence_core::params::format_hz;
+use cadence_app::view::{DriveMode, EffectVisualView};
 
 pub(super) fn draw_drive_visual(
     dl: &mut DisplayList,
     area: Rect,
     visual: &EffectVisualView,
+    presentation: EffectPresentation,
     bypassed: bool,
     theme: &Theme,
 ) {
     let EffectVisualView::Drive {
         mode,
-        freq_high_hz,
+        freq_axis,
         curve,
         tone_curve_db,
         tone_norm,
         drive,
-        asymmetry: _,
-        tone_hz,
-        output_db,
-        mix,
+        tone_summary,
         summary,
+        ..
     } = visual
     else {
         return;
     };
-    let (mode, freq_high_hz, tone_norm, drive, tone_hz, output_db, mix) = (
-        *mode,
-        *freq_high_hz,
-        *tone_norm,
-        *drive,
-        *tone_hz,
-        *output_db,
-        *mix,
-    );
+    let (mode, tone_norm, drive) = (*mode, *tone_norm, *drive);
     let tone_w = (area.w * 0.42).clamp(180.0, 360.0);
-    let (left_card, right_card) = split_side_card(area, tone_w);
+    let (left_card, right_card) = presentation.split_side_card(area, tone_w);
 
     // Left: Waveshaper transfer curve (x in [-1, 1] -> saturated output).
-    let inner = draw_card_panel(dl, left_card, theme);
-    let (hdr, body) = inner.split_top(18.0);
+    let (hdr, body) = presentation.header_and_body(dl, left_card, theme);
     let mode_badge = match mode {
         DriveMode::Tape => "TAPE",
         DriveMode::HardClip => "HARD CLIP",
@@ -56,10 +45,9 @@ pub(super) fn draw_drive_visual(
         theme.text.muted
     } else {
         match mode {
-            DriveMode::Tape => theme
-                .accent
-                .warning_key
-                .mix(theme.accent.alert, drive * 0.45),
+            DriveMode::Tape => {
+                theme.blend(theme.accent.warning_key, theme.accent.alert, drive * 0.45)
+            }
             DriveMode::HardClip => theme.accent.alert,
             DriveMode::Fold => theme.accent.modulation,
         }
@@ -90,17 +78,13 @@ pub(super) fn draw_drive_visual(
                 let ny = ((y + 1.25) / 2.5).clamp(0.0, 1.0);
                 plot.bottom() - 4.0 - ny * (plot.h - 8.0).max(1.0)
             };
-            let font_sz = theme.font.small - 2.0;
+            let font_sz = theme.font.micro;
             for (val, label) in [(1.0_f32, "+1"), (0.0, "0"), (-1.0, "-1")] {
                 let y = py_of(val);
                 let is_zero = val == 0.0;
                 dl.fill(
                     Rect::new(plot.x, y, plot.w, if is_zero { 1.2 } else { 1.0 }),
-                    if is_zero {
-                        theme.border.grid_bar
-                    } else {
-                        theme.border.grid_step
-                    },
+                    theme.grid_line(is_zero),
                 );
                 dl.text(
                     Rect::new(y_axis.x, y - 6.0, y_axis.w - 4.0, 12.0),
@@ -113,7 +97,7 @@ pub(super) fn draw_drive_visual(
             }
             dl.fill(
                 Rect::new(px_of(0.0), plot.y, 1.0, plot.h),
-                theme.border.grid_bar,
+                theme.grid_line(true),
             );
             for (val, label, align) in [
                 (-1.0_f32, "-1.0", TextAlign::Left),
@@ -128,28 +112,38 @@ pub(super) fn draw_drive_visual(
                 dl.text(rx, label, font_sz, false, theme.text.muted, align);
             }
 
-            dl.push_clip(plot);
-            // Unity linear reference diagonal y = x.
-            dl.polyline(
-                &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
-                1.1,
-                theme.border.grid_bar,
-                0.0,
-                None,
-            );
-            let pts: Vec<(f32, f32)> = curve.iter().map(|&(x, y)| (px_of(x), py_of(y))).collect();
-            dl.polyline(
-                &pts,
-                2.1,
-                shaper_col,
-                if bypassed {
-                    0.0
-                } else {
-                    theme.glow.scope * 0.85
-                },
-                Some((py_of(0.0), if bypassed { 0.04 } else { 0.16 })),
-            );
-            dl.pop_clip();
+            dl.with_clip(plot, |dl| {
+                // Unity linear reference diagonal y = x.
+                dl.polyline(
+                    &[(px_of(-1.0), py_of(-1.0)), (px_of(1.0), py_of(1.0))],
+                    1.1,
+                    theme.grid_line(true),
+                    theme.glow.none,
+                    None,
+                );
+                let pts: Vec<(f32, f32)> =
+                    curve.iter().map(|&(x, y)| (px_of(x), py_of(y))).collect();
+                dl.polyline(
+                    &pts,
+                    2.1,
+                    shaper_col,
+                    if bypassed {
+                        0.0
+                    } else {
+                        theme.glow.scope * 0.85
+                    },
+                    Some((py_of(0.0), if bypassed { 0.04 } else { 0.16 })),
+                );
+                let h_idx = ((drive.clamp(0.0, 1.0) * (curve.len() - 1) as f32).round() as usize)
+                    .min(curve.len() - 1);
+                let (hx_val, hy_val) = curve[h_idx];
+                let hx = px_of(hx_val);
+                let hy = py_of(hy_val);
+                draw_control_handle(dl, hx, hy, shaper_col, true, bypassed, 0.45, theme);
+                if presentation == EffectPresentation::Editor {
+                    dl.push_hit_circle([hx, hy], 10.0, HitTarget::Effect(EffectHit::DriveHandle));
+                }
+            });
         }
     }
 
@@ -160,29 +154,26 @@ pub(super) fn draw_drive_visual(
         } else {
             theme.accent.routing
         };
-        let marker_line_col =
-            theme
-                .accent
-                .warning_key
-                .with_alpha(if bypassed { 0.25 } else { 0.65 });
+        let marker_line_col = theme.dimmed(
+            theme.accent.warning_key,
+            if bypassed {
+                theme.opacity.faint
+            } else {
+                theme.opacity.subdued
+            },
+        );
         let marker_dot_col = if bypassed {
             theme.text.muted
         } else {
             theme.accent.warning_key
         };
-        let tone_summary = format!(
-            "{} · {:+.1}dB · {:.0}%",
-            format_hz(tone_hz),
-            output_db,
-            mix * 100.0
-        );
         draw_lp_response_card(
             dl,
             rcard,
             &LpResponseSpec {
                 title: "TONE FILTER",
-                summary: &tone_summary,
-                freq_high_hz,
+                summary: tone_summary,
+                freq_axis,
                 curve_db: tone_curve_db,
                 cutoff_norm: tone_norm,
                 curve_col: tone_col,

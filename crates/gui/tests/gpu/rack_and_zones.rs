@@ -1,17 +1,19 @@
 use crate::common::{
-    build_showcase_project, build_snapshot, instrument_id_named, render_checked, repo_root,
-    with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+    build_showcase_project, build_snapshot, rack_id_named, render_checked, repo_root, with_gpu,
+    write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
-use cadence_app::view::{DeckView, InstrumentVisualView, ModuleVisualView, OverlayView, RackTab};
+use cadence_app::view::{DeckView, ModuleVisualView, OverlayView, RackLensVisualView, RackTab};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App};
 use cadence_core::config::ThemeId;
-use cadence_core::dsp::env::EnvMode;
+use cadence_core::dsp::EnvMode;
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-use cadence_core::mixer::DriveMode;
+use cadence_core::mixer::{
+    CompressorPatch, DriveMode, DrivePatch, EffectDevice, EffectKind, EqPatch, LimiterPatch,
+    RackRef, RackRole,
+};
 use cadence_core::music::parse_root_midi;
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
-use cadence_core::presets::PresetCatalog;
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
     ModuleKind, ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable,
@@ -36,6 +38,8 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -268,23 +272,26 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         write_test_wav(&tmp.path().join("samples/brass-pad.wav"), 64_000, 48_000);
         let (mut project, _) = build_showcase_project();
 
-        let inst0_id = project.instruments[0].id;
-        project.instruments[0].name = "Eurorack Lead".into();
-        project.instruments[0].rack = build_full_modular_rack("samples/brass-pad.wav");
+        let rack0_id = project.voice_racks().next().unwrap().id;
+        {
+            let r0 = project.rack_mut(rack0_id).unwrap();
+            r0.name = "Eurorack Lead".into();
+            *r0.voice_patch_mut().unwrap() = build_full_modular_rack("samples/brass-pad.wav");
+        }
         project
             .modulations
-            .retain(|m| m.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+            .retain(|m| m.target.as_voice().map(|(id, _)| id) != Some(rack0_id));
         for m in &mut project.macros {
             m.bindings
-                .retain(|b| b.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+                .retain(|b| b.target.as_voice().map(|(id, _)| id) != Some(rack0_id));
         }
         for s in &mut project.sections {
             s.values
-                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+                .retain(|(addr, _)| addr.as_voice().map(|(id, _)| id) != Some(rack0_id));
         }
         for inst in &mut project.instances {
             inst.values
-                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+                .retain(|(addr, _)| addr.as_voice().map(|(id, _)| id) != Some(rack0_id));
         }
         let curve_id = project.max_id() + 1;
         let mod_id = curve_id + 1;
@@ -311,8 +318,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             id: mod_id,
             name: "LeadSweep".into(),
             node: curve_id,
-            target: ParamAddress::from_instrument(
-                inst0_id,
+            target: ParamRef::from_voice(
+                rack0_id,
                 InstrumentParam::Module {
                     zone: 1,
                     module: 7,
@@ -324,10 +331,10 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
 
         let snap = build_snapshot(&project, 16);
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = App::new_with_library(project, save_path.clone(), lib).expect("init app");
+        let mut app = crate::common::app_with_sample_library(project, save_path.clone(), lib);
 
-        // 1. PinnedOverview (Dark & Light) + clean H/L Instrument hints (no redundant `-/=`).
-        app.open_instrument(inst0_id).unwrap();
+        // 1. PinnedOverview (Dark & Light) + clean H/L Rack hints (no redundant `-/=`).
+        app.open_rack(RackRef::Rack(rack0_id)).unwrap();
         app.set_zoomed(true);
         app.set_rack_tab(RackTab::Panel);
         app.set_rack_panel_slot(0);
@@ -337,12 +344,12 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(iv) => Some(iv),
                 _ => None,
             })
-            .expect("InstrumentDeckView");
+            .expect("RackLensView");
         match &iv_pinned.visual {
-            InstrumentVisualView::Rack(r) => match &r.visual {
+            RackLensVisualView::Voice(r) => match &r.visual {
                 ModuleVisualView::PinnedOverview {
                     pin_count,
                     filter_mod_cutoff_norm,
@@ -356,11 +363,19 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                 }
                 other => panic!("expected PinnedOverview, got {other:?}"),
             },
-            other => panic!("expected Rack, got {other:?}"),
+            other => panic!("expected Voice Rack, got {other:?}"),
         }
         let dl_pinned =
             build_display_list(&fv_pinned, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
-        assert!(dl_pinned.base.texts.iter().any(|t| t.text.contains("H/L")));
+        assert!(
+            dl_pinned
+                .hits()
+                .entries()
+                .iter()
+                .any(|e| matches!(e.target, cadence_gui::hit::HitTarget::Rack(cadence_gui::hit::RackHit::FilterHandle { module_id: Some(_) }))),
+            "Quick Strip per-module Filter card must emit direct-manipulation RackHit::FilterHandle"
+        );
+        assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("H/L")));
         assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("-/=")));
 
         let px_pinned_dark = render_checked(
@@ -403,8 +418,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     .decks
                     .iter()
                     .find_map(|d| match &d.view {
-                        DeckView::Instrument(iv) => match &iv.visual {
-                            InstrumentVisualView::Rack(r) => {
+                        DeckView::Rack(iv) => match &iv.visual {
+                            RackLensVisualView::Voice(r) => {
                                 r.modules.iter().position(|p| p.label == mod_name)
                             }
                             _ => None,
@@ -413,12 +428,12 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     })
                     .unwrap_or_else(|| panic!("module pill '{mod_name}' missing"))
             };
-            app.rack_ui.panel_slot = slot;
+            app.set_rack_panel_slot(slot);
             let fv = app.frame_view(&snap, STATUS);
             if mod_name == "VCO 1" {
                 let is_fm = fv.decks.iter().any(|d| match &d.view {
-                    DeckView::Instrument(iv) => match &iv.visual {
-                        InstrumentVisualView::Rack(r) => matches!(
+                    DeckView::Rack(iv) => match &iv.visual {
+                        RackLensVisualView::Voice(r) => matches!(
                             &r.visual,
                             ModuleVisualView::Vco { fm_active: true, label, curve, .. }
                                 if label.contains("FM") && curve.len() >= 96
@@ -435,11 +450,15 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         }
 
         // 3. Eurorack Patchbay with live module/cable activity + selected dashed `z-1` feedback cable (Dark & Light).
-        app.rack_ui.tab = RackTab::Patchbay;
-        app.rack_ui.patchbay_cable_id = Some(13);
+        app.set_rack_tab(RackTab::Patchbay);
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::SelectRackCable(13)),
+        )
+        .unwrap();
         let mut pb_snap = snap.clone();
-        if let Some((inst_id, zone_id)) = app.active_patchbay_target() {
-            let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(inst_id, zone_id);
+        if let Some((rack_id, zone_id)) = app.active_patchbay_target() {
+            let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(rack_id, zone_id);
             for (i, peak) in [
                 0.88_f32, 0.72, 0.45, 0.92, 0.64, 0.78, 1.12, 0.56, 0.68, 0.74, 0.82,
             ]
@@ -468,13 +487,13 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(iv) => Some(iv),
                 _ => None,
             })
-            .expect("Patchbay InstrumentDeckView")
+            .expect("Patchbay RackLensView")
             .visual
         {
-            InstrumentVisualView::Rack(r) => {
+            RackLensVisualView::Voice(r) => {
                 assert_eq!(r.active_tab, RackTab::Patchbay);
                 assert!(r.patchbay.has_feedback);
                 assert_eq!(r.patchbay.feedback_badge, "z-1");
@@ -485,7 +504,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     "Patchbay view must surface live module and cable activity peaks"
                 );
             }
-            other => panic!("expected Rack Patchbay, got {other:?}"),
+            other => panic!("expected Voice Rack Patchbay, got {other:?}"),
         }
         let px_pb_dark = render_checked(gpu, "rack-14-patchbay-dark.png", &fv_pb, &dark, 0.20);
         let mut fv_pb_light = fv_pb;
@@ -499,16 +518,22 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         );
         assert_ne!(px_pb_dark, px_pb_light);
 
-        // 4. Rack Instrument Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
+        // 4. Rack Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
         let (midi_proj, midi_path) = build_showcase_project();
-        let midi_lib = SampleLibrary::from_roots(&[], Some(&midi_path));
-        let mut midi_app = App::new_with_library(midi_proj, midi_path, midi_lib).unwrap();
+        let mut midi_app = App::new_in_memory(midi_proj, midi_path).unwrap();
         midi_app
             .apply(Action::SetMidiProfile {
                 profile: "minilab3_daw".into(),
             })
             .unwrap();
-        midi_app.config.midi_pickup = false;
+        midi_app
+            .apply_config(cadence_core::config::UserConfig {
+                midi_pickup: false,
+                show_output_monitor: midi_app.monitor_visible(),
+                ..midi_app.config().clone()
+            })
+            .unwrap();
+        midi_app.set_config_persist_on_change(false);
         let _ = midi_app.handle_midi(MidiMessage::Control {
             channel: 0,
             controller: 86,
@@ -519,8 +544,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             controller: 87,
             value: 74,
         });
-        let anthem_id = instrument_id_named(&midi_app, "Anthem Lead");
-        midi_app.open_instrument(anthem_id).unwrap();
+        let anthem_id = rack_id_named(&midi_app, "Anthem Lead");
+        midi_app.open_rack(RackRef::Rack(anthem_id)).unwrap();
         midi_app.toggle_midi_learn();
         render_checked(
             gpu,
@@ -545,21 +570,23 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             Some(&save_path),
             true,
         );
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
+        let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
+        app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[repo_root(
+        )
+        .join("presets")]));
 
         // 1. Multi-zone TR-909 kit (Split + Zoomed Dark & Light).
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "Kit909".into(),
-            sound: SoundChoice::Preset("tr-909".into()),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Preset("tr-909".into())),
         })
         .unwrap();
-        let kit_id = instrument_id_named(&app, "Kit909");
-        app.open_instrument(kit_id).unwrap();
+        let kit_id = rack_id_named(&app, "Kit909");
+        app.open_rack(RackRef::Rack(kit_id)).unwrap();
         app.set_rack_tab(RackTab::Zones);
         app.apply(Action::ZoneSelect {
-            instrument: Some(kit_id),
+            rack: Some(kit_id),
             zone: "CH".into(),
         })
         .unwrap();
@@ -578,18 +605,18 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(iv) => Some(iv),
                 _ => None,
             })
-            .expect("Zones InstrumentDeckView")
+            .expect("Zones RackLensView")
             .visual
         {
-            InstrumentVisualView::Rack(r) => {
+            RackLensVisualView::Voice(r) => {
                 assert_eq!(r.active_tab, RackTab::Zones);
                 assert!(r.zone_count >= 8, "TR-909 kit should have >= 8 zones");
                 assert!(r.zones.iter().any(|z| z.selected && z.name == "CH"));
             }
-            other => panic!("expected Rack Zones, got {other:?}"),
+            other => panic!("expected Voice Rack Zones, got {other:?}"),
         }
         let px_z_dark = render_checked(gpu, "rack-18-zones-tr909-dark.png", &fv_z, &dark, 0.20);
         let mut fv_z_light = fv_z;
@@ -604,95 +631,95 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         assert_ne!(px_split, px_z_dark);
         assert_ne!(px_z_dark, px_z_light);
 
-        // 2. Full-keyboard (0..127) overlapping velocity + key split instrument (Dark & Light).
-        app.apply(Action::CreateInstrument {
+        // 2. Full-keyboard (0..127) overlapping velocity + key split voice rack (Dark & Light).
+        app.apply(Action::CreateRack {
             name: "FullKeys".into(),
-            sound: SoundChoice::Template(RackTemplate::Synth),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Template(RackTemplate::Synth)),
         })
         .unwrap();
-        let fk_id = instrument_id_named(&app, "FullKeys");
+        let fk_id = rack_id_named(&app, "FullKeys");
         app.set_rack_tab(RackTab::Zones);
         app.apply(Action::ZoneRename {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             name: "WarmPad".into(),
         })
         .unwrap();
         app.apply(Action::ZoneSetRange {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_midi: 0,
             high_midi: 127,
             root_midi: Some(60),
         })
         .unwrap();
         app.apply(Action::ZoneSetVelocity {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_vel: 0.0,
             high_vel: 0.55,
         })
         .unwrap();
         app.apply(Action::ZoneAdd {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             name: Some("SubBass".into()),
             midi: Some(36),
             sample_path: None,
         })
         .unwrap();
         app.apply(Action::ZoneSetRange {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_midi: parse_root_midi("C0").unwrap(),
             high_midi: parse_root_midi("B2").unwrap(),
             root_midi: Some(36),
         })
         .unwrap();
         app.apply(Action::ZoneSetVelocity {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_vel: 0.50,
             high_vel: 1.0,
         })
         .unwrap();
         app.apply(Action::ZoneAdd {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             name: Some("LeadKeys".into()),
             midi: Some(60),
             sample_path: None,
         })
         .unwrap();
         app.apply(Action::ZoneSetRange {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_midi: parse_root_midi("C3").unwrap(),
             high_midi: parse_root_midi("B5").unwrap(),
             root_midi: Some(60),
         })
         .unwrap();
         app.apply(Action::ZoneSetVelocity {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_vel: 0.55,
             high_vel: 1.0,
         })
         .unwrap();
         app.apply(Action::ZoneAdd {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             name: Some("AirBell".into()),
             midi: Some(96),
             sample_path: Some("samples/synth-kick.wav".into()),
         })
         .unwrap();
         app.apply(Action::ZoneSetRange {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_midi: parse_root_midi("C6").unwrap(),
             high_midi: parse_root_midi("G9").unwrap(),
             root_midi: Some(96),
         })
         .unwrap();
         app.apply(Action::ZoneSetVelocity {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             low_vel: 0.40,
             high_vel: 1.0,
         })
         .unwrap();
         app.apply(Action::ZoneSelect {
-            instrument: Some(fk_id),
+            rack: Some(fk_id),
             zone: "LeadKeys".into(),
         })
         .unwrap();
@@ -714,9 +741,90 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
         assert_ne!(px_full_dark, px_full_light);
 
+        // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid (with M/S states) -> 1-click Zone Circuit (with BYP module).
+        app.set_rack_tab(RackTab::Panel);
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid),
+        )
+        .unwrap();
+        let fv_kit_grid = app.frame_view(&kit_snap, STATUS);
+        render_checked(
+            gpu,
+            "rack-25-kit-zone-macro-grid-dark.png",
+            &fv_kit_grid,
+            &dark,
+            0.20,
+        );
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 }),
+        )
+        .unwrap();
+        let fv_kit_ms_dark = app.frame_view(&kit_snap, STATUS);
+        let px_kit_ms_dark = render_checked(
+            gpu,
+            "rack-27-kit-zone-mute-solo-dark.png",
+            &fv_kit_ms_dark,
+            &dark,
+            0.20,
+        );
+        let mut fv_kit_ms_light = fv_kit_ms_dark;
+        fv_kit_ms_light.chrome.theme = ThemeId::StudioLight;
+        let px_kit_ms_light = render_checked(
+            gpu,
+            "rack-28-kit-zone-mute-solo-light.png",
+            &fv_kit_ms_light,
+            &light,
+            0.20,
+        );
+        assert_ne!(px_kit_ms_dark, px_kit_ms_light);
+        // Reset mute/solo and drill into zone 0 circuit with one bypassed module for inspection.
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneMuted { zone_index: 0 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::ToggleRackZoneSolo { zone_index: 1 }),
+        )
+        .unwrap();
+        app.apply_pointer_op(
+            crate::common::focused_source(&app)
+                .sound(cadence_app::pointer::SoundOp::SelectRackKitZone(0)),
+        )
+        .unwrap();
+        let first_mod_id = app.voice_patch(fk_id).unwrap().zones[0].modules[0].id;
+        app.apply_pointer_op(crate::common::focused_source(&app).sound(
+            cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
+                module_id: first_mod_id,
+            },
+        ))
+        .unwrap();
+        let fv_kit_circuit = app.frame_view(&kit_snap, STATUS);
+        render_checked(
+            gpu,
+            "rack-26-kit-zone-circuit-dark.png",
+            &fv_kit_circuit,
+            &dark,
+            0.20,
+        );
+        app.apply_pointer_op(crate::common::focused_source(&app).sound(
+            cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
+                module_id: first_mod_id,
+            },
+        ))
+        .unwrap();
+
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
         app.open_preset_browser_view().unwrap();
-        app.press_keys(["l"]).unwrap();
+        app.press_keys(["Right"]).unwrap();
         let fv_pres = app.frame_view(&kit_snap, STATUS);
         match &fv_pres.overlay {
             Some(OverlayView::PresetBrowser(pb)) => {
@@ -743,5 +851,371 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             0.20,
         );
         assert_ne!(px_pres_dark, px_pres_light);
+
+        // 4. Empty Arrange + Bank clickable `[+ Create]` pills and narrow split-pane unassigned Sampler Quick card.
+        let mut empty_app =
+            App::new_in_memory(Project::empty(), tmp.path().join("empty_studio.json")).unwrap();
+        let empty_snap = cadence_core::runtime::AudioSnapshot::default();
+        empty_app.open_deck(cadence_app::DeckKind::Arrange).unwrap();
+        let fv_empty = empty_app.frame_view(&empty_snap, STATUS);
+        let _ = render_checked(
+            gpu,
+            "empty-01-arrange-bank-create-pills.png",
+            &fv_empty,
+            &dark,
+            0.05,
+        );
+
+        let mut smp_rack = RackPatch::default_synth();
+        smp_rack.zones[0].modules[0] =
+            RackModule::new(1, "Drum Smp", ModuleKind::Sampler(SamplerModule::default()));
+        smp_rack.panel_pins.clear();
+        empty_app
+            .apply(Action::CreateRack {
+                name: "Split Sampler".into(),
+                role: RackRole::Voice,
+                sound: Some(cadence_app::workflow::SoundChoice::Template(
+                    cadence_core::rack::RackTemplate::Sampler,
+                )),
+            })
+            .unwrap();
+        let smp_rack_id = empty_app.project().racks[0].id;
+        empty_app
+            .apply(Action::SetRackPatch {
+                rack: smp_rack_id,
+                patch: smp_rack,
+            })
+            .unwrap();
+        empty_app.open_rack(RackRef::Rack(smp_rack_id)).unwrap();
+        empty_app.set_rack_tab(RackTab::Panel);
+        empty_app.set_rack_panel_slot(0);
+        let fv_smp_split = empty_app.frame_view(&empty_snap, STATUS);
+        let _ = render_checked(
+            gpu,
+            "rack-24-unassigned-sampler-quick-split.png",
+            &fv_smp_split,
+            &dark,
+            0.12,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let (mut project, path) = build_showcase_project();
+
+        let bus_id = project
+            .racks
+            .iter()
+            .find(|r| r.role() == RackRole::Bus)
+            .expect("Music bus rack")
+            .id;
+
+        let mut next_id = project.max_id() + 1;
+        let mut alloc = || {
+            let id = next_id;
+            next_id += 1;
+            id
+        };
+
+        let bus_eq_id = alloc();
+        let bus_comp_id = alloc();
+        let bus_drive_id = alloc();
+        if let Some(bus) = project.rack_mut(bus_id) {
+            bus.chain = vec![
+                EffectDevice {
+                    id: bus_eq_id,
+                    name: "Bus Sculpt EQ".into(),
+                    bypassed: false,
+                    kind: EffectKind::Eq(EqPatch {
+                        hpf_hz: 36.0,
+                        low_db: 2.0,
+                        mid_db: -1.5,
+                        mid_hz: 420.0,
+                        mid_q: 1.4,
+                        high_db: 2.4,
+                    }),
+                },
+                EffectDevice {
+                    id: bus_comp_id,
+                    name: "Bus Glue Comp".into(),
+                    bypassed: false,
+                    kind: EffectKind::Compressor(CompressorPatch {
+                        threshold_db: -16.0,
+                        ratio: 4.0,
+                        attack_ms: 8.0,
+                        release_ms: 95.0,
+                        makeup_db: 2.5,
+                        mix: 0.85,
+                    }),
+                },
+                EffectDevice {
+                    id: bus_drive_id,
+                    name: "Tape Warmth".into(),
+                    bypassed: true,
+                    kind: EffectKind::Drive(DrivePatch {
+                        mode: DriveMode::Tape,
+                        drive: 0.45,
+                        asymmetry: 0.0,
+                        tone_hz: 7200.0,
+                        output_db: -1.0,
+                        mix: 0.70,
+                    }),
+                },
+            ];
+            let mut lfo = cadence_core::mixer::RackModulator::lfo(1, "AutoPan");
+            if let cadence_core::mixer::RackModKind::Lfo(ref mut lm) = lfo.kind {
+                lm.rate_hz = 1.5;
+            }
+            bus.modulators = vec![lfo];
+            bus.mod_links = vec![cadence_core::mixer::RackModLink::new(
+                1,
+                1,
+                cadence_core::mixer::RackModTarget::Out {
+                    param: cadence_core::mixer::OutParam::Pan,
+                },
+                0.60,
+            )];
+        }
+
+        let master_eq_id = alloc();
+        let master_comp_id = alloc();
+        let master_lim_id = alloc();
+        project.master.chain = vec![
+            EffectDevice {
+                id: master_eq_id,
+                name: "Master Air EQ".into(),
+                bypassed: false,
+                kind: EffectKind::Eq(EqPatch {
+                    hpf_hz: 28.0,
+                    low_db: 1.2,
+                    mid_db: 0.0,
+                    mid_hz: 1800.0,
+                    mid_q: 1.2,
+                    high_db: 2.0,
+                }),
+            },
+            EffectDevice {
+                id: master_comp_id,
+                name: "SSL Bus Comp".into(),
+                bypassed: false,
+                kind: EffectKind::Compressor(CompressorPatch {
+                    threshold_db: -14.0,
+                    ratio: 2.5,
+                    attack_ms: 10.0,
+                    release_ms: 120.0,
+                    makeup_db: 1.5,
+                    mix: 1.0,
+                }),
+            },
+            EffectDevice {
+                id: master_lim_id,
+                name: "Brickwall Limiter".into(),
+                bypassed: false,
+                kind: EffectKind::Limiter(LimiterPatch {
+                    ceiling_db: -0.5,
+                    input_drive_db: 5.0,
+                    release_ms: 60.0,
+                    mix: 1.0,
+                }),
+            },
+        ];
+        project
+            .validate()
+            .expect("bus/master sound rack fixture validates");
+
+        let mut snap = build_snapshot(&project, 32);
+        if let Some(bm) = snap
+            .rack_meters
+            .iter_mut()
+            .find(|m| m.rack == RackRef::Rack(bus_id))
+        {
+            bm.input_peak = [1.08, 1.02];
+            bm.input_peak_hold = [1.14, 1.09];
+            bm.output_peak = [0.84, 0.79];
+            bm.output_peak_hold = [0.92, 0.87];
+            bm.output_rms = [0.58, 0.54];
+            bm.stereo_correlation = 0.76;
+            bm.hot = true;
+        }
+        snap.set_effect_meter(bus_comp_id, 4.6, 7.2);
+        snap.set_effect_meter(master_lim_id, 3.8, 6.4);
+
+        let mut app = App::new_in_memory(project, path).expect("init bus/master rack app");
+
+        // 1. Bus Sound Rack (`BusRackView`: incoming sources, 3-FX chain with bypassed card, live meter + GR, Out/Sends/Duck pods).
+        app.open_rack(RackRef::Rack(bus_id)).unwrap();
+        app.set_zoomed(true);
+        let fv_bus = app.frame_view(&snap, STATUS);
+        let bus_lens = fv_bus
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Rack(rv) => Some(rv),
+                _ => None,
+            })
+            .expect("Bus RackLensView");
+        assert_eq!(bus_lens.chain_effects.len(), 3);
+        match &bus_lens.visual {
+            RackLensVisualView::Bus(bus) => {
+                assert!(!bus.incoming_sources.is_empty());
+                assert!(bus.meter_norms.is_some());
+                assert!(bus.gr_db > 0.0);
+                assert!(!bus.out_controls.is_empty());
+                assert!(!bus.send_controls.is_empty());
+                assert!(!bus.duck_controls.is_empty());
+            }
+            other => panic!("expected BusRackView for Bus rack, got {other:?}"),
+        }
+        let dl_bus = build_display_list(&fv_bus, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
+        assert!(
+            dl_bus.hits().entries().iter().any(|e| matches!(
+                e.target,
+                cadence_gui::hit::HitTarget::Rack(cadence_gui::hit::RackHit::AddChainEffect)
+            )),
+            "Bus Sound Rack must emit RackHit::AddChainEffect"
+        );
+        assert!(
+            dl_bus.hits().entries().iter().any(|e| matches!(
+                e.target,
+                cadence_gui::hit::HitTarget::Rack(cadence_gui::hit::RackHit::ChainEffect(id))
+                    if id == bus_comp_id
+            )),
+            "Bus Sound Rack must emit RackHit::ChainEffect for FX chain cards"
+        );
+        let px_bus_dark =
+            render_checked(gpu, "rack-29-bus-sound-rack-dark.png", &fv_bus, &dark, 0.18);
+        let mut fv_bus_light = fv_bus;
+        fv_bus_light.chrome.theme = ThemeId::StudioLight;
+        let px_bus_light = render_checked(
+            gpu,
+            "rack-30-bus-sound-rack-light.png",
+            &fv_bus_light,
+            &light,
+            0.18,
+        );
+        assert_ne!(px_bus_dark, px_bus_light);
+
+        // 1b. In-place Effect editing inside the Bus Sound Rack (`RackChainFocus::Effect`).
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Effect(bus_eq_id),
+        })
+        .unwrap();
+        let fv_bus_fx = app.frame_view(&snap, STATUS);
+        let px_bus_fx = render_checked(
+            gpu,
+            "rack-35-bus-inline-effect-dark.png",
+            &fv_bus_fx,
+            &dark,
+            0.18,
+        );
+        assert_ne!(px_bus_fx, px_bus_dark);
+
+        // 1c. In-place Rack Modulator editing inside the Bus Sound Rack (`RackChainFocus::Modulator`).
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Modulator(1),
+        })
+        .unwrap();
+        let fv_bus_mod = app.frame_view(&snap, STATUS);
+        let px_bus_mod_dark = render_checked(
+            gpu,
+            "rack-36-bus-inline-modulator-dark.png",
+            &fv_bus_mod,
+            &dark,
+            0.18,
+        );
+        let mut fv_bus_mod_light = fv_bus_mod;
+        fv_bus_mod_light.chrome.theme = ThemeId::StudioLight;
+        let px_bus_mod_light = render_checked(
+            gpu,
+            "rack-37-bus-inline-modulator-light.png",
+            &fv_bus_mod_light,
+            &light,
+            0.18,
+        );
+        assert_ne!(px_bus_mod_dark, px_bus_mod_light);
+
+        // 1d. Expanded `[OUT]` stage inside the Bus Sound Rack (`RackChainFocus::Out`).
+        app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Out,
+        })
+        .unwrap();
+        let fv_bus_out = app.frame_view(&snap, STATUS);
+        let px_bus_out = render_checked(
+            gpu,
+            "rack-38-bus-out-stage-dark.png",
+            &fv_bus_out,
+            &dark,
+            0.18,
+        );
+        assert_ne!(px_bus_out, px_bus_dark);
+
+        // 2. Master Sound Rack (Dark, Studio Light, and 85%/150% UI scale sweep).
+        app.open_rack(RackRef::Master).unwrap();
+        app.set_zoomed(true);
+        let fv_master = app.frame_view(&snap, STATUS);
+        let master_lens = fv_master
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Rack(rv) => Some(rv),
+                _ => None,
+            })
+            .expect("Master RackLensView");
+        assert_eq!(master_lens.role, RackRole::Master);
+        assert_eq!(master_lens.chain_effects.len(), 3);
+        match &master_lens.visual {
+            RackLensVisualView::Bus(bus) => {
+                assert!(!bus.incoming_sources.is_empty());
+                assert!(bus.meter_norms.is_some());
+                assert!(bus.gr_db > 0.0);
+                assert!(!bus.out_controls.is_empty());
+            }
+            other => panic!("expected BusRackView for Master rack, got {other:?}"),
+        }
+        let px_master_dark = render_checked(
+            gpu,
+            "rack-31-master-sound-rack-dark.png",
+            &fv_master,
+            &dark,
+            0.18,
+        );
+        let mut fv_master_light = fv_master.clone();
+        fv_master_light.chrome.theme = ThemeId::StudioLight;
+        let px_master_light = render_checked(
+            gpu,
+            "rack-32-master-sound-rack-light.png",
+            &fv_master_light,
+            &light,
+            0.18,
+        );
+        assert_ne!(px_master_dark, px_master_light);
+
+        let mut fv_master_85 = fv_master.clone();
+        fv_master_85.chrome.ui_scale = 0.85;
+        let px_master_85 = render_checked(
+            gpu,
+            "rack-33-master-sound-rack-85pct-dark.png",
+            &fv_master_85,
+            &dark,
+            0.18,
+        );
+        let mut fv_master_150 = fv_master;
+        fv_master_150.chrome.ui_scale = 1.50;
+        let px_master_150 = render_checked(
+            gpu,
+            "rack-34-master-sound-rack-150pct-dark.png",
+            &fv_master_150,
+            &dark,
+            0.18,
+        );
+        assert_ne!(px_master_85, px_master_dark);
+        assert_ne!(px_master_150, px_master_dark);
     });
 }

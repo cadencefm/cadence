@@ -1,7 +1,9 @@
 //! Pure, deterministic waveform analysis, live peak tracking, slicing, and offline sample
 //! buffer DSP (`trim`, `normalize`, `reverse`, `fade-in`/`fade-out`).
 use crate::dsp::gain::stereo_mid_f32;
-use crate::dsp::math::{db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_sample};
+use crate::dsp::math::{
+    db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_clamp_f32, sanitize_sample,
+};
 use crate::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
 use anyhow::{ensure, Result};
 
@@ -60,7 +62,7 @@ impl LivePeakRecorder {
     /// Push newly captured stereo frames in O(frames.len()) time.
     pub fn push_stereo(&mut self, frames: &[[f32; 2]]) {
         for &frame in frames {
-            let m = stereo_mid_f32([sanitize_sample(frame[0]), sanitize_sample(frame[1])]);
+            let m = stereo_mid_f32(frame);
             if self.cur_count == 0 {
                 self.cur_min = m.min(0.0);
                 self.cur_max = m.max(0.0);
@@ -89,7 +91,7 @@ impl LivePeakRecorder {
             let b = self.bins[i * 2 + 1];
             self.bins[i] = (a.0.min(b.0), a.1.max(b.1));
         }
-        if self.bins.len() % 2 == 1 {
+        if !self.bins.len().is_multiple_of(2) {
             let tail = self.bins[self.bins.len() - 1];
             self.bins[pairs] = tail;
             self.bins.truncate(pairs + 1);
@@ -124,10 +126,94 @@ pub fn trim_sample_buffers(
     }
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
-    ensure!(end > start, "Trim range is empty");
     let new_left = left[start..end].to_vec();
     let new_right = right.map(|r| r[start..end].to_vec());
     Ok((new_left, new_right))
+}
+
+/// Trimmed, mono-compacted, fade-smoothed voice buffer summary returned by [`extract_trimmed_voice_buffers`].
+#[derive(Clone, Debug)]
+pub struct TrimmedVoiceBuffers {
+    pub left: Vec<f32>,
+    /// `None` when stereo L/R difference is below `mono_epsilon`.
+    pub right: Option<Vec<f32>>,
+    pub peak: f32,
+    pub dc_abs: f32,
+}
+
+/// Trim leading silence (`onset_threshold`), trailing silence (`tail_threshold_db`),
+/// verify sample finiteness and `<= 0 dBFS` peak ceiling, apply a smooth `tail_fade_ms`
+/// half-cosine (Hann) tail fade-out, and collapse near-identical stereo channels (`< mono_epsilon`)
+/// into mono.
+pub fn extract_trimmed_voice_buffers(
+    frames: &[[f32; 2]],
+    sample_rate: u32,
+    onset_threshold: f32,
+    tail_threshold_db: f32,
+    tail_fade_ms: f64,
+    mono_epsilon: f32,
+) -> Result<TrimmedVoiceBuffers> {
+    let fade_frames =
+        ((sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize).max(16);
+    let tail_threshold = db_to_lin(tail_threshold_db);
+    let Some(onset) = frames
+        .iter()
+        .position(|f| f[0].abs().max(f[1].abs()) > onset_threshold)
+    else {
+        anyhow::bail!("Rendered voice produced silence");
+    };
+    let last_audible = frames
+        .iter()
+        .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
+        .unwrap_or(onset);
+    let end = (last_audible + 1 + fade_frames).min(frames.len());
+    ensure!(
+        end > onset,
+        "Rendered voice produced an empty trimmed slice"
+    );
+
+    let slice = &frames[onset..end];
+    let mut left: Vec<f32> = Vec::with_capacity(slice.len());
+    let mut right: Vec<f32> = Vec::with_capacity(slice.len());
+    let mut peak = 0.0_f32;
+    let mut max_lr_diff = 0.0_f32;
+    let mut sum_l = 0.0_f64;
+    let mut sum_r = 0.0_f64;
+    for &frame in slice {
+        ensure!(
+            frame[0].is_finite() && frame[1].is_finite(),
+            "Rendered voice produced non-finite samples"
+        );
+        left.push(frame[0]);
+        right.push(frame[1]);
+        peak = peak.max(frame[0].abs()).max(frame[1].abs());
+        max_lr_diff = max_lr_diff.max((frame[0] - frame[1]).abs());
+        sum_l += f64::from(frame[0]);
+        sum_r += f64::from(frame[1]);
+    }
+    ensure!(peak <= 1.0, "Rendered voice peak {peak:.4} exceeds 0 dBFS");
+
+    let actual_fade = fade_frames.min(left.len());
+    let fade_start = left.len() - actual_fade;
+    for i in 0..actual_fade {
+        let t = if actual_fade <= 1 {
+            1.0_f32
+        } else {
+            i as f32 / (actual_fade - 1) as f32
+        };
+        let gain = hann_fade_out(t);
+        left[fade_start + i] *= gain;
+        right[fade_start + i] *= gain;
+    }
+
+    let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
+    let is_mono = max_lr_diff < mono_epsilon;
+    Ok(TrimmedVoiceBuffers {
+        left,
+        right: if is_mono { None } else { Some(right) },
+        peak,
+        dc_abs,
+    })
 }
 
 /// Linked stereo/mono peak normalization to `target_dbfs` (`-24.0..=0.0 dBFS`).
@@ -243,6 +329,45 @@ pub fn fade_sample_buffers(
     Ok((new_left, new_right))
 }
 
+/// Compute `(min, max)` mono-summed peak bins and per-bin RMS envelopes over `[start_frame, end_frame)`
+/// for zoomed waveform rendering at any zoom level.
+pub fn compute_waveform_peaks_and_rms_window(
+    left: &[f32],
+    right: Option<&[f32]>,
+    start_frame: usize,
+    end_frame: usize,
+    max_bins: usize,
+) -> (Vec<(f32, f32)>, Vec<f32>) {
+    let total = left.len();
+    if total == 0 || max_bins == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let start = start_frame.min(total.saturating_sub(1));
+    let end = end_frame.clamp(start + 1, total);
+    let span = end - start;
+    let bins = max_bins.min(span).max(1);
+    let mut peaks = Vec::with_capacity(bins);
+    let mut rms = Vec::with_capacity(bins);
+    for b in 0..bins {
+        let s = start + b * span / bins;
+        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
+        let mut lo = 0.0_f32;
+        let mut hi = 0.0_f32;
+        let mut sum_sq = 0.0_f64;
+        for i in s..e {
+            let mono = mono_sample(left, right, i);
+            lo = lo.min(mono);
+            hi = hi.max(mono);
+            let m = f64::from(mono);
+            sum_sq += m * m;
+        }
+        peaks.push((lo, hi));
+        let mean_sq = sum_sq / (e - s).max(1) as f64;
+        rms.push((mean_sq.sqrt() as f32).clamp(0.0, 1.0));
+    }
+    (peaks, rms)
+}
+
 /// Compute `(min, max)` mono-summed peak bins over the frame range `[start_frame, end_frame)`
 /// for crisp zoomed waveform rendering at any zoom level.
 pub fn compute_waveform_peaks_window(
@@ -252,31 +377,7 @@ pub fn compute_waveform_peaks_window(
     end_frame: usize,
     max_bins: usize,
 ) -> Vec<(f32, f32)> {
-    let total = left.len();
-    if total == 0 || max_bins == 0 {
-        return Vec::new();
-    }
-    let start = start_frame.min(total.saturating_sub(1));
-    let end = end_frame.clamp(start + 1, total);
-    let span = end - start;
-    let bins = max_bins.min(span).max(1);
-    let mut peaks = Vec::with_capacity(bins);
-    for b in 0..bins {
-        let s = start + b * span / bins;
-        let e = (start + (b + 1) * span / bins).max(s + 1).min(end);
-        let mut lo = 0.0_f32;
-        let mut hi = 0.0_f32;
-        for (i, &l) in left.iter().enumerate().take(e).skip(s) {
-            let mono = match right {
-                Some(r) => stereo_mid_f32([l, r.get(i).copied().unwrap_or(l)]),
-                None => l,
-            };
-            lo = lo.min(mono);
-            hi = hi.max(mono);
-        }
-        peaks.push((lo, hi));
-    }
-    peaks
+    compute_waveform_peaks_and_rms_window(left, right, start_frame, end_frame, max_bins).0
 }
 
 #[inline]
@@ -284,7 +385,7 @@ fn mono_sample(left: &[f32], right: Option<&[f32]>, index: usize) -> f32 {
     let l = left.get(index).copied().unwrap_or(0.0);
     match right {
         Some(r) => stereo_mid_f32([l, r.get(index).copied().unwrap_or(l)]),
-        None => l,
+        None => sanitize_sample(l),
     }
 }
 
@@ -345,6 +446,10 @@ pub fn default_zero_snap_radius(sample_rate: u32) -> usize {
     ((sample_rate.max(8_000) as usize) / 250).clamp(32, 256)
 }
 
+/// Refractory interval limits for transient detection, shared with the slicing controls.
+pub const MIN_TRANSIENT_GAP_MS: f32 = 15.0;
+pub const MAX_TRANSIENT_GAP_MS: f32 = 500.0;
+
 /// Detect musical onset/transient slice markers inside `[start_frame, end_frame)`.
 ///
 /// Uses a dual-band (high-pass + broadband) log-energy flux novelty curve with an adaptive
@@ -373,8 +478,10 @@ pub fn detect_transient_slices(
     let end = end_frame.clamp(start + 1, total);
     let span = end - start;
     let sr = sample_rate.clamp(8_000, 384_000) as f32;
-    let sens = sensitivity.clamp(0.0, 1.0);
-    let min_gap_frames = ((min_gap_ms.clamp(15.0, 500.0) * 0.001) * sr).round() as usize;
+    let sens = sanitize_clamp_f32(sensitivity, 0.0, 1.0, 0.5);
+    let min_gap_ms =
+        sanitize_clamp_f32(min_gap_ms, MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS, 50.0);
+    let min_gap_frames = ((min_gap_ms * 0.001) * sr).round() as usize;
     let cap = max_slices.min(MAX_SAMPLE_SLICES);
 
     // Analysis hop (~2.5 ms) and window (2 * hop).
@@ -576,37 +683,52 @@ pub fn detect_grid_slices(
     out
 }
 
-/// Convert sorted slice markers inside `[start_frame, end_frame)` into contiguous playback
-/// regions `(region_start, region_end, optional_label)`.
-///
-/// When `slices` is empty (or contains no markers within `[start_frame, end_frame)`), returns
-/// the single full playback region `[(start_frame, end_frame, None)]`.
+/// A marker's playback span and location in the sampler's full cue list.
+/// Cropping changes visible numbering without changing the authored index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliceMarker<'a> {
+    pub index: usize,
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub label: Option<&'a str>,
+}
+
+/// Borrow the normalized markers inside a half-open crop. Unlike playback,
+/// editing an unmarked crop must never manufacture a cue at the crop start.
+pub fn slice_markers(
+    slices: &[SampleSlice],
+    start_frame: usize,
+    end_frame: usize,
+) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
+    slices
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, marker)| {
+            if !(start_frame..end_frame).contains(&marker.frame) {
+                return None;
+            }
+            let end = slices
+                .get(index + 1)
+                .map_or(end_frame, |next| next.frame.min(end_frame));
+            (end > marker.frame).then_some(SliceMarker {
+                index,
+                start_frame: marker.frame,
+                end_frame: end,
+                label: marker.label.as_deref(),
+            })
+        })
+}
+
+/// Playback regions cover the crop as one span when it contains no markers.
 pub fn slice_regions(
     slices: &[SampleSlice],
     start_frame: usize,
     end_frame: usize,
 ) -> Vec<(usize, usize, Option<&str>)> {
-    if end_frame <= start_frame {
-        return Vec::new();
-    }
-    let active: Vec<&SampleSlice> = slices
-        .iter()
-        .filter(|s| s.frame >= start_frame && s.frame < end_frame)
+    let mut regions: Vec<_> = slice_markers(slices, start_frame, end_frame)
+        .map(|marker| (marker.start_frame, marker.end_frame, marker.label))
         .collect();
-    if active.is_empty() {
-        return vec![(start_frame, end_frame, None)];
-    }
-    let mut regions = Vec::with_capacity(active.len());
-    for (i, sl) in active.iter().enumerate() {
-        let next_end = active
-            .get(i + 1)
-            .map_or(end_frame, |next| next.frame)
-            .min(end_frame);
-        if next_end > sl.frame {
-            regions.push((sl.frame, next_end, sl.label.as_deref()));
-        }
-    }
-    if regions.is_empty() {
+    if regions.is_empty() && start_frame < end_frame {
         regions.push((start_frame, end_frame, None));
     }
     regions
@@ -649,6 +771,18 @@ mod tests {
                 "onset {actual} drifted too far from true hit {expected}"
             );
         }
+    }
+
+    #[test]
+    fn cropped_markers_keep_their_source_indices_and_unmarked_audio_still_plays() {
+        let markers = [0, 100, 200, 300].map(|frame| SampleSlice::new(frame, None));
+        let visible: Vec<_> = slice_markers(&markers, 100, 300)
+            .map(|m| (m.index, m.start_frame, m.end_frame))
+            .collect();
+        assert_eq!(visible, [(1, 100, 200), (2, 200, 300)]);
+        assert_eq!(slice_markers(&markers, 4, 99).count(), 0);
+        assert_eq!(slice_regions(&markers, 4, 99), [(4, 99, None)]);
+        assert!(slice_regions(&markers, 100, 100).is_empty());
     }
 
     #[test]
@@ -754,5 +888,24 @@ mod tests {
         assert!((fo[6] - 1.0).abs() < 1e-6);
         assert!(fo[9].abs() < 1e-6);
         assert_eq!(fo[10], 1.0);
+    }
+
+    #[test]
+    fn mono_nan_and_non_finite_transient_params_sanitize_cleanly() {
+        let mut mono = vec![0.0_f32; 4_800];
+        mono[1_000] = f32::NAN;
+        mono[1_001] = f32::INFINITY;
+        mono[2_400] = 0.9;
+        mono[2_401] = -0.8;
+
+        let peaks = compute_waveform_peaks_window(&mono, None, 0, mono.len(), 32);
+        assert!(peaks
+            .iter()
+            .all(|&(lo, hi)| lo.is_finite() && hi.is_finite()));
+
+        let slices =
+            detect_transient_slices(&mono, None, 48_000, 0, mono.len(), f32::NAN, f32::NAN, 8);
+        assert!(!slices.is_empty());
+        assert!(slices.iter().all(|&f| f < mono.len()));
     }
 }

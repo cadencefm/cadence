@@ -1,12 +1,10 @@
 //! Effect mode enums, insert patch structs, `EffectKind`, `EffectDevice`, and `dispatch_effect_kind!`.
 
 use super::validate::validate_name;
-use super::{EffectParam, EffectParamDescriptor, ParameterUnit};
-use crate::filter_patterns::{step_filter_groove_id, FILTER_ENV_PATTERN_COUNT};
-use crate::params::{nudge_log, nudge_quantized};
+use super::{EffectParam, EffectParamDescriptor};
+use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
 crate::define_choice_enum! {
     /// Stereo routing topology for [`DelayPatch`] and [`crate::dsp::Delay`].
@@ -37,7 +35,7 @@ crate::define_choice_enum! {
         Eq => ("eq", "EQ"),
         Chorus => ("chorus", "Chorus"),
         Drive => ("drive", "Drive", ["sat", "saturator"]),
-        Filter => ("filter", "Filter", ["pcf"]),
+        Filter => ("filter", "Filter"),
         Compressor => ("compressor", "Compressor", ["comp"]),
         Limiter => ("limiter", "Limiter", ["lim"]),
     }
@@ -185,8 +183,7 @@ macro_rules! impl_effect_patch {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DelayPatch {
     pub mode: DelayMode,
     pub steps: f32,
@@ -212,8 +209,7 @@ impl_effect_patch!(DelayPatch, "Delay", {
     f32    Mix       => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqPatch {
     pub hpf_hz: f32,
     pub low_db: f32,
@@ -245,8 +241,7 @@ impl_effect_patch!(EqPatch, "EQ", {
     f32 High    => high_db,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChorusPatch {
     pub rate_hz: f32,
     pub depth: f32,
@@ -272,8 +267,7 @@ impl_effect_patch!(ChorusPatch, "Chorus", {
     f32 Mix   => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrivePatch {
     pub mode: DriveMode,
     pub drive: f32,
@@ -305,8 +299,7 @@ impl_effect_patch!(DrivePatch, "Drive", {
     f32    Mix       => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReverbPatch {
     pub size: f32,
     pub decay_seconds: f32,
@@ -343,8 +336,7 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
 /// bound project `Node`) and smooth parameter automation.
 ///
 /// When `env_amount == 0.0` (default), behaves identically to a static studio filter.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterPatch {
     pub mode: FilterMode,
     pub cutoff_hz: f32,
@@ -355,7 +347,6 @@ pub struct FilterPatch {
     pub env_pattern: u8,
     /// Optional project `Node` ID (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or
     /// transforms thereof) driving the filter's rhythmic envelope directly from authored material.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_node_id: Option<u64>,
     /// Bipolar rhythmic envelope depth in octaves (`-4.0..=+4.0`). `0.0` = static filter.
     pub env_amount: f32,
@@ -392,8 +383,7 @@ impl_effect_patch!(FilterPatch, "Filter", {
 
 /// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
 /// makeup gain, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompressorPatch {
     pub threshold_db: f32,
     pub ratio: f32,
@@ -427,8 +417,7 @@ impl_effect_patch!(CompressorPatch, "Compressor", {
 
 /// Zero-allocation stereo-linked lookahead brickwall peak limiter with input drive,
 /// configurable release, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimiterPatch {
     pub ceiling_db: f32,
     pub input_drive_db: f32,
@@ -454,13 +443,7 @@ impl_effect_patch!(LimiterPatch, "Limiter", {
     f32 Mix        => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    content = "patch",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EffectKind {
     Delay(DelayPatch),
     Reverb(ReverbPatch),
@@ -495,8 +478,7 @@ impl EffectKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EffectDevice {
     pub id: u64,
     pub name: String,
@@ -587,12 +569,7 @@ impl EffectDevice {
             param.name(),
             self.name
         );
-        let (lo, hi) = param.range();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "{} must be within {lo}..{hi}",
-            param.label()
-        );
+        param.validate_native(value)?;
         param.write_kind_native(&mut self.kind, value);
         Ok(())
     }
@@ -610,76 +587,64 @@ impl EffectDevice {
         self.write_native(param, next)
     }
 
+    pub fn nudge_with(
+        &mut self,
+        param: EffectParam,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> Result<()> {
+        let next = self.nudge_native_with(param, direction, coarse, grooves)?;
+        self.write_native(param, next)
+    }
+
     pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
         let current = self
             .native_value(param)
             .context("Parameter is unsupported")?;
-        let (min, max) = param.range();
-        let next = match param.unit() {
-            ParameterUnit::Ratio | ParameterUnit::BipolarRatio => {
-                nudge_quantized(current, direction, 100.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::SixteenthSteps => {
-                nudge_quantized(current, direction, 4.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::Seconds | ParameterUnit::Octaves => {
-                nudge_quantized(current, direction, 10.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::Milliseconds => {
-                if param == EffectParam::EnvDecay {
-                    nudge_log(current, direction, 1.12, 1.4, coarse).round()
-                } else {
-                    nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
-                }
-            }
-            ParameterUnit::Hertz => nudge_log(current, direction, 1.08, 1.35, coarse),
-            ParameterUnit::Decibels => {
-                if param == EffectParam::Ceiling {
-                    nudge_quantized(current, direction, 10.0, 1.0, 10.0, coarse)
-                } else {
-                    nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-                }
-            }
-            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
-                current.round() + f32::from(direction)
-            }
-            ParameterUnit::CompressionRatio => {
-                nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::FilterPattern => {
-                let step = isize::from(direction) * if coarse { 5 } else { 1 };
-                let cur = current
-                    .round()
-                    .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
-                    as u8;
-                f32::from(step_filter_groove_id(cur, step))
-            }
-            ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
-        };
-        Ok(next.clamp(min, max))
+        Ok(param.nudge_native(current, direction, coarse))
+    }
+
+    pub fn nudge_native_with(
+        &self,
+        param: EffectParam,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> Result<f32> {
+        let current = self
+            .native_value(param)
+            .context("Parameter is unsupported")?;
+        Ok(param.nudge_native_with(current, direction, coarse, grooves))
     }
 
     pub fn parameter_descriptors(&self) -> Vec<EffectParamDescriptor> {
-        let defaults = self.kind.tag().default_device(0);
+        self.parameter_descriptors_inner(|param, normalized| param.format_normalized(normalized))
+    }
+
+    pub fn parameter_descriptors_with(
+        &self,
+        grooves: &FilterGrooveCatalog,
+    ) -> Vec<EffectParamDescriptor> {
+        self.parameter_descriptors_inner(|param, normalized| {
+            param.format_normalized_with(normalized, grooves)
+        })
+    }
+
+    fn parameter_descriptors_inner(
+        &self,
+        format_norm: impl Fn(EffectParam, f32) -> String,
+    ) -> Vec<EffectParamDescriptor> {
         self.params()
             .iter()
             .filter_map(|&param| {
-                let (native_min, native_max) = param.range();
-                let normalized = self.read_normalized(param)?;
-                let native_default = defaults.native_value(param)?;
                 let native_value = self.native_value(param)?;
+                let normalized = param.normalize(native_value);
                 Some(EffectParamDescriptor {
                     param,
-                    name: param.name(),
-                    unit: param.unit(),
-                    native_min,
-                    native_max,
-                    native_default,
                     native_value,
                     normalized,
-                    formatted: param.format_normalized(normalized),
-                    automatable: true,
-                    per_note_automation: false,
+                    formatted: format_norm(param, normalized),
                 })
             })
             .collect()

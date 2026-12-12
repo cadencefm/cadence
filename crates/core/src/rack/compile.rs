@@ -68,6 +68,8 @@ pub struct CompiledZoneGraph {
     /// Execution slots of `Env` modules that gate voice lifetime (patched to `Vca.Cv` or
     /// `Out.Cv` on an audio path reaching `Out`).
     pub lifetime_envs: Box<[u8]>,
+    /// True when `Out.Cv` itself is non-empty and strictly driven by [`Self::lifetime_envs`].
+    pub out_env_gated: bool,
     /// Execution slots of frontier `Vca` modules reached from `out_slot` along `InPort::In`
     /// whose `Cv` inputs are non-empty and strictly driven by [`Self::lifetime_envs`]
     /// (empty when `Out.Cv` itself is strictly driven by [`Self::lifetime_envs`]). When all
@@ -136,6 +138,14 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .map(|(i, m)| (m.id, i))
         .collect();
     id_to_orig.sort_unstable_by_key(|&(id, _)| id);
+    for pair in id_to_orig.windows(2) {
+        ensure!(
+            pair[0].0 != pair[1].0,
+            "Zone '{}' has duplicate module ID #{}",
+            zone.name,
+            pair[0].0
+        );
+    }
 
     let orig_for_id = |id: u16| -> Option<usize> {
         id_to_orig
@@ -147,6 +157,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     // Build directed adjacency list and in-degrees (excluding self-loops).
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree: Vec<usize> = vec![0; n];
+    let mut cable_endpoints: Vec<(usize, usize)> = Vec::with_capacity(zone.cables.len());
     for c in &zone.cables {
         let u = orig_for_id(c.from_module).with_context(|| {
             format!(
@@ -157,6 +168,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         let v = orig_for_id(c.to_module).with_context(|| {
             format!("Cable #{} references missing target #{}", c.id, c.to_module)
         })?;
+        cable_endpoints.push((u, v));
         if u != v {
             outgoing[u].push(v);
             in_degree[v] += 1;
@@ -202,9 +214,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
 
     // Build compiled cables and group contiguously by destination slot.
     let mut compiled_cables: Vec<CompiledCable> = Vec::with_capacity(zone.cables.len());
-    for (cable_idx, c) in zone.cables.iter().enumerate() {
-        let u = orig_for_id(c.from_module).unwrap();
-        let v = orig_for_id(c.to_module).unwrap();
+    for (cable_idx, (c, &(u, v))) in zone.cables.iter().zip(&cable_endpoints).enumerate() {
         let from_slot = slot_of_orig[u];
         let to_slot = slot_of_orig[v];
         compiled_cables.push(CompiledCable {
@@ -280,13 +290,22 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         }
     }
 
-    // Lifetime envelopes: any Env patching into Cv of a Vca or Out that sits on the audio path.
+    let slot_bypassed = |slot: usize| -> bool {
+        zone.modules
+            .get(usize::from(ops[slot].module_index))
+            .is_some_and(|m| m.bypassed)
+    };
+
+    // Lifetime envelopes: any active (non-bypassed) Env patching into Cv of a non-bypassed
+    // Vca or Out that sits on the audio path.
     let mut lifetime_envs: Vec<u8> = Vec::new();
     for c in &compiled_cables {
         let dst = usize::from(c.to_slot);
         let src = usize::from(c.from_slot);
         if c.to_port == InPort::Cv
             && on_audio_chain[dst]
+            && !slot_bypassed(dst)
+            && !slot_bypassed(src)
             && matches!(ops[dst].kind, ModuleKindTag::Vca | ModuleKindTag::Out)
             && ops[src].kind == ModuleKindTag::Env
             && !lifetime_envs.contains(&c.from_slot)
@@ -296,16 +315,22 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     }
     lifetime_envs.sort_unstable();
 
-    // Identify audio-path VCAs (and Out) whose `Cv` inputs are non-empty and strictly driven
-    // by lifetime envelopes. Once those envelopes complete (and VCA bias is 0), upstream stateful
-    // modules behind them cannot emit audio to `Out` and must not trap voice retirement.
+    // Identify active audio-path VCAs (and Out) whose `Cv` inputs are non-empty and strictly
+    // driven by lifetime envelopes. Once those envelopes complete (and VCA bias is 0), upstream
+    // stateful modules behind them cannot emit audio to `Out` and must not trap voice retirement.
     let slot_cv_strictly_lifetime = |slot: usize| -> bool {
+        if slot_bypassed(slot) {
+            return false;
+        }
         let op = &ops[slot];
         let slice = &compiled_cables
             [usize::from(op.in_cable_start)..usize::from(op.in_cable_start + op.in_cable_len)];
         let mut saw_cv = false;
         for c in slice {
             if c.to_port == InPort::Cv {
+                if slot_bypassed(usize::from(c.from_slot)) {
+                    continue;
+                }
                 saw_cv = true;
                 if !lifetime_envs.contains(&c.from_slot) {
                     return false;
@@ -318,6 +343,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     let mut is_env_gated_vca = vec![false; n];
     for slot in 0..n {
         if on_audio_chain[slot]
+            && !slot_bypassed(slot)
             && ops[slot].kind == ModuleKindTag::Vca
             && slot_cv_strictly_lifetime(slot)
         {
@@ -336,13 +362,16 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         let mut tail_queue = vec![out_slot];
         while let Some(dst) = tail_queue.pop() {
             let dst_idx = usize::from(dst);
-            if matches!(
-                ops[dst_idx].kind,
-                ModuleKindTag::Filter
-                    | ModuleKindTag::Drive
-                    | ModuleKindTag::Resonator
-                    | ModuleKindTag::Out
-            ) {
+            if !slot_bypassed(dst_idx)
+                && matches!(
+                    ops[dst_idx].kind,
+                    ModuleKindTag::Filter
+                        | ModuleKindTag::Drive
+                        | ModuleKindTag::LoFi
+                        | ModuleKindTag::Resonator
+                        | ModuleKindTag::Out
+                )
+            {
                 post_gate_tail_slots.push(dst);
             }
             if is_env_gated_vca[dst_idx] {
@@ -376,6 +405,14 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .map(|(idx, c)| (c.cable_id, idx as u8))
         .collect();
     cable_index_by_id.sort_unstable_by_key(|&(id, _)| id);
+    for pair in cable_index_by_id.windows(2) {
+        ensure!(
+            pair[0].0 != pair[1].0,
+            "Zone '{}' has duplicate cable ID #{}",
+            zone.name,
+            pair[0].0
+        );
+    }
 
     let column_layout: Box<[u8]> = ops.iter().map(|op| op.column).collect();
 
@@ -387,6 +424,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         cable_index_by_id: cable_index_by_id.into_boxed_slice(),
         out_slot,
         lifetime_envs: lifetime_envs.into_boxed_slice(),
+        out_env_gated,
         env_gated_vcas: env_gated_vcas.into_boxed_slice(),
         post_gate_tail_slots: post_gate_tail_slots.into_boxed_slice(),
         sampler_slots: sampler_slots.into_boxed_slice(),

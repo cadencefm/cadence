@@ -1,7 +1,7 @@
 //! Reusable GPU multi-column node-and-cable graph renderer (SPOT).
 //!
 //! Composed by both:
-//! - [`crate::decks::graph`] (Project Signal Graph `gG`), and
+//! - [`crate::decks::graph`] (Project Signal Graph), and
 //! - [`crate::decks::instrument`] (Eurorack Rack `Patchbay` tab).
 //!
 //! Renders left-to-right signal-flow columns with overflow scroll regions (`▲ N above` /
@@ -11,13 +11,17 @@
 //! extra-bright focused cable highlighting, and themed node cards.
 //!
 //! All colors come strictly from caller-provided [`Color`] tokens or [`Theme`] — zero
-//! hardcoded RGBA values live here. Every [`DisplayList::push_clip`] is strictly balanced
-//! with [`DisplayList::pop_clip`].
-use crate::decks::arrange::draw_dashed_rect;
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+//! hardcoded RGBA values live here. Scissor clips are scoped exclusively via [`DisplayList::with_clip`].
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
+use crate::widgets::primitives::{
+    draw_dashed_polyline_xy, draw_dashed_rect_outline, draw_glass_top_sheen, eval_cubic_bezier,
+};
 
-/// Right-side gutter reserved for same-column right-shoulder bus/feedback arcs.
+/// Left-side gutter reserved for col-0 input jack sockets and S-loop arrival tangents.
+const LEFT_GUTTER: f32 = 18.0;
+/// Right-side gutter reserved for same-column / backward right-shoulder S-loop arcs.
 const RIGHT_GUTTER: f32 = 26.0;
 
 const DASH_LEN_PX: f32 = 7.0;
@@ -25,12 +29,6 @@ const DASH_GAP_PX: f32 = 4.5;
 const LABEL_CANDIDATE_FRACS: [f32; 11] = [
     0.50, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.20, 0.80, 0.14, 0.86,
 ];
-
-/// Map an unclamped linear audio peak through `-60..+6 dBFS` (`decks::output::db_norm`)
-/// for 32-bit float activity shimmer bars matching the Mixer and Output decks.
-pub fn audio_activity_norm(peak: f32) -> f32 {
-    crate::decks::output::db_norm(peak)
-}
 
 /// Single node card rendered inside a [`CableColumn`].
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +40,6 @@ pub struct CableNode<'a> {
     /// Automatically muted to `theme.text.muted` when [`Self::bypassed`] is `true`.
     pub accent: Color,
     /// Normalized `0.0..=1.0` live activity shimmer bar fill along the bottom edge.
-    /// For linear audio float peaks, map through [`audio_activity_norm`].
     pub activity: f32,
     /// Informational 32-bit float headroom flag (`> 0 dBFS`) — tints shimmer bar `theme.meter.hot`.
     pub hot: bool,
@@ -54,13 +51,21 @@ pub struct CableNode<'a> {
     /// Unused / unreachable card state — softly mutes [`Self::accent`] without bypass dashes.
     pub dimmed: bool,
     /// Compact inline unnamed single-consumer transform pills rendered along the card footer.
-    pub inline_pills: &'a [String],
+    pub inline_pills: &'a [cadence_app::view::InlineChainPill],
     /// Primary focused node (bright warning-key border & glow).
     pub selected: bool,
     /// Upstream/downstream illuminated signal-path member.
     pub in_path: bool,
     /// Visually indent the card slightly to the right (e.g., insert FX cards under a channel).
     pub indented: bool,
+    /// Optional pointer hit target co-emitted on this card's rendered rect.
+    pub hit: Option<HitTarget>,
+    /// Optional Patchbay port jack metadata `(module_id, has_input, has_output)` for left/right jack hits.
+    pub port_hits: Option<(u16, bool, bool)>,
+    /// Visible color-coded left-edge input jack sockets `(normalized_y, port_color)` rendered on the card.
+    pub input_jacks: &'a [(f32, Color)],
+    /// Visible color-coded right-edge output jack socket color rendered on the card (`y = 0.5`).
+    pub output_jack: Option<Color>,
 }
 
 impl<'a> CableNode<'a> {
@@ -80,6 +85,10 @@ impl<'a> CableNode<'a> {
             selected: false,
             in_path: false,
             indented: false,
+            hit: None,
+            port_hits: None,
+            input_jacks: &[],
+            output_jack: None,
         }
     }
 }
@@ -136,6 +145,8 @@ pub struct CableEdge<'a> {
     pub from_port_y: f32,
     /// Normalized vertical jack position on the target card (`0.0..=1.0`, default `0.5` = center).
     pub to_port_y: f32,
+    /// Optional pointer hit target co-emitted analytically along this cable curve.
+    pub hit: Option<HitTarget>,
 }
 
 impl<'a> CableEdge<'a> {
@@ -162,6 +173,7 @@ impl<'a> CableEdge<'a> {
             activity: 0.0,
             from_port_y: 0.5,
             to_port_y: 0.5,
+            hit: None,
         }
     }
 
@@ -195,6 +207,11 @@ impl<'a> CableEdge<'a> {
         self.to_port_y = to_port_y;
         self
     }
+
+    pub const fn with_hit(mut self, hit: Option<HitTarget>) -> Self {
+        self.hit = hit;
+        self
+    }
 }
 
 /// Complete multi-column node-and-cable graph scene specification.
@@ -206,6 +223,16 @@ pub struct CableGraph<'a> {
     pub selected_col: Option<usize>,
     /// Focused row inside `selected_col` used to center overflow scroll slices.
     pub selected_row: usize,
+    /// Optional background canvas hit target emitted before cables and node cards.
+    pub canvas_hit: Option<HitTarget>,
+    /// Horizontal column/gap zoom scale (`1.0` preserves default layout identically).
+    pub zoom_h: f32,
+    /// Vertical card height/gap zoom scale (`1.0` preserves default layout identically).
+    pub zoom_v: f32,
+    /// Optional decoupled horizontal column scroll anchor (pans columns without mutating `selected_col`).
+    pub col_scroll: Option<usize>,
+    /// Optional decoupled vertical row scroll offset (pans overflowing column rows without mutating `selected_row`).
+    pub row_scroll: Option<usize>,
 }
 
 impl<'a> CableGraph<'a> {
@@ -220,7 +247,33 @@ impl<'a> CableGraph<'a> {
             edges,
             selected_col,
             selected_row,
+            canvas_hit: None,
+            zoom_h: 1.0,
+            zoom_v: 1.0,
+            col_scroll: None,
+            row_scroll: None,
         }
+    }
+
+    pub const fn with_canvas_hit(mut self, hit: Option<HitTarget>) -> Self {
+        self.canvas_hit = hit;
+        self
+    }
+
+    pub const fn with_zoom(mut self, zoom_h: f32, zoom_v: f32) -> Self {
+        self.zoom_h = zoom_h;
+        self.zoom_v = zoom_v;
+        self
+    }
+
+    pub const fn with_scroll(
+        mut self,
+        col_scroll: Option<usize>,
+        row_scroll: Option<usize>,
+    ) -> Self {
+        self.col_scroll = col_scroll;
+        self.row_scroll = row_scroll;
+        self
     }
 }
 
@@ -317,54 +370,57 @@ pub fn draw_cable_legend(
     if area.is_empty() {
         return;
     }
-    dl.push_clip(area);
-
-    let font = theme.font.small - 1.0;
-    let cw = theme.char_width(font);
-    let mut lx = area.x;
-    for &(lbl, col) in items {
-        let pill_w = lbl.chars().count() as f32 * cw + 22.0;
-        if lx + pill_w > area.right() {
-            break;
-        }
-        dl.rounded_glow(Rect::new(lx, area.y + 6.0, 8.0, 8.0), col, 4.0, 0.30);
-        dl.text(
-            Rect::new(lx + 11.0, area.y, pill_w - 11.0, area.h),
-            lbl,
-            font,
-            true,
-            theme.text.secondary,
-            TextAlign::Left,
-        );
-        lx += pill_w + 6.0;
-    }
-
-    if let Some(pill) = right_pill.filter(|s| !s.is_empty()) {
-        let pill_w =
-            (pill.chars().count() as f32 * cw + 16.0).min((area.right() - lx - 6.0).max(0.0));
-        if pill_w >= 64.0 {
-            let pr = Rect::new(area.right() - pill_w, area.y + 1.0, pill_w, 18.0);
-            dl.panel(
-                pr,
-                theme.surface.elevated,
-                theme.accent.routing.with_alpha(0.55),
-                theme.radii.badge,
-                1.0,
-                0.0,
+    dl.with_lens_geometry(area, theme, |dl, area, theme| {
+        let font = theme.font.caption;
+        let cw = theme.char_width(font);
+        let mut lx = area.x;
+        for &(lbl, col) in items {
+            let pill_w = lbl.chars().count() as f32 * cw + 22.0;
+            if lx + pill_w > area.right() {
+                break;
+            }
+            dl.rounded_glow(
+                Rect::new(lx, area.y + 6.0, 8.0, 8.0),
+                col,
+                4.0,
+                theme.glow.focus_border,
             );
-            let max_p = ((pr.w - 10.0) / cw).max(4.0) as usize;
             dl.text(
-                pr.inset(5.0, 0.0),
-                trim_label(pill, max_p),
+                Rect::new(lx + 11.0, area.y, pill_w - 11.0, area.h),
+                lbl,
                 font,
                 true,
-                theme.accent.warning_key,
-                TextAlign::Center,
+                theme.text.secondary,
+                TextAlign::Left,
             );
+            lx += pill_w + 6.0;
         }
-    }
 
-    dl.pop_clip();
+        if let Some(pill) = right_pill.filter(|s| !s.is_empty()) {
+            let pill_w =
+                (pill.chars().count() as f32 * cw + 16.0).min((area.right() - lx - 6.0).max(0.0));
+            if pill_w >= 64.0 {
+                let pr = Rect::new(area.right() - pill_w, area.y + 1.0, pill_w, 18.0);
+                dl.panel(
+                    pr,
+                    theme.surface.elevated,
+                    theme.border.hairline,
+                    theme.radii.badge,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                );
+                let max_p = ((pr.w - 10.0) / cw).max(4.0) as usize;
+                dl.text(
+                    pr.inset(5.0, 0.0),
+                    trim_label(pill, max_p),
+                    font,
+                    true,
+                    theme.accent.warning_key,
+                    TextAlign::Center,
+                );
+            }
+        }
+    });
 }
 
 /// Render a complete multi-column node-and-cable graph into `canvas`.
@@ -372,219 +428,290 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
     if canvas.w < 80.0 || canvas.h < 48.0 || graph.columns.is_empty() {
         return;
     }
-    dl.push_clip(canvas);
-
-    let col_count = graph.columns.len();
-    let usable_w = (canvas.w - RIGHT_GUTTER).max(160.0_f32.min(canvas.w));
-    let col_ratio = if col_count > 5 {
-        0.72 / col_count as f32
-    } else {
-        0.148
-    };
-    let max_per_col = ((usable_w - 40.0).max(32.0)) / col_count as f32;
-    let col_w = (usable_w * col_ratio).clamp(108.0, 210.0).min(max_per_col);
-    let gap_x = if col_count > 1 {
-        ((usable_w - col_count as f32 * col_w) / (col_count - 1) as f32).max(16.0)
-    } else {
-        0.0
-    };
-
-    // Precompute card rects and offscreen scroll slices for every column.
-    let mut node_slots: Vec<Vec<NodeSlot>> = Vec::with_capacity(col_count);
-    let mut col_layouts: Vec<ColLayout> = Vec::with_capacity(col_count);
-    for (c, col) in graph.columns.iter().enumerate() {
-        let cx = canvas.x + c as f32 * (col_w + gap_x);
-        let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
-        let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
-        let (layout, mut slots) = layout_column(
-            crect,
-            col.nodes.len(),
-            has_inline_pills,
-            graph.selected_col == Some(c),
-            graph.selected_row,
-        );
-        for (slot, node) in slots.iter_mut().zip(&col.nodes) {
-            if node.indented {
-                if let NodeSlot::Visible(r) = slot {
-                    let indent = 10.0_f32.min((r.w - 48.0).max(0.0));
-                    *r = Rect::new(r.x + indent, r.y, r.w - indent, r.h);
-                }
-            }
+    dl.with_lens_geometry(canvas, theme, |dl, canvas, theme| {
+        if let Some(hit) = graph.canvas_hit {
+            dl.push_hit_rect(canvas, hit);
         }
-        col_layouts.push(layout);
-        node_slots.push(slots);
-    }
-
-    // Column headers & subtle vertical column backplates.
-    for (c, (col, lay)) in graph.columns.iter().zip(&col_layouts).enumerate() {
-        let crect = lay.rect;
-        let active_col = graph.selected_col == Some(c);
-        dl.rounded(
-            Rect::new(crect.x - 3.0, crect.y, crect.w + 6.0, crect.h),
-            if active_col {
-                theme.surface.elevated.with_alpha(0.32)
+        let col_count = graph.columns.len();
+        let zoom_h = if graph.zoom_h.is_finite() {
+            graph.zoom_h.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        let zoom_v = if graph.zoom_v.is_finite() {
+            graph.zoom_v.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        let left_pad = if canvas.w >= 220.0 { LEFT_GUTTER } else { 0.0 };
+        let usable_w = (canvas.w - left_pad - RIGHT_GUTTER).max(160.0_f32.min(canvas.w));
+        let col_ratio = if col_count > 5 {
+            0.72 / col_count as f32
+        } else {
+            0.148
+        };
+        let max_per_col = ((usable_w - 40.0).max(32.0)) / col_count as f32;
+        let base_col_w = (usable_w * col_ratio).clamp(108.0, 210.0).min(max_per_col);
+        let base_gap_x = if col_count > 1 {
+            ((usable_w - col_count as f32 * base_col_w) / (col_count - 1) as f32).max(16.0)
+        } else {
+            0.0
+        };
+        let (col_w, gap_x) = if (zoom_h - 1.0).abs() <= 1e-4 {
+            (base_col_w, base_gap_x)
+        } else {
+            let width = (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0));
+            let gap = if col_count > 1 {
+                (base_gap_x * zoom_h).clamp(12.0, 220.0)
             } else {
-                theme.surface.recessed.with_alpha(0.24)
-            },
-            theme.radii.panel,
-        );
-        let hdr = format!("{} ({})", col.title, col.nodes.len());
-        dl.text(
-            Rect::new(crect.x + 2.0, crect.y + 2.0, crect.w - 4.0, 18.0),
-            hdr,
-            theme.font.small,
-            true,
-            if active_col {
-                theme.accent.focus
-            } else {
-                theme.text.muted
-            },
-            TextAlign::Center,
-        );
-    }
-
-    // Pass 1 (dim background), Pass 2 (illuminated path), & Pass 2b (focused selected cable)
-    // for both visible-to-visible and visible-to-offscreen cables.
-    let mut tracker = OffscreenTracker::new(col_count);
-    let mut pending_labels: Vec<PendingLabel<'_>> = Vec::new();
-    let edge_ctx = GraphEdgeCtx {
-        canvas,
-        col_layouts: &col_layouts,
-        gap_x,
-    };
-
-    for tier in [EdgeTier::Dim, EdgeTier::Highlighted, EdgeTier::Selected] {
-        for edge in graph.edges.iter().filter(|e| EdgeTier::of(e) == tier) {
-            let styled = StyledEdge { edge, tier };
-            let from_slot = node_slots
-                .get(edge.from_col)
-                .and_then(|c| c.get(edge.from_row))
-                .copied();
-            let to_slot = node_slots
-                .get(edge.to_col)
-                .and_then(|c| c.get(edge.to_row))
-                .copied();
-            let pts_opt = match (from_slot, to_slot) {
-                (Some(NodeSlot::Visible(from)), Some(NodeSlot::Visible(to))) => {
-                    Some(draw_visible_edge(
-                        dl,
-                        &edge_ctx,
-                        VisibleEndpoints { from, to },
-                        styled,
-                        &mut tracker.visible_jacks,
-                        theme,
-                    ))
-                }
-                (Some(NodeSlot::Visible(from)), Some(NodeSlot::OffscreenAbove)) => {
-                    draw_offscreen_edge(
-                        dl,
-                        &edge_ctx,
-                        OffscreenEndpoint {
-                            vis_rect: from,
-                            vis_col: edge.from_col,
-                            off_col: edge.to_col,
-                            vis_port_y: edge.from_port_y,
-                            above: true,
-                        },
-                        styled,
-                        &mut tracker,
-                        theme,
-                    )
-                }
-                (Some(NodeSlot::Visible(from)), Some(NodeSlot::OffscreenBelow)) => {
-                    draw_offscreen_edge(
-                        dl,
-                        &edge_ctx,
-                        OffscreenEndpoint {
-                            vis_rect: from,
-                            vis_col: edge.from_col,
-                            off_col: edge.to_col,
-                            vis_port_y: edge.from_port_y,
-                            above: false,
-                        },
-                        styled,
-                        &mut tracker,
-                        theme,
-                    )
-                }
-                (Some(NodeSlot::OffscreenAbove), Some(NodeSlot::Visible(to))) => {
-                    draw_offscreen_edge(
-                        dl,
-                        &edge_ctx,
-                        OffscreenEndpoint {
-                            vis_rect: to,
-                            vis_col: edge.to_col,
-                            off_col: edge.from_col,
-                            vis_port_y: edge.to_port_y,
-                            above: true,
-                        },
-                        styled,
-                        &mut tracker,
-                        theme,
-                    )
-                }
-                (Some(NodeSlot::OffscreenBelow), Some(NodeSlot::Visible(to))) => {
-                    draw_offscreen_edge(
-                        dl,
-                        &edge_ctx,
-                        OffscreenEndpoint {
-                            vis_rect: to,
-                            vis_col: edge.to_col,
-                            off_col: edge.from_col,
-                            vis_port_y: edge.to_port_y,
-                            above: false,
-                        },
-                        styled,
-                        &mut tracker,
-                        theme,
-                    )
-                }
-                _ => None,
+                0.0
             };
+            (width, gap)
+        };
+        let total_w = col_count as f32 * col_w + col_count.saturating_sub(1) as f32 * gap_x;
+        // Each edge may have several anchors that paint the same clipped view.
+        // A fitted row has no such anchors, even with sub-pixel rounding error.
+        let (scroll_x, edge_columns) = if total_w - usable_w > total_w * f32::EPSILON {
+            let pitch = col_w + gap_x;
+            let margin = (usable_w - col_w).max(0.0) * 0.5;
+            let anchor = graph
+                .col_scroll
+                .or(graph.selected_col)
+                .unwrap_or(0)
+                .min(col_count - 1);
+            let scroll = (anchor as f32 * pitch - margin).clamp(0.0, total_w - usable_w);
+            (scroll, (margin / pitch).floor() as usize)
+        } else {
+            (0.0, 0)
+        };
 
-            if let (Some(pts), Some(label)) = (pts_opt, edge.label.filter(|s| !s.is_empty())) {
-                if pts.len() >= 2 {
-                    pending_labels.push(PendingLabel {
-                        pts,
-                        text: label,
-                        color: edge.color,
-                        tier,
-                    });
+        // Precompute card rects and offscreen scroll slices for every column.
+        let mut node_slots: Vec<Vec<NodeSlot>> = Vec::with_capacity(col_count);
+        let mut col_layouts: Vec<ColLayout> = Vec::with_capacity(col_count);
+        for (c, col) in graph.columns.iter().enumerate() {
+            let cx = canvas.x + left_pad + c as f32 * (col_w + gap_x) - scroll_x;
+            let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
+            let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
+            let (layout, mut slots) = layout_column(
+                crect,
+                col.nodes.len(),
+                has_inline_pills,
+                graph.selected_col == Some(c),
+                graph.selected_row,
+                graph.row_scroll,
+                zoom_v,
+            );
+            for (slot, node) in slots.iter_mut().zip(&col.nodes) {
+                if node.indented {
+                    if let NodeSlot::Visible(r) = slot {
+                        let indent = 10.0_f32.min((r.w - 48.0).max(0.0));
+                        *r = Rect::new(r.x + indent, r.y, r.w - indent, r.h);
+                    }
+                }
+            }
+            col_layouts.push(layout);
+            node_slots.push(slots);
+        }
+
+        // A row can be hidden by the top or bottom overflow strip. Use the
+        // longest visible column's actual first and last scroll positions.
+        let mut first_row = 0;
+        let mut last_start = 0;
+        for column in &col_layouts {
+            if !column.rect.intersect(canvas).is_empty() {
+                first_row = first_row.max(column.above_count);
+                last_start = last_start.max(column.above_count + column.below_count);
+            }
+        }
+        dl.hits
+            .record_graph_window(cadence_app::layout::GraphWindow::measured(
+                edge_columns,
+                first_row,
+                last_start,
+            ));
+
+        // Column headers & subtle 2-stop recessed column backplates.
+        for (c, (col, lay)) in graph.columns.iter().zip(&col_layouts).enumerate() {
+            let crect = lay.rect;
+            let active_col = graph.selected_col == Some(c);
+            let col_bg = Rect::new(crect.x - 3.0, crect.y, crect.w + 6.0, crect.h);
+            let (bg_top, bg_bot) = if active_col {
+                (
+                    theme.dimmed(theme.surface.elevated, theme.opacity.muted),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.faint),
+                )
+            } else {
+                (
+                    theme.dimmed(theme.surface.recessed, theme.opacity.faint),
+                    theme.dimmed(theme.surface.canvas, theme.opacity.trace),
+                )
+            };
+            dl.gradient_v(col_bg, bg_top, bg_bot, theme.radii.panel, 0.0);
+            let hdr = format!("{} ({})", col.title, col.nodes.len());
+            let hdr_w = (crect.w - 4.0).max(0.0);
+            let max_hdr_chars = (hdr_w / theme.char_width(theme.font.small).max(1.0))
+                .floor()
+                .max(4.0) as usize;
+            dl.text(
+                Rect::new(crect.x + 2.0, crect.y + 2.0, hdr_w, 18.0),
+                trim_label(&hdr, max_hdr_chars),
+                theme.font.small,
+                true,
+                if active_col {
+                    theme.accent.focus
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Center,
+            );
+        }
+
+        // Pass 1 (depth-of-field background), Pass 2 (illuminated path), & Pass 2b (focused cable)
+        // for both visible-to-visible and visible-to-offscreen cables.
+        let mut tracker = OffscreenTracker::new(col_count);
+        let mut pending_labels: Vec<PendingLabel<'_>> = Vec::new();
+        let has_focus_path = graph.edges.iter().any(|e| e.highlighted || e.selected);
+        let edge_ctx = GraphEdgeCtx {
+            canvas,
+            col_layouts: &col_layouts,
+            gap_x,
+            has_focus_path,
+        };
+
+        for tier in [EdgeTier::Dim, EdgeTier::Highlighted, EdgeTier::Selected] {
+            for edge in graph.edges.iter().filter(|e| EdgeTier::of(e) == tier) {
+                let styled = StyledEdge { edge, tier };
+                let from_slot = node_slots
+                    .get(edge.from_col)
+                    .and_then(|c| c.get(edge.from_row))
+                    .copied();
+                let to_slot = node_slots
+                    .get(edge.to_col)
+                    .and_then(|c| c.get(edge.to_row))
+                    .copied();
+                let pts_opt = match (from_slot, to_slot) {
+                    (Some(NodeSlot::Visible(from)), Some(NodeSlot::Visible(to))) => {
+                        Some(draw_visible_edge(
+                            dl,
+                            &edge_ctx,
+                            VisibleEndpoints { from, to },
+                            styled,
+                            &mut tracker.visible_jacks,
+                            theme,
+                        ))
+                    }
+                    (Some(NodeSlot::Visible(from)), Some(NodeSlot::OffscreenAbove)) => {
+                        draw_offscreen_edge(
+                            dl,
+                            &edge_ctx,
+                            OffscreenEndpoint {
+                                vis_rect: from,
+                                off_col: edge.to_col,
+                                vis_port_y: edge.from_port_y,
+                                vis_is_source: true,
+                                above: true,
+                            },
+                            styled,
+                            &mut tracker,
+                            theme,
+                        )
+                    }
+                    (Some(NodeSlot::Visible(from)), Some(NodeSlot::OffscreenBelow)) => {
+                        draw_offscreen_edge(
+                            dl,
+                            &edge_ctx,
+                            OffscreenEndpoint {
+                                vis_rect: from,
+                                off_col: edge.to_col,
+                                vis_port_y: edge.from_port_y,
+                                vis_is_source: true,
+                                above: false,
+                            },
+                            styled,
+                            &mut tracker,
+                            theme,
+                        )
+                    }
+                    (Some(NodeSlot::OffscreenAbove), Some(NodeSlot::Visible(to))) => {
+                        draw_offscreen_edge(
+                            dl,
+                            &edge_ctx,
+                            OffscreenEndpoint {
+                                vis_rect: to,
+                                off_col: edge.from_col,
+                                vis_port_y: edge.to_port_y,
+                                vis_is_source: false,
+                                above: true,
+                            },
+                            styled,
+                            &mut tracker,
+                            theme,
+                        )
+                    }
+                    (Some(NodeSlot::OffscreenBelow), Some(NodeSlot::Visible(to))) => {
+                        draw_offscreen_edge(
+                            dl,
+                            &edge_ctx,
+                            OffscreenEndpoint {
+                                vis_rect: to,
+                                off_col: edge.from_col,
+                                vis_port_y: edge.to_port_y,
+                                vis_is_source: false,
+                                above: false,
+                            },
+                            styled,
+                            &mut tracker,
+                            theme,
+                        )
+                    }
+                    _ => None,
+                };
+
+                if let (Some(pts), Some(label)) = (pts_opt, edge.label.filter(|s| !s.is_empty())) {
+                    if pts.len() >= 2 {
+                        pending_labels.push(PendingLabel {
+                            pts,
+                            text: label,
+                            color: edge.color,
+                            tier,
+                        });
+                    }
                 }
             }
         }
-    }
 
-    // Pass 3: crisp themed node cards on top of cables.
-    draw_node_cards(dl, graph.columns, &node_slots, theme);
+        // Pass 3: crisp 2-stop glass node cards on top of cables.
+        draw_node_cards(dl, graph.columns, &node_slots, theme);
 
-    // Crisp top/bottom column scroll indicators (`▲ N above` / `▼ N below`).
-    draw_scroll_indicators(dl, &col_layouts, &tracker, theme);
+        // Crisp top/bottom column scroll indicators (`▲ N above` / `▼ N below`).
+        draw_scroll_indicators(dl, &col_layouts, &tracker, theme);
 
-    // Draw port jack sockets on top of card/pill edges (dim stubs, visible jacks, active stubs).
-    draw_port_jacks(dl, &tracker, theme);
+        // Draw port jack sockets on top of card/pill edges (dim stubs, visible jacks, active stubs).
+        draw_port_jacks(dl, &tracker, theme);
 
-    // Pass 4: optional inline midpoint attenuverter pill badges (selected -> highlighted -> dim).
-    if !pending_labels.is_empty() {
-        draw_cable_labels(
-            dl,
-            canvas,
-            &col_layouts,
-            &node_slots,
-            &pending_labels,
-            theme,
-        );
-    }
-
-    dl.pop_clip();
+        // Pass 4: opaque pill-backed midpoint attenuverter/send badges (selected -> highlighted -> dim).
+        if !pending_labels.is_empty() {
+            draw_cable_labels(
+                dl,
+                canvas,
+                &col_layouts,
+                &node_slots,
+                &pending_labels,
+                theme,
+            );
+        }
+    });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_column(
     crect: Rect,
     node_count: usize,
     has_inline_pills: bool,
     is_selected_col: bool,
     selected_row: usize,
+    row_scroll: Option<usize>,
+    zoom_v: f32,
 ) -> (ColLayout, Vec<NodeSlot>) {
     let full_body = Rect::new(crect.x, crect.y + 22.0, crect.w, (crect.h - 26.0).max(1.0));
     let mut slots = vec![NodeSlot::OffscreenBelow; node_count];
@@ -601,9 +728,16 @@ fn layout_column(
         );
     }
 
-    let min_h = if has_inline_pills { 38.0 } else { 26.0 };
-    let max_h = if has_inline_pills { 64.0 } else { 46.0 };
-    let gap_y = 6.0;
+    let base_min_h = if has_inline_pills { 38.0 } else { 26.0 };
+    let base_max_h = if has_inline_pills { 64.0 } else { 46.0 };
+    let (min_h, max_h, gap_y) = if (zoom_v - 1.0).abs() <= 1e-4 {
+        (base_min_h, base_max_h, 6.0)
+    } else {
+        let mh = (base_min_h * zoom_v).clamp(18.0, 96.0);
+        let xh = (base_max_h * zoom_v).clamp(mh, 128.0);
+        let gy = (6.0 * zoom_v).clamp(3.0, 16.0);
+        (mh, xh, gy)
+    };
     let max_fit_all = ((full_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
 
     let (cards_body, top_strip, bot_strip) = if node_count <= max_fit_all {
@@ -634,7 +768,14 @@ fn layout_column(
 
     let max_visible = ((cards_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
     let vis_count = node_count.min(max_visible);
-    let start_idx = if is_selected_col {
+    let max_start = node_count.saturating_sub(vis_count);
+    let start_idx = if let Some(scroll_row) = row_scroll {
+        if node_count > vis_count {
+            scroll_row.min(max_start)
+        } else {
+            0
+        }
+    } else if is_selected_col {
         crate::display::centered_window_start(selected_row, node_count, vis_count)
     } else {
         0
@@ -673,6 +814,7 @@ struct GraphEdgeCtx<'a> {
     canvas: Rect,
     col_layouts: &'a [ColLayout],
     gap_x: f32,
+    has_focus_path: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -690,9 +832,9 @@ struct VisibleEndpoints {
 #[derive(Clone, Copy)]
 struct OffscreenEndpoint {
     vis_rect: Rect,
-    vis_col: usize,
     off_col: usize,
     vis_port_y: f32,
+    vis_is_source: bool,
     above: bool,
 }
 
@@ -711,63 +853,132 @@ fn draw_visible_edge(
     let from_y = from.y + from.h * port_y_clamped(edge.from_port_y);
     let to_y = to.y + to.h * port_y_clamped(edge.to_port_y);
 
-    let pts = if edge.from_col == edge.to_col && edge.from_row == edge.to_row {
-        // Self-feedback loop (e.g. VCO -> VCO.FmIn via z-1): crisp right-shoulder loop.
-        let x0 = from.right();
-        let ly0 = from.y + from.h * 0.28;
-        let ly1 = from.y + from.h * 0.72;
-        let bow = (gap_x * 0.48).clamp(18.0, 32.0);
-        sample_cubic(
-            (x0, ly0),
-            (x0 + bow, from.y - 4.0),
-            (x0 + bow, from.bottom() + 4.0),
-            (x0, ly1),
-            16,
-        )
-    } else if edge.from_col == edge.to_col && edge.routing == CableRouting::InsertSpine {
+    let pts = if edge.from_col == edge.to_col && edge.routing == CableRouting::InsertSpine {
         // Insert FX chain spine: crisp left-side bracket from owning Channel/Effect down into indented FX card.
         let spine_x = (to.x - 5.0).max(from.x + 4.0);
         let y0 = from.bottom();
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [spine_x, y0],
+                [spine_x, y0],
+                [spine_x, to_y],
+                [spine_x, to_y],
+                7.0,
+                hit,
+            );
+            dl.push_hit_cubic(
+                [spine_x, to_y],
+                [spine_x, to_y],
+                [to.x, to_y],
+                [to.x, to_y],
+                7.0,
+                hit,
+            );
+        }
         vec![(spine_x, y0), (spine_x, to_y), (to.x, to_y)]
+    } else if edge.from_col == edge.to_col && edge.from_row == edge.to_row {
+        // Self-feedback loop (e.g. VCO.out -> VCO.fm_in via z-1): right-edge output loop around into left-edge input!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let bow = (gap_x * 0.45).clamp(14.0, 26.0);
+        let loop_y = if from.bottom() + 22.0 <= canvas.bottom() {
+            from.bottom() + 18.0
+        } else {
+            from.y - 18.0
+        };
+        let c0 = (p0.0 + bow, loop_y);
+        let c1 = (p3.0 - bow, loop_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 18)
     } else if edge.from_col == edge.to_col {
-        // Same-column bus/derivation/modulation curve bows neatly out along the right shoulder.
-        let x0 = from.right();
-        let x1 = to.right();
-        let bow = (gap_x * 0.48).clamp(14.0, 32.0);
-        sample_cubic(
-            (x0, from_y),
-            (x0 + bow, from_y),
-            (x1 + bow, to_y),
-            (x1, to_y),
-            14,
-        )
+        // Same-column modulation / bus curve (e.g. Alloy Mod -> Alloy Carrier.fm_in):
+        // strictly right-edge output -> smooth S-loop through the inter-card gap -> left-edge input!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let bow = (gap_x * 0.48).clamp(14.0, 28.0);
+        let mid_y = if to.y > from.bottom() {
+            0.5 * (from.bottom() + to.y)
+        } else if from.y > to.bottom() {
+            0.5 * (to.bottom() + from.y)
+        } else {
+            0.5 * (from_y + to_y)
+        };
+        let c0 = (p0.0 + bow, mid_y);
+        let c1 = (p3.0 - bow, mid_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 18)
+    } else if edge.to_col > edge.from_col {
+        // Forward left-to-right patch cable: right-edge output -> left-edge input.
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let dx = ((p3.0 - p0.0) * 0.48).max(16.0);
+        let c0 = (p0.0 + dx, from_y);
+        let c1 = (p3.0 - dx, to_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 16)
     } else {
-        let forward = edge.to_col > edge.from_col;
-        let x0 = if forward { from.right() } else { from.x };
-        let x1 = if forward { to.x } else { to.right() };
-        let dx = (x1 - x0).abs() * 0.48;
-        let arch = if !forward && (to_y - from_y).abs() < 28.0 {
-            // Subtle gravity drape on backward feedback wires at matching heights so they
-            // stay cleanly separated from horizontal forward audio cables.
-            if from_y.max(to_y) + 30.0 <= canvas.bottom() {
-                22.0
-            } else {
-                -22.0
-            }
+        // Backward right-to-left patch cable (e.g. Env col 2 -> VCO col 0):
+        // strictly anchored to source's right-edge output jack and destination's left-edge input jack
+        // with an outward S/loop Bezier tangent so endpoints never flip onto the wrong card sides!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let span = (p0.0 - p3.0).max(40.0);
+        let bow = (gap_x * 0.55).max(span * 0.16).clamp(18.0, 44.0);
+        let go_below = if to_y >= from_y - 12.0 {
+            from.bottom().max(to.bottom()) + 18.0 <= canvas.bottom()
         } else {
-            0.0
+            from.y.min(to.y) - 18.0 < canvas.y
         };
-        let c0 = if forward {
-            (x0 + dx, from_y)
+        let c0_y = if go_below {
+            (from.bottom() + 14.0).min(canvas.bottom() - 4.0)
         } else {
-            (x0 - dx, from_y + arch)
+            (from.y - 14.0).max(canvas.y + 4.0)
         };
-        let c1 = if forward {
-            (x1 - dx, to_y)
+        let c1_y = if go_below {
+            (to.bottom() + 14.0).min(canvas.bottom() - 4.0)
         } else {
-            (x1 + dx, to_y + arch)
+            (to.y - 14.0).max(canvas.y + 4.0)
         };
-        sample_cubic((x0, from_y), c0, c1, (x1, to_y), 16)
+        let c0 = (p0.0 + bow, c0_y);
+        let c1 = (p3.0 - bow, c1_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 20)
     };
 
     emit_edge_stroke(
@@ -778,6 +989,7 @@ fn draw_visible_edge(
         edge.dashed,
         edge.activity,
         false,
+        ctx.has_focus_path,
         theme,
     );
 
@@ -798,7 +1010,7 @@ fn draw_visible_edge(
             }
         }
         EdgeTier::Selected => {
-            let jack_col = edge.color.mix(theme.accent.warning_key, 0.35);
+            let jack_col = theme.cable_selected_accent(edge.color);
             if let (Some(&start_pt), Some(&end_pt)) = (pts.first(), pts.last()) {
                 visible_jacks.push(VisibleJack {
                     pos: start_pt,
@@ -827,9 +1039,9 @@ fn draw_offscreen_edge(
 ) -> Option<Vec<(f32, f32)>> {
     let OffscreenEndpoint {
         vis_rect,
-        vis_col,
         off_col,
         vis_port_y,
+        vis_is_source,
         above,
     } = end;
     let StyledEdge { edge, tier } = styled;
@@ -844,34 +1056,44 @@ fn draw_offscreen_edge(
 
     let vy = vis_rect.y + vis_rect.h * port_y_clamped(vis_port_y);
     let py = strip.y + strip.h * 0.5;
-    let (vx, px, pts) = if vis_col == off_col {
-        // Same-column offscreen bus/derivation cable bows neatly along the right shoulder.
+    let (vx, px, pts) = if vis_is_source {
         let vx = vis_rect.right();
-        let px = strip.right();
-        let bow = (gap_x * 0.48).clamp(14.0, 32.0);
-        let pts = sample_cubic((vx, vy), (vx + bow, vy), (px + bow, py), (px, py), 14);
-        (vx, px, pts)
+        let px = strip.x;
+        let bow = ((px - vx).abs() * 0.48).max((gap_x * 0.48).clamp(16.0, 36.0));
+        let p0 = (vx, vy);
+        let c0 = (vx + bow, vy);
+        let c1 = (px - bow, py);
+        let p3 = (px, py);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        (vx, px, sample_cubic(p0, c0, c1, p3, 16))
     } else {
-        let to_right = off_col > vis_col;
-        let vx = if to_right {
-            vis_rect.right()
-        } else {
-            vis_rect.x
-        };
-        let px = if to_right { strip.x } else { strip.right() };
-        let dx = (px - vx).abs() * 0.50;
-        let c0 = if to_right {
-            (vx + dx, vy)
-        } else {
-            (vx - dx, vy)
-        };
-        let c1 = if to_right {
-            (px - dx, py)
-        } else {
-            (px + dx, py)
-        };
-        let pts = sample_cubic((vx, vy), c0, c1, (px, py), 16);
-        (vx, px, pts)
+        let px = strip.right();
+        let vx = vis_rect.x;
+        let bow = ((vx - px).abs() * 0.48).max((gap_x * 0.48).clamp(16.0, 36.0));
+        let p0 = (px, py);
+        let c0 = (px + bow, py);
+        let c1 = (vx - bow, vy);
+        let p3 = (vx, vy);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        (vx, px, sample_cubic(p0, c0, c1, p3, 16))
     };
 
     emit_edge_stroke(
@@ -882,6 +1104,7 @@ fn draw_offscreen_edge(
         edge.dashed,
         edge.activity,
         true,
+        ctx.has_focus_path,
         theme,
     );
 
@@ -920,7 +1143,7 @@ fn draw_offscreen_edge(
             });
         }
         EdgeTier::Selected => {
-            let sel_col = edge.color.mix(theme.accent.warning_key, 0.35);
+            let sel_col = theme.cable_selected_accent(edge.color);
             if above {
                 tracker.strip_hl_above[off_col] = Some(sel_col);
             } else {
@@ -953,6 +1176,7 @@ fn emit_edge_stroke(
     dashed: bool,
     activity: f32,
     offscreen: bool,
+    has_focus_path: bool,
     theme: &Theme,
 ) {
     let act = if activity.is_finite() {
@@ -963,56 +1187,81 @@ fn emit_edge_stroke(
     let live = act > 0.02;
     match tier {
         EdgeTier::Dim => {
-            let base_alpha = if offscreen { 0.22 } else { 0.18 };
-            if live {
-                let alpha = (base_alpha + act * 0.44).min(0.68);
-                let width = 1.1 + act * 0.75;
-                let glow = act * 0.34;
-                stroke_curve(dl, pts, width, base_col.with_alpha(alpha), glow, dashed);
+            // Depth-of-field attenuation: softly recede background wires when an active
+            // signal path or focused cable is illuminated in the foreground.
+            let dof_col = theme.cable_dim_color(base_col, has_focus_path);
+            let base_alpha = if has_focus_path {
+                if offscreen {
+                    0.14
+                } else {
+                    0.11
+                }
+            } else if offscreen {
+                0.24
             } else {
-                stroke_curve(dl, pts, 1.1, base_col.with_alpha(base_alpha), 0.0, dashed);
+                0.20
+            };
+            if live {
+                let cap = if has_focus_path { 0.42 } else { 0.68 };
+                let alpha = (base_alpha + act * 0.34).min(cap);
+                let width = if has_focus_path {
+                    1.0 + act * 0.55
+                } else {
+                    1.1 + act * 0.75
+                };
+                let glow = if has_focus_path {
+                    act * 0.18
+                } else {
+                    act * 0.34
+                };
+                stroke_curve(dl, pts, width, theme.dimmed(dof_col, alpha), glow, dashed);
+            } else {
+                stroke_curve(
+                    dl,
+                    pts,
+                    if has_focus_path { 1.0 } else { 1.1 },
+                    theme.dimmed(dof_col, base_alpha),
+                    0.0,
+                    dashed,
+                );
             }
         }
         EdgeTier::Highlighted => {
-            let base_glow = if offscreen { 0.46 } else { 0.42 };
+            let base_glow = if offscreen { 0.52 } else { 0.48 };
             if live {
-                let halo_col = base_col.with_alpha(0.14 + act * 0.18);
+                let halo_col = theme.dimmed(base_col, 0.16 + act * 0.20);
                 stroke_curve(
                     dl,
                     pts,
-                    2.4 + act * 2.2,
+                    2.6 + act * 2.2,
                     halo_col,
-                    0.32 + act * 0.24,
+                    0.36 + act * 0.26,
                     dashed,
                 );
-                let core = base_col.mix(theme.text.primary, act * 0.16);
+                let core = theme.cable_core_color(base_col, act * 0.18);
                 stroke_curve(
                     dl,
                     pts,
-                    2.2 + act * 0.55,
+                    2.25 + act * 0.55,
                     core,
-                    base_glow + act * 0.24,
+                    base_glow + act * 0.26,
                     dashed,
                 );
             } else {
-                stroke_curve(dl, pts, 2.2, base_col, base_glow, dashed);
+                stroke_curve(dl, pts, 2.25, base_col, base_glow, dashed);
             }
         }
         EdgeTier::Selected => {
-            // Soft outer luminous halo + bright core stroke so focused cables pop cleanly
-            // across both dark phosphor and studio-light themes.
-            let halo_alpha = if live { 0.32 + act * 0.16 } else { 0.32 };
-            let halo = base_col
-                .mix(theme.accent.warning_key, 0.35)
-                .with_alpha(halo_alpha);
-            let core = base_col.mix(
-                theme.text.primary,
-                if live { 0.30 + act * 0.14 } else { 0.30 },
-            );
-            let halo_w = if live { 5.2 + act * 1.6 } else { 5.2 };
-            let core_glow = if live { 0.72 + act * 0.22 } else { 0.72 };
-            stroke_curve(dl, pts, halo_w, halo, 0.55 + act * 0.15, dashed);
-            stroke_curve(dl, pts, 2.8 + act * 0.35, core, core_glow, dashed);
+            // Luminous outer selective-bloom halo + high-contrast core stroke so focused
+            // cables pop cleanly across both dark phosphor and studio-light themes.
+            let halo_alpha = if live { 0.34 + act * 0.16 } else { 0.34 };
+            let halo = theme.dimmed(theme.cable_selected_accent(base_col), halo_alpha);
+            let core =
+                theme.cable_core_color(base_col, if live { 0.32 + act * 0.14 } else { 0.32 });
+            let halo_w = if live { 5.4 + act * 1.6 } else { 5.4 };
+            let core_glow = if live { 0.78 + act * 0.20 } else { 0.78 };
+            stroke_curve(dl, pts, halo_w, halo, 0.60 + act * 0.16, dashed);
+            stroke_curve(dl, pts, 2.85 + act * 0.35, core, core_glow, dashed);
         }
     }
 }
@@ -1028,79 +1277,7 @@ fn stroke_curve(
     if !dashed {
         dl.polyline(pts, width, color, glow, None);
     } else {
-        draw_dashed_polyline(dl, pts, width, color, glow, DASH_LEN_PX, DASH_GAP_PX);
-    }
-}
-
-/// Draw an arc-length-parameterized dashed polyline along `pts` so cubic-Bezier curves
-/// maintain even dash spacing regardless of curvature.
-fn draw_dashed_polyline(
-    dl: &mut DisplayList,
-    pts: &[(f32, f32)],
-    width: f32,
-    color: Color,
-    glow: f32,
-    dash_len: f32,
-    gap_len: f32,
-) {
-    if pts.len() < 2 {
-        return;
-    }
-    if dash_len <= 0.0 || gap_len <= 0.0 {
-        dl.polyline(pts, width, color, glow, None);
-        return;
-    }
-
-    let mut in_dash = true;
-    let mut remaining = dash_len;
-    let mut current_dash: Vec<(f32, f32)> = Vec::with_capacity(8);
-    current_dash.push(pts[0]);
-
-    for seg in pts.windows(2) {
-        let a = seg[0];
-        let b = seg[1];
-        let dx = b.0 - a.0;
-        let dy = b.1 - a.1;
-        let mut seg_len = dx.hypot(dy);
-        if seg_len < 1e-4 {
-            continue;
-        }
-        let ux = dx / seg_len;
-        let uy = dy / seg_len;
-        let mut cur = a;
-
-        while seg_len > 1e-4 {
-            if seg_len >= remaining {
-                let step = remaining;
-                let next = (cur.0 + ux * step, cur.1 + uy * step);
-                if in_dash {
-                    current_dash.push(next);
-                    if current_dash.len() >= 2 {
-                        dl.polyline(&current_dash, width, color, glow, None);
-                    }
-                    current_dash.clear();
-                    in_dash = false;
-                    remaining = gap_len;
-                } else {
-                    in_dash = true;
-                    remaining = dash_len;
-                    current_dash.clear();
-                    current_dash.push(next);
-                }
-                cur = next;
-                seg_len -= step;
-            } else {
-                if in_dash {
-                    current_dash.push(b);
-                }
-                remaining -= seg_len;
-                seg_len = 0.0;
-            }
-        }
-    }
-
-    if in_dash && current_dash.len() >= 2 {
-        dl.polyline(&current_dash, width, color, glow, None);
+        draw_dashed_polyline_xy(dl, pts, width, color, DASH_LEN_PX, DASH_GAP_PX, glow);
     }
 }
 
@@ -1111,7 +1288,7 @@ fn draw_node_cards(
     theme: &Theme,
 ) {
     let name_cw = theme.char_width(theme.font.small);
-    let sub_cw = theme.char_width(theme.font.small - 1.5);
+    let sub_cw = theme.char_width(theme.font.micro);
     for (c, col) in columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             let NodeSlot::Visible(rect) = node_slots[c][r] else {
@@ -1124,24 +1301,20 @@ fn draw_node_cards(
             } else {
                 node.accent
             };
-            let bg = if node.selected {
-                theme.surface.elevated.mix(accent, 0.24)
+            let (fill_top, fill_bot, card_border) = if node.selected {
+                let (t, b, _) = theme.card_surface(accent, true, true);
+                (t, b, theme.focus_ring(theme.accent.warning_key))
             } else if node.in_path {
-                theme.surface.elevated
+                let (t, b, _) = theme.card_surface(accent, !node.bypassed, false);
+                let bdr = if node.bypassed {
+                    theme.dimmed(theme.badges.bypass, theme.opacity.solid)
+                } else {
+                    theme.subtle_border(accent)
+                };
+                (t, b, bdr)
             } else {
-                theme.surface.recessed
-            };
-            let border = if node.selected {
-                theme.accent.warning_key
-            } else if node.bypassed {
-                theme
-                    .badges
-                    .bypass
-                    .with_alpha(if node.in_path { 0.90 } else { 0.65 })
-            } else if node.in_path {
-                accent.with_alpha(0.85)
-            } else {
-                theme.border.subtle
+                let (g_top, g_bot, _) = theme.glass_surface(0.88);
+                (g_top, g_bot, theme.border.hairline)
             };
             let bw = if node.selected {
                 1.8
@@ -1151,17 +1324,29 @@ fn draw_node_cards(
                 1.0
             };
             let glow = if node.selected {
-                0.32
+                0.34
             } else if node.in_path && !node.bypassed {
-                0.14
+                0.16
             } else {
                 0.0
             };
             if node.bypassed && !node.selected {
-                dl.rounded(rect, bg, theme.radii.pill);
-                draw_dashed_rect(dl, rect, border, 5.0, 3.0, bw);
+                dl.gradient_v(rect, fill_top, fill_bot, theme.radii.pill, 0.0);
+                draw_dashed_rect_outline(dl, rect, bw, card_border, 5.0, 3.0);
             } else {
-                dl.panel(rect, bg, border, theme.radii.pill, bw, glow);
+                dl.quad_full(
+                    rect,
+                    QuadStyle::gradient(fill_top, fill_bot)
+                        .with_radius(theme.radii.pill)
+                        .with_border(card_border, bw)
+                        .with_emissive(glow),
+                );
+                let sheen = if node.selected || node.in_path {
+                    theme.glass.highlight
+                } else {
+                    theme.dimmed(theme.glass.highlight, theme.opacity.muted)
+                };
+                draw_glass_top_sheen(dl, rect, 6.0, sheen);
             }
 
             // Colored vertical identity bar on card's left edge.
@@ -1170,7 +1355,7 @@ fn draw_node_cards(
                 if node.in_path || node.selected {
                     accent
                 } else {
-                    accent.with_alpha(0.45)
+                    theme.dimmed(accent, theme.opacity.muted)
                 },
                 1.5,
             );
@@ -1233,7 +1418,7 @@ fn draw_node_cards(
                 dl.text(
                     mid_r,
                     trim_label(&sub, max_sub),
-                    theme.font.small - 1.5,
+                    theme.font.micro,
                     false,
                     if node.selected {
                         theme.accent.warning_key
@@ -1269,19 +1454,23 @@ fn draw_node_cards(
                 } else {
                     format!("{} · {}", node.badge, node.detail)
                 };
-                if !node.inline_pills.is_empty() {
-                    let chain = node.inline_pills.join(" → ");
-                    if sub.is_empty() {
-                        sub = format!("▸ {chain}");
+                for (idx, pill) in node.inline_pills.iter().enumerate() {
+                    if idx == 0 {
+                        if sub.is_empty() {
+                            sub.push_str("▸ ");
+                        } else {
+                            sub.push_str(" · ▸ ");
+                        }
                     } else {
-                        sub.push_str(&format!(" · ▸ {chain}"));
+                        sub.push_str(" → ");
                     }
+                    sub.push_str(&pill.label);
                 }
                 let max_sub = (bot_r.w / sub_cw) as usize;
                 dl.text(
                     bot_r,
                     trim_label(&sub, max_sub),
-                    theme.font.small - 1.5,
+                    theme.font.micro,
                     false,
                     if node.selected {
                         theme.accent.warning_key
@@ -1302,7 +1491,7 @@ fn draw_node_cards(
                 dl.text(
                     content,
                     trim_label(&lbl, max_c),
-                    theme.font.small - 0.5,
+                    theme.font.caption,
                     node.selected,
                     if node.selected || node.in_path {
                         theme.text.primary
@@ -1312,15 +1501,113 @@ fn draw_node_cards(
                     TextAlign::Left,
                 );
             }
+            if let Some(hit) = node.hit {
+                dl.push_hit_rect(rect, hit);
+            }
+            let active_card = node.selected || node.in_path;
+            for &(py, jack_col) in node.input_jacks {
+                let jy = rect.y + rect.h * port_y_clamped(py);
+                draw_card_port_socket(dl, [rect.x, jy], jack_col, active_card, theme);
+            }
+            if let Some(out_col) = node.output_jack {
+                let jy = rect.y + rect.h * 0.5;
+                draw_card_port_socket(dl, [rect.right(), jy], out_col, active_card, theme);
+            }
+            if let Some((module_id, has_in, has_out)) = node.port_hits {
+                let cy = rect.y + rect.h * 0.5;
+                if has_in {
+                    if node.input_jacks.is_empty() {
+                        dl.push_hit_circle(
+                            [rect.x, cy],
+                            8.0,
+                            HitTarget::Rack(RackHit::PatchbayPort {
+                                module_id,
+                                is_output: false,
+                                port_index: None,
+                            }),
+                        );
+                    } else {
+                        for (port_idx, &(py, _)) in node.input_jacks.iter().enumerate() {
+                            let jy = rect.y + rect.h * port_y_clamped(py);
+                            dl.push_hit_circle(
+                                [rect.x, jy],
+                                8.0,
+                                HitTarget::Rack(RackHit::PatchbayPort {
+                                    module_id,
+                                    is_output: false,
+                                    port_index: Some(port_idx as u8),
+                                }),
+                            );
+                        }
+                    }
+                }
+                if has_out {
+                    dl.push_hit_circle(
+                        [rect.right(), cy],
+                        8.0,
+                        HitTarget::Rack(RackHit::PatchbayPort {
+                            module_id,
+                            is_output: true,
+                            port_index: None,
+                        }),
+                    );
+                }
+            }
         }
     }
 }
 
-fn draw_inline_chain_pills(dl: &mut DisplayList, row: Rect, pills: &[String], theme: &Theme) {
+fn draw_card_port_socket(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    color: Color,
+    active_card: bool,
+    theme: &Theme,
+) {
+    let outer_r = 3.2;
+    let inner_r = 1.4;
+    let rim = if active_card {
+        color
+    } else {
+        theme.dimmed(color, theme.opacity.prominent)
+    };
+    dl.rounded_glow(
+        Rect::new(
+            center[0] - outer_r,
+            center[1] - outer_r,
+            outer_r * 2.0,
+            outer_r * 2.0,
+        ),
+        rim,
+        outer_r,
+        if active_card {
+            theme.glow.focus_border
+        } else {
+            theme.glow.subtle
+        },
+    );
+    dl.rounded(
+        Rect::new(
+            center[0] - inner_r,
+            center[1] - inner_r,
+            inner_r * 2.0,
+            inner_r * 2.0,
+        ),
+        theme.surface.canvas,
+        inner_r,
+    );
+}
+
+fn draw_inline_chain_pills(
+    dl: &mut DisplayList,
+    row: Rect,
+    pills: &[cadence_app::view::InlineChainPill],
+    theme: &Theme,
+) {
     if pills.is_empty() || row.w < 24.0 || row.h < 11.0 {
         return;
     }
-    let font = (theme.font.small - 2.0).max(8.5);
+    let font = theme.font.micro;
     let cw = theme.char_width(font);
     let pill_h = (row.h - 2.0).clamp(11.0, 15.0);
     let pill_y = row.y + (row.h - pill_h) * 0.5;
@@ -1337,46 +1624,26 @@ fn draw_inline_chain_pills(dl: &mut DisplayList, row: Rect, pills: &[String], th
             let mw = (more.len() as f32 * cw + 8.0).min((row.right() - x).max(0.0));
             if mw >= 18.0 {
                 let mr = Rect::new(x, pill_y, mw, pill_h);
-                dl.panel(
-                    mr,
-                    theme.badges.inline_chain.with_alpha(0.14),
-                    theme.badges.inline_chain.with_alpha(0.55),
-                    theme.radii.badge,
-                    0.8,
-                    0.0,
-                );
-                dl.text(
-                    mr,
-                    more,
-                    font,
-                    true,
-                    theme.badges.inline_chain,
-                    TextAlign::Center,
-                );
+                let (mbg, mbdr, mfg) = theme.pill_colors(theme.badges.inline_chain, false);
+                dl.panel(mr, mbg, mbdr, theme.radii.badge, 0.8, theme.glow.none);
+                dl.text(mr, more, font, true, mfg, TextAlign::Center);
             }
             break;
         }
-        let is_byp = step.contains("(byp)");
-        let col = if is_byp {
+        let col = if step.bypassed {
             theme.badges.bypass
         } else {
             theme.badges.inline_chain
         };
         let prefix = if idx == 0 { "▸ " } else { "" };
-        let raw = format!("{prefix}{step}");
+        let raw = format!("{prefix}{}", step.label);
         let max_c = ((avail - 8.0) / cw).floor().max(3.0) as usize;
         let lbl = trim_label(&raw, max_c);
         let pw = (lbl.chars().count() as f32 * cw + 8.0).min(avail);
         let pr = Rect::new(x, pill_y, pw, pill_h);
-        dl.panel(
-            pr,
-            col.with_alpha(0.16),
-            col.with_alpha(0.70),
-            theme.radii.badge,
-            0.8,
-            0.0,
-        );
-        dl.text(pr.inset(4.0, 0.0), lbl, font, false, col, TextAlign::Left);
+        let (pbg, pbdr, pfg) = theme.pill_colors(col, false);
+        dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, theme.glow.none);
+        dl.text(pr.inset(4.0, 0.0), lbl, font, false, pfg, TextAlign::Left);
         x += pw + gap;
     }
 }
@@ -1387,7 +1654,7 @@ fn draw_scroll_indicators(
     tracker: &OffscreenTracker,
     theme: &Theme,
 ) {
-    let ind_font = theme.font.small - 1.5;
+    let ind_font = theme.font.micro;
     let ind_cw = theme.char_width(ind_font);
     for (c, lay) in col_layouts.iter().enumerate() {
         for (count, strip, hl_col, has_dim, prefix) in [
@@ -1410,17 +1677,11 @@ fn draw_scroll_indicators(
                 continue;
             }
             let (bg, border, fg, bw, glow, bold) = if let Some(accent) = hl_col {
-                (
-                    accent.with_alpha(0.22),
-                    accent,
-                    theme.text.primary,
-                    1.2,
-                    0.30,
-                    true,
-                )
+                let (pbg, pbdr, pfg) = theme.pill_colors(accent, true);
+                (pbg, pbdr, pfg, 1.2, 0.30, true)
             } else if has_dim {
                 (
-                    theme.surface.elevated.with_alpha(0.92),
+                    theme.dimmed(theme.surface.elevated, theme.opacity.solid),
                     theme.border.hairline,
                     theme.text.secondary,
                     1.0,
@@ -1429,7 +1690,7 @@ fn draw_scroll_indicators(
                 )
             } else {
                 (
-                    theme.surface.recessed.with_alpha(0.86),
+                    theme.dimmed(theme.surface.recessed, theme.opacity.solid),
                     theme.border.subtle,
                     theme.text.muted,
                     1.0,
@@ -1461,7 +1722,7 @@ fn draw_port_jacks(dl: &mut DisplayList, tracker: &OffscreenTracker, theme: &The
         let (px, py) = stub.pos;
         dl.rounded(
             Rect::new(px - 2.0, py - 2.0, 4.0, 4.0),
-            stub.color.with_alpha(0.38),
+            theme.dimmed(stub.color, theme.opacity.ghost),
             2.0,
         );
     }
@@ -1543,7 +1804,7 @@ fn draw_cable_labels(
         }
     }
 
-    let pill_font = (theme.font.small - 2.0).max(8.0);
+    let pill_font = theme.font.micro;
     let pill_cw = theme.char_width(pill_font);
     let pill_h = 15.0_f32;
     let bounds = canvas.inset(2.0, 2.0);
@@ -1565,10 +1826,16 @@ fn draw_cable_labels(
                 )
             };
 
-            let hits_pill =
-                |r: Rect, placed: &[Rect]| placed.iter().any(|&p| rects_overlap_padded(r, p, 2.0));
-            let hits_obstacle =
-                |r: Rect| obstacles.iter().any(|&o| rects_overlap_padded(r, o, 1.5));
+            let pill_pad = if tier == EdgeTier::Dim { 10.0 } else { 6.0 };
+            let obs_pad = if tier == EdgeTier::Dim { 6.0 } else { 3.5 };
+            let hits_pill = |r: Rect, placed: &[Rect]| {
+                placed.iter().any(|&p| rects_overlap_padded(r, p, pill_pad))
+            };
+            let hits_obstacle = |r: Rect| {
+                obstacles
+                    .iter()
+                    .any(|&o| rects_overlap_padded(r, o, obs_pad))
+            };
 
             // 1. Prefer a candidate directly on the cable completely clear of both cards and pills.
             let mut chosen = LABEL_CANDIDATE_FRACS.iter().find_map(|&frac| {
@@ -1576,15 +1843,18 @@ fn draw_cable_labels(
                 (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
             });
 
-            // 2. For highlighted/selected cables, try a small vertical nudge inside open gutters
-            //    so parallel wires in the same column gap stack cleanly without touching node cards.
+            // 2. For highlighted/selected cables, try progressive vertical offsets inside open
+            //    gutters so parallel wires in the same column gap separate cleanly without touching
+            //    node cards or neighboring badges.
             if chosen.is_none() && tier != EdgeTier::Dim {
                 chosen = LABEL_CANDIDATE_FRACS.iter().find_map(|&frac| {
                     let (mx, my) = polyline_point_at_frac(&pending.pts, frac);
-                    [9.0_f32, -9.0_f32].into_iter().find_map(|dy| {
-                        let r = make_pill((mx, my + dy));
-                        (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
-                    })
+                    [10.0_f32, -10.0_f32, 19.0_f32, -19.0_f32]
+                        .into_iter()
+                        .find_map(|dy| {
+                            let r = make_pill((mx, my + dy));
+                            (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
+                        })
                 });
             }
 
@@ -1604,33 +1874,42 @@ fn draw_cable_labels(
                 continue;
             };
 
-            let (bg, border, fg, bw, glow, bold) = match tier {
+            let (bg_top, bg_bot, border, fg, bw, glow, bold) = match tier {
                 EdgeTier::Selected => (
-                    theme.surface.elevated.mix(pending.color, 0.28),
-                    theme.accent.warning_key,
+                    theme.tint_surface(pending.color, 0.65),
+                    theme.surface.overlay,
+                    theme.focus_ring(theme.accent.warning_key),
                     theme.text.primary,
                     1.4,
-                    0.38,
+                    0.42,
                     true,
                 ),
                 EdgeTier::Highlighted => (
-                    theme.surface.elevated.with_alpha(0.95),
-                    pending.color.with_alpha(0.85),
+                    theme.surface.overlay,
+                    theme.surface.elevated,
+                    theme.subtle_border(pending.color),
                     theme.text.primary,
-                    1.0,
-                    0.22,
+                    1.1,
+                    0.24,
                     true,
                 ),
                 EdgeTier::Dim => (
-                    theme.surface.recessed.with_alpha(0.88),
-                    pending.color.with_alpha(0.42),
-                    theme.text.secondary,
+                    theme.surface.recessed,
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.muted,
                     1.0,
                     0.0,
                     false,
                 ),
             };
-            dl.panel(pill_rect, bg, border, theme.radii.badge, bw, glow);
+            dl.quad_full(
+                pill_rect,
+                QuadStyle::gradient(bg_top, bg_bot)
+                    .with_radius(theme.radii.badge)
+                    .with_border(border, bw)
+                    .with_emissive(glow),
+            );
             let inner_chars = ((pill_rect.w - 6.0) / pill_cw).floor().max(1.0) as usize;
             dl.text(
                 pill_rect.inset(3.0, 0.0),
@@ -1701,11 +1980,7 @@ fn sample_cubic(
     let mut out = Vec::with_capacity(n + 1);
     for i in 0..=n {
         let t = i as f32 / n as f32;
-        let u = 1.0 - t;
-        let x =
-            u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
-        let y =
-            u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
+        let [x, y] = eval_cubic_bezier([p0.0, p0.1], [p1.0, p1.1], [p2.0, p2.1], [p3.0, p3.1], t);
         out.push((x, y));
     }
     out
@@ -1725,10 +2000,10 @@ mod tests {
         let mut vco1 = CableNode::new("VCO 1", "SAW", "0 st · 440 Hz", theme.accent.focus);
         vco1.selected = true;
         vco1.in_path = true;
-        vco1.activity = audio_activity_norm(0.72);
+        vco1.activity = cadence_core::dsp::lin_to_meter_norm(0.72);
 
         let mut noise = CableNode::new("Noise", "WHITE", "HP 1.2 kHz", theme.accent.focus);
-        noise.activity = audio_activity_norm(0.25);
+        noise.activity = cadence_core::dsp::lin_to_meter_norm(0.25);
 
         let mut env_amp = CableNode::new(
             "Amp Env",
@@ -1753,20 +2028,20 @@ mod tests {
 
         let mut flt = CableNode::new("Filter", "LP12", "1.85 kHz · Q 0.42", theme.accent.routing);
         flt.in_path = true;
-        flt.activity = audio_activity_norm(1.25);
+        flt.activity = cadence_core::dsp::lin_to_meter_norm(1.25);
         flt.hot = true;
 
         let mut drive = CableNode::new("Drive", "TAPE", "+6.0 dB · Asym", theme.accent.warning_key);
         drive.in_path = true;
-        drive.activity = audio_activity_norm(0.88);
+        drive.activity = cadence_core::dsp::lin_to_meter_norm(0.88);
 
         let mut vca = CableNode::new("VCA", "AMP", "Gain 0.0 dB", theme.accent.playhead);
         vca.in_path = true;
-        vca.activity = audio_activity_norm(0.76);
+        vca.activity = cadence_core::dsp::lin_to_meter_norm(0.76);
 
         let mut out = CableNode::new("Out", "STEREO", "+0.0 dB", theme.accent.playhead);
         out.in_path = true;
-        out.activity = audio_activity_norm(0.70);
+        out.activity = cadence_core::dsp::lin_to_meter_norm(0.70);
 
         let columns = vec![
             CableColumn::new("SOURCES", vec![vco1, noise]),
@@ -2050,5 +2325,68 @@ mod tests {
             "missing dashed offscreen feedback cable pill in {texts:?}"
         );
         assert!(dl.base.curve_vertices.len() > 100);
+    }
+
+    #[test]
+    fn depth_of_field_attenuates_background_cables_and_keeps_midpoint_pills_opaque() {
+        let theme = Theme::cadence_dark();
+        let cols = vec![
+            CableColumn::new(
+                "A",
+                vec![
+                    CableNode::new("VCO 1", "SAW", "", theme.accent.focus),
+                    CableNode::new("Noise", "PINK", "", theme.accent.routing),
+                ],
+            ),
+            CableColumn::new(
+                "B",
+                vec![CableNode::new("FLT", "LP12", "", theme.accent.warning_key)],
+            ),
+        ];
+        let rect = Rect::new(0.0, 0.0, 640.0, 260.0);
+
+        // Background cable alone (no focus path) vs alongside an illuminated foreground path.
+        let dim_only = [CableEdge::new(0, 1, 1, 0, theme.accent.routing, false)];
+        let dof_edges = [
+            CableEdge::new(0, 1, 1, 0, theme.accent.routing, false),
+            CableEdge::new(0, 0, 1, 0, theme.accent.modulation, true).with_label(Some("+12 st")),
+        ];
+
+        let mut dl_plain = DisplayList::new(640.0, 260.0, 1.0);
+        draw_cable_graph(
+            &mut dl_plain,
+            rect,
+            &CableGraph::new(&cols, &dim_only, Some(0), 0),
+            &theme,
+        );
+        let plain_alpha = dl_plain.base.curve_vertices[0].color[3];
+
+        let mut dl_dof = DisplayList::new(640.0, 260.0, 1.0);
+        draw_cable_graph(
+            &mut dl_dof,
+            rect,
+            &CableGraph::new(&cols, &dof_edges, Some(0), 0),
+            &theme,
+        );
+        // Pass 1 emits dim background cable first: its alpha must attenuate below plain_alpha.
+        let dof_bg_alpha = dl_dof.base.curve_vertices[0].color[3];
+        assert!(
+            dof_bg_alpha < plain_alpha,
+            "depth-of-field must attenuate background cable alpha ({dof_bg_alpha:.3} < {plain_alpha:.3})"
+        );
+
+        // Midpoint pill badge (`h == 15.0`) must be fully opaque (`alpha >= 0.99`) so crossing wires never bleed through.
+        let pill = dl_dof
+            .base
+            .quads
+            .iter()
+            .find(|q| (q.rect[3] - 15.0).abs() < 0.01)
+            .expect("highlighted cable midpoint pill");
+        assert!(
+            pill.color_top[3] >= 0.99 && pill.color_bottom[3] >= 0.99,
+            "midpoint cable badge must be opaque, got top_a={} bot_a={}",
+            pill.color_top[3],
+            pill.color_bottom[3]
+        );
     }
 }

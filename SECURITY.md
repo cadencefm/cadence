@@ -2,11 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest release on the `main` branch.
-
-| Version | Supported |
-| --- | --- |
-| `0.1.x` (`main`) | Yes |
+Cadence supports the [latest published release](https://github.com/cadencefm/cadence/releases/latest) for security fixes. Development takes place on `main`. When reporting an issue with a development build, include its commit ID.
 
 ## Reporting a Vulnerability
 

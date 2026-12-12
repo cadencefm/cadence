@@ -19,7 +19,7 @@ const NOTE_PAD_COLORS: [(u8, u8, u8); 8] = [
 
 impl App {
     /// Short inline badge text (`CC 74`, `M1·CC86`, etc.) for a parameter control row.
-    pub fn midi_badge_for_param(&self, address: ParamAddress) -> Option<String> {
+    pub fn midi_badge_for_param(&self, address: ParamRef) -> Option<String> {
         let effective = self.effective_midi_mappings();
         // Direct explicit mapping wins.
         if let Some((m, _)) = effective
@@ -50,11 +50,8 @@ impl App {
         if self.macros_focused() {
             return Some(slot as u8);
         }
-        let in_object_deck = self.deck_focused()
-            && matches!(
-                self.detail,
-                Detail::Instrument(_) | Detail::Effect(_) | Detail::Channel(_)
-            );
+        let in_object_deck =
+            self.deck_focused() && matches!(self.detail(), Detail::Rack(_) | Detail::Effect(_));
         if !in_object_deck && self.doc.project().macro_control(slot as u8).is_some() {
             return Some(slot as u8);
         }
@@ -93,19 +90,57 @@ impl App {
     }
 
     /// Resolve up to 8 smart macro parameter targets for the user's current musical focus.
-    pub fn focused_macro_targets(&self) -> Vec<(String, ParamAddress)> {
-        // 1. If an Instrument, Effect, or Channel object deck is focused, map its visible Param controls!
-        if self.deck_focused()
-            && matches!(
-                self.detail,
-                Detail::Instrument(_) | Detail::Effect(_) | Detail::Channel(_)
-            )
-        {
+    pub fn focused_macro_targets(&self) -> Vec<(String, ParamRef)> {
+        // 0. If Song Properties is open, expose Song Conductor Tempo & Feel.
+        if self.overlays.song_props().is_some() {
+            return ConductorSlotParam::ALL
+                .iter()
+                .map(|&slot| {
+                    let addr = ParamRef::Song { slot };
+                    (self.param_label(addr), addr)
+                })
+                .collect();
+        }
+
+        // 1. If a Rack or Effect deck is focused, map its visible Param controls!
+        if self.deck_focused() && matches!(self.detail(), Detail::Rack(_) | Detail::Effect(_)) {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() {
+                if self.rack_ui_for(rack_id).tab == RackTab::Patchbay {
+                    if let Some(zone) = self.active_rack_zone(rack_id) {
+                        let out: Vec<(String, ParamRef)> = zone
+                            .cables
+                            .iter()
+                            .take(8)
+                            .map(|c| {
+                                let addr = ParamRef::Cable {
+                                    rack: rack_id,
+                                    zone: zone.id,
+                                    cable: c.id,
+                                };
+                                (self.param_label(addr), addr)
+                            })
+                            .collect();
+                        if !out.is_empty() {
+                            return out;
+                        }
+                    }
+                }
+            }
             let mut out = Vec::new();
             for c in self.control_descriptors() {
-                if let ControlTarget::Param(addr) = c.target {
-                    if addr.is_automatable() {
-                        out.push((c.label, addr));
+                let maybe_addr = match c.target {
+                    ControlTarget::Chain { node, .. } => self
+                        .node(node)
+                        .and_then(|n| n.body.primary_node_param())
+                        .map(|param| {
+                            let addr = ParamRef::Node { node, param };
+                            (self.param_label(addr), addr)
+                        }),
+                    _ => c.target.parameter().map(|address| (c.label, address)),
+                };
+                if let Some((label, addr)) = maybe_addr {
+                    if addr.is_automatable() && !out.iter().any(|(_, existing)| *existing == addr) {
+                        out.push((label, addr));
                         if out.len() >= 8 {
                             break;
                         }
@@ -117,79 +152,191 @@ impl App {
             }
         }
 
-        // 2. If Mixer is focused, map the selected channel's strip + insert params.
+        // 1a. If Orbit Lens or Score's inline Section focus is active, map that section's
+        // conductor slots + pinned section/instance values.
+        let active_section_inst = if self.deck_focused() {
+            if let Detail::Orbit(inst_opt) = self.detail() {
+                inst_opt.or_else(|| self.active_orbit_instance_id())
+            } else {
+                None
+            }
+        } else if self.arrange_canvas_focused() {
+            if let crate::layout::ScoreInlineFocus::Section(sec_id) =
+                self.workspace.score_state().inline_focus
+            {
+                self.resolve_placed_section_for_id(sec_id)
+                    .map(|p| p.instance)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(inst_id) = active_section_inst {
+            if let Some(placed) = self.resolve_placed_section_for_id(inst_id) {
+                let mut out = Vec::new();
+                for &slot in ConductorSlotParam::ALL {
+                    let addr = ParamRef::Section {
+                        section: placed.section,
+                        slot,
+                    };
+                    if addr.is_automatable() {
+                        out.push((self.param_label(addr), addr));
+                        if out.len() >= 8 {
+                            return out;
+                        }
+                    }
+                }
+                if let Some(sec) = self.doc.project().section(placed.section) {
+                    for &(addr, _) in &sec.values {
+                        if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
+                            out.push((self.param_label(addr), addr));
+                            if out.len() >= 8 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+                if let Some(inst) = self.doc.project().instance(placed.instance) {
+                    for &(addr, _) in &inst.values {
+                        if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
+                            out.push((self.param_label(addr), addr));
+                            if out.len() >= 8 {
+                                return out;
+                            }
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+
+        // 1b. If Pattern deck or Composition Graph focuses a parameterized Node, map its NodeParams.
+        let focused_node_id = if self.pattern_canvas_focused() {
+            self.selected_node()
+        } else if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
+            match self.selected_composition_target() {
+                Some(crate::view::CompositionTarget::Node(id)) => Some(id),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(node_id) = focused_node_id {
+            if let Some(node) = self.node(node_id) {
+                let out: Vec<(String, ParamRef)> = node
+                    .body
+                    .supported_params()
+                    .iter()
+                    .take(8)
+                    .map(|&param| {
+                        let addr = ParamRef::Node {
+                            node: node_id,
+                            param,
+                        };
+                        (self.param_label(addr), addr)
+                    })
+                    .collect();
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+
+        // 2. If Mixer is focused, map the selected rack's out strip + send + chain effect params.
         if self.mixer_canvas_focused() {
             let mut out = Vec::new();
-            let ch = self.selected_channel;
-            let ch_name = self.channel_name(ch).to_string();
+            let rack = self.selected_rack();
+            let rack_name = self.rack_name(rack).to_string();
             out.push((
-                format!("{ch_name} Gain"),
-                ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Gain,
+                format!("{rack_name} Gain"),
+                ParamRef::Out {
+                    rack,
+                    param: OutParam::Gain,
                 },
             ));
             out.push((
-                format!("{ch_name} Pan"),
-                ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Pan,
+                format!("{rack_name} Pan"),
+                ParamRef::Out {
+                    rack,
+                    param: OutParam::Pan,
                 },
             ));
-            let inserts = match ch {
-                ChannelRef::Master => &self.doc.project().mixer.master.inserts,
-                ChannelRef::Channel(id) => self
-                    .channel(id)
-                    .map(|c| &c.inserts)
-                    .unwrap_or(&self.doc.project().mixer.master.inserts),
-            };
-            for dev in inserts {
+            if let RackRef::Rack(id) = rack {
+                for (target, _) in self.rack_send_targets(id) {
+                    let addr = ParamRef::Send { rack, target };
+                    if addr.is_automatable() {
+                        out.push((
+                            format!(
+                                "{rack_name} Send → {}",
+                                self.rack_name(RackRef::Rack(target))
+                            ),
+                            addr,
+                        ));
+                        if out.len() >= 8 {
+                            return out;
+                        }
+                    }
+                }
+            }
+            for dev in self.rack_chain(rack) {
                 for &param in dev.params() {
-                    out.push((
-                        format!("{} {}", dev.name, param.label()),
-                        ParamAddress::Effect {
-                            device: dev.id,
-                            param,
-                        },
-                    ));
-                    if out.len() >= 8 {
-                        return out;
+                    let addr = ParamRef::Effect {
+                        device: dev.id,
+                        param,
+                    };
+                    if addr.is_automatable() {
+                        out.push((format!("{} {}", dev.name, param.label()), addr));
+                        if out.len() >= 8 {
+                            return out;
+                        }
                     }
                 }
             }
             return out;
         }
 
-        // 3. Otherwise map the active / selected instrument's flagship musical performance controls!
-        let inst_id = self
-            .jam_instrument()
-            .or(self.selected_instrument)
-            .or_else(|| self.doc.project().instruments.first().map(|i| i.id));
-        let Some(id) = inst_id else {
+        // 3. Otherwise map the active / selected Voice Rack's flagship musical performance controls!
+        let rack_id = self
+            .jam_rack()
+            .or_else(|| self.selected_voice_rack_id())
+            .or_else(|| {
+                self.doc
+                    .project()
+                    .racks
+                    .iter()
+                    .find(|r| r.is_voice())
+                    .map(|r| r.id)
+            });
+        let Some(id) = rack_id else {
             return Vec::new();
         };
-        let Some(inst) = self.instrument(id) else {
+        let Some(rack_obj) = self.rack(id) else {
+            return Vec::new();
+        };
+        let Some(voice) = rack_obj.voice_patch() else {
             return Vec::new();
         };
         let is_continuous = |target: InstrumentParam| match target {
             InstrumentParam::Module { param, .. } => !param.is_discrete(),
-            InstrumentParam::Rack { .. }
-            | InstrumentParam::Zone { .. }
-            | InstrumentParam::Cable { .. } => true,
+            InstrumentParam::Zone { param, .. } => !param.is_discrete(),
+            InstrumentParam::Rack { .. } | InstrumentParam::Cable { .. } => true,
         };
-        let mut out: Vec<(String, ParamAddress)> = Vec::new();
+        let mut out: Vec<(String, ParamRef)> = Vec::new();
         // Prefer continuous performance pins first so hardware rotary knobs sweep smoothly
         // (e.g. Cutoff, Resonance, Env Mod, Drive, ADSR) instead of snapping enum selectors.
-        for pin in &inst.rack.panel_pins {
-            if inst.rack.supports_automatable_param(pin.target) && is_continuous(pin.target) {
-                let addr = ParamAddress::from_instrument(id, pin.target);
-                out.push((format!("{} · {}", inst.name, pin.display_label()), addr));
+        for pin in &voice.panel_pins {
+            if voice.supports_automatable_param(pin.target) && is_continuous(pin.target) {
+                let addr = ParamRef::from_voice(id, pin.target);
+                out.push((format!("{} · {}", rack_obj.name, pin.display_label()), addr));
                 if out.len() >= 8 {
                     return out;
                 }
             }
         }
-        if let Some(zone) = inst.rack.zones.get(self.active_zone_index(&inst.rack)) {
+        if let Some(zone) = voice.zones.get(self.active_zone_index(id, voice)) {
             for m in &zone.modules {
                 for &param in m.kind.tag().params() {
                     let ip = InstrumentParam::Module {
@@ -197,11 +344,11 @@ impl App {
                         module: m.id,
                         param,
                     };
-                    if inst.rack.supports_automatable_param(ip) && !param.is_discrete() {
-                        let addr = ParamAddress::from_instrument(id, ip);
+                    if voice.supports_automatable_param(ip) && !param.is_discrete() {
+                        let addr = ParamRef::from_voice(id, ip);
                         if !out.iter().any(|(_, a)| *a == addr) {
                             out.push((
-                                format!("{} · {} {}", inst.name, m.name, param.label()),
+                                format!("{} · {} {}", rack_obj.name, m.name, param.label()),
                                 addr,
                             ));
                             if out.len() >= 8 {
@@ -213,22 +360,19 @@ impl App {
             }
         }
         for param in RackParam::ALL {
-            let addr = ParamAddress::Rack {
-                instrument: id,
-                param,
-            };
+            let addr = ParamRef::Rack { rack: id, param };
             if !out.iter().any(|(_, a)| *a == addr) {
-                out.push((format!("{} · {}", inst.name, param.label()), addr));
+                out.push((format!("{} · {}", rack_obj.name, param.label()), addr));
                 if out.len() >= 8 {
                     return out;
                 }
             }
         }
-        for pin in &inst.rack.panel_pins {
-            if inst.rack.supports_automatable_param(pin.target) {
-                let addr = ParamAddress::from_instrument(id, pin.target);
+        for pin in &voice.panel_pins {
+            if voice.supports_automatable_param(pin.target) {
+                let addr = ParamRef::from_voice(id, pin.target);
                 if !out.iter().any(|(_, a)| *a == addr) {
-                    out.push((format!("{} · {}", inst.name, pin.display_label()), addr));
+                    out.push((format!("{} · {}", rack_obj.name, pin.display_label()), addr));
                     if out.len() >= 8 {
                         break;
                     }
@@ -238,42 +382,33 @@ impl App {
         out
     }
 
-    /// Resolve the `ParamAddress` for a `MidiTarget` (direct Param, FocusedMacro, or LaneGain).
-    pub(crate) fn resolve_target_param(&self, target: MidiTarget) -> Option<ParamAddress> {
+    /// Resolve the `ParamRef` for a `MidiTarget` (direct Param, FocusedMacro, or LaneGain).
+    pub(crate) fn resolve_target_param(&self, target: MidiTarget) -> Option<ParamRef> {
         match target {
             MidiTarget::Param { address } => Some(address),
             MidiTarget::FocusedMacro { slot } => {
                 self.focused_macro_targets().get(slot).map(|(_, a)| *a)
             }
             MidiTarget::LaneGain { lane_index } => {
-                self.lane_channel_ref(lane_index)
-                    .map(|channel| ParamAddress::Channel {
-                        channel,
-                        param: ChannelParam::Gain,
-                    })
+                self.lane_rack_ref(lane_index).map(|rack| ParamRef::Out {
+                    rack,
+                    param: OutParam::Gain,
+                })
             }
             _ => None,
         }
     }
 
-    fn lane_channel_ref(&self, lane_index: usize) -> Option<ChannelRef> {
+    fn lane_rack_ref(&self, lane_index: usize) -> Option<RackRef> {
         let lane = self.doc.project().lanes.get(lane_index)?;
-        if let Some(inst) = self.instrument(lane.instrument) {
-            return Some(ChannelRef::Channel(inst.channel));
-        }
-        self.doc
-            .project()
-            .mixer
-            .channels
-            .get(lane_index)
-            .map(|c| ChannelRef::Channel(c.id))
+        self.rack(lane.rack).map(|_| RackRef::Rack(lane.rack))
     }
 
     pub(crate) fn current_section_index(&self) -> Option<usize> {
-        let step = if self.transport.playing {
+        let step = if self.session.performance().playing {
             self.song_step_heard() as u32
         } else {
-            self.arrange_ui.step
+            self.workspace.arrange().step
         };
         let heard = self.section_heard_at(u64::from(step))?;
         self.doc
@@ -288,10 +423,11 @@ impl App {
         let profile = self.active_midi_profile();
         let active_sec = self.current_section_index();
         let pending_section = self
-            .live
+            .session
+            .performance()
             .pending_timeline()
             .and_then(|(_, seg)| self.section_starting_at(seg.song));
-        std::array::from_fn(|i| match self.config.midi_pad_mode {
+        std::array::from_fn(|i| match self.config().midi_pad_mode {
             MidiPadMode::Sections => {
                 if let Some(sec) = self.doc.project().sections.get(i) {
                     let is_active = active_sec == Some(i);
@@ -326,21 +462,20 @@ impl App {
             }
             MidiPadMode::Notes => {
                 let note = profile.pad_notes[i];
-                let held = self.input.midi_held.iter().any(|&(n, _)| n == note);
+                let held = self.capture.midi_holds(note);
                 let rgb = if held {
                     (127, 127, 127)
                 } else {
                     NOTE_PAD_COLORS[i]
                 };
-                // If active Rack has multiple zones (e.g. Drum Kit), show the matching zone name!
+                // If active Voice Rack has multiple zones (e.g. Drum Kit), show the matching zone name!
                 let zone_name = self
-                    .jam_instrument()
-                    .or(self.selected_instrument)
-                    .and_then(|id| self.instrument(id))
-                    .filter(|inst| inst.rack.zones.len() > 1)
-                    .and_then(|inst| {
-                        inst.rack
-                            .zones
+                    .jam_rack()
+                    .or_else(|| self.selected_voice_rack_id())
+                    .and_then(|id| self.voice_patch(id))
+                    .filter(|v| v.zones.len() > 1)
+                    .and_then(|v| {
+                        v.zones
                             .iter()
                             .find(|z| (z.low_midi..=z.high_midi).contains(&note))
                             .map(|z| z.name.clone())
@@ -358,8 +493,7 @@ impl App {
         }
         let pads = self.compute_pad_states();
         for (i, (_, rgb, _)) in pads.iter().enumerate() {
-            if self.midi.feedback_cache.pads[i] != Some(*rgb) {
-                self.midi.feedback_cache.pads[i] = Some(*rgb);
+            if self.capture.midi_pad_changed(i, *rgb) {
                 outcome.midi_feedback.push(MidiFeedback::PadRgb {
                     index: i as u8,
                     r: rgb.0,
@@ -370,14 +504,13 @@ impl App {
         }
         let transport_states = [
             (TransportLedKind::Loop, self.playing_loop().is_some()),
-            (TransportLedKind::Stop, !self.transport.playing),
-            (TransportLedKind::Play, self.transport.playing),
-            (TransportLedKind::Record, self.midi.record),
-            (TransportLedKind::Tap, !self.midi.tap_instants.is_empty()),
+            (TransportLedKind::Stop, !self.session.performance().playing),
+            (TransportLedKind::Play, self.session.performance().playing),
+            (TransportLedKind::Record, self.midi().recording()),
+            (TransportLedKind::Tap, self.midi().tapping()),
         ];
         for (idx, (kind, active)) in transport_states.into_iter().enumerate() {
-            if self.midi.feedback_cache.transport[idx] != Some(active) {
-                self.midi.feedback_cache.transport[idx] = Some(active);
+            if self.capture.midi_transport_changed(idx, active) {
                 outcome
                     .midi_feedback
                     .push(MidiFeedback::TransportLed { kind, active });
@@ -387,13 +520,13 @@ impl App {
 
     /// Reset LED diff cache and emit full DAW handshake + welcome OLED + every pad & transport LED.
     pub fn force_midi_feedback_sync(&mut self) -> Vec<MidiFeedback> {
-        self.midi.feedback_cache.reset();
+        self.capture.reset_midi_feedback();
         let mut out = Outcome::default();
         if self.active_midi_feedback_protocol() != FeedbackProtocol::None {
             out.midi_feedback.push(MidiFeedback::InitDawMode(true));
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
-                line2: self.doc.project().title.clone(),
+                line2: self.doc.project().title.to_string(),
                 value_bar: None,
             });
             self.sync_midi_feedback(&mut out);

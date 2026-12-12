@@ -5,32 +5,34 @@
 //! (`cadence-app::view`), making DSP-vs-UI drift and intra-engine duplication
 //! structurally impossible.
 
-pub mod biquad;
-pub mod chorus;
-pub mod delay;
-pub mod dynamics;
-pub mod env;
-pub mod filter;
-pub mod gain;
-pub mod lofi;
-pub mod math;
-pub mod noise;
-pub mod osc;
-pub mod resample;
-pub mod resonator;
-pub mod reverb;
-pub mod sampler_voice;
-pub mod saturate;
-pub mod slice;
+pub(crate) mod biquad;
+pub(crate) mod chorus;
+pub(crate) mod delay;
+pub(crate) mod dynamics;
+pub(crate) mod env;
+pub(crate) mod filter;
+pub(crate) mod gain;
+pub(crate) mod lofi;
+pub(crate) mod math;
+pub(crate) mod noise;
+pub(crate) mod osc;
+pub(crate) mod resample;
+pub(crate) mod resonator;
+pub(crate) mod reverb;
+pub(crate) mod sampler_voice;
+pub(crate) mod saturate;
+pub(crate) mod slice;
 
 #[cfg(test)]
 mod contract_tests;
 
 pub use biquad::{
-    eq_response_db, BiquadCoeffs, DcBlocker, Eq, StereoBiquad, TptOnePoleHpf, TptOnePoleLpf,
+    eq_band_half_gain_edges, eq_response_db, BiquadCoeffs, DcBlocker, Eq, StereoBiquad,
+    TptOnePoleHpf, TptOnePoleLpf, EQ_HIGH_SHELF_HZ, EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ,
+    RBJ_MAX_GAIN_DB,
 };
-pub use chorus::{Chorus, QuadratureLfo};
-pub use delay::{Delay, DelayLine};
+pub use chorus::{eval_quadrature, Chorus, QuadratureLfo};
+pub use delay::{Delay, DelayLine, MonoDelayLine};
 pub use dynamics::{
     limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64, Compressor, Limiter,
     COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB, LIMITER_LOOKAHEAD_SEC,
@@ -43,14 +45,16 @@ pub use filter::{
     acid_accent_amount, acid_filter_decay_ms, acid_ladder_transfer, filter_magnitude,
     filter_magnitude_db, filter_mix_magnitude_db, filter_transfer, filter_velocity_mod,
     one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, RhythmicFilter,
-    Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
+    Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX, SVF_BYPASS_CUTOFF_HZ,
+    SVF_BYPASS_RESONANCE_EPS,
 };
 pub use gain::{
-    apply_fader_gain, apply_pan_balance, apply_strip_gain, channel_gain_to_norm, format_db_fixed,
-    format_db_value, format_gain_db, norm_to_channel_gain, nudge_channel_gain_db,
-    pan_mono_equal_power, pan_mono_equal_power_f64, pan_stereo_balance, pan_stereo_balance_f64,
-    stereo_mid_f32, stereo_mid_f64, stereo_ms_decode_f64, stereo_ms_encode_f64,
-    stereo_ms_width_uncorrelated, stereo_ms_width_uncorrelated_f64, CHANNEL_GAIN_UNITY_NORM,
+    apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,
+    channel_gain_to_norm, duck_recovery_gain, format_db_fixed, format_db_value, format_gain_db,
+    norm_to_channel_gain, nudge_channel_gain_db, pan_mono_equal_power, pan_mono_equal_power_f64,
+    pan_stereo_balance, pan_stereo_balance_f64, stereo_mid_f32, stereo_mid_f64,
+    stereo_ms_decode_f64, stereo_ms_encode_f64, stereo_ms_width_uncorrelated,
+    stereo_ms_width_uncorrelated_f64, StereoMeterBallistics, CHANNEL_GAIN_UNITY_NORM,
     MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
 };
 pub use lofi::{
@@ -58,25 +62,31 @@ pub use lofi::{
     LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ,
 };
 pub use math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
-    decay_coeff_60db_ms, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms, hann_fade_in,
-    hann_fade_out, hermite4_f32, hermite4_f64, lin_to_db, lin_to_db_f64, log_to_norm, midi_to_hz,
-    mix_stereo_f32, mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64,
-    one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32,
-    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, BypassFader, BypassStep, LogSmoother,
-    PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS, CHOKE_MS,
-    DECAY_LN_60DB, FAST_RELEASE_MS, LN_100, NYQUIST_SAFE_RATIO, SMOOTH_SETTLE_EPS_F32,
-    SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
+    apply_stereo_edge_fades, apply_stereo_fade_out, clamp_freq_hz, control_stride_last_tick,
+    control_stride_mask, db_to_lin, db_to_lin_f64, db_to_meter_norm, decay_coeff_60db_ms,
+    decay_factor_secs, flush_denormal_f32, flush_denormal_f64, glide_coeff_ms, hann_fade_in,
+    hann_fade_out, hermite4_f32, hermite4_f64, lerp_f32, lerp_stereo_f32, lin_to_db, lin_to_db_f64,
+    lin_to_meter_norm, linear_fade_out_gain, log_to_norm, midi_to_hz, mix_stereo_f32,
+    mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64, one_pole_alpha_secs,
+    one_pole_coeff_ms, one_pole_decay_ms, peak_follower_step, quantize_pcm_i16, quantize_pcm_i24,
+    sanitize_bpm, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
+    sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32, semitones_to_ratio_f64,
+    smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm, BypassFader, BypassStep,
+    LogSmoother, PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS,
+    CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS,
+    LN_100, MAX_TEMPO_BPM, METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB,
+    METER_SCALE_MARKS, METER_ZERO_DB_NORM, MIN_TEMPO_BPM, NYQUIST_SAFE_RATIO, PCM_24_MAX,
+    SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use noise::{
-    mix_seed, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_REF_SAMPLE_RATE,
+    mix_seed, pink_tilt_db, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
+    NOISE_LPF_BYPASS_HZ, NOISE_REF_SAMPLE_RATE, PINK_TILT_DB_PER_OCTAVE, PINK_TILT_REF_HZ,
     SECONDARY_WEYL_SALT_32,
 };
 pub use osc::{
     fm_depth_from_amount, ideal_waveform, ideal_waveform_f64, oscillator_sample, phase_wrap,
     poly_blamp, poly_blep, step_vco_bank, step_vco_bank_fm_2x, unison_detune_ratio,
-    unison_gain_comp, unison_offsets, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
+    unison_gain_comp, unison_offsets, PhaseClock, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
 };
 pub use resample::resample_stereo;
 pub use resonator::{
@@ -96,10 +106,12 @@ pub use saturate::{
     VOICE_GUARD_KNEE,
 };
 pub use slice::{
-    compute_waveform_peaks_window, default_zero_snap_radius, detect_grid_slices,
-    detect_transient_slices, fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers,
-    slice_regions, snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder,
-    DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
+    compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, default_zero_snap_radius,
+    detect_grid_slices, detect_transient_slices, extract_trimmed_voice_buffers,
+    fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, slice_markers,
+    slice_regions, snap_to_zero_crossing, trim_sample_buffers, LivePeakRecorder, SliceMarker,
+    TrimmedVoiceBuffers, DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS,
+    MAX_TRANSIENT_GAP_MS, MIN_NORMALIZE_TARGET_DBFS, MIN_TRANSIENT_GAP_MS,
 };
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all
@@ -110,10 +122,31 @@ pub trait StereoEffect {
     /// with click-free crossfade and consistent delay/tail handling.
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2];
 
+    /// Fast block-level check for idle-bypassed state (typically delegates to
+    /// [`BypassFader::check_idle_bypass`]).
+    ///
+    /// When `true`, [`StereoEffect::process_block`] sanitizes the buffer in place and
+    /// advances silent state in O(1) without executing per-frame audio DSP.
+    /// Fixed-latency effects (`Limiter`) keep the default `false` so PDC delay stays aligned.
+    #[inline]
+    fn check_idle_bypass(&mut self, _bypassed: bool) -> bool {
+        false
+    }
+
     /// Process a contiguous stereo sub-block in place with bit-exact parity to
     /// frame-by-frame [`StereoEffect::process`].
     #[inline]
     fn process_block(&mut self, buf: &mut [[f32; 2]], bypassed: bool) {
+        if buf.is_empty() {
+            return;
+        }
+        if self.check_idle_bypass(bypassed) {
+            for frame in buf.iter_mut() {
+                *frame = sanitize_frame(*frame);
+            }
+            self.advance_silent_frames(buf.len(), true);
+            return;
+        }
         for frame in buf.iter_mut() {
             *frame = self.process(*frame, bypassed);
         }

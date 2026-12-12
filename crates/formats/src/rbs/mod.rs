@@ -12,12 +12,12 @@
 //!   full non-empty bank `lane.launch` slots, fixed `Pitch::Midi` drum notes with BPM-calibrated
 //!   sub-step TR-909 flams inside flat `NodeBody::Notes`, and Global Shuffle via `TransformOp::Swing`
 //! - `Synths` and `Drums` Group busses, `Echo` Return bus driven via standard post-insert
-//!   `ChannelSend` + `ParamAddress::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
+//!   `ChannelSend` + `ParamRef::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
 //!   and Master/channel `Compressor`
 //! - Musical form detection with loop-region preservation, reusable deduplicated `Section`
 //!   definitions placed as `SectionInstance`s (using relative `Item::Play` / `Item::Silence`),
 //!   event-driven sub-bar Song Mode placements with cross-bar TB-303 slide lookahead, and live
-//!   Master/channel mute & gain, knob/`ChannelParam::Pan`/`ParamAddress::Send`/FX `Values`
+//!   Master/channel mute & gain, knob/`ChannelParam::Pan`/`ParamRef::Send`/FX `Values`
 //!   automation curves (leaving `macros` empty so direct Instrument/Effect knob edits take effect
 //!   immediately)
 
@@ -40,10 +40,10 @@ mod tests;
 pub use model::{
     DrumPattern, MixerChannelInit, MixerInit, RbsHeaderPreview, RbsImportSummary, RbsSong,
     RbsVersion, Tb303Device, Tb303Pattern, Tb303Step, Tr808Device, Tr909Device, TrackEvent,
+    RBS_PATTERN_COUNT,
 };
 
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::config::UserConfig;
 use cadence_core::material::Project;
 use cadence_core::presets::PresetCatalog;
 use parse_iff::{parse_rbs_iff, peek_rbs_iff_header};
@@ -56,12 +56,33 @@ pub(super) const MAX_RBS_POS: u32 = 32_000; // 1000 bars × 32
 
 #[inline]
 pub(super) fn clamp_bpm(bpm: f64) -> f64 {
-    let bounds = cadence_core::material::TEMPO_BPM;
-    bpm.clamp(*bounds.start(), *bounds.end())
+    bpm.clamp(
+        cadence_core::dsp::MIN_TEMPO_BPM,
+        cadence_core::dsp::MAX_TEMPO_BPM,
+    )
 }
 
-/// Maximum `.rbs` file size accepted when reading from disk (16 MiB).
+/// Maximum `.rbs` payload size accepted when reading from disk or memory (16 MiB).
 pub const MAX_RBS_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Scan only local/bundled preset roots without touching host user config (`$HOME`),
+/// keeping convenience byte/file import wrappers deterministic and isolated.
+pub(super) fn bundled_preset_catalog(project_path: Option<&Path>) -> PresetCatalog {
+    crate::presets::discover_from_roots(&crate::presets::bundled_preset_roots(project_path))
+}
+
+fn ensure_rbs_bounds(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        (bytes.len() as u64) <= MAX_RBS_BYTES,
+        "ReBirth .rbs payload ({} bytes) exceeds maximum allowed size ({MAX_RBS_BYTES} bytes)",
+        bytes.len()
+    );
+    ensure!(
+        bytes.len() >= 12,
+        "File is too small to be a ReBirth .rbs song"
+    );
+    Ok(())
+}
 
 /// Inspect an `.rbs` file's header metadata quickly for UI previews without decoding
 /// device patterns (`DEVL`) or full automation tracks (`TRKL` / MIDI CCs).
@@ -76,10 +97,7 @@ pub fn peek_rbs_header(path: &Path) -> Result<RbsHeaderPreview> {
 }
 
 pub fn peek_rbs_header_bytes(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
-    ensure!(
-        bytes.len() >= 12,
-        "File is too small to be a ReBirth .rbs song"
-    );
+    ensure_rbs_bounds(bytes)?;
     if &bytes[0..4] == b"CAT " {
         peek_rbs_iff_header(bytes, fallback)
     } else if &bytes[0..4] == b"MThd" {
@@ -89,8 +107,10 @@ pub fn peek_rbs_header_bytes(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPr
     }
 }
 
+/// Import an `.rbs` file using local/bundled presets (pass an explicit `PresetCatalog`
+/// via [`import_rbs_file_with_presets`] to include user-configured preset directories).
 pub fn import_rbs_file(path: &Path) -> Result<(Project, RbsImportSummary)> {
-    let catalog = PresetCatalog::discover(&[], Some(path), &UserConfig::load_default());
+    let catalog = bundled_preset_catalog(Some(path));
     import_rbs_file_with_presets(path, &catalog)
 }
 
@@ -107,8 +127,10 @@ pub fn import_rbs_file_with_presets(
     import_rbs_bytes_with_presets(&bytes, fallback, catalog)
 }
 
+/// Import an in-memory `.rbs` byte slice using local/bundled presets (pass an explicit
+/// `PresetCatalog` via [`import_rbs_bytes_with_presets`] to include user preset directories).
 pub fn import_rbs_bytes(bytes: &[u8], fallback_title: &str) -> Result<(Project, RbsImportSummary)> {
-    let catalog = PresetCatalog::discover(&[], None, &UserConfig::load_default());
+    let catalog = bundled_preset_catalog(None);
     import_rbs_bytes_with_presets(bytes, fallback_title, &catalog)
 }
 
@@ -129,10 +151,10 @@ pub fn import_rbs_bytes_with_presets(
             .filter(|item| !item.is_silence())
             .count();
     let summary = RbsImportSummary {
-        title: project.title.clone(),
+        title: project.title.to_string(),
         version: song.version,
-        bpm: project.bpm,
-        bars: project.bars,
+        bpm: project.bpm.as_f64(),
+        bars: project.bars.get(),
         song_mode: song.song_mode,
         nodes: project.nodes.len(),
         placements,
@@ -144,10 +166,7 @@ pub fn import_rbs_bytes_with_presets(
 
 /// Parse an `.rbs` binary stream (ReBirth 2.0 IFF `CAT RB40` or ReBirth 1.x `MThd`).
 pub fn parse_rbs(bytes: &[u8]) -> Result<RbsSong> {
-    ensure!(
-        bytes.len() >= 12,
-        "File is too small to be a ReBirth .rbs song"
-    );
+    ensure_rbs_bounds(bytes)?;
     if &bytes[0..4] == b"CAT " {
         parse_rbs_iff(bytes)
     } else if &bytes[0..4] == b"MThd" {
@@ -158,15 +177,21 @@ pub fn parse_rbs(bytes: &[u8]) -> Result<RbsSong> {
 }
 
 pub(super) fn read_u32_be(b: &[u8], off: usize) -> Result<u32> {
+    let end = off
+        .checked_add(4)
+        .context("Offset overflow reading big-endian u32")?;
     let slice = b
-        .get(off..off + 4)
+        .get(off..end)
         .context("Unexpected EOF reading big-endian u32")?;
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 pub(super) fn read_u16_be(b: &[u8], off: usize) -> Result<u16> {
+    let end = off
+        .checked_add(2)
+        .context("Offset overflow reading big-endian u16")?;
     let slice = b
-        .get(off..off + 2)
+        .get(off..end)
         .context("Unexpected EOF reading big-endian u16")?;
     Ok(u16::from_be_bytes([slice[0], slice[1]]))
 }

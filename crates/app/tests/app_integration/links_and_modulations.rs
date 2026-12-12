@@ -5,8 +5,8 @@ use cadence_app::drafts::{DraftField, WorkflowContext, WorkflowDraft, WorkflowKi
 use cadence_app::view::{ControlView, DeckView, OverlayView, PatternDeckView};
 use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, RackTab};
 use cadence_core::material::{NodeBody, NodeType, TransformOp, ValueUnit};
-use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
-use cadence_core::params::{ConductorSlotParam, NodeParam, ParamAddress, VoiceSlotParam};
+use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
+use cadence_core::params::{ConductorSlotParam, NodeParam, ParamRef, VoiceSlotParam};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{ModuleParam, ZoneParam};
 use cadence_core::runtime::AudioSnapshot;
@@ -16,8 +16,7 @@ fn deck_controls(app: &App) -> Vec<ControlView> {
     fv.decks
         .into_iter()
         .find_map(|d| match d.view {
-            DeckView::Instrument(i) => Some(i.controls),
-            DeckView::Object(o) => Some(o.controls),
+            DeckView::Rack(r) => Some(r.controls),
             DeckView::Effect(e) => Some(e.controls),
             _ => None,
         })
@@ -38,28 +37,25 @@ fn pattern_view(app: &App) -> PatternDeckView {
 #[test]
 fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     let mut app = demo_app();
-    let saw_id = app.project().instruments[0].id;
-    let lead_ch = app.project().mixer.channels[0].id;
+    let saw_id = app.project().voice_racks().next().unwrap().id;
+    let saw_ref = RackRef::Rack(saw_id);
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert in demo")
         .id;
 
-    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `&` -> bind to M2.
-    app.press_keys(["g", "i"]).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(saw_id));
+    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `G → f → d` -> bind to M2.
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(saw_ref));
     let cutoff_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::Cutoff,
                     ..
                 })
@@ -69,10 +65,10 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     let ControlTarget::Param(cutoff_addr) = app.control_descriptors()[cutoff_idx].target else {
         unreachable!();
     };
-    app.control_cursor = cutoff_idx;
+    app.set_control_cursor(cutoff_idx);
 
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M2"),
@@ -85,7 +81,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .macro_control(1)
         .is_some_and(|m| m.bindings.iter().any(|b| b.target == cutoff_addr)));
 
-    // Driver pill `M2` must appear on Cutoff row, and `gi` LINKS must list the Macro binding with param name!
+    // Driver pill `M2` must appear on Cutoff row, and Rack LINKS must list the Macro binding with param name!
     let controls = deck_controls(&app);
     let cutoff_view = controls
         .iter()
@@ -101,12 +97,12 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         controls.iter().any(|c| {
             c.module == "LINKS" && c.label.contains("M2") && c.label.contains("Cutoff")
         }),
-        "expected gi LINKS row showing M2 + Cutoff"
+        "expected Rack LINKS row showing M2 + Cutoff"
     );
 
-    // 2. Press `gl` on Cutoff again -> attach song-clock Modulation!
+    // 2. Press `G → f → d` on Cutoff again -> attach song-clock Modulation!
     app.press_keys([
-        cadence_app::KeyStep::text("gl/Attach song-clock Modulation"),
+        cadence_app::KeyStep::text("gfd/Attach song-clock Modulation"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -115,15 +111,15 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.project().modulations.iter().any(|m| {
-        m.target
-            .as_instrument()
-            .is_some_and(|(instrument, _)| instrument == saw_id)
-    }));
+    assert!(app
+        .project()
+        .modulations
+        .iter()
+        .any(|m| m.target.as_voice().is_some_and(|(rack, _)| rack == saw_id)));
 
-    // 3. Press `&` on Cutoff -> Jump to driving Values node, inspect consumer chips, press `&` -> jump back!
+    // 3. Press `G → f → d` on Cutoff -> Jump to driving Values node, inspect consumer chips, press `G → f → d` -> jump back!
     app.press_keys([
-        cadence_app::KeyStep::text("&/Jump to Mod node"),
+        cadence_app::KeyStep::text("gfd/Jump to Mod node"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -135,15 +131,15 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         "Values node driving a modulation must show downstream consumer chips"
     );
     app.press_keys([
-        cadence_app::KeyStep::text("&/Saw"),
+        cadence_app::KeyStep::text("gfd/Saw"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.detail, Detail::Instrument(saw_id));
+    assert_eq!(app.detail(), Detail::Rack(saw_ref));
     assert!(matches!(
         app.control_descriptors()
-            .get(app.control_cursor)
+            .get(app.control_cursor())
             .map(|c| c.target.clone()),
         Some(ControlTarget::Param(addr)) if addr == cutoff_addr
     ));
@@ -154,46 +150,51 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 1, .. }))
         .expect("MacroBinding control in gi LINKS");
-    app.control_cursor = link_idx;
+    app.set_control_cursor(link_idx);
     app.press_keys(["x"]).unwrap();
     assert!(app
         .project()
         .macro_control(1)
         .is_some_and(|m| m.bindings.is_empty()));
 
-    // 5. Verify `&` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
-    app.rack_ui.tab = RackTab::Patchbay;
-    let first_cab = app.instrument(saw_id).unwrap().rack.zones[0].cables[0].id;
-    app.rack_ui.patchbay_cable_id = Some(first_cab);
-    app.press_keys(["&"]).unwrap();
+    // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
+    app.set_rack_tab(RackTab::Patchbay);
+    let first_cab = app.voice_patch(saw_id).unwrap().zones[0].cables[0].id;
+    app.apply_pointer_op(
+        crate::common::focused_source(&app)
+            .sound(cadence_app::pointer::SoundOp::SelectRackCable(first_cab)),
+    )
+    .unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    app.rack_ui.tab = RackTab::Zones;
+    app.set_rack_tab(RackTab::Zones);
     let zone_gain_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Zone {
+                ControlTarget::Param(ParamRef::Zone {
                     param: ZoneParam::Gain,
                     ..
                 })
             )
         })
         .expect("Zone Gain control");
-    app.control_cursor = zone_gain_idx;
-    app.press_keys(["&"]).unwrap();
+    app.set_control_cursor(zone_gain_idx);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 6. Verify `&` from Mixer Fader/Pan -> binds Lead Gain to M3, and Detail::Channel shows `M3` pill!
-    app.press_keys(["g", "m"]).unwrap();
-    app.selected_channel = ChannelRef::Channel(lead_ch);
-    app.view_state.mixer_slot = MixerSlot::Fader;
+    // 6. Verify `G → f → d` from Mixer Fader/Pan -> binds Saw Out Gain to M3, and Detail::Rack shows `M3` pill!
+    app.press_keys(["4"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(saw_ref))
+        .unwrap();
+    app.set_mixer_slot(MixerSlot::Fader);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M3"),
@@ -201,49 +202,45 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.project().macro_control(2).is_some_and(|m| {
-        m.bindings.iter().any(|b| {
-            b.target
-                == ParamAddress::Channel {
-                    channel: ChannelRef::Channel(lead_ch),
-                    param: ChannelParam::Gain,
-                }
-        })
-    }));
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(lead_ch),
-    })
-    .unwrap();
-    let ch_controls = deck_controls(&app);
-    let ch_gain = ch_controls
+    let saw_out_gain = ParamRef::Out {
+        rack: saw_ref,
+        param: OutParam::Gain,
+    };
+    assert!(app
+        .project()
+        .macro_control(2)
+        .is_some_and(|m| m.bindings.iter().any(|b| b.target == saw_out_gain)));
+    app.apply(Action::SelectRack { rack: saw_ref }).unwrap();
+    let rack_controls = deck_controls(&app);
+    let out_gain = rack_controls
         .iter()
-        .find(|c| c.label == "Trim")
-        .expect("Channel Gain (Trim) ControlView");
+        .find(|c| c.address == Some(saw_out_gain))
+        .expect("Rack Out Gain ControlView");
     assert!(
-        ch_gain.driver_pills.iter().any(|p| p == "M3"),
-        "Detail::Channel Gain must display M3 driver pill, got {:?}",
-        ch_gain.driver_pills
+        out_gain.driver_pills.iter().any(|p| p == "M3"),
+        "Detail::Rack Out Gain must display M3 driver pill, got {:?}",
+        out_gain.driver_pills
     );
 
     // 7. Verify `&` from Detail::Effect (Delay Mix) -> binds to M4 and shows `M4` pill!
     app.open_effect(delay_id).unwrap();
-    assert_eq!(app.detail, Detail::Effect(delay_id));
+    assert_eq!(app.detail(), Detail::Effect(delay_id));
     let mix_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Effect {
+                ControlTarget::Param(ParamRef::Effect {
                     param: EffectParam::Mix,
                     ..
                 })
             )
         })
         .expect("Delay Mix control");
-    app.control_cursor = mix_idx;
+    app.set_control_cursor(mix_idx);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M4"),
@@ -262,22 +259,27 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         mix_view.driver_pills
     );
 
-    // 8. Verify `&` on a Values node from Bank Material (`gb`) opens downstream consumers menu!
+    // 8. Verify `G → f → d` on a Values node from Bank Material (`G → w`) opens downstream consumers menu!
     let val_node_id = app
         .project()
         .modulations
         .iter()
-        .find(|m| {
-            m.target
-                .as_instrument()
-                .is_some_and(|(instrument, _)| instrument == saw_id)
-        })
+        .find(|m| m.target.as_voice().is_some_and(|(rack, _)| rack == saw_id))
         .unwrap()
         .node;
-    app.press_keys(["g", "b"]).unwrap();
-    app.view_state.bank_mode = cadence_app::BankMode::Material;
-    app.selected_node = Some(val_node_id);
-    app.press_keys(["&"]).unwrap();
+    app.apply(Action::SelectNode { node: val_node_id }).unwrap();
+    app.press_keys(["g", "w"]).unwrap();
+    let index = app
+        .visible_nodes()
+        .iter()
+        .position(|node| node.id == val_node_id)
+        .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+        index,
+        open: false,
+    })
+    .unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 }
@@ -286,33 +288,33 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
 fn per_note_control_transform_crud_driver_pills_and_undo() {
     let mut app = demo_app();
     let lead_lane_id = app.project().lanes[0].id;
-    let saw_id = app.lane(lead_lane_id).unwrap().instrument;
+    let saw_id = app.lane(lead_lane_id).unwrap().rack;
     let first_pl_id = app.lane(lead_lane_id).unwrap().placements[0].id;
     let first_pl_orig_node = app.lane(lead_lane_id).unwrap().placements[0].node;
     let nodes_before = app.project().nodes.len();
 
-    // 1. Open Detail::Instrument(Saw), focus Filter Cutoff, press `&` ->
+    // 1. Open Detail::Rack(Saw), focus Filter Cutoff, press `&` ->
     //    `+ Add per-note Control 'cutoff'…` -> choose `Lead · B1 Motif` -> `+ New inline Values curve`
     //    (atomic 1-transaction creation of inline curve + unnamed Control stage!).
-    app.open_instrument(saw_id).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(saw_id));
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(saw_id)));
     let cutoff_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::Cutoff,
                     ..
                 })
             )
         })
         .expect("Cutoff control on Saw");
-    app.control_cursor = cutoff_idx;
+    app.set_control_cursor(cutoff_idx);
 
     app.press_keys([
-        cadence_app::KeyStep::text("&/Add per-note Control"),
+        cadence_app::KeyStep::text("gfd/Add per-note Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/Lead · B1"),
@@ -323,7 +325,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(
         app.project().nodes.len(),
         nodes_before + 2,
@@ -356,10 +358,10 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         other => panic!("expected active Control('cutoff') stage, got {other:?}"),
     };
     assert!(app.pattern_canvas_focused());
-    assert_eq!(app.selected_node, Some(curve_id));
+    assert_eq!(app.selected_node(), Some(curve_id));
 
     // Unified `param_is_controlled` + driver pills must mark Cutoff controlled by `Ctrl:Lead`!
-    app.open_instrument(saw_id).unwrap();
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
     let saw_controls = deck_controls(&app);
     let cutoff = saw_controls
         .iter()
@@ -372,7 +374,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         cutoff.driver_pills
     );
 
-    // 2. Focus the ControlStage row inside Detail::Instrument LINKS:
+    // 2. Focus the ControlStage row inside Detail::Rack LINKS:
     //    `Enter` jumps to curve node, `&` toggles bypass (removing pill while bypassed),
     //    and `x` unwraps + collects inline nodes with single Undo!
     let ctrl_row = app
@@ -385,17 +387,17 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
                     if stage == stage_id && curve == curve_id
             )
         })
-        .expect("ControlStage row in Detail::Instrument LINKS");
-    app.control_cursor = ctrl_row;
+        .expect("ControlStage row in Detail::Rack LINKS");
+    app.set_control_cursor(ctrl_row);
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
-    assert_eq!(app.selected_node, Some(curve_id));
+    assert_eq!(app.selected_node(), Some(curve_id));
 
-    // Re-open Detail::Instrument, focus ControlStage, `&` -> Bypass Control cutoff.
-    app.open_instrument(saw_id).unwrap();
-    app.control_cursor = ctrl_row;
+    // Re-open Detail::Rack, focus ControlStage, `G → f → d` -> Bypass Control cutoff.
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.set_control_cursor(ctrl_row);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bypass Control"),
+        cadence_app::KeyStep::text("gfd/Bypass Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -414,10 +416,10 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         bypassed_cutoff.driver_pills
     );
 
-    // Re-enable via `&` -> Enable Control cutoff.
-    app.control_cursor = ctrl_row;
+    // Re-enable via `G → f → d` -> Enable Control cutoff.
+    app.set_control_cursor(ctrl_row);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Enable Control"),
+        cadence_app::KeyStep::text("gfd/Enable Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -425,7 +427,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     assert!(!app.node(stage_id).unwrap().body.is_bypassed());
 
     // Direct `x` unwraps the Control stage and collects both unnamed nodes; `u` restores them!
-    app.control_cursor = ctrl_row;
+    app.set_control_cursor(ctrl_row);
     app.press_keys(["x"]).unwrap();
     assert_eq!(
         app.lane(lead_lane_id)
@@ -461,66 +463,69 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
 fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_automatable_zone_params(
 ) {
     let mut app = demo_app();
-    let bass_ch = app
+    let bass_rack = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Bass")
-        .expect("Bass channel")
+        .find(|r| r.name == "Low voice")
+        .expect("Low voice rack")
         .id;
-    let music_ch = app
+    let music_rack = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Music")
-        .expect("Music group channel")
+        .find(|r| r.name == "Music")
+        .expect("Music bus rack")
         .id;
     let echo_ret = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Echo")
+        .find(|r| r.name == "Echo")
         .expect("Echo return")
         .id;
 
-    // 1. From Mixer (`gm`) on Bass channel Pan slot, `ny` must pre-fill Bass Pan (NOT background Saw instrument!).
-    app.press_keys(["g", "m"]).unwrap();
-    app.selected_channel = ChannelRef::Channel(bass_ch);
-    app.view_state.mixer_slot = MixerSlot::Pan;
+    // 1. From Mixer (`4`) on Low voice Pan slot, `Ctrl+n → y` must pre-fill Low voice Out Pan (NOT background Saw!).
+    app.press_keys(["4"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(bass_rack),
+    ))
+    .unwrap();
+    app.set_mixer_slot(MixerSlot::Pan);
     let mods_before = app.project().modulations.len();
-    app.press_keys(["n", "y", "Enter", "Enter", "Enter", "Enter"])
+    app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.project().modulations.len(), mods_before + 1);
     assert_eq!(
         app.project().modulations.last().unwrap().target,
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(bass_ch),
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: RackRef::Rack(bass_rack),
+            param: OutParam::Pan,
         }
     );
 
-    // 2. From Mixer (`gm`) on Music channel Send slot (Music -> Echo), `ny` pre-fills Send target!
-    app.selected_channel = ChannelRef::Channel(music_ch);
-    app.view_state.mixer_slot = MixerSlot::Send(0);
-    app.press_keys(["n", "y", "Enter", "Enter", "Enter", "Enter"])
+    // 2. From Mixer (`4`) on Music bus Send slot (Music -> Echo), `Ctrl+n → y` pre-fills Send target!
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(music_rack),
+    ))
+    .unwrap();
+    app.set_mixer_slot(MixerSlot::Send(0));
+    app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(
         app.project().modulations.last().unwrap().target,
-        ParamAddress::Send {
-            channel: ChannelRef::Channel(music_ch),
+        ParamRef::Send {
+            rack: RackRef::Rack(music_rack),
             target: echo_ret
         }
     );
 
-    // 3. Targeting an unconfigured Macro slot (M8) via `ny` atomically creates M8 + Modulation in one transaction!
+    // 3. Targeting an unconfigured Macro slot (M8) via `Ctrl+n → y` atomically creates M8 + Modulation in one transaction!
     // Macro target skips ModParam: /M8<Enter> locks filter, <Enter> selects M8, <Enter> commits Name.
     assert!(app.project().macro_control(7).is_none());
     app.press_keys([
-        cadence_app::KeyStep::stroke("n"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::stroke("y"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M8"),
@@ -529,11 +534,11 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.project().macro_control(7).is_some());
     assert_eq!(
         app.project().modulations.last().unwrap().target,
-        ParamAddress::Macro { index: 7 }
+        ParamRef::Macro { index: 7 }
     );
     // Single Undo removes BOTH the Modulation and the auto-created M8 slot!
     app.apply(Action::Undo).unwrap();
@@ -542,13 +547,13 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         .project()
         .modulations
         .iter()
-        .all(|m| m.target != ParamAddress::Macro { index: 7 }));
+        .all(|m| m.target != ParamRef::Macro { index: 7 }));
 
     // 4. Verify `WorkflowDraft` `DraftField::ModParam` derives ZoneParam choices from `ZoneParam::ALL.filter(is_automatable)`.
     let project = app.project();
     let presets = PresetCatalog::empty();
     let ctx = WorkflowContext {
-        instrument: Some(project.instruments[0].id),
+        rack: Some(RackRef::Rack(project.racks[0].id)),
         ..WorkflowContext::default()
     };
     let mut draft = WorkflowDraft::new(WorkflowKind::Modulation, project, ctx, &presets);
@@ -575,20 +580,16 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     let mut app = demo_app();
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert in demo")
         .id;
-    let lead_ch = app.project().mixer.channels[0].id;
+    let lead_rack = app.project().racks[0].id;
     let echo_ret = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Echo")
+        .find(|r| r.name == "Echo")
         .expect("Echo return")
         .id;
     let val_node = app
@@ -604,7 +605,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .id;
 
     // Bind Delay Mix to M2 (binding 0) and attach a song-clock Modulation to Delay Feedback.
-    let delay_mix = ParamAddress::Effect {
+    let delay_mix = ParamRef::Effect {
         device: delay_id,
         param: EffectParam::Mix,
     };
@@ -617,7 +618,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "DelayFbAuto".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Feedback,
         },
@@ -627,7 +628,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
 
     // 1. Inspect Detail::Effect LINKS rows: must emit typed ModulationLink and MacroBinding targets.
     app.open_effect(delay_id).unwrap();
-    assert_eq!(app.detail, Detail::Effect(delay_id));
+    assert_eq!(app.detail(), Detail::Effect(delay_id));
     let mod_idx = app
         .control_descriptors()
         .iter()
@@ -652,36 +653,36 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         })
         .expect("Detail::Effect MacroBinding row");
 
-    // `&` and `gl` open Links menu on both Effect LINKS rows.
-    app.control_cursor = mod_idx;
-    app.press_keys(["&"]).unwrap();
+    // `G → f → d` opens Links menu on both Effect LINKS rows.
+    app.set_control_cursor(mod_idx);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    app.control_cursor = mac_idx;
-    app.press_keys(["g", "l"]).unwrap();
+    app.set_control_cursor(mac_idx);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     // `Enter` on Effect MacroBinding jumps directly to Macros on exact slot & binding index!
-    app.control_cursor = mac_idx;
+    app.set_control_cursor(mac_idx);
     app.press_keys(["Enter"]).unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state.macro_cursor, 1);
-    assert_eq!(app.view_state.macro_binding_cursor, Some(0));
+    assert_eq!(app.macro_ui().slot(), 1);
+    assert_eq!(app.macro_ui().binding(), Some(0));
 
-    // `gs` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
+    // `G → e → s` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
     app.open_effect(delay_id).unwrap();
-    app.control_cursor = mod_idx;
-    app.press_keys(["g", "s"]).unwrap();
+    app.set_control_cursor(mod_idx);
+    app.press_keys(["g", "e", "s"]).unwrap();
     assert!(app.pattern_canvas_focused());
-    assert_eq!(app.selected_node, Some(val_node));
+    assert_eq!(app.selected_node(), Some(val_node));
 
     app.open_effect(delay_id).unwrap();
-    app.control_cursor = mod_idx;
+    app.set_control_cursor(mod_idx);
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
-    assert_eq!(app.selected_node, Some(val_node));
+    assert_eq!(app.selected_node(), Some(val_node));
 
     // `x` unlinks both ModulationLink and MacroBinding cleanly on Detail::Effect.
     app.open_effect(delay_id).unwrap();
@@ -690,7 +691,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::ModulationLink { .. }))
         .unwrap();
-    app.control_cursor = mod_idx;
+    app.set_control_cursor(mod_idx);
     app.press_keys(["x"]).unwrap();
     assert!(!app
         .project()
@@ -703,25 +704,25 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 1, .. }))
         .unwrap();
-    app.control_cursor = mac_idx;
+    app.set_control_cursor(mac_idx);
     app.press_keys(["x"]).unwrap();
     assert!(app
         .project()
         .macro_control(1)
         .is_some_and(|m| m.bindings.is_empty()));
 
-    // 2. Detail::Channel Macro LINKS rows for Gain, Pan, and Send + Enter jump + x unbind!
+    // 2. Detail::Rack Macro LINKS rows for Out Gain, Out Pan, and Send + Enter jump + x unbind!
     for addr in [
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(lead_ch),
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: RackRef::Rack(lead_rack),
+            param: OutParam::Gain,
         },
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(lead_ch),
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: RackRef::Rack(lead_rack),
+            param: OutParam::Pan,
         },
-        ParamAddress::Send {
-            channel: ChannelRef::Channel(lead_ch),
+        ParamRef::Send {
+            rack: RackRef::Rack(lead_rack),
             target: echo_ret,
         },
     ] {
@@ -734,12 +735,12 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .unwrap();
     }
 
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(lead_ch),
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(lead_rack),
     })
     .unwrap();
-    assert_eq!(app.detail, Detail::Channel(ChannelRef::Channel(lead_ch)));
-    let ch_macro_rows: Vec<(usize, String)> = app
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lead_rack)));
+    let rack_macro_rows: Vec<(usize, String)> = app
         .control_descriptors()
         .iter()
         .enumerate()
@@ -747,30 +748,32 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .map(|(i, c)| (i, c.label.clone()))
         .collect();
     assert_eq!(
-        ch_macro_rows.len(),
+        rack_macro_rows.len(),
         3,
-        "Detail::Channel must emit LINKS rows for Channel Gain, Pan, and Send macro bindings: {ch_macro_rows:?}"
+        "Detail::Rack must emit LINKS rows for Out Gain, Out Pan, and Send macro bindings: {rack_macro_rows:?}"
     );
-    assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Gain")));
-    assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Pan")));
-    assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Send → Echo")));
+    assert!(rack_macro_rows.iter().any(|(_, l)| l.contains("Gain")));
+    assert!(rack_macro_rows.iter().any(|(_, l)| l.contains("Pan")));
+    assert!(rack_macro_rows
+        .iter()
+        .any(|(_, l)| l.contains("Send → Echo")));
 
-    // `&` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
-    app.control_cursor = ch_macro_rows[1].0;
-    app.press_keys(["&"]).unwrap();
+    // `G → f → d` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
+    app.set_control_cursor(rack_macro_rows[1].0);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     app.press_keys(["Enter"]).unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state.macro_cursor, 2);
-    assert_eq!(app.view_state.macro_binding_cursor, Some(1));
+    assert_eq!(app.macro_ui().slot(), 2);
+    assert_eq!(app.macro_ui().binding(), Some(1));
 
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(lead_ch),
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(lead_rack),
     })
     .unwrap();
-    app.control_cursor = ch_macro_rows[2].0;
+    app.set_control_cursor(rack_macro_rows[2].0);
     app.press_keys(["x"]).unwrap();
     assert_eq!(app.project().macro_control(2).unwrap().bindings.len(), 2);
 }
@@ -778,7 +781,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
 #[test]
 fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     let mut app = demo_app();
-    let saw_id = app.project().instruments[0].id;
+    let saw_id = app.project().voice_racks().next().unwrap().id;
     let val_node = app
         .project()
         .nodes
@@ -791,13 +794,15 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .expect("Values node")
         .id;
 
-    // 1. Macros `&` on M1 dial header opens driving Modulation menu -> attach song-clock mod to M1!
-    app.press_keys(["g", "k", "1"]).unwrap();
+    // 1. Macros `G → f → d` on M1 dial header opens driving Modulation menu -> attach song-clock mod to M1!
+    app.press_keys(["g", "e", "1"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
+        .unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state.macro_cursor, 0);
-    app.press_keys(["&"]).unwrap();
+    assert_eq!(app.macro_ui().slot(), 0);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    let picker = app.picker_view().expect("Macros & links picker");
+    let picker = app.picker_view().expect("Macros links picker");
     assert!(
         picker
             .items
@@ -815,30 +820,29 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "Macro1Mod".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: val_node,
     })
     .unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("&/Jump to node"),
+        cadence_app::KeyStep::text("gfd/Jump to node"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert!(app.pattern_canvas_focused());
-    assert_eq!(app.selected_node, Some(val_node));
+    assert_eq!(app.selected_node(), Some(val_node));
 
     // 2. FilterEnv `&` and `x`: add a Filter insert, bind custom env_node_id, test `&` menu & `x` unlink!
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
     let filter_id = app
         .project()
-        .mixer
         .master
-        .inserts
+        .chain
         .last()
         .expect("Filter on master")
         .id;
@@ -848,7 +852,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == filter_id))
         .expect("FilterEnvSource row");
-    app.control_cursor = env_src_idx;
+    app.set_control_cursor(env_src_idx);
     // Bind custom Values node as Filter env source.
     app.apply(Action::SetFilterEnvSource {
         device: filter_id,
@@ -859,9 +863,9 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         app.effect(filter_id).unwrap().1.kind,
         EffectKind::Filter(fp) if fp.env_node_id == Some(val_node)
     ));
-    // `&` opens FilterEnv links menu with Jump + Unlink options.
-    app.control_cursor = env_src_idx;
-    app.press_keys(["&"]).unwrap();
+    // `G → f → d` opens FilterEnv links menu with Jump + Unlink options.
+    app.set_control_cursor(env_src_idx);
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let fp_picker = app.picker_view().unwrap();
     assert!(fp_picker
@@ -887,7 +891,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
 
     // Direct `x` on FilterEnvSource unlinks cleanly back to Groove Bank!
     app.open_effect(filter_id).unwrap();
-    app.control_cursor = env_src_idx;
+    app.set_control_cursor(env_src_idx);
     app.press_keys(["x"]).unwrap();
     assert!(matches!(
         app.effect(filter_id).unwrap().1.kind,
@@ -900,29 +904,29 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .project()
         .lanes
         .iter()
-        .find(|l| l.instrument == saw_id)
+        .find(|l| l.rack == saw_id)
         .expect("Saw lane");
     assert!(lead_lane.placements.len() >= 2);
     let second_pl_id = lead_lane.placements[1].id;
     let second_pl_bar = lead_lane.placements[1].start_step / 16 + 1;
 
-    app.open_instrument(saw_id).unwrap();
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
     let cutoff_idx = app
         .control_descriptors()
         .iter()
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::Cutoff,
                     ..
                 })
             )
         })
         .expect("Cutoff control");
-    app.control_cursor = cutoff_idx;
+    app.set_control_cursor(cutoff_idx);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Add per-note Control"),
+        cadence_app::KeyStep::text("gfd/Add per-note Control"),
         "Enter".into(),
         "Enter".into(),
         cadence_app::KeyStep::text(format!("/B{second_pl_bar}")),
@@ -933,7 +937,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     let wrapped_node = app.placement(second_pl_id).unwrap().1.node;
     assert!(
         matches!(
@@ -950,18 +954,18 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
 #[test]
 fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     let mut app = demo_app();
-    let saw_id = app.project().instruments[0].id;
+    let saw_id = app.project().voice_racks().next().unwrap().id;
     // Duplicate zone so Saw has 2 zones (making zone deletion otherwise possible via `x`).
-    app.open_instrument(saw_id).unwrap();
-    app.rack_ui.tab = RackTab::Zones;
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.set_rack_tab(RackTab::Zones);
     app.press_keys(["d"]).unwrap();
-    let zones_before = app.instrument(saw_id).unwrap().rack.zones.len();
+    let zones_before = app.voice_patch(saw_id).unwrap().zones.len();
     assert_eq!(zones_before, 2);
 
     // Bind active zone's Gain to M4 so a LINKS MacroBinding row appears inside RackTab::Zones!
-    let zone0_id = app.instrument(saw_id).unwrap().rack.zones[0].id;
-    let zone_gain = ParamAddress::Zone {
-        instrument: saw_id,
+    let zone0_id = app.voice_patch(saw_id).unwrap().zones[0].id;
+    let zone_gain = ParamRef::Zone {
+        rack: saw_id,
         zone: zone0_id,
         param: ZoneParam::Gain,
     };
@@ -975,18 +979,18 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     assert_eq!(app.project().macro_control(3).unwrap().bindings.len(), 1);
 
     // Focus the MacroBinding LINKS row inside Zones tab and press `x`.
-    app.rack_ui.tab = RackTab::Zones;
+    app.set_rack_tab(RackTab::Zones);
     let link_idx = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 3, .. }))
         .expect("MacroBinding LINKS row inside RackTab::Zones");
-    app.control_cursor = link_idx;
+    app.set_control_cursor(link_idx);
     app.press_keys(["x"]).unwrap();
 
     // Must unlink the Macro binding WITHOUT deleting the active Zone!
     assert_eq!(
-        app.instrument(saw_id).unwrap().rack.zones.len(),
+        app.voice_patch(saw_id).unwrap().zones.len(),
         zones_before,
         "x on a LINKS row in Rack Zones must NOT delete the active Zone"
     );
@@ -1003,18 +1007,18 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
 #[test]
 fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
     let mut app = demo_app();
-    let saw_id = app.project().instruments[0].id;
+    let saw_id = app.project().voice_racks().next().unwrap().id;
     // Clear all panel_pins on Saw to verify Rack target still lands on Panel slot 0.
-    let mut unpinned = app.instrument(saw_id).unwrap().rack.clone();
+    let mut unpinned = app.voice_patch(saw_id).unwrap().clone();
     unpinned.panel_pins.clear();
-    app.apply(Action::SetRack {
-        instrument: saw_id,
-        rack: unpinned,
+    app.apply(Action::SetRackPatch {
+        rack: saw_id,
+        patch: unpinned,
     })
     .unwrap();
-    assert!(app.instrument(saw_id).unwrap().rack.panel_pins.is_empty());
+    assert!(app.voice_patch(saw_id).unwrap().panel_pins.is_empty());
 
-    let zone0 = &app.instrument(saw_id).unwrap().rack.zones[0];
+    let zone0 = &app.voice_patch(saw_id).unwrap().zones[0];
     let z0_id = zone0.id;
     let mod_id = zone0
         .modules
@@ -1023,26 +1027,22 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .expect("Filter module")
         .id;
     let cab_id = zone0.cables[0].id;
-    let lead_ch = app.project().mixer.channels[0].id;
+    let lead_rack = saw_id;
     let echo_ret = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Echo")
+        .find(|r| r.name == "Echo")
         .expect("Echo return")
         .id;
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert")
         .id;
 
-    // Wrap Lead's first placement in a Transpose stage so we also have a ParamAddress::Node target.
+    // Wrap Lead's first placement in a Transpose stage so we also have a ParamRef::Node target.
     let lead_lane_id = app.project().lanes[0].id;
     let first_pl_id = app.project().lanes[0].placements[0].id;
     app.apply(Action::Wrap {
@@ -1057,36 +1057,36 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
 
     // 7 Sound targets bound on M5 (index 4).
     let sound_targets = vec![
-        ParamAddress::Rack {
-            instrument: saw_id,
+        ParamRef::Rack {
+            rack: saw_id,
             param: cadence_core::rack::RackParam::Gain,
         },
-        ParamAddress::Zone {
-            instrument: saw_id,
+        ParamRef::Zone {
+            rack: saw_id,
             zone: z0_id,
             param: ZoneParam::Gain,
         },
-        ParamAddress::Module {
-            instrument: saw_id,
+        ParamRef::Module {
+            rack: saw_id,
             zone: z0_id,
             module: mod_id,
             param: ModuleParam::Cutoff,
         },
-        ParamAddress::Cable {
-            instrument: saw_id,
+        ParamRef::Cable {
+            rack: saw_id,
             zone: z0_id,
             cable: cab_id,
         },
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Mix,
         },
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(lead_ch),
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: RackRef::Rack(lead_rack),
+            param: OutParam::Pan,
         },
-        ParamAddress::Send {
-            channel: ChannelRef::Channel(lead_ch),
+        ParamRef::Send {
+            rack: RackRef::Rack(lead_rack),
             target: echo_ret,
         },
     ];
@@ -1100,20 +1100,24 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .unwrap();
     }
 
-    // 4 Score targets bound on M6 (index 5).
+    // 5 Score targets bound on M6 (index 5).
     let score_targets = vec![
-        ParamAddress::Node {
+        ParamRef::Node {
             node: tr_node_id,
             param: NodeParam::Transpose,
         },
-        ParamAddress::Lane {
+        ParamRef::Lane {
             lane: lead_lane_id,
             slot: VoiceSlotParam::Transpose,
         },
-        ParamAddress::Song {
+        ParamRef::Placement {
+            placement: first_pl_id,
+            slot: VoiceSlotParam::Dynamics,
+        },
+        ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         },
-        ParamAddress::Section {
+        ParamRef::Section {
             section: first_section_id,
             slot: ConductorSlotParam::Tempo,
         },
@@ -1128,78 +1132,268 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .unwrap();
     }
 
-    for (macro_key, targets) in [("5", sound_targets), ("6", score_targets)] {
+    for (macro_idx, targets) in [(4u8, sound_targets), (5u8, score_targets)] {
         for (b_idx, &addr) in targets.iter().enumerate() {
-            app.press_keys(["g", "k", macro_key]).unwrap();
-            app.view_state.macro_binding_cursor = Some(b_idx);
+            app.press_keys(["g", "e", "1"]).unwrap();
+            app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+                index: macro_idx,
+                binding: b_idx,
+            })
+            .unwrap();
             app.press_keys(["Enter"]).unwrap();
             match addr {
-                ParamAddress::Rack { instrument, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Instrument(instrument));
+                ParamRef::Rack { rack, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack)));
                     assert_eq!(
-                        app.rack_ui.tab,
+                        app.rack_ui().tab,
                         RackTab::Panel,
                         "Rack param must open Panel slot 0 even with zero panel_pins"
                     );
-                    assert_eq!(app.rack_ui.panel_slot, 0);
+                    assert_eq!(app.rack_ui().panel_slot, 0);
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Zone { instrument, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Instrument(instrument));
-                    assert_eq!(app.rack_ui.tab, RackTab::Zones);
+                ParamRef::Zone { rack, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack)));
+                    assert_eq!(app.rack_ui().tab, RackTab::Zones);
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Module { instrument, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Instrument(instrument));
-                    assert_eq!(app.rack_ui.tab, RackTab::Panel);
+                ParamRef::Module { rack, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack)));
+                    assert_eq!(app.rack_ui().tab, RackTab::Panel);
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Cable {
-                    instrument, cable, ..
-                } => {
-                    assert_eq!(app.detail, Detail::Instrument(instrument));
-                    assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-                    assert_eq!(app.rack_ui.patchbay_cable_id, Some(cable));
+                ParamRef::Cable { rack, cable, .. } => {
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack)));
+                    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
+                    assert_eq!(app.rack_ui().patchbay_cable_id, Some(cable));
                 }
-                ParamAddress::Effect { device, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Effect(device));
+                ParamRef::Effect { device, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Effect(device));
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Channel(channel));
+                ParamRef::Out { rack, .. }
+                | ParamRef::Send { rack, .. }
+                | ParamRef::RackMod { rack, .. }
+                | ParamRef::RackModLink { rack, .. } => {
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert_eq!(app.detail(), Detail::Rack(rack));
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Node { node, .. } => {
+                ParamRef::Node { node, .. } => {
                     assert!(app.pattern_canvas_focused());
-                    assert_eq!(app.selected_node, Some(node));
+                    assert_eq!(app.selected_node(), Some(node));
                 }
-                ParamAddress::Lane { lane, .. } => {
-                    let focused_target =
-                        app.control_descriptors()[app.control_cursor].target.clone();
-                    assert_eq!(app.detail, Detail::Lane(lane));
-                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
+                ParamRef::Lane { lane, .. } => {
+                    let lane_rack = app.lane(lane).unwrap().rack;
+                    assert_eq!(app.selected_lane(), Some(lane));
+                    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lane_rack)));
                 }
-                ParamAddress::Song { .. } => {
+                ParamRef::Placement { placement, .. } => {
+                    assert_eq!(app.selected_placement(), Some(placement));
+                }
+                ParamRef::Song { .. } => {
                     let fv = app.frame_view(&AudioSnapshot::default(), "test");
                     assert!(matches!(fv.overlay, Some(OverlayView::SongProperties(_))));
                     app.press_keys(["Esc"]).unwrap();
                 }
-                ParamAddress::Section { .. } => {
-                    assert_eq!(app.mode_name(), "WORKFLOW");
-                    app.press_keys(["Esc"]).unwrap();
+                ParamRef::Section { .. } => {
+                    assert!(matches!(app.detail(), Detail::Orbit(_)));
                 }
-                ParamAddress::Macro { .. } => unreachable!("macros are not bound to macros"),
+                ParamRef::Macro { .. } => unreachable!("macros are not bound to macros"),
             }
         }
     }
+}
+
+#[test]
+fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_pan() {
+    use cadence_app::view::{DeckView, RackLensVisualView};
+    use cadence_app::{RackChainFocus, RadialTarget};
+    use cadence_core::mixer::{OutParam, RackModKindTag, RackModTarget, RackRole};
+
+    let mut app = demo_app();
+
+    // Create a Bus Rack, inspect it inside the Sound Rack Lens.
+    app.apply(Action::CreateRack {
+        name: "Mod Bus".into(),
+        role: RackRole::Bus,
+        sound: None,
+    })
+    .unwrap();
+    let bus_id = app
+        .project()
+        .racks
+        .iter()
+        .find(|r| r.name == "Mod Bus")
+        .expect("bus rack created")
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+    assert_eq!(app.detail(), Detail::Rack(bus_ref));
+    assert_eq!(app.rack_chain_focus(bus_ref), RackChainFocus::Overview);
+
+    // Adding an Effect while already viewing that Rack focuses it inline instead of leaving Rack.
+    app.apply(Action::AddEffect {
+        rack: bus_ref,
+        kind: "filter".into(),
+    })
+    .unwrap();
+    let fx_id = app.rack(bus_id).unwrap().chain[0].id;
+    assert_eq!(app.detail(), Detail::Rack(bus_ref));
+    assert_eq!(app.rack_chain_focus(bus_ref), RackChainFocus::Effect(fx_id));
+
+    // Add a rack-level LFO modulator via radial and verify inline focus switches to it.
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::OpenRadial {
+        target: RadialTarget::AddRackModulator { rack: bus_ref },
+        anchor_x: 320.0,
+        anchor_y: 240.0,
+    })
+    .unwrap();
+    app.press_keys(["1"]).unwrap(); // Add LFO
+    let lfo_id = app.rack(bus_id).unwrap().modulators[0].id;
+    assert_eq!(
+        app.rack_chain_focus(bus_ref),
+        RackChainFocus::Modulator(lfo_id)
+    );
+
+    // Link LFO → Out Pan (+50%) and verify live LFO ghost projection in FrameView.
+    app.apply(Action::RackAddModLink {
+        rack: bus_ref,
+        from_mod: lfo_id,
+        target: RackModTarget::Out {
+            param: OutParam::Pan,
+        },
+        amount: 0.5,
+    })
+    .unwrap();
+    // Set LFO rate to 2 Hz free-running (default Sine bipolar).
+    app.apply(Action::SetParam {
+        address: ParamRef::RackMod {
+            rack: bus_ref,
+            modulator: lfo_id,
+            param: cadence_core::rack::ModuleParam::LfoRate,
+        },
+        value: 2.0,
+    })
+    .unwrap();
+
+    // Switch back to Overview and verify FrameView projects live FX visual card, LFO card, and
+    // live modulated Out Pan (at step 1, 120 BPM = 0.125 s → 2 Hz sine peak = +1.0 * 0.5 → Pan ~ 1.0).
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::FocusRackChain {
+        rack: bus_ref,
+        focus: RackChainFocus::Overview,
+    })
+    .unwrap();
+    let mut meter = cadence_core::runtime::RackMeter {
+        rack: bus_ref,
+        ..Default::default()
+    };
+    meter.modulators[0] = cadence_core::runtime::RackModOutput::new(lfo_id, 1.0);
+    let snap = AudioSnapshot {
+        rack_meters: vec![meter],
+        playing: true,
+        absolute_step: 1,
+        step_fraction: 0.0,
+        ..AudioSnapshot::default()
+    };
+    let fv = app.frame_view(&snap, "test");
+    let rack_view = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(r) if r.rack_ref == bus_ref => Some(r),
+            _ => None,
+        })
+        .expect("Bus Sound Rack view present");
+    assert_eq!(rack_view.chain_focus, RackChainFocus::Overview);
+    assert_eq!(rack_view.chain_effects.len(), 1);
+    assert!(!rack_view.chain_effects[0].hero_controls.is_empty());
+    assert_eq!(rack_view.chain_modulators.len(), 1);
+    assert_eq!(rack_view.chain_modulators[0].links.len(), 1);
+    if let RackLensVisualView::Bus(bus_view) = &rack_view.visual {
+        let pan_ctrl = bus_view
+            .out_controls
+            .iter()
+            .find(|c| {
+                c.address
+                    == Some(ParamRef::Out {
+                        rack: bus_ref,
+                        param: OutParam::Pan,
+                    })
+            })
+            .expect("Out Pan control");
+        assert!(
+            pan_ctrl.driver_pills.iter().any(|p| p == "LFO"),
+            "Out Pan should display rack LFO driver pill, got {:?}",
+            pan_ctrl.driver_pills
+        );
+        let live_pan = pan_ctrl.normalized.expect("normalized pan");
+        assert!(
+            (live_pan - 0.5).abs() > 0.15,
+            "Live LFO should modulate Pan away from center 0.5, got {live_pan}"
+        );
+    } else {
+        panic!("expected BusRackView");
+    }
+
+    // Add an Envelope modulator and verify AddRackModLink radial stays within <=8 petals.
+    app.apply(Action::RackAddModulator {
+        rack: bus_ref,
+        kind: RackModKindTag::Env,
+        name: None,
+    })
+    .unwrap();
+    let env_id = app.rack(bus_id).unwrap().modulators[1].id;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::OpenRadial {
+        target: RadialTarget::AddRackModLink {
+            rack: bus_ref,
+            modulator: env_id,
+        },
+        anchor_x: 320.0,
+        anchor_y: 240.0,
+    })
+    .unwrap();
+    let fv_rad = app.frame_view(&AudioSnapshot::default(), "test");
+    if let Some(OverlayView::Radial(r)) = fv_rad.overlay {
+        assert!(!r.petals.is_empty());
+        assert!(r.petals.len() <= cadence_app::MAX_RADIAL_PETALS);
+    } else {
+        panic!("expected AddRackModLink radial overlay");
+    }
+    app.press_keys(["Esc"]).unwrap();
+
+    // Bypass & remove modulator cleanly with undo.
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::ToggleRackModulatorBypass {
+        rack: bus_ref,
+        modulator: env_id,
+    })
+    .unwrap();
+    assert!(
+        app.rack(bus_id)
+            .unwrap()
+            .modulator(env_id)
+            .unwrap()
+            .bypassed
+    );
+    app.apply_pointer_op(cadence_app::pointer::ChainOp::RemoveRackModulator {
+        rack: bus_ref,
+        modulator: env_id,
+    })
+    .unwrap();
+    assert!(app.rack(bus_id).unwrap().modulator(env_id).is_none());
+    app.apply(Action::Undo).unwrap();
+    assert!(app.rack(bus_id).unwrap().modulator(env_id).is_some());
 }

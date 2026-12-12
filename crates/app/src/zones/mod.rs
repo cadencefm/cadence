@@ -2,14 +2,15 @@
 mod edit;
 mod ops;
 
+pub(crate) use edit::ParsedZoneField;
 pub(crate) use ops::{next_free_midi, AddZoneTemplate};
 
 use crate::*;
 use cadence_core::music::note_name;
-use cadence_core::params::{ParamAddress, ZoneParam};
-use cadence_core::rack::{ModuleKind, RackPatch};
+use cadence_core::params::{ParamRef, ZoneParam};
+use cadence_core::rack::ModuleKind;
 
-/// Interactive structural zone-level control targets for `Detail::Instrument(id)` on the Zones tab.
+/// Interactive structural zone-level control targets for Voice Sound Racks on the Zones tab.
 ///
 /// Continuous/automatable zone parameters (`Zone Gain`, `Zone Pan`, `Root Note`, `VOICE` settings,
 /// and all inner module / cable parameters) use first-class [`ControlTarget::Param`] so MIDI Learn,
@@ -91,23 +92,18 @@ pub(super) fn format_midi_note(midi: u8) -> String {
 }
 
 impl App {
-    /// Resolve the active Rack instrument ID (every Cadence instrument is a unified `RackPatch`).
-    pub(crate) fn resolve_rack_instrument_id(&self, explicit: Option<Id>) -> Result<Id> {
+    /// Resolve the active Voice Sound Rack ID.
+    pub(crate) fn resolve_voice_rack_id(&self, explicit: Option<Id>) -> Result<Id> {
         let id = explicit
-            .or_else(|| self.active_instrument())
-            .or(self.selected_instrument)
-            .context("Select an instrument first")?;
-        ensure!(self.instrument(id).is_some(), "Instrument missing");
+            .or_else(|| self.active_voice_rack_id())
+            .or_else(|| self.selected_voice_rack_id())
+            .context("Select a Sound Rack first")?;
+        ensure!(self.voice_rack(id).is_some(), "Sound Rack missing");
         Ok(id)
     }
 
-    /// Build interactive controls for the focused zone on the `Zones` tab of a Rack instrument.
-    pub(crate) fn zone_control_descriptors(&self, id: Id, rack: &RackPatch) -> Vec<Control> {
-        if rack.zones.is_empty() {
-            return Vec::new();
-        }
-        let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        let zone = &rack.zones[idx];
+    /// Build interactive controls for the focused zone on the `Zones` tab of a Sound Rack.
+    pub(crate) fn zone_control_descriptors(&self, id: Id, zone: &RackZone) -> Vec<Control> {
         let zone_id = zone.id;
         let mut out = Vec::with_capacity(15);
         let make_struct = |group: &'static str,
@@ -119,15 +115,12 @@ impl App {
             label: label.into(),
             display,
             normalized,
-            target: ControlTarget::Zone {
-                instrument: id,
-                field,
-            },
+            target: ControlTarget::Zone { rack: id, field },
             controlled: false,
         };
         let make_zone_param = |group: &'static str, label: &str, param: ZoneParam| {
-            let addr = ParamAddress::Zone {
-                instrument: id,
+            let addr = ParamRef::Zone {
+                rack: id,
                 zone: zone_id,
                 param,
             };
@@ -198,8 +191,8 @@ impl App {
         });
         let sample_display = match sampler_path {
             Some(Some(p)) if !p.trim().is_empty() => compact_path(p, 17),
-            Some(_) => "<unassigned> (Enter)".into(),
-            None => "<add Sampler> (Enter)".into(),
+            Some(_) => "Browse…".into(),
+            None => "+ Add".into(),
         };
         out.push(make_struct(
             "ZONE",
@@ -222,44 +215,46 @@ impl App {
         out
     }
 
-    /// Step `zone_cursor` across the active Rack instrument's zones (wrapping cleanly).
+    /// Step `zone_cursor` across the active Sound Rack's zones (wrapping cleanly).
     pub fn step_zone_cursor(&mut self, delta: isize) {
-        let Some(id) = self.detail_instrument().or(self.selected_instrument) else {
+        let Some(id) = self
+            .detail_voice_rack_id()
+            .or_else(|| self.selected_voice_rack_id())
+        else {
             return;
         };
         self.step_zone_cursor_for(id, delta);
     }
 
     pub(crate) fn step_zone_cursor_for(&mut self, id: Id, delta: isize) {
-        let (next, summary) = {
-            let Some(inst) = self.instrument(id) else {
-                return;
-            };
-            let rack = &inst.rack;
-            if rack.zones.is_empty() {
-                self.rack_ui.zone_cursor = 0;
-                return;
-            }
-            let len = rack.zones.len() as isize;
-            let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor) as isize;
-            let next = (cur + delta).rem_euclid(len) as usize;
-            let zone = &rack.zones[next];
-            let summary = format!(
-                "Zone {}/{}: {} ({}m/{}c)",
-                next + 1,
-                rack.zones.len(),
-                zone.name,
-                zone.modules.len(),
-                zone.cables.len()
-            );
-            (next, summary)
-        };
-        self.rack_ui.zone_cursor = next;
-        if let Some(rack) = self.instrument(id).map(|i| i.rack.clone()) {
-            self.clamp_rack_state(&rack);
+        if self
+            .workspace
+            .select_zone(
+                self.doc.project(),
+                id,
+                crate::workspace::ZoneChoice::Step(delta),
+                None,
+            )
+            .is_some()
+        {
+            self.reconcile_zone_controls(id);
+            self.update_zone_tab_status(id);
         }
-        let count = self.control_descriptors().len();
-        self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
-        self.status = summary;
+    }
+
+    pub(crate) fn select_zone_index(&mut self, id: Id, index: usize, tab: Option<RackTab>) {
+        self.workspace.select_zone(
+            self.doc.project(),
+            id,
+            crate::workspace::ZoneChoice::Index(index),
+            tab,
+        );
+        self.reconcile_zone_controls(id);
+    }
+
+    fn reconcile_zone_controls(&mut self, id: Id) {
+        if self.detail_voice_rack_id() == Some(id) {
+            self.set_control_cursor(self.control_cursor());
+        }
     }
 }

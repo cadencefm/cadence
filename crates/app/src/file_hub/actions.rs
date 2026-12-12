@@ -5,41 +5,36 @@ use super::{
     FileHubTab,
 };
 use crate::*;
-use cadence_core::bundle::BundleReport;
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::store::BundleReport;
 use std::collections::HashMap;
 
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let resolved: HashMap<u64, PathBuf> = self
-            .assets
-            .samples
-            .iter()
-            .map(|(&id, data)| (id, data.resolved_path.clone()))
-            .collect();
-        let report = self.io.save_portable_bundle(
-            self.doc.project(),
-            self.doc.flags(),
-            self.doc.asset_base(),
-            &self.assets.library,
-            &resolved,
-            target_dir,
-        )?;
-        self.record_recent_project(&report.project_path);
-        self.maybe_persist_config();
+        let preview = self.overlays.preview_document(&self.doc);
+        let resolved: HashMap<_, _>;
+        let (project, paths) = if let Some(base) = preview {
+            (&base.project, &base.samples)
+        } else {
+            resolved = self.assets.sample_paths();
+            (self.doc.project(), &resolved)
+        };
+        let report =
+            self.assets
+                .save_bundle(self.io.as_ref(), &self.doc, project, paths, target_dir)?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
         } else {
             format!(" ({} missing)", report.missing_samples.len())
         };
-        self.status = format!(
+        self.feedback.show(format!(
             "Bundled → {} ({} sample{}{})",
             report.project_path.display(),
             report.samples_copied,
             if report.samples_copied == 1 { "" } else { "s" },
             missing_note
-        );
+        ));
+        self.note_project_success(&report.project_path);
         Ok(report)
     }
 
@@ -52,69 +47,69 @@ impl App {
         custom_bars: u32,
         sample_rate: u32,
     ) -> Result<ExportRequest> {
-        self.ensure_samples_ready()?;
-        let project = self.doc.project();
-        let bar_map = project.bar_map();
-        let project_bars = project.bars as u32;
-        let full_steps = project.arrangement_steps().max(1) as u64;
-        let (start_step, steps, bars, use_take) = match scope {
-            ExportScopeKind::FullSong => (0, full_steps, project_bars, false),
-            ExportScopeKind::LoopRegion => {
-                if let Some((start, end)) = self.playing_loop() {
-                    let len = u64::from(end.saturating_sub(start)).max(1);
-                    let start_bar = bar_map.bar_at_step(u64::from(start)).bar;
-                    let end_bar = bar_map.bars_covering(u64::from(end)).max(start_bar + 1);
-                    (u64::from(start), len, (end_bar - start_bar) as u32, false)
-                } else {
-                    (0, full_steps, project_bars, false)
-                }
-            }
-            ExportScopeKind::CustomBars => {
-                let b = custom_bars.clamp(1, 1024);
-                (0, bar_map.bar_start(b as usize), b, false)
-            }
-            ExportScopeKind::ActiveTake => {
-                let take = self
-                    .current_take()
-                    .context("No recorded take yet · play a performance first")?;
-                let len = take.steps().max(take.steps_per_bar());
-                (0, len, take.bars() as u32, true)
-            }
-        };
-        Ok(ExportRequest {
-            path,
-            bars,
+        ensure!(
+            scope.mode(mode) == mode,
+            "Active Take exports a single stereo WAV"
+        );
+        let full_song = || (0, self.doc.project().arrangement_steps() as u64);
+        let arrangement = |(start_step, steps)| ExportSource::Arrangement {
+            mode,
             start_step,
             steps,
+        };
+        let source = match scope {
+            ExportScopeKind::ActiveTake => {
+                ensure!(
+                    self.takes().has_material(),
+                    "No recorded take yet · play a performance first"
+                );
+                ExportSource::ActiveTake
+            }
+            ExportScopeKind::FullSong => arrangement(full_song()),
+            ExportScopeKind::LoopRegion => {
+                arrangement(self.playing_loop().map_or_else(full_song, |(start, end)| {
+                    (
+                        u64::from(start),
+                        u64::from(end.saturating_sub(start)).max(1),
+                    )
+                }))
+            }
+            ExportScopeKind::CustomBars => {
+                let bars = cadence_core::domain::BarCount::new(custom_bars as usize)?;
+                arrangement((0, self.doc.project().bar_map().bar_start(bars.get())))
+            }
+        };
+        if matches!(source, ExportSource::Arrangement { .. }) {
+            self.ensure_samples_ready()?;
+        }
+        Ok(ExportRequest {
+            path,
+            source,
             sample_rate,
-            mode,
-            use_take,
         })
     }
 
-    /// Guard destructive project load / `.rbs` import behind unsaved-changes confirmation.
+    /// Guard destructive project load / external song import behind unsaved-changes confirmation.
     /// Leaves FileHub open and intact if loading fails.
     pub(super) fn load_or_confirm_project(
         &mut self,
         path: PathBuf,
-        is_rbs: bool,
+        is_external_import: bool,
     ) -> Result<Outcome> {
         if self.dirty() {
-            self.modal = ActiveModal::None;
-            self.input.mode = Mode::Confirm(if is_rbs {
-                ConfirmAction::ImportRbs(path)
+            self.open_confirm_overlay(if is_external_import {
+                ConfirmAction::ImportExternal(path)
             } else {
                 ConfirmAction::Open(path)
             });
             return Ok(Outcome::default());
         }
-        let out = if is_rbs {
-            self.apply(Action::ImportRbs { path })?
+        let out = if is_external_import {
+            self.apply_import_external(path)?
         } else {
-            self.apply(Action::Load { path })?
+            self.apply_load(path)?
         };
-        self.input.mode = Mode::Normal;
-        self.modal = ActiveModal::None;
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -126,34 +121,27 @@ impl App {
             .into_iter()
             .map(|(m, _)| m)
             .collect();
-        let bytes = prof.to_json_bytes()?;
-        self.io.write_atomic(path, MAX_MIDI_PROFILE_BYTES, &bytes)?;
-        self.midi.custom_profile = Some(prof);
-        self.config.midi_profile_path = Some(path.to_path_buf());
-        self.settings_ui.config_dirty = true;
+        self.io.save_midi_profile(path, &prof)?;
+        self.activate_midi_profile(Some(prof));
+        self.preferences.profile_path(path);
         self.maybe_persist_config();
-        self.status = format!("Saved MIDI profile → {}", path.display());
+        self.feedback
+            .show(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
     }
 
     /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and Devices),
     /// persisting `config.midi_profile_path` cleanly for future sessions.
     pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let bytes = self
-            .io
-            .read_bounded(path, MAX_MIDI_PROFILE_BYTES)
-            .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        let prof = MidiProfile::from_json_bytes(&bytes)?;
-        self.status = format!(
+        let prof = self.io.load_midi_profile(path)?;
+        self.feedback.show(format!(
             "Loaded MIDI profile '{}' ({} bindings)",
             prof.name,
             prof.mappings.len()
-        );
-        self.midi.custom_profile = Some(prof);
-        self.config.midi_profile_path = Some(path.to_path_buf());
-        self.settings_ui.config_dirty = true;
+        ));
+        self.activate_midi_profile(Some(prof));
+        self.preferences.profile_path(path);
         self.maybe_persist_config();
-        self.reset_midi_pickup();
         Ok(Outcome {
             midi_feedback: self.force_midi_feedback_sync(),
             ..Outcome::default()
@@ -164,8 +152,7 @@ impl App {
     /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
     pub(super) fn load_file_hub_midi_profile(&mut self, path: &Path) -> Result<Outcome> {
         let out = self.load_midi_profile_from_path(path)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -173,13 +160,12 @@ impl App {
     /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
     pub(super) fn load_file_hub_groove_bank(&mut self, path: &Path) -> Result<Outcome> {
         let out = self.load_filter_groove_bank_from_path(path)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
     /// Route an arbitrary `.json` file opened from the Open tab or Finder dialog:
-    /// detects `InstrumentPreset` and `MidiProfile` JSON cleanly instead of sending them
+    /// detects `RackPreset` and `MidiProfile` JSON cleanly instead of sending them
     /// to the Cadence project loader, and surfaces parse errors directly for explicit
     /// `.preset.json` / `.midi.json` files without triggering `ConfirmAction::Open`.
     pub(super) fn open_file_hub_json(&mut self, path: PathBuf) -> Result<Outcome> {
@@ -187,19 +173,24 @@ impl App {
     }
 
     fn apply_export_dialog_result(&mut self, mode: ExportMode, path: PathBuf) -> Result<Outcome> {
-        let (scope, custom_bars, sample_rate) = self.modal.file_hub().map_or(
+        if let Some(hub) = self.overlays.file_hub() {
+            ensure!(
+                hub.tab == FileHubTab::Export && hub.export_mode() == mode,
+                "Export destination changed while choosing a path"
+            );
+        }
+        let (scope, custom_bars, sample_rate) = self.overlays.file_hub().map_or(
             (
                 ExportScopeKind::FullSong,
-                self.doc.project().bars as u32,
+                self.doc.project().bars.get() as u32,
                 48_000,
             ),
             |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
         );
-        if let Some(hub) = self.modal.file_hub_mut() {
-            hub.export_mode = mode;
-            hub.export_dest = path.display().to_string();
-        }
         let export = self.build_export_request(path, mode, scope, custom_bars, sample_rate)?;
+        if let Some(hub) = self.overlays.file_hub_mut() {
+            hub.set_export_dest(export.path.display().to_string());
+        }
         Ok(Outcome {
             export: Some(export),
             ..Outcome::default()
@@ -212,6 +203,16 @@ impl App {
         req: FileDialogRequest,
         path: PathBuf,
     ) -> Result<Outcome> {
+        let res = self.apply_file_dialog_result_inner(req, path);
+        self.sync_viewports();
+        res
+    }
+
+    fn apply_file_dialog_result_inner(
+        &mut self,
+        req: FileDialogRequest,
+        path: PathBuf,
+    ) -> Result<Outcome> {
         match req {
             FileDialogRequest::OpenProject => {
                 if path
@@ -219,52 +220,50 @@ impl App {
                     .and_then(|s| s.to_str())
                     .is_some_and(|n| n.to_ascii_lowercase().ends_with(".take.jsonl"))
                 {
-                    let out = self.apply(Action::LoadTake { path })?;
-                    self.input.mode = Mode::Normal;
-                    self.modal = ActiveModal::None;
-                    return Ok(out);
+                    return self.load_or_confirm_take(path);
                 }
-                if cadence_formats::find_import_format_for_path(&path).is_some() {
+                if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
+                    || self.io.is_known_import_path(&path)
+                {
                     self.load_or_confirm_project(path, true)
                 } else {
                     self.open_file_hub_json(path)
                 }
             }
             FileDialogRequest::SaveProjectAs { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.save_as_path = path.display().to_string();
                 }
-                let out = self.apply(Action::Save { path })?;
-                self.input.mode = Mode::Normal;
-                self.modal = ActiveModal::None;
+                let out = self.apply_save(path)?;
+                self.overlays.take_file_hub();
                 Ok(out)
             }
             FileDialogRequest::SaveBundleDir => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.bundle_dir = path.display().to_string();
                 }
                 self.save_portable_bundle_to(&path)?;
                 Ok(Outcome::default())
             }
-            FileDialogRequest::SaveInstrumentPreset { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+            FileDialogRequest::SaveRackPreset { .. } => {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.preset_path = path.display().to_string();
                 }
-                self.save_active_instrument_preset(&path)?;
+                self.save_active_rack_preset(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveMidiProfile { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.midi_profile_path = path.display().to_string();
                 }
                 self.save_active_midi_profile(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveTake { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.take_path = path.display().to_string();
                 }
-                self.apply(Action::SaveTake { path: Some(path) })
+                self.save_take_action(Some(path))
             }
             FileDialogRequest::ImportAsset => self.import_file_hub_asset(&path, false),
             FileDialogRequest::ExportWav { .. } => {
@@ -288,39 +287,28 @@ impl App {
         }
     }
 
-    /// Load a validated [`InstrumentPreset`] through FileHub (Open tab, Import tab, or
-    /// native Finder dialog), closing FileHub and leaving focus cleanly on the instrument.
-    pub(super) fn load_file_hub_preset(&mut self, preset: InstrumentPreset) -> Result<Outcome> {
-        let inst_id = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .context("Select an instrument to load an InstrumentPreset")?;
+    /// Load a validated [`RackPreset`] through FileHub (Open tab, Import tab, or
+    /// native Finder dialog), closing FileHub and leaving focus cleanly on the Voice Rack.
+    pub(super) fn load_file_hub_preset(&mut self, preset: RackPreset) -> Result<Outcome> {
+        let rack_id = self
+            .active_voice_rack_id()
+            .context("Select a Voice Rack to load a Rack Preset")?;
         let preset_name = preset.name.clone();
-        let inst_name = self
-            .instrument(inst_id)
-            .context("Instrument missing")?
-            .name
-            .clone();
-        let out = self.apply_loaded_instrument_preset(inst_id, preset)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
-        if self.detail != Detail::Instrument(inst_id) || !self.deck_focused() {
-            self.open_instrument(inst_id)?;
+        let rack_name = self.rack(rack_id).context("Rack missing")?.name.clone();
+        let out = self.apply_loaded_rack_preset(rack_id, preset)?;
+        self.overlays.take_file_hub();
+        if self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
+            self.open_rack(RackRef::Rack(rack_id))?;
         }
-        let missing_count = self
-            .assets
-            .issues
-            .iter()
-            .filter(|issue| issue.instrument_id == inst_id)
-            .count();
-        self.status = if missing_count > 0 {
+        let missing_count = self.assets.missing_in_rack(rack_id);
+        self.feedback.show(if missing_count > 0 {
             format!(
-                "Loaded preset {preset_name} into {inst_name} ({missing_count} missing sample{} — check Assets)",
+                "Loaded preset {preset_name} into {rack_name} ({missing_count} missing sample{} — check Assets)",
                 if missing_count == 1 { "" } else { "s" }
             )
         } else {
-            format!("Loaded preset {preset_name} into {inst_name}")
-        };
+            format!("Loaded preset {preset_name} into {rack_name}")
+        });
         Ok(out)
     }
 
@@ -330,14 +318,11 @@ impl App {
         allow_project_fallback: bool,
     ) -> Result<Outcome> {
         if is_take_jsonl_path(path) {
-            let out = self.apply(Action::LoadTake {
-                path: path.to_path_buf(),
-            })?;
-            self.input.mode = Mode::Normal;
-            self.modal = ActiveModal::None;
-            return Ok(out);
+            return self.load_or_confirm_take(path.to_path_buf());
         }
-        if cadence_formats::find_import_format_for_path(path).is_some() {
+        if crate::find_import_format_for_path(self.io.as_ref(), path).is_some()
+            || self.io.is_known_import_path(path)
+        {
             return self.load_or_confirm_project(path.to_path_buf(), true);
         }
         // Explicit `.midi.json`, groove bank JSONs (`filter_grooves.json` / `*.grooves.json`),
@@ -351,13 +336,13 @@ impl App {
             FileEntryKind::FilterGrooveBank => {
                 return self.load_file_hub_groove_bank(path);
             }
-            FileEntryKind::InstrumentPreset => {
+            FileEntryKind::RackPreset => {
                 let preset = self.load_preset_from_io(path)?;
                 return self.load_file_hub_preset(preset);
             }
             _ => {}
         }
-        // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then InstrumentPreset.
+        // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then RackPreset.
         if let Ok(out) = self.load_file_hub_midi_profile(path) {
             return Ok(out);
         }
@@ -371,13 +356,13 @@ impl App {
         }
     }
 
-    pub(super) fn request_file_hub_dialog(&mut self, hub: &FileHubState) -> Outcome {
+    pub(crate) fn request_file_hub_dialog(&mut self, hub: &FileHubState) -> Outcome {
         let slug = slugify(&self.doc.project().title);
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
                 2 => FileDialogRequest::SaveBundleDir,
-                3 => FileDialogRequest::SaveInstrumentPreset {
+                3 => FileDialogRequest::SaveRackPreset {
                     default_name: Path::new(&hub.preset_path)
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -403,14 +388,18 @@ impl App {
                 },
             },
             FileHubTab::Import => FileDialogRequest::ImportAsset,
-            FileHubTab::Export => match hub.export_mode {
+            FileHubTab::Export => match hub.export_mode() {
                 ExportMode::MasterWav => FileDialogRequest::ExportWav {
-                    default_name: format!("{slug}.wav"),
+                    default_name: Path::new(hub.export_dest())
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("mix.wav")
+                        .to_string(),
                 },
                 ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
             },
         };
-        self.status = "Opening native OS file dialog…".into();
+        self.feedback.show("Opening native OS file dialog…".into());
         Outcome {
             file_dialog: Some(req),
             ..Outcome::default()
@@ -423,13 +412,13 @@ impl App {
         key: KeyEvent,
     ) -> Result<Outcome> {
         const ROWS: usize = 6;
-        let Some(binding) = crate::keymap::resolve_file_hub_save_binding(key.code) else {
+        let Some(binding) = crate::commands::resolve_file_hub_save_binding(key.code) else {
             return Ok(Outcome::default());
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        use crate::keymap::FileHubSaveVerb;
+        use crate::commands::FileHubSaveVerb;
         match binding.verb {
             FileHubSaveVerb::PrevTab => {
                 hub.tab = hub.tab.cycle(-1);
@@ -464,14 +453,14 @@ impl App {
                     } else {
                         self.doc.save_path().clone()
                     };
-                    let out = self.apply(Action::Save { path })?;
-                    self.input.mode = Mode::Normal;
+                    let out = self.apply_save(path)?;
+                    self.overlays.take_file_hub();
                     return Ok(out);
                 }
                 1 => {
                     let path = PathBuf::from(&hub.save_as_path);
-                    let out = self.apply(Action::Save { path })?;
-                    self.input.mode = Mode::Normal;
+                    let out = self.apply_save(path)?;
+                    self.overlays.take_file_hub();
                     return Ok(out);
                 }
                 2 => {
@@ -481,7 +470,7 @@ impl App {
                 }
                 3 => {
                     let path = PathBuf::from(&hub.preset_path);
-                    self.save_active_instrument_preset(&path)?;
+                    self.save_active_rack_preset(&path)?;
                 }
                 4 => {
                     let path = PathBuf::from(&hub.midi_profile_path);
@@ -489,7 +478,7 @@ impl App {
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);
-                    return self.apply(Action::SaveTake { path: Some(path) });
+                    return self.save_take_action(Some(path));
                 }
                 _ => {}
             },
@@ -504,24 +493,24 @@ impl App {
     ) -> Result<Outcome> {
         const ROWS: usize = 5;
         let sub_mode = if hub.editing_export {
-            crate::keymap::OverlaySubMode::Edit
+            crate::commands::OverlaySubMode::Edit
         } else {
-            crate::keymap::OverlaySubMode::Browse
+            crate::commands::OverlaySubMode::Browse
         };
-        let Some(binding) = crate::keymap::resolve_file_hub_export_binding(sub_mode, key.code)
+        let Some(binding) = crate::commands::resolve_file_hub_export_binding(sub_mode, key.code)
         else {
             return Ok(Outcome::default());
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        let adjust_row = |hub: &mut FileHubState, dir: isize, title: &str| match hub.cursor {
-            0 => hub.toggle_export_mode(title),
+        let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.cursor {
+            0 => hub.toggle_export_mode(),
             1 => hub.export_scope = hub.export_scope.cycle(dir),
             2 => hub.cycle_export_sample_rate(dir),
             _ => {}
         };
-        use crate::keymap::FileHubExportVerb;
+        use crate::commands::FileHubExportVerb;
         match binding.verb {
             FileHubExportVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(ROWS - 1);
@@ -541,22 +530,20 @@ impl App {
             }
             FileHubExportVerb::EnterEditOrPath => {
                 if hub.cursor == 3 {
-                    hub.editing_field = Some(hub.export_dest.clone());
+                    hub.editing_field = Some(hub.export_dest().to_owned());
                 } else {
                     hub.editing_export = true;
-                    self.status =
-                        "FILES · EDIT · h/l cycle option · j/k row · Enter render · Esc browse"
-                            .into();
+                    self.feedback.show("File Hub · Edit export options".into());
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
-                let title = self.doc.project().title.clone();
-                adjust_row(hub, dir, &title);
+                adjust_row(hub, dir);
             }
             FileHubExportVerb::AdjustCustomBars(delta) => {
                 hub.export_scope = ExportScopeKind::CustomBars;
                 if delta > 0 {
-                    hub.export_custom_bars = (hub.export_custom_bars + delta as u32).min(1024);
+                    hub.export_custom_bars = (hub.export_custom_bars + delta as u32)
+                        .min(cadence_core::material::MAX_BARS as u32);
                 } else {
                     hub.export_custom_bars = hub
                         .export_custom_bars
@@ -567,24 +554,24 @@ impl App {
             FileHubExportVerb::ActivateOrRender => {
                 if hub.cursor == 3 {
                     hub.editing_export = false;
-                    hub.editing_field = Some(hub.export_dest.clone());
+                    hub.editing_field = Some(hub.export_dest().to_owned());
                 } else if hub.cursor == 4 {
                     hub.editing_export = false;
                     let export = self.build_export_request(
-                        PathBuf::from(&hub.export_dest),
-                        hub.export_mode,
+                        PathBuf::from(hub.export_dest()),
+                        hub.export_mode(),
                         hub.export_scope,
                         hub.export_custom_bars,
                         hub.export_sample_rate,
                     )?;
-                    self.status = format!("Rendering → {}…", export.path.display());
+                    self.feedback
+                        .show(format!("Rendering → {}…", export.path.display()));
                     return Ok(Outcome {
                         export: Some(export),
                         ..Outcome::default()
                     });
                 } else {
-                    let title = self.doc.project().title.clone();
-                    adjust_row(hub, 1, &title);
+                    adjust_row(hub, 1);
                 }
             }
         }

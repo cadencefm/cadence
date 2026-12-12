@@ -91,11 +91,11 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("session.json");
     let mut project = Project::empty();
-    project.bpm = 300.0; // Fast tempo: 1 bar (16 steps) = 0.8s wall clock.
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap(); // Fast tempo: 1 bar (16 steps) = 0.8s wall clock.
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();
@@ -105,9 +105,9 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let no_input_out = app.apply(Action::ToggleAudioRecord).unwrap();
     assert!(no_input_out.recording_command.is_none());
     assert!(
-        app.status.contains("Select an Audio Input") || app.status.contains("Ctrl+d"),
+        app.status().contains("Select an Audio Input") || app.status().contains("Ctrl+d"),
         "expected actionable no-input guidance, got {:?}",
-        app.status
+        app.status()
     );
 
     // 2. Configure input device, channel mode, software monitor, and latency trim.
@@ -123,7 +123,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(
-        app.config.audio_input_device.as_deref(),
+        app.config().audio_input_device.as_deref(),
         Some("Test Interface")
     );
 
@@ -136,14 +136,14 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_mode, AudioInputMode::Stereo);
+    assert_eq!(app.config().audio_input_mode, AudioInputMode::Stereo);
 
     // CycleInputMonitor cycles Off -> Auto -> On -> Off without disturbing output.
     let out = app.apply(Action::CycleInputMonitor).unwrap();
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_monitor, InputMonitorMode::Auto);
+    assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Auto);
 
     let out = app
         .apply(Action::ConfigureAudioInput {
@@ -154,7 +154,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert!((app.config.audio_input_latency_ms - 2.5).abs() < 1e-4);
+    assert!((app.config().audio_input_latency_ms - 2.5).abs() < 1e-4);
 
     // Prime synthetic input stream so telemetry reports Running at 48 kHz.
     let chunk = synthetic_stereo_sine(512, 48_000, 440.0, 0.55);
@@ -187,7 +187,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         &chunk,
         Duration::from_secs(6),
     );
-    assert_eq!(app.recording.phase, CapturePhase::Idle);
+    assert_eq!(app.recording().phase, CapturePhase::Idle);
 
     // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + trigger Node + Lane Placement at step 0.
     let rec_dir = dir.path().join("samples").join("recordings");
@@ -205,13 +205,12 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(wav_reader.spec().bits_per_sample, 24);
     assert_eq!(wav_reader.spec().sample_format, hound::SampleFormat::Int);
 
-    let inst = app
+    let rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "LeadTake")
-        .expect("LeadTake Sampler instrument must be created");
-    let sampler_path = inst.rack.zones[0]
+        .voice_racks()
+        .find(|r| r.name == "LeadTake")
+        .expect("LeadTake Sampler Voice Rack must be created");
+    let sampler_path = rack.voice_patch().expect("LeadTake voice patch").zones[0]
         .modules
         .iter()
         .find_map(|m| match &m.kind {
@@ -230,7 +229,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         .project()
         .lanes
         .iter()
-        .find(|l| l.instrument == inst.id)
+        .find(|l| l.rack == rack.id)
         .expect("lane must be created for LeadTake");
     let placement = lane
         .placements
@@ -255,20 +254,14 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let undo_out = app.apply(Action::Undo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .all(|i| i.name != "LeadTake"),
-        "Undo must cleanly remove recorded LeadTake instrument"
+        app.project().voice_racks().all(|r| r.name != "LeadTake"),
+        "Undo must cleanly remove recorded LeadTake Voice Rack"
     );
     let redo_out = app.apply(Action::Redo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "LeadTake"),
-        "Redo must cleanly restore recorded LeadTake instrument"
+        app.project().voice_racks().any(|r| r.name == "LeadTake"),
+        "Redo must cleanly restore recorded LeadTake Voice Rack"
     );
 
     // 7. Verify control protocol `meters` & action responses expose `audio_input` JSON.
@@ -313,11 +306,11 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("modes.json");
     let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap();
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();
@@ -380,14 +373,13 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         dispatch(&mut app, &mut engine, &mut hooks, o);
     }
     assert!(!hooks.recorder.is_active());
-    let free_inst = app
+    let free_rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "FreeClip")
-        .expect("FreeClip Sampler instrument must be created");
-    let free_inst_id = free_inst.id;
-    let free_smp_frames = free_inst.rack.zones[0]
+        .voice_racks()
+        .find(|r| r.name == "FreeClip")
+        .expect("FreeClip Sampler Voice Rack must be created");
+    let free_rack_id = free_rack.id;
+    let free_smp_frames = free_rack.voice_patch().expect("FreeClip voice patch").zones[0]
         .modules
         .iter()
         .find_map(|m| match &m.kind {
@@ -431,24 +423,20 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         Duration::from_secs(8),
     );
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "CountTake"),
+        app.project().voice_racks().any(|r| r.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 3. Target RackZone recording replaces the existing zone sample in place.
-    let inst_count_before = app.project().instruments.len();
+    let rack_count_before = app.project().voice_rack_count();
     let zone_out = app
         .apply(Action::StartAudioRecord {
             mode: None,
-            target: Some(BounceTarget::RackZone {
-                instrument: free_inst_id,
-                zone_index: Some(0),
-                midi: None,
+            target: Some(BounceTarget::ReplaceZone {
+                rack: free_rack_id,
+                zone_id: app.voice_patch(free_rack_id).unwrap().zones[0].id,
                 zone_name: None,
             }),
             place_in_arrange: Some(false),
@@ -476,15 +464,15 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     }
     assert!(!hooks.recorder.is_active());
     assert_eq!(
-        app.project().instruments.len(),
-        inst_count_before,
-        "recording into an existing RackZone must update in place without spawning a new instrument"
+        app.project().voice_rack_count(),
+        rack_count_before,
+        "recording into an existing RackZone must update in place without spawning a new Voice Rack"
     );
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
-    // 4. `t A` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
-    let dlg_out = press_merged(&mut app, ["t", "A"]);
+    // 4. `t r e` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
+    let dlg_out = press_merged(&mut app, ["t", "r", "e"]);
     assert!(dlg_out.recording_command.is_none());
     assert_eq!(app.mode_name(), "WORKFLOW");
     let commit_out = press_merged(&mut app, ["Enter"]);
@@ -506,11 +494,11 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("loop_rec.json");
     let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap();
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();
@@ -681,12 +669,12 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         dispatch(&mut app, &mut engine, &mut hooks, o);
     }
     assert!(
-        app.status.contains("all zeros") && app.status.contains("Microphone"),
+        app.status().contains("all zeros") && app.status().contains("Microphone"),
         "expected actionable all-zeros microphone permission warning, got {:?}",
-        app.status
+        app.status()
     );
-    // `B` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
-    let _ = press_merged(&mut app, ["B"]);
+    // `Ctrl+b` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
+    let _ = press_merged(&mut app, ["Ctrl+b"]);
     let bv = app.browser_view().expect("Sample Browser must open");
     let selected_label = bv
         .entries

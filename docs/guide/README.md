@@ -1,88 +1,63 @@
 # Cadence User Guide
 
-Cadence is a GPU-accelerated, keyboard-driven musical studio built around **arrangement space**: addressable musical **Nodes**, **Lanes** that own their instrument, **Sections** whose sheets override the song beneath them, and musical **Context** inherited by conductor time or by voice. Edit one harmonic progression, rhythm, or shared motif and every bassline, chord voicing, arpeggio, and filter envelope linked to it updates together—without copying or breaking the relationship.
+A kick and a clap can play the same drum kit. A four-bar melody can appear in eight places, pass through a different rhythm in the intro and play an octave higher in the final drop. Cadence keeps these relationships editable.
 
-## Where to Start (By Background)
+Start with the [Quick Tour](01-quick-tour.md) to hear a song, follow a phrase through its processing and make a new part. The guide assumes you are working in the native editor. **Cmd** on macOS and **Ctrl** on other platforms are written as **Cmd/Ctrl**. A sequence such as `G` → `W` means tap one key, then the other. Letters in key labels need no Shift unless stated.
 
-- **Coming from a DAW (Ableton Live, Logic, FL Studio):** Start with the [Quick Tour](01-quick-tour.md) to learn decks, modal editing, and transport, then jump to [Mixing, FX & Signal Graph](04-mixing-fx-and-routing.md), [Project Macros & Modulation](05-macros-and-modulation.md), and [Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md). Think of **Lanes** as instrument tracks (with voice transpose, dynamics, local feel, and live launch slots), **Nodes** as reusable musical material and transform chains, **Placements** as arranged spans on Song/Section/Instance sheets, and **Macros (`M1–M8`)** as song-wide performance racks.
-- **Coming from a Hardware Groovebox, Modular Synth or Tracker (Eurorack, Elektron, Renoise, ReBirth):** You will feel right at home with the unified 11-module Eurorack Modular Rack (`Panel | Patchbay | Zones` with bipolar attenuverters, 2× through-zero FM, 32-mode physical `Resonator`, and `z-1` feedback), per-note `Control` P-locks in transform chains, `&` / `gl` Links, multi-zone drum machines (`TR-808`, `TR-909`, `EDM Kit` — baked sample & synthesized kits), rhythmic Pattern-Controlled Filtering (`Filter`), and 1-key live staging. Start with [Quick Tour](01-quick-tour.md), [Nodes, Chains & Arrangement Space](02-patterns-and-algebra.md), and [Modular Rack Instruments & Assets](03-instruments-and-assets.md).
-- **Coming from Live-Coding (Strudel, TidalCycles, SuperCollider):** Jump straight into [Nodes, Chains & Arrangement Space](02-patterns-and-algebra.md) for sub-step `NoteEvent`s (offsets, conditions, probability, retriggers, chords) and all 18 composable transforms + `Variation`, then read [CLI, Scripting & Remote Control (`--ctl`)](08-cli-scripting-and-live-ctl.md) to drive a running Cadence GUI window from typed JSONL scripts or MCP agents.
+## Jump to a lens
 
----
+In Studio with menus closed, press one of the number keys below to change the focused lens. In Phrase Bloom the number keys set duration. In Jam they choose sections or launch slots. Press `Esc` until you return to Studio before using the lens keys.
 
-## Deck Map & Modal Keyboard Grammar
+| `1` | `2` | `3` | `4` | `5` |
+|---|---|---|---|---|
+| Score | Material Rack | Sound Rack | Mixer | Sample |
 
-Every workspace view in Cadence is a **deck**—either a song-level deck or an object detail deck. Cadence uses one consistent **modal keyboard grammar** across every deck with zero axis flips:
+For reusable phrases and live launch slots, tap `G` → `W` to open **Bank**.
 
-- **`NORMAL` (default — Navigate & Verbs):** Spatial cursor movement (`h j k l` + Arrows, `H J K L` tabs/sections/pages, `{`/`}` bars, `w`/`b` groups/events/breakpoints/cables) and explicit structural verbs (`Enter`, `a`, `d`, `b`, `r`, `x`/`X`, `&`/`gl`, `m`/`s`, `A`, `P`, `B`). **Never mutates parameters while browsing.**
-- **`EDIT` (`e` to enter · `Esc` → `NORMAL`):** Home-row sculpting with zero `Alt` modifiers—`h`/`l` fine (`H`/`L` coarse) adjusts controls, transform parameters, cable amounts, and gates; `j`/`k` walks rows or nudges note pitches/curve values (`J`/`K` reorders `CHAIN` stages, inserts, pins, zones, bindings, or shifts octaves); `Backspace` resets to default (or releases a live value); `Enter` opens exact **Value Entry** (`ValueInput`).
-- **`INSERT` (`i` on editable `Notes` · `Esc` → `NORMAL`):** Piano-keyboard step entry (`1–8` scale degrees, `z–,` 13-key chromatic notes, `Shift` accent, `<`/`>` octave, `.` rest) preserving sibling voices on existing chords.
-- **`JAM` (`gj` / `Ctrl+Shift+j`) & Universal `Alt` Live Layer:** `Alt` is dedicated exclusively to live performance across every mode (`Alt+1–0` sections, `Alt+q–p` lane layers, `Alt+m/M` mute, `Alt+s/S` solo, `Alt+x/X` release, `Alt+c/C` keep, `Alt+Enter` staging). Jam locks that live layer on and adds the `z–,` chromatic piano HUD.
+To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then `1` for Compose, `2` for Sound Design, `3` for Mix or `4` for Song Map. You can also click **Palette** in the footer and search for “layout”.
 
-Press **`g<letter>`** or unshifted **`Ctrl+<letter>`** to jump straight to any docked deck, **`Ctrl+Shift+<key>`** (or direct triggers like `:`, `?`, `n`, `B`, `&`) for modals and overlays, **`z1`–`z4`** for 1-key workspace layouts, **`Tab`** to cycle focus, **`zz`** to zoom full-screen, **`zp`** to pin/unpin, **`Esc`** to unwind your trail, and **`?`** for the tabbed, **`/`** searchable Help reference.
+## Three views of one part
 
-```text
-  SONG DECKS (g prefix / Ctrl+<key>)           OBJECT DECKS & MODALS (Ctrl+Shift+<key>)
-  ──────────────────────────────────           ────────────────────────────────────────
-  ga / Ctrl+a · Arrange (Sheets/Roll)     ───▶ gi / Ctrl+i · Instrument Rack (Panel|Patchbay|Zones)
-  gb / Ctrl+b · Bank (Launchpad/Material) ───▶ Enter       · Detail Deck (Placement/Lane/Channel/FX)
-  gp / Ctrl+p · Pattern (Notes/Values)    ───▶ P           · Preset / Filter Groove Browser
-  gw          · Sample / Waveform Slicer  ───▶ B / gS      · Sample Browser (Ctrl+Shift+b)
-  gm / Ctrl+m · Mixer (32f Strips + GR)   ───▶ gf          · File Hub (Ctrl+Shift+f/o/s/e · Ctrl+s)
-  gG / Ctrl+g · Signal / Comp Graph (`v`) ───▶ gP          · Song Properties (Ctrl+Shift+i)
-  gk / Ctrl+k · Project Macros (M1–M8)    ───▶ g,          · Settings & Themes (Ctrl+,)
-  gd / Ctrl+d · Devices (Audio | MIDI)    ───▶ :           · Fuzzy Action Palette (Ctrl+Shift+p)
-  gt / Ctrl+t · Take Deck (tr / v / X)    ───▶ gj          · Jam Mode HUD (Ctrl+Shift+j)
-  go / Ctrl+o · Output Scope & Meters     ───▶ & / gl      · Links (Macros & Modulations)
-```
+| Musical question | Where to look | What to try |
+|---|---|---|
+| Where does it play? | **Score** | Choose a lane and a particular visit to a section. Move or resize a placement and check the result in the evaluated overview. |
+| What produces these notes? | **Material Rack** | Follow the selected placement upstream to a note source, a rhythm or a control curve. Compare the output of two stages. |
+| How does it sound? | **Sound Rack** | Follow the lane to a Voice Rack, choose a zone, trace its cables and listen through the inserts and output. |
 
-### Quick Navigation Cheatsheet
+A **placement** schedules the output of a composition graph. A **lane** sends that output to a Voice Rack. Several lanes can share a rack, and several placements can share material. This is why editing one note can change many passages, while moving one placement can leave them all intact.
 
-| Prefix / Key | Action |
+A **lens** is an editor or monitor in a tile. Keep the Score visible, pin a Material Rack to a phrase you want to compare, and let a second tile follow your selection. Pinning only changes what the lens shows. Check the **edit scope** to see which passages a change will affect.
+
+## Choose a task
+
+| Task | Chapter |
 |---|---|
-| `h/j/k/l` · `H/J/K/L` · `{`/`}` · `w/b` | Strictly navigate & switch tabs (`H/L` tabs/sections/pages · `{`/`}` meter-aware bars in Pattern · `w/b` groups/events/breakpoints/cables) |
-| `e` … `Esc` | Enter **`EDIT` mode** (`h`/`l` fine · `H`/`L` coarse · `j`/`k` row/pitch/value · `J`/`K` reorder/octave · `b` bypass · `Backspace` reset · `Enter` exact) |
-| `Enter` / `i` / `&` (`gl`) / `gj` / `Esc` | Open / launch / exact **Value Entry** · **Step Insert** (`Notes`) · **Links** · **Jam Mode** · unwind trail |
-| `:` or `Ctrl+Shift+p` | Open **Fuzzy Action Palette** (fuzzy-search actions, decks, layouts, FX, themes, and song objects) |
-| `ga` `gp` `gw` `gb` `gm` *(or `Ctrl+a/p/b/m`)* | Jump to **Arrange**, **Pattern**, **Sample/Wave**, **Bank**, or **Mixer** |
-| `gi` `gk` `gt` `gG` `gd` `go` *(or `Ctrl+i/k/t/g/d/o`)* | Jump to **Instrument Rack**, **Macros**, **Take**, **Signal/Comp Graph**, **Devices (`Audio \| MIDI`)**, toggle **Output** |
-| `gs` `gS`/`B` `gP` `gf` `g,` `gl`/`&` | Follow **Source**, **Sample Browser**, **Song Properties**, **File Hub**, **Settings**, **Links** |
-| `Ctrl+s` · `Ctrl+Shift+o/s/e` | Quick **Save** · File Hub **Quick Open** / **Save As & Bundle** / **Export Audio** |
-| `z1` `z2` `z3` `z4` | 1-key workspace presets: **Compose**, **Perform**, **Sound Design**, **Mix** |
-| `zz` `zp` `zx` `zo` | **Zoom** active deck full-screen, **Pin/unpin**, **Close**, or **Only** (close others) |
-| `Tab` · `A` · `?` | Cycle visible decks · universal **Audition** · open **searchable Help** (`H`/`L`/`Tab` tabs, `/` filter) |
+| Open a project, create a part, arrange tiles, find commands or save a song | [1 · Quick Tour](01-quick-tour.md) |
+| Build a phrase, follow harmony, compare visits, change one repeat or trace a missing hit | [2 · Score and Material Rack](02-patterns-and-algebra.md) |
+| Design a sound, patch a synth, split a kit, audition presets or slice audio | [3 · Sound Rack and samples](03-instruments-and-assets.md) |
+| Trace a signal, mix buses and returns, add effects or shape a filter groove | [4 · Mixing, effects and maps](04-mixing-fx-and-routing.md) |
+| Connect curves and controllers, bind a macro, pin a value or keep a performance adjustment | [5 · Modulation and live values](05-macros-and-modulation.md) |
+| Select an interface, record audio, learn a MIDI control or change appearance | [6 · Devices and settings](06-devices-audio-and-midi.md) |
+| Launch clips, stage a change, keep a live override or save a take | [7 · Performance and takes](07-performing-and-takes.md) |
+| Render a song, automate a session or connect to a running editor | [8 · CLI and remote control](08-cli-scripting-and-live-ctl.md) |
 
----
+## Find a command while playing
 
-## Chapters
+Click **Palette** in the footer, press `Cmd/Ctrl+K` or tap the backtick key to open the **Action Palette**. Search for a song object by name or a task such as “browse presets”. Press `?` for Help, then `/` to filter its entries. Use `Q` or right-click for actions on the object under the pointer. `G` opens navigation, `T` opens transport and capture, `Z` opens layout tools, and `V` shows options for the current lens.
 
-1. [**Quick Tour: First 10 Minutes**](01-quick-tour.md) — Learn the modal keyboard grammar (`NORMAL`, `EDIT`, `INSERT`, `JAM`, `Alt` live layer), Fuzzy Action Palette, Song Properties (`gP`, including song & section time signatures), themes, transport (`tr` Take Arming & `ta` audio recording), and build a 3-lane groove.
-2. [**Nodes, Chains & Arrangement Space**](02-patterns-and-algebra.md) — The four nouns (**Node**, **Lane**, **Section**, **Placement**), unnamed inline nodes vs. named Bank nodes, 5 source types + 18 transforms (`Follow`, `Velocity`, `Control`, `b` bypass) + `Variation` & `Placement.exceptions`, `ConductorSlots` & `VoiceSlots`, per-section time signatures & `BarMap`, `ContextMode` (`Follow`/`Own`/`Instance`), native sub-step `NoteEvent`s with interactive sub-step editing, and the Value Curve editor.
-3. [**Modular Rack Instruments, Patchbay, Zones & Assets**](03-instruments-and-assets.md) — Unified 11-module Eurorack Modular Rack (`Panel | Patchbay | Zones`, incl. `Resonator`), cubic-Bezier cables with bipolar attenuverters & `z-1` feedback, 32-zone kits & choke groups, Sample Waveform & Slicer deck (`gw`), 6-category **Preset Browser (`P`)** with instant non-destructive audio preview, baked + synthesized drum kits, bounce-to-zone, File Hub, and portable bundles.
-4. [**Mixing, Studio FX & Interactive Signal Graph**](04-mixing-fx-and-routing.md) — Vertical Mixer channel detail stack (`Fader`, `Pan`, `Inserts`, `Sends`, `Output`, `Duck`), unclipped 32-bit float metering (`-60..+6 dBFS`, `0 dB` hairline, `HOT (32f)` vs `!CLIP`), `+6 dB` console headroom, nested `Group → Group` routing, all 8 zero-alloc studio FX, and direct patching in the **Signal Graph** & **Composition Graph** (`gG` / `v`).
-5. [**Project Macros, Unified Addressing & Live Values**](05-macros-and-modulation.md) — Unified `ParamAddress` across Sound, Score (`Node`/`Lane`/`Song`/`Section`), and `Macro` targets, 8 assignable Project Macros (`M1–M8`), `Section.values` / `SectionInstance.values`, exact evaluation precedence, ephemeral **Live Values** + **Keep** (breakpoint vs. flatten), Global Modulations (`&` / `gl`), and per-note `TransformOp::Control` locks.
-6. [**Audio Devices, Recording & Hardware MIDI**](06-devices-audio-and-midi.md) — Unified `Devices` (`Audio | MIDI`) deck (`gd` / `Ctrl+d`), CPU/xrun/input metering, 24-bit WAV audio recording (`ta` / `tA` / `ti`), 1-key MIDI Learn (`M`), real-time Note+CC recording (`R`), hardware controller profiles & OLED/RGB feedback, plus **Global Settings & GPU Themes (`g,`)**.
-7. [**Live Performance & Armed Takes**](07-performing-and-takes.md) — Arrangement sheets (`Song`, `Section §`, `Instance ‡`, `Live`), `Item::Silence`, evaluated Arrange views (`vp`/`vo`/`vr`) and event provenance, row-oriented Bank Launchpad (`gb`), Jam Mode (`gj` / `Ctrl+Shift+j`), universal `Alt` layer, quantization boundaries, live staging, `Alt+c`/`Alt+C` Keep, and explicit Take Arming (`tr` / `gt` with `v` Visual range marking & `X` discard).
-8. [**CLI, Headless Rendering, Formats & Remote Control (`--ctl`)**](08-cli-scripting-and-live-ctl.md) — Offline validation (`--check` with structured `control_warnings` & meter summary), WAV/stems rendering, audio/MIDI session flags, clean-room ReBirth `.rbs` import (`--import-rbs`), factory kit rendering (`--render-kit`), `--key-script`/`--script`/`--stdio`, and controlling/auditioning a running GUI session via `--ctl`, `cadence ctl`, and `cadence mcp`.
+## Songs worth exploring
 
----
+From a source checkout, open a project under `examples/` using File Hub or the `--project` option.
 
-## Showcase Projects & Technical Specs
+| Project | Listen for |
+|---|---|
+| **[Meridian](../spec/arrangement-space-figure.html)** · `meridian/project.json` | One chord feeds a pad and an arp. [Keep three bars of the performance](07-performing-and-takes.md#keep-the-live-lead-in-meridian) to compare them with the written lead. |
+| **Afterglow** · `demo/project.json` | The masked lead in Hook Tease, the full hook in the first Drop, the arp derived from chords and separate drum lanes feeding one kit. |
+| **Shared Ground** · `shared-ground/project.json` | Reused verses and choruses with pickups and different local edits. |
+| **Iron Circuit** · `iron-circuit/project.json` | Drum zones, acid filtering, nested buses and rhythmic effects. |
+| **Glass Cathedral** · `glass-cathedral/project.json` | Unequal periods, Euclidean rhythms and seeded curves. |
+| **Fivefold Live** · `fivefold-live/project.json` | A live set with a recorded take you can render again. |
+| **Signal Garden** · `material-lab/project.json` | A compact composition you can rebuild from a script. |
+| **Midnight Pulse** · `midnight-pulse/project.json` | Song harmony and feel across recurring sections. |
 
-### Showcase Projects (100% MIT)
-- [**Afterglow**](https://github.com/cadencefm/cadence/blob/main/examples/demo/README.md) (`examples/demo/project.json`) — 64-bar modern EDM centerpiece featuring reusable `Build` & `Drop` sections with instance overrides and pinned section values, 16 lanes folding to 9 Rack instruments (including 7 kit lanes on `EDM Kit` with per-note `Control` locks), sub-step `Bell Shimmer`, 6 automated & playable Project Macros, and 20 studio FX.
-- [**Shared Ground**](https://github.com/cadencefm/cadence/blob/main/examples/shared-ground/README.md) (`examples/shared-ground/project.json`) — 32-bar arrangement-space showcase built by 108 typed JSONL actions: Song Harmony & Feel, reusable `Verse` & `Chorus` sections with `ConductorSlots` & pinned `Section.values`, all three `ContextMode`s (`Follow`, `Own` pickup, `Instance` foreshadow), `VoiceSlots`, `Variation`, `Placement.exceptions`, a 3-lane `TR-909` kit, and Bank launchables across all 7 lanes.
-- [**Iron Circuit**](https://github.com/cadencefm/cadence/blob/main/examples/iron-circuit/README.md) (`examples/iron-circuit/project.json`) — 48-bar Acid Electro flagship with `TR-808` & `TR-909` multi-zone Rack kits (`Control` locks on congas, clap & hats), Detroit chord `Sampler` Rack, `AcidLowPass` 303, `Fold`/`HardClip` Drive, rhythmic `Filter` PCF (`env_node_id`), nested `Percussion → Rhythm` groups, and all 8 Macros.
-- [**Glass Cathedral**](https://github.com/cadencefm/cadence/blob/main/examples/glass-cathedral/README.md) (`examples/glass-cathedral/project.json`) — 32-bar generative ambient/IDM showcase with polymetric clocks (`SeededValues × Euclidean`), sub-step `Cathedral Bells`, automated Send swells, and 4 Ambient Macros.
-- [**Fivefold Live**](https://github.com/cadencefm/cadence/blob/main/examples/fivefold-live/README.md) (`examples/fivefold-live/project.json`) — 60-bar performance set with a replayable `.keys.jsonl` script and deterministic `.take.jsonl` recording.
-- [**Signal Garden**](https://github.com/cadencefm/cadence/blob/main/examples/material-lab/README.md) (`examples/material-lab/project.json`) — Compact 10-bar retained-material authoring lab accompanied by a deterministic `build.jsonl` script and modular `.keys.jsonl` sessions.
-- **Midnight Pulse** (`examples/midnight-pulse/project.json`) — 32-bar 124 BPM D harmonic minor showcase with reusable `Verse`, `Chorus`, and `Break` sections, Song Harmony & Feel, and 6 lanes.
-- [**Agent Session**](https://github.com/cadencefm/cadence/blob/main/examples/agent-session/README.md) (`examples/agent-session/session.jsonl`) — Typed JSONL `Request`/`Action` scripting session for headless and `--stdio` co-production.
-
-### Architecture & Implementation Specs
-- [Arrangement Space Spec](../spec/arrangement-space.md)
-- [Decks, Keymap & Interaction Spec](../spec/decks-and-interaction.md)
-- [Material & Timing Spec](../spec/material-and-timing.md)
-- [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md)
-- [Protocols & CLI Spec](../spec/protocols.md)
-- [Design Decisions](../design-decisions.md) · [Verification & Testing](../verification.md)
+For a worked example of two parts sharing one chord, see [Material Rack and Sound Rack](../spec/arrangement-space.md#material-rack-and-sound-rack).

@@ -1,7 +1,7 @@
 use cadence_core::{
     follow::{arrange_page, FollowMode, FollowState, PageOrigin},
     material::{LiveFlags, NodeBody, PhaseMode, Project, ValuePoint, ValueUnit},
-    mixer::ChannelRef,
+    mixer::RackRef,
     playback::{PlaybackClock, PlaybackRequest, PlaybackScope},
 };
 
@@ -228,9 +228,7 @@ fn a_shared_definition_follows_the_preferred_active_use_without_erasing_others()
     let b = state.pattern_page(&project, &flags, second, 0).unwrap();
     assert_eq!((a.start, a.anchor), (80, Some(80)));
     assert_eq!((b.start, b.anchor), (16, Some(25)));
-    flags
-        .set_channel_muted(ChannelRef::Channel(2), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(2), true).unwrap();
     assert_eq!(state.pattern_page(&project, &flags, second, 0).unwrap(), b);
     flags.set_lane_muted(2, true);
     assert_eq!(state.pattern_page(&project, &flags, second, 0).unwrap(), a);

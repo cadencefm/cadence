@@ -2,47 +2,35 @@
 //!
 //! A frontend may observe clocks to retain the last active Song use through a gap.
 //! The immutable query also works for a one-shot/headless snapshot with no history.
-use crate::material::{
-    BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
-};
+use crate::material::{BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS};
 use crate::mixer::LiveFlags;
 use crate::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
     PlaybackRequest, PlaybackScope,
 };
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
 pub const PATTERN_PAGE_STEPS: usize = 16;
 const MAX_ANCHORS: usize = MAX_NODES + MAX_PLACEMENTS;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FollowMode {
-    #[default]
-    Off,
-    Active,
-    Suspended,
-}
-impl FollowMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Follow off",
-            Self::Active => "Follow on",
-            Self::Suspended => "Follow suspended",
-        }
+crate::define_choice_enum! {
+    #[derive(Default)]
+    pub enum FollowMode [array] {
+        #[default]
+        Off => ("off", "Follow off"),
+        Active => ("active", "Follow on", ["on"]),
+        Suspended => ("suspended", "Follow suspended"),
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageOrigin {
     Editing,
     Transport,
     /// Last observed Song-use clock; no currently active use supplies a marker.
     Held,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FollowPage {
     /// First visible step, in the queried song/source/local coordinate domain.
     pub start: usize,
@@ -360,7 +348,7 @@ fn validate_clock(clock: PlaybackClock) -> Result<()> {
         PlaybackClock::Song { step } => step,
         PlaybackClock::Audition { step, length, .. } => {
             ensure!(
-                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
+                length > 0 && length <= crate::material::MAX_SONG_STEPS,
                 "Invalid audition length"
             );
             step

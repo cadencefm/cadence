@@ -1,7 +1,10 @@
 //! Searchable `?` Help & Reference overlay with categorized tabs, live `/` filtering,
 //! and dynamically sized multi-line word-wrapped rows.
-use super::overlay_frame;
+use super::{
+    draw_search_bar, draw_vertical_scrollbar, OverlaySheet, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+};
 use crate::display::{DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
 use cadence_app::view::{HelpEntry, HelpView};
 
@@ -35,17 +38,19 @@ struct HelpColumns {
 
 impl HelpColumns {
     fn compute(body: Rect, theme: &Theme) -> Self {
-        let text_size = theme.font.small - 0.5;
+        let text_size = theme.font.caption;
         let char_w = theme.char_width(text_size).max(1.0);
-        let line_h = (text_size * 1.42).ceil();
+        let line_h = theme.line_height(text_size);
 
         let cat_x = body.x + 4.0;
-        let cat_w = 104.0_f32.min((body.w * 0.16).max(80.0));
+        let cat_w = theme.scale_px(104.).min(body.w * 0.2);
         let key_x = cat_x + cat_w + 8.0;
-        let max_key_w = (body.w - cat_w - 160.0).max(120.0);
-        let key_w = (body.w * 0.33).clamp(220.0, 360.0).min(max_key_w);
+        let max_key_w = (body.w - cat_w) * 0.5;
+        let key_w = (body.w * 0.33)
+            .clamp(theme.scale_px(210.0), theme.scale_px(360.))
+            .min(max_key_w);
         let desc_x = key_x + key_w + 10.0;
-        let desc_w = (body.right() - desc_x - 6.0).max(char_w);
+        let desc_w = (body.right() - desc_x - 10.0).max(char_w);
 
         let key_inner_w = (key_w - KEY_PILL_PAD_X * 2.0 - 2.0).max(char_w);
         let desc_inner_w = (desc_w - 2.0).max(char_w);
@@ -67,81 +72,20 @@ impl HelpColumns {
     }
 }
 
-/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values.
-///
-/// Splits cleanly on whitespace boundaries; overlong single tokens (such as
-/// `eq|filter|comp|...` or `:param/:mod/:link/:macro`) break at natural delimiters
-/// (`|`, `/`, `,`, `:`, `-`) before falling back to safe char-boundary splits.
+/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values,
+/// delegating directly to the single authoritative [`crate::display::wrap_mono_lines`] SPOT.
 pub(super) fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
-    let limit = max_chars.max(1);
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    let mut cur_len = 0usize;
-
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if cur_len > 0 && cur_len + 1 + wlen <= limit {
-            cur.push(' ');
-            cur.push_str(word);
-            cur_len += 1 + wlen;
-            continue;
-        }
-        if cur_len > 0 {
-            lines.push(std::mem::take(&mut cur));
-            cur_len = 0;
-        }
-        push_word_chunked(&mut lines, &mut cur, &mut cur_len, word, limit);
-    }
-
-    if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
-    }
-    lines
-}
-
-fn push_word_chunked(
-    lines: &mut Vec<String>,
-    cur: &mut String,
-    cur_len: &mut usize,
-    mut rest: &str,
-    limit: usize,
-) {
-    loop {
-        let rest_len = rest.chars().count();
-        if rest_len <= limit {
-            cur.push_str(rest);
-            *cur_len = rest_len;
-            return;
-        }
-        // Prefer breaking immediately after a natural delimiter within `1..=limit`.
-        let mut delim_split: Option<usize> = None;
-        let mut hard_split = rest.len();
-        for (ci, (bi, ch)) in rest.char_indices().enumerate() {
-            let next_bi = bi + ch.len_utf8();
-            if ci < limit && matches!(ch, '|' | '/' | ',' | ':' | '-') {
-                delim_split = Some(next_bi);
-            }
-            if ci + 1 == limit {
-                hard_split = next_bi;
-                break;
-            }
-        }
-        let split_byte = delim_split.unwrap_or(hard_split);
-        let (head, tail) = rest.split_at(split_byte);
-        lines.push(head.to_owned());
-        rest = tail;
-        if rest.is_empty() {
-            *cur_len = 0;
-            return;
-        }
-    }
+    crate::display::wrap_mono_lines(text.trim(), max_chars.max(1), usize::MAX)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayout> {
     entries
         .iter()
         .map(|entry| {
-            let key_lines = wrap_text(entry.keys, cols.max_key_chars);
+            let key_lines = wrap_text(&entry.keys, cols.max_key_chars);
             let desc_lines = wrap_text(entry.summary, cols.max_desc_chars);
             let lines = key_lines.len().max(desc_lines.len()).max(1);
             let height = (ROW_PAD_Y + lines as f32 * cols.line_h).max(MIN_ROW_H);
@@ -156,7 +100,7 @@ fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayou
 
 /// Compute the clamped visible slice `start..end` for variable-height rows inside `viewport_h`.
 ///
-/// Pins the final page cleanly to the bottom (matching fixed-height `scroll_window_clamped`)
+/// Pins the final page cleanly to the bottom
 /// and only includes complete rows (always rendering at least 1 row on tiny viewports).
 fn compute_visible_window(
     rows: &[HelpRowLayout],
@@ -199,216 +143,178 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
         view.entries.len(),
         view.total_entries
     );
-    let inner = overlay_frame(dl, rect, &title, theme.accent.focus, theme);
-    dl.push_clip(inner);
-
-    // 1. Top tab pills (matching Rack deck tabs).
-    let (tab_row, rest) = inner.split_top(28.0);
-    let mut tx = tab_row.x;
-    let cw = theme.char_width(theme.font.small);
-    let filtering = !view.query.trim().is_empty();
-    for (label, active) in &view.tabs {
-        let tw = label.chars().count() as f32 * cw + 18.0;
-        if tx + tw > tab_row.right() {
-            break;
-        }
-        let tr = Rect::new(tx, tab_row.y + 1.0, tw, 22.0);
-        let is_active = *active && !filtering;
-        dl.panel(
-            tr,
-            if is_active {
-                theme.accent.focus.with_alpha(0.22)
-            } else {
-                theme.surface.recessed
-            },
-            if is_active {
-                theme.accent.focus
-            } else {
-                theme.border.subtle
-            },
-            theme.radii.badge,
-            1.0,
-            if is_active { 0.16 } else { 0.0 },
+    let inner = OverlaySheet::open(dl, rect, &title, theme.accent.focus, theme).body;
+    dl.with_clip(inner, |dl| {
+        let (tab_row, rest) = inner.split_top(theme.space.row_h);
+        super::sheet::draw_tabs(
+            dl,
+            tab_row,
+            &view.tabs,
+            !view.query.trim().is_empty(),
+            theme,
         );
-        dl.text(
-            tr,
-            *label,
-            theme.font.small,
-            is_active,
-            if is_active {
-                theme.accent.focus
-            } else {
-                theme.text.secondary
+        let (search_row, rest) = rest.split_top(theme.space.row_h + theme.space.xs);
+        draw_search_bar(
+            dl,
+            search_row.split_bottom(theme.space.xs).0,
+            &SearchBarSpec {
+                query: &view.query,
+                searching: view.searching,
+                prefix: "/ ",
+                placeholder: "Search keybindings, commands and material...",
+                filter_suffix: Some("   (all tabs)"),
+                right_meta: None,
+                active_accent: theme.accent.focus,
+                filter_accent: theme.accent.warning_key,
+                body_font: false,
+                placeholder_when_empty_searching: false,
             },
-            TextAlign::Center,
+            theme,
         );
-        tx += tw + 5.0;
-    }
 
-    // 2. Live `/` search filter bar right below tabs.
-    let (search_row, rest) = rest.split_top(30.0);
-    let search_box = Rect::new(search_row.x, search_row.y + 2.0, search_row.w, 24.0);
-    dl.panel(
-        search_box,
-        theme.surface.recessed,
-        if view.searching {
-            theme.accent.focus
-        } else if filtering {
-            theme.accent.warning_key
+        // 3. Multi-line word-wrapped filtered entry list.
+        let (body, footer) = rest.split_bottom(theme.space.pill_h);
+        let cols = HelpColumns::compute(body, theme);
+        let layouts = layout_entries(&view.entries, &cols);
+        let (start, end) = compute_visible_window(&layouts, view.scroll, body.h);
+        let overflows = start > 0 || end < view.entries.len();
+        let row_bg_w = if overflows {
+            (body.w - SCROLLBAR_RESERVE_PX).max(40.0)
         } else {
-            theme.border.hairline
-        },
-        theme.radii.badge,
-        if view.searching { 1.4 } else { 1.0 },
-        if view.searching { 0.18 } else { 0.0 },
-    );
-    let search_text = if view.searching {
-        format!("/ {}▏", view.query)
-    } else if filtering {
-        format!("/ {}   (searching all tabs · Esc clears)", view.query)
-    } else {
-        "/  Press / to search keybindings, commands, or algebra ops...".into()
-    };
-    dl.text(
-        search_box.inset(8.0, 0.0),
-        search_text,
-        theme.font.small,
-        view.searching || filtering,
-        if view.searching {
-            theme.accent.focus
-        } else if filtering {
-            theme.accent.warning_key
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
+            body.w
+        };
 
-    // 3. Multi-line word-wrapped filtered entry list.
-    let (body, footer) = rest.split_bottom(24.0);
-    let cols = HelpColumns::compute(body, theme);
-    let layouts = layout_entries(&view.entries, &cols);
-    let (start, end) = compute_visible_window(&layouts, view.scroll, body.h);
-
-    dl.push_clip(body);
-    if view.entries.is_empty() {
-        dl.text(
-            body.inset(8.0, 12.0),
-            "No matching help entries · press Esc to clear filter",
-            theme.font.body,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-    } else {
-        let mut y = body.y;
-        for (idx, (entry, layout)) in view.entries[start..end]
-            .iter()
-            .zip(&layouts[start..end])
-            .enumerate()
-        {
-            let abs_idx = start + idx;
-            let row_h = layout.height;
-            if abs_idx % 2 == 1 {
-                dl.rounded(
-                    Rect::new(body.x, y + 1.0, body.w, row_h - 2.0),
-                    theme.surface.recessed.with_alpha(0.45),
-                    theme.radii.badge,
-                );
-            }
-
-            // Category badge vertically centered within the multi-line row.
-            let badge_y = y + (row_h - CAT_BADGE_H) * 0.5;
-            let badge = Rect::new(cols.cat_x, badge_y, cols.cat_w, CAT_BADGE_H);
-            dl.rounded(badge, theme.surface.recessed, theme.radii.badge);
-            dl.text(
-                badge,
-                entry.category,
-                theme.font.small - 1.0,
-                true,
-                theme.accent.routing,
-                TextAlign::Center,
-            );
-
-            // Keybinding pill expands vertically when wrapped and centers within the row.
-            let key_text_h = layout.key_lines.len() as f32 * cols.line_h;
-            let key_pill_h = (key_text_h + KEY_PILL_PAD_Y * 2.0).max(MIN_KEY_PILL_H);
-            let key_pill_y = y + (row_h - key_pill_h) * 0.5;
-            let krect = Rect::new(cols.key_x, key_pill_y, cols.key_w, key_pill_h);
-            dl.rounded(
-                krect,
-                theme.accent.warning_key.with_alpha(0.12),
-                theme.radii.badge,
-            );
-            let key_top = krect.y + (krect.h - key_text_h) * 0.5;
-            let key_inner_w = (krect.w - KEY_PILL_PAD_X * 2.0).max(0.0);
-            for (li, line) in layout.key_lines.iter().enumerate() {
+        dl.with_clip(body, |dl| {
+            if view.entries.is_empty() {
                 dl.text(
-                    Rect::new(
-                        krect.x + KEY_PILL_PAD_X,
-                        key_top + li as f32 * cols.line_h,
-                        key_inner_w,
-                        cols.line_h,
-                    ),
-                    line.as_str(),
-                    cols.text_size,
-                    true,
-                    theme.accent.warning_key,
-                    TextAlign::Left,
-                );
-            }
-
-            // Description block vertically centered within the multi-line row.
-            let desc_text_h = layout.desc_lines.len() as f32 * cols.line_h;
-            let desc_top = y + (row_h - desc_text_h) * 0.5;
-            for (li, line) in layout.desc_lines.iter().enumerate() {
-                dl.text(
-                    Rect::new(
-                        cols.desc_x,
-                        desc_top + li as f32 * cols.line_h,
-                        cols.desc_w,
-                        cols.line_h,
-                    ),
-                    line.as_str(),
-                    cols.text_size,
+                    body.inset(8.0, 12.0),
+                    "No matching help entries",
+                    theme.font.body,
                     false,
-                    theme.text.primary,
+                    theme.text.muted,
                     TextAlign::Left,
                 );
+            } else {
+                let (key_bg, key_border, key_fg) =
+                    theme.pill_colors(theme.accent.warning_key, false);
+                let mut y = body.y;
+                for (idx, (entry, layout)) in view.entries[start..end]
+                    .iter()
+                    .zip(&layouts[start..end])
+                    .enumerate()
+                {
+                    let abs_idx = start + idx;
+                    let row_h = layout.height;
+                    let row_rect = Rect::new(body.x, y + 1.0, row_bg_w, (row_h - 2.0).max(1.0));
+                    dl.push_hit_rect(row_rect, HitTarget::Overlay(OverlayHit::Row(abs_idx)));
+                    if abs_idx % 2 == 1 {
+                        dl.rounded(
+                            row_rect,
+                            theme.dimmed(theme.surface.recessed, theme.opacity.muted),
+                            theme.radii.badge,
+                        );
+                    }
+
+                    // Category badge vertically centered within the multi-line row.
+                    let badge_y = y + (row_h - CAT_BADGE_H) * 0.5;
+                    let badge = Rect::new(cols.cat_x, badge_y, cols.cat_w, CAT_BADGE_H);
+                    dl.rounded(badge, theme.surface.recessed, theme.radii.badge);
+                    dl.text(
+                        badge,
+                        entry.category,
+                        theme.font.caption,
+                        true,
+                        theme.accent.routing,
+                        TextAlign::Center,
+                    );
+
+                    // Keybinding pill expands vertically when wrapped and centers within the row.
+                    let key_text_h = layout.key_lines.len() as f32 * cols.line_h;
+                    let key_pill_h = (key_text_h + KEY_PILL_PAD_Y * 2.0).max(MIN_KEY_PILL_H);
+                    let key_pill_y = y + (row_h - key_pill_h) * 0.5;
+                    let krect = Rect::new(cols.key_x, key_pill_y, cols.key_w, key_pill_h);
+                    dl.panel(
+                        krect,
+                        key_bg,
+                        key_border,
+                        theme.radii.badge,
+                        0.8,
+                        theme.glow.none,
+                    );
+                    let key_top = krect.y + (krect.h - key_text_h) * 0.5;
+                    let key_inner_w = (krect.w - KEY_PILL_PAD_X * 2.0).max(0.0);
+                    for (li, line) in layout.key_lines.iter().enumerate() {
+                        dl.text(
+                            Rect::new(
+                                krect.x + KEY_PILL_PAD_X,
+                                key_top + li as f32 * cols.line_h,
+                                key_inner_w,
+                                cols.line_h,
+                            ),
+                            line.as_str(),
+                            cols.text_size,
+                            true,
+                            key_fg,
+                            TextAlign::Left,
+                        );
+                    }
+
+                    // Description block vertically centered within the multi-line row.
+                    let desc_text_h = layout.desc_lines.len() as f32 * cols.line_h;
+                    let desc_top = y + (row_h - desc_text_h) * 0.5;
+                    for (li, line) in layout.desc_lines.iter().enumerate() {
+                        dl.text(
+                            Rect::new(
+                                cols.desc_x,
+                                desc_top + li as f32 * cols.line_h,
+                                cols.desc_w,
+                                cols.line_h,
+                            ),
+                            line.as_str(),
+                            cols.text_size,
+                            false,
+                            theme.text.primary,
+                            TextAlign::Left,
+                        );
+                    }
+
+                    y += row_h;
+                }
+                if overflows {
+                    let total_h: f32 = layouts.iter().map(|l| l.height).sum();
+                    let offset_h: f32 = layouts[..start].iter().map(|l| l.height).sum();
+                    draw_vertical_scrollbar(
+                        dl,
+                        body,
+                        offset_h,
+                        body.h,
+                        total_h,
+                        theme.accent.focus,
+                        theme,
+                    );
+                }
             }
+        });
 
-            y += row_h;
+        if !view.entries.is_empty() {
+            let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
+            dl.text(
+                footer,
+                range_label,
+                theme.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Right,
+            );
         }
-    }
-    dl.pop_clip();
-
-    dl.text(
-        footer,
-        "H/L or Tab switch tab  ·  / search  ·  j/k scroll  ·  ? or Esc close",
-        theme.font.small,
-        true,
-        theme.accent.warning_key,
-        TextAlign::Left,
-    );
-    if !view.entries.is_empty() {
-        let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
-        dl.text(
-            footer,
-            range_label,
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Right,
-        );
-    }
-    dl.pop_clip();
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::overlays::centered;
-    use cadence_app::view::{HelpTab, HELP_ENTRIES};
+    use cadence_app::view::{HelpTab, OverlayView};
 
     #[test]
     fn wrap_text_breaks_cleanly_on_words_and_long_delimiters_without_overflow() {
@@ -429,7 +335,7 @@ mod tests {
         );
 
         // Unicode middle dots and arrows never panic or exceed limit.
-        let uni = "ga · gb · gp · gm · gt · gG · gd · gk · gi · gf · g, → jump";
+        let uni = "Q Target · G Go · T Transport · Z Layout · V Lens → bloom pie";
         let uni_lines = wrap_text(uni, 20);
         assert!(uni_lines.iter().all(|l| l.chars().count() <= 20));
         assert_eq!(uni_lines.join(" "), uni);
@@ -490,28 +396,21 @@ mod tests {
 
         for (vw, vh) in [(1440.0_f32, 860.0_f32), (1100.0_f32, 720.0_f32)] {
             let viewport = Rect::new(0.0, 0.0, vw, vh);
-            let modal = centered(viewport, 1120.0, 590.0);
+            let modal = centered(viewport, 1120.0, 590.0, &theme);
 
             // Check Navigate tab (DECKS, GRAPH) and Sound & FX tab (RACK PANEL, PATCHBAY, RACK ZONES, STUDIO FX).
             for tab in [HelpTab::Navigate, HelpTab::SoundFx, HelpTab::LiveJam] {
-                let entries: Vec<HelpEntry> = HELP_ENTRIES
-                    .iter()
-                    .copied()
-                    .filter(|e| e.tab == tab)
-                    .collect();
-                let view = HelpView {
-                    tabs: HelpTab::ALL
-                        .iter()
-                        .map(|t| (t.label(), *t == tab))
-                        .collect(),
-                    active_tab: 0,
-                    query: String::new(),
-                    searching: false,
-                    scroll: 0,
-                    total_entries: HELP_ENTRIES.len(),
-                    entries: entries.clone(),
+                let mut app = cadence_app::App::new_in_memory(
+                    cadence_core::material::Project::empty(),
+                    "help.json".into(),
+                )
+                .unwrap();
+                app.open_help_view(Some(tab), 0);
+                let Some(OverlayView::Help(view)) = app.frame_view(&Default::default(), "").overlay
+                else {
+                    panic!("Expected Help");
                 };
-
+                let entries = &view.entries;
                 let mut dl = DisplayList::new(vw, vh, 1.0);
                 dl.begin_overlay();
                 draw_help(&mut dl, modal, &view, &theme);
@@ -529,7 +428,7 @@ mod tests {
                 // pages whenever a tab has more wrapped rows than fit in one viewport).
                 let body_rect = Rect::new(0.0, 0.0, modal.w - 27.0, modal.h - 133.0);
                 let cols_check = HelpColumns::compute(body_rect, &theme);
-                let layouts_check = layout_entries(&entries, &cols_check);
+                let layouts_check = layout_entries(entries, &cols_check);
                 let (_, first_end) = compute_visible_window(&layouts_check, 0, body_rect.h);
                 let mut all_text: String = dl
                     .overlay
@@ -554,7 +453,7 @@ mod tests {
                         all_text.push_str(&run.text);
                     }
                 }
-                for entry in &entries {
+                for entry in entries {
                     for token in entry.summary.split_whitespace() {
                         assert!(
                             all_text.contains(token),
@@ -570,7 +469,7 @@ mod tests {
                         &theme,
                     );
                     let graph = entries.iter().find(|e| e.category == "GRAPH").unwrap();
-                    let graph_layout = &layout_entries(&[*graph], &cols)[0];
+                    let graph_layout = &layout_entries(std::slice::from_ref(graph), &cols)[0];
                     assert!(
                         graph_layout.desc_lines.len() >= 2,
                         "GRAPH summary should wrap into >= 2 lines at {vw}x{vh}, got {:?}",

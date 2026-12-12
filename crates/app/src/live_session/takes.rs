@@ -1,0 +1,306 @@
+//! Take journals, selection and the lifetime of a rolling performance.
+use super::{LiveSession, TakeSession};
+use crate::{overrides::GrowingKeeps, Document, HostIo};
+use anyhow::Result;
+use cadence_core::live::{Change, Landed, Performance};
+use cadence_core::take::{Take, TakeJournal};
+use std::path::{Path, PathBuf};
+
+impl LiveSession {
+    pub(crate) fn takes(&self) -> &TakeSession {
+        &self.takes
+    }
+    /// Publish the new arm setting only once its recording transition succeeds.
+    pub(crate) fn arm_take(&mut self, armed: bool, io: &dyn HostIo) -> Result<()> {
+        if !armed {
+            self.finish_take(io)?;
+        } else if self.perf.playing && !self.perf.audition.is_some_and(|a| a.solo) {
+            self.start_take(io)?;
+        } else if !self.takes.armed {
+            self.takes.require_saved_recovery()?;
+        }
+        self.takes.armed = armed;
+        Ok(())
+    }
+    pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
+        self.takes.session_dir = Some(dir);
+    }
+    pub(crate) fn save_take(&mut self, io: &dyn HostIo, path: &Path) -> Result<Take> {
+        self.takes.save(io, path, self.perf.next_step)
+    }
+
+    pub(crate) fn current_take(&self) -> Option<Take> {
+        self.takes.snapshot(self.perf.next_step)
+    }
+
+    pub(super) fn record_changes(&mut self, landed: &[Landed]) {
+        self.takes.record(landed);
+    }
+
+    pub(crate) fn advance_take(&mut self, next_step: u64) {
+        if let Some(take) = self.takes.active.as_mut() {
+            take.advance_to(next_step);
+        }
+    }
+
+    pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<()> {
+        if self.takes.active.is_some() {
+            self.land_due();
+            if self.takes.finish_recording(self.perf.next_step)? {
+                if let Some(dir) = &self.takes.session_dir {
+                    let _ = io.prune_takes_dir(dir, cadence_core::store::DEFAULT_UNKEPT_TAKES);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {
+        self.takes.discard(io, self.perf.playing)
+    }
+
+    pub(crate) fn open_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
+        if self.takes.armed {
+            self.start_take(io)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn start_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
+        if self.takes.active.is_some() {
+            return Ok(Vec::new());
+        }
+        // The header describes the audible state at this boundary. Only retire
+        // pending changes once the sink has accepted that starting state.
+        let mut performance = self.perf.clone();
+        let landed = performance.land_due();
+        let journal = self.create_journal(io, &performance)?;
+        self.takes.start_recording(journal);
+        self.perf = performance;
+        Ok(landed)
+    }
+
+    pub(super) fn create_journal(
+        &self,
+        io: &dyn HostIo,
+        performance: &Performance,
+    ) -> Result<TakeJournal> {
+        self.takes.require_saved_recovery()?;
+        let (path, sink) = match &self.takes.session_dir {
+            Some(dir) => {
+                let path = io.next_session_take_path(dir)?;
+                let sink = io.open_take_sink(&path)?;
+                (Some(path), Some(sink))
+            }
+            None => (None, None),
+        };
+        let mut journal = TakeJournal::open_with_sink(
+            path,
+            sink,
+            performance.heard(),
+            performance.heard_flags(),
+            performance.active(),
+            performance.next_step,
+            Some(performance.heard_segment()),
+        )?;
+        // The take header includes lane overrides. Values already held when
+        // recording starts become the first events at that same step.
+        for &(target, value) in performance.live_values() {
+            journal.record(&[Landed {
+                at: performance.next_step,
+                change: Change::LiveValue {
+                    target,
+                    value: Some(value),
+                },
+                label: "Initial live value".into(),
+            }]);
+        }
+        Ok(journal)
+    }
+
+    pub(crate) fn load_take(&mut self, take: Take, path: Option<PathBuf>) {
+        self.takes.load(take, path);
+    }
+
+    pub(crate) fn select_take_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        total: usize,
+    ) -> Option<(usize, usize)> {
+        self.takes.select_range(start, end, total)
+    }
+
+    pub(crate) fn select_take_bar(&mut self, bar: usize, extend: bool, total: usize) {
+        self.takes.select_bar(bar, extend, total);
+    }
+
+    pub(crate) fn clear_take_marks(&mut self) {
+        self.takes.clear_marks();
+    }
+    pub(crate) fn finish_take_selection(&mut self) {
+        self.takes.visual_anchor = None;
+    }
+    pub(crate) fn move_take_cursor(&mut self, bar: usize) {
+        self.takes.move_cursor(bar);
+    }
+    pub(crate) fn set_take_scroll(&mut self, start: Option<usize>) {
+        self.takes.bar_scroll_offset = start;
+    }
+    pub(crate) fn begin_growth(&mut self, passage: GrowingKeeps) {
+        self.takes.growing_keeps = passage;
+    }
+    pub(crate) fn end_growth(&mut self) {
+        self.takes.growing_keeps.clear();
+    }
+
+    pub(crate) fn plan_growth(
+        &mut self,
+        doc: &Document,
+    ) -> Result<Option<crate::overrides::KeepExtension>> {
+        self.takes.growing_keeps.plan(doc, &self.perf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Action, App, RadialCommand};
+    use cadence_core::config::UserConfig;
+    use cadence_core::live::Change;
+    use cadence_core::material::Project;
+    use cadence_core::take::{MemoryJournalSink, TakeJournal};
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    fn recording_on_full_disk() -> App {
+        let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
+        app.apply_config(UserConfig {
+            auto_record_takes: true,
+            ..UserConfig::default()
+        })
+        .unwrap();
+        let sink = MemoryJournalSink::with_on_seal(|_| {
+            Err(std::io::Error::from(ErrorKind::StorageFull).into())
+        });
+        let journal = TakeJournal::open_with_sink(
+            Some("session/rolling.take.jsonl".into()),
+            Some(Box::new(sink)),
+            app.project(),
+            app.flags(),
+            &[],
+            0,
+            Some(app.session.performance().heard_segment()),
+        )
+        .unwrap();
+        app.session.takes.start_recording(journal);
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(8);
+        app
+    }
+
+    #[test]
+    fn failed_seal_keeps_every_landed_event_once_until_save_and_rearm() {
+        let mut app = recording_on_full_disk();
+        app.session
+            .perf
+            .enqueue(8, Change::ReleaseAll, "release".into());
+        app.session.set_clock(12, 12, true);
+        let before = app.config().clone();
+        let visible = app.monitor_visible();
+        let error = app
+            .apply_config(UserConfig {
+                auto_record_takes: false,
+                show_output_monitor: !visible,
+                default_preset: 3,
+                ..before.clone()
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            ErrorKind::StorageFull
+        );
+        assert!(error.to_string().contains("Save Take"));
+        assert_eq!(app.config(), &before);
+        assert_eq!(app.monitor_visible(), visible);
+        assert!(app.takes().armed);
+        assert!(app.active_take_path().is_none());
+        assert!(app.last_sealed_take_path().is_none());
+        assert!(app.take_recording().is_none());
+        assert!(app.takes().require_saved_recovery().is_err());
+        app.apply(Action::Stop).unwrap();
+        assert!(app.apply(Action::Play { playing: true }).is_err());
+        assert!(!app.playing());
+        assert!(!app.request_quit().quit);
+        app.execute_radial_command(RadialCommand::DiscardTake)
+            .unwrap();
+        assert!(app.in_confirm_mode());
+        app.press_keys(["Esc"]).unwrap();
+        app.apply(Action::LoadTake {
+            path: "other.take.jsonl".into(),
+        })
+        .unwrap();
+        assert!(app.in_confirm_mode());
+        app.press_keys(["Esc"]).unwrap();
+        let path = Path::new("rescued.take.jsonl");
+        let saved = app.save_take(path).unwrap();
+        assert_eq!(saved.end_step, 12);
+        assert_eq!(saved.events.len(), 1);
+        assert_eq!(
+            (saved.events[0].at, saved.events[0].label.as_str()),
+            (8, "release")
+        );
+        assert_eq!(
+            app.host_io().load_take(path, false).unwrap().events.len(),
+            1
+        );
+        app.apply(Action::Play { playing: true }).unwrap();
+        assert_eq!(app.take_recording(), Some((0, 0)));
+    }
+
+    #[test]
+    fn stop_still_halts_playback_when_the_take_cannot_be_written() {
+        let mut app = recording_on_full_disk();
+        let outcome = app.apply(Action::Stop).unwrap();
+        assert!(!app.playing());
+        assert!(outcome
+            .transport
+            .contains(&crate::TransportIntent::Play { playing: false }));
+        assert!(app.status().contains("Save Take"));
+        assert_eq!(app.current_take().unwrap().end_step, 8);
+        assert!(app.apply(Action::Play { playing: true }).is_err());
+        app.apply(Action::SaveTake { path: None }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        assert_eq!(app.take_recording(), Some((0, 0)));
+    }
+
+    #[test]
+    fn quit_never_drops_a_failed_take_even_without_events() {
+        let mut app = recording_on_full_disk();
+        assert!(!app.request_quit().quit);
+        assert!(app.status().contains("Save Take"));
+        assert!(app.current_take().unwrap().events.is_empty());
+        assert!(!app.request_quit().quit);
+        app.request_discard_take().unwrap();
+        assert!(app.in_confirm_mode());
+        app.press_keys(["y"]).unwrap();
+        assert!(app.current_take().is_none());
+        assert!(app.request_quit().quit);
+    }
+
+    #[test]
+    fn confirming_project_discard_still_protects_the_take() {
+        let mut app = recording_on_full_disk();
+        app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
+        assert!(!app.request_quit().quit);
+        assert!(app.in_confirm_mode());
+        assert!(app.press_keys(["y"]).is_err());
+        assert!(app.takes().require_saved_recovery().is_err());
+        assert!(app.dirty());
+        assert!(!app.request_quit().quit);
+        app.apply(Action::SaveTake { path: None }).unwrap();
+        assert!(app.takes().require_saved_recovery().is_ok());
+        app.request_quit();
+        assert!(app.press_keys(["y"]).unwrap()[0].quit);
+    }
+}

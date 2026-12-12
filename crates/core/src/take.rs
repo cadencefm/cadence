@@ -5,49 +5,39 @@
 //! the transport step it landed on. Because every change lands on a step and
 //! folds through the same [`PerformanceState`] transition as live playback, a
 //! take replays exactly and renders offline deterministically.
+mod review;
+pub use review::{TakeBar, TakeReview};
+
 use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
     Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
-use crate::mixer::{ChannelParam, ChannelRef};
-use crate::params::ParamAddress;
+use crate::mixer::{OutParam, RackRef};
+use crate::params::ParamRef;
 use crate::score::ScoreWindow;
-use crate::store;
 use crate::timeline::Segment;
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
 
 pub const TAKE_VERSION: u32 = 1;
 pub const MAX_TAKE_BYTES: u64 = 32 * 1024 * 1024;
-/// Reserved tail budget so `{"end":<u64>}\n` always fits within [`MAX_TAKE_BYTES`].
-const TAKE_END_RESERVE_BYTES: u64 = 64;
-/// Bounded command queue depth between host and background disk writer thread.
-const JOURNAL_CHANNEL_CAPACITY: usize = 256;
+/// Upper bound on in-memory events when recording without a byte-bounded persistence sink.
+const MAX_IN_MEMORY_TAKE_EVENTS: usize = 65_536;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct TakeHeader {
     pub take: u32,
     pub title: String,
     pub start_step: u64,
     pub active: Vec<Override>,
     pub project: Box<Project>,
-    #[serde(default, skip_serializing_if = "LiveFlags::is_empty")]
     pub flags: LiveFlags,
     /// The timeline segment active when the take started, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment: Option<Segment>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TakeChange {
     Launch {
         lane: Id,
@@ -63,8 +53,7 @@ pub enum TakeChange {
     },
     /// A live value for any valid parameter address, or its release back to written/driven state.
     LiveValue {
-        target: ParamAddress,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: ParamRef,
         value: Option<f32>,
     },
     /// Song edits applied to the document as it stood.
@@ -81,24 +70,11 @@ pub enum TakeChange {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct TakeEvent {
     pub at: u64,
     pub label: String,
     pub change: TakeChange,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TakeMark {
-    mark: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TakeEnd {
-    end: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -108,180 +84,48 @@ pub struct Take {
     pub end_step: u64,
 }
 
-enum JournalCmd {
-    Header(Box<TakeHeader>),
-    Event(Box<TakeEvent>),
-    Mark(u64),
-    Seal(u64),
-    Discard,
+/// A failed write returns the complete in-memory performance for an explicit save.
+/// Only an empty, zero-duration journal can fail during discard.
+#[derive(Debug)]
+pub enum TakeSealError {
+    Discard(anyhow::Error),
+    Write {
+        source: anyhow::Error,
+        take: Box<Take>,
+    },
 }
 
-struct JournalWriter {
-    tx: Option<SyncSender<JournalCmd>>,
-    capped: Arc<AtomicBool>,
-    handle: Option<JoinHandle<Result<()>>>,
-}
-
-impl JournalWriter {
-    fn spawn(path: PathBuf) -> Result<Self> {
-        Self::spawn_with_limit(path, MAX_TAKE_BYTES)
-    }
-
-    fn spawn_with_limit(path: PathBuf, max_bytes: u64) -> Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Creating take directory {}", parent.display()))?;
+impl std::fmt::Display for TakeSealError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Discard(_) => f.write_str("Could not discard empty take"),
+            Self::Write { .. } => f.write_str("Could not seal recorded take"),
         }
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .with_context(|| format!("Opening take journal {}", path.display()))?;
-        let (tx, rx) = mpsc::sync_channel::<JournalCmd>(JOURNAL_CHANNEL_CAPACITY);
-        let capped = Arc::new(AtomicBool::new(false));
-        let worker_capped = Arc::clone(&capped);
-        let worker_path = path.clone();
-        let handle = thread::Builder::new()
-            .name("cadence-take-journal".into())
-            .spawn(move || -> Result<()> {
-                let mut writer = BufWriter::new(file);
-                let mut discarded = false;
-                let mut bytes_written = 0u64;
-                let mut is_capped = false;
-                let body_limit = max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-                let mut line_buf = Vec::with_capacity(4096);
-                let mut write_bounded =
-                    |buf: &[u8], limit: u64, bytes_written: &mut u64| -> Result<bool> {
-                        let len = buf.len() as u64;
-                        if bytes_written.saturating_add(len) > limit {
-                            return Ok(false);
-                        }
-                        writer.write_all(buf)?;
-                        writer.flush()?;
-                        *bytes_written = bytes_written.saturating_add(len);
-                        Ok(true)
-                    };
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        JournalCmd::Header(header) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &header)?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Event(event) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &event)?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Mark(mark) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &TakeMark { mark })?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Seal(end) => {
-                            if bytes_written > 0 {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &TakeEnd { end })?;
-                                line_buf.push(b'\n');
-                                let _ = write_bounded(&line_buf, max_bytes, &mut bytes_written)?;
-                                writer.get_ref().sync_data()?;
-                            }
-                            break;
-                        }
-                        JournalCmd::Discard => {
-                            discarded = true;
-                            break;
-                        }
-                    }
-                }
-                drop(writer);
-                if discarded {
-                    let _ = fs::remove_file(&worker_path);
-                }
-                Ok(())
-            })
-            .context("Spawning take journal writer thread")?;
-        Ok(Self {
-            tx: Some(tx),
-            capped,
-            handle: Some(handle),
-        })
-    }
-
-    fn send(&self, cmd: JournalCmd) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(cmd);
-        }
-    }
-
-    fn send_if_uncapped(&self, cmd: JournalCmd) {
-        if self.capped.load(Ordering::Acquire) {
-            return;
-        }
-        self.send(cmd);
-    }
-
-    fn try_send_mark(&self, step: u64) {
-        if self.capped.load(Ordering::Acquire) {
-            return;
-        }
-        if let Some(tx) = &self.tx {
-            let _ = tx.try_send(JournalCmd::Mark(step));
-        }
-    }
-
-    fn finish(mut self, cmd: JournalCmd) -> Result<()> {
-        self.send(cmd);
-        self.tx.take();
-        if let Some(handle) = self.handle.take() {
-            match handle.join() {
-                Ok(res) => res?,
-                Err(_) => anyhow::bail!("Take journal writer thread panicked"),
-            }
-        }
-        Ok(())
     }
 }
 
-impl Drop for JournalWriter {
-    fn drop(&mut self) {
-        self.tx.take();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+impl std::error::Error for TakeSealError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Discard(error) | Self::Write { source: error, .. } => Some(error.as_ref()),
         }
     }
 }
 
 /// Persistence sink for [`TakeJournal`] streaming writes.
 ///
-/// The default disk-backed sink ([`open_disk_journal_sink`]) streams JSONL lines
-/// on a dedicated background thread so UI/audio paths never block on disk I/O.
-/// Pure tests and in-memory hosts can supply [`MemoryJournalSink`] or a custom
-/// sink with zero OS threads and zero disk I/O.
+/// Edge codecs (such as `cadence-formats::take::DiskJournalSink`) stream JSONL
+/// lines on a background thread while enforcing [`MAX_TAKE_BYTES`] synchronously.
+/// Pure tests and in-memory hosts supply [`MemoryJournalSink`] with zero OS
+/// threads, zero JSON, and zero disk I/O.
 pub trait TakeJournalSink: Send {
-    fn write_header(&mut self, header: &TakeHeader);
-    fn write_event(&mut self, event: &TakeEvent);
-    fn write_mark(&mut self, step: u64);
-    /// True once the sink has hit its byte cap and stopped appending further records.
+    /// Record the take header; returns `false` if rejected by a sink budget cap.
+    fn write_header(&mut self, header: &TakeHeader) -> bool;
+    /// Record one take event; returns `false` if rejected by a sink budget cap.
+    fn write_event(&mut self, event: &TakeEvent) -> bool;
+    /// Record a periodic bar mark; returns `false` if rejected by a sink budget cap.
+    fn write_mark(&mut self, step: u64) -> bool;
+    /// True once the sink has hit its budget cap and stopped appending further records.
     fn is_capped(&self) -> bool {
         false
     }
@@ -289,15 +133,16 @@ pub trait TakeJournalSink: Send {
     fn discard(self: Box<Self>) -> Result<()>;
 }
 
-type SealCallback = Box<dyn FnOnce(Vec<u8>) -> Result<()> + Send>;
+type SealTakeCallback = Box<dyn FnOnce(Take) -> Result<()> + Send>;
 
-/// Pure in-memory [`TakeJournalSink`] that encodes the exact JSONL take wire
-/// format without spawning OS threads or touching the filesystem.
+/// Pure in-memory [`TakeJournalSink`] that captures typed domain [`Take`] state
+/// without serialization, OS threads, or filesystem I/O.
 pub struct MemoryJournalSink {
-    buf: Vec<u8>,
-    max_bytes: u64,
+    header: Option<TakeHeader>,
+    events: Vec<TakeEvent>,
+    max_events: usize,
     capped: bool,
-    on_seal: Option<SealCallback>,
+    on_seal: Option<SealTakeCallback>,
 }
 
 impl Default for MemoryJournalSink {
@@ -309,8 +154,9 @@ impl Default for MemoryJournalSink {
 impl MemoryJournalSink {
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
-            max_bytes: MAX_TAKE_BYTES,
+            header: None,
+            events: Vec::new(),
+            max_events: MAX_IN_MEMORY_TAKE_EVENTS,
             capped: false,
             on_seal: None,
         }
@@ -318,56 +164,43 @@ impl MemoryJournalSink {
 
     pub fn with_on_seal<F>(on_seal: F) -> Self
     where
-        F: FnOnce(Vec<u8>) -> Result<()> + Send + 'static,
+        F: FnOnce(Take) -> Result<()> + Send + 'static,
     {
         Self {
-            buf: Vec::new(),
-            max_bytes: MAX_TAKE_BYTES,
+            header: None,
+            events: Vec::new(),
+            max_events: MAX_IN_MEMORY_TAKE_EVENTS,
             capped: false,
             on_seal: Some(Box::new(on_seal)),
         }
     }
 
-    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = max_bytes;
+    pub fn with_max_events(mut self, max_events: usize) -> Self {
+        self.max_events = max_events;
         self
-    }
-
-    fn push_bounded_line<T: Serialize>(&mut self, value: &T, limit: u64) -> bool {
-        let mut line = Vec::new();
-        if serde_json::to_writer(&mut line, value).is_err() {
-            return false;
-        }
-        line.push(b'\n');
-        if (self.buf.len() as u64).saturating_add(line.len() as u64) > limit {
-            return false;
-        }
-        self.buf.extend_from_slice(&line);
-        true
-    }
-
-    fn push_body_line<T: Serialize>(&mut self, value: &T) {
-        if self.capped {
-            return;
-        }
-        let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-        if !self.push_bounded_line(value, body_limit) {
-            self.capped = true;
-        }
     }
 }
 
 impl TakeJournalSink for MemoryJournalSink {
-    fn write_header(&mut self, header: &TakeHeader) {
-        self.push_body_line(header);
+    fn write_header(&mut self, header: &TakeHeader) -> bool {
+        if self.capped {
+            return false;
+        }
+        self.header = Some(header.clone());
+        true
     }
 
-    fn write_event(&mut self, event: &TakeEvent) {
-        self.push_body_line(event);
+    fn write_event(&mut self, event: &TakeEvent) -> bool {
+        if self.capped || self.events.len() >= self.max_events {
+            self.capped = true;
+            return false;
+        }
+        self.events.push(event.clone());
+        true
     }
 
-    fn write_mark(&mut self, step: u64) {
-        self.push_body_line(&TakeMark { mark: step });
+    fn write_mark(&mut self, _step: u64) -> bool {
+        !self.capped
     }
 
     fn is_capped(&self) -> bool {
@@ -375,12 +208,12 @@ impl TakeJournalSink for MemoryJournalSink {
     }
 
     fn seal(mut self: Box<Self>, end_step: u64) -> Result<()> {
-        if !self.buf.is_empty() {
-            let max_bytes = self.max_bytes;
-            let _ = self.push_bounded_line(&TakeEnd { end: end_step }, max_bytes);
-        }
-        if let Some(cb) = self.on_seal.take() {
-            cb(self.buf)?;
+        if let (Some(header), Some(cb)) = (self.header.take(), self.on_seal.take()) {
+            cb(Take {
+                header,
+                events: self.events,
+                end_step,
+            })?;
         }
         Ok(())
     }
@@ -390,41 +223,9 @@ impl TakeJournalSink for MemoryJournalSink {
     }
 }
 
-/// Open the default background-thread disk journal writer for `path`.
-pub fn open_disk_journal_sink(path: PathBuf) -> Result<Box<dyn TakeJournalSink>> {
-    Ok(Box::new(JournalWriter::spawn(path)?))
-}
-
-impl TakeJournalSink for JournalWriter {
-    fn write_header(&mut self, header: &TakeHeader) {
-        self.send(JournalCmd::Header(Box::new(header.clone())));
-    }
-
-    fn write_event(&mut self, event: &TakeEvent) {
-        self.send_if_uncapped(JournalCmd::Event(Box::new(event.clone())));
-    }
-
-    fn write_mark(&mut self, step: u64) {
-        self.try_send_mark(step);
-    }
-
-    fn is_capped(&self) -> bool {
-        self.capped.load(Ordering::Acquire)
-    }
-
-    fn seal(self: Box<Self>, end_step: u64) -> Result<()> {
-        (*self).finish(JournalCmd::Seal(end_step))
-    }
-
-    fn discard(self: Box<Self>) -> Result<()> {
-        (*self).finish(JournalCmd::Discard)
-    }
-}
-
-/// Always-running performance journal. Streams minimal typed JSONL deltas and
-/// periodic bar marks through an optional [`TakeJournalSink`] (disk-backed on a
-/// background thread, or pure in-memory), and keeps an instant in-memory view
-/// for the Take deck and Range Keep.
+/// Always-running performance journal. Streams minimal typed deltas and
+/// periodic bar marks through an optional [`TakeJournalSink`], and keeps an
+/// instant in-memory view for the Take deck and Range Keep.
 pub struct TakeJournal {
     pub path: Option<PathBuf>,
     header: TakeHeader,
@@ -447,17 +248,21 @@ impl TakeJournal {
     ) -> Result<Self> {
         let header = TakeHeader {
             take: TAKE_VERSION,
-            title: project.title.clone(),
+            title: project.title.to_string(),
             start_step,
             active: active.to_vec(),
             project: Box::new(project.clone()),
             flags: flags.clone(),
             segment,
         };
-        let mut capped = false;
-        if let Some(sink) = sink.as_mut() {
-            sink.write_header(&header);
-            capped = sink.is_capped();
+        if let Some(mut writer) = sink.take() {
+            if !writer.write_header(&header) || writer.is_capped() {
+                writer
+                    .discard()
+                    .context("Discarding rejected take header")?;
+                anyhow::bail!("Take header exceeds journal capacity");
+            }
+            sink = Some(writer);
         }
         Ok(Self {
             path,
@@ -465,24 +270,9 @@ impl TakeJournal {
             events: Vec::new(),
             end_step: start_step,
             last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
-            capped,
+            capped: false,
             sink,
         })
-    }
-
-    pub fn open(
-        path: Option<PathBuf>,
-        project: &Project,
-        flags: &LiveFlags,
-        active: &[Override],
-        start_step: u64,
-        segment: Option<Segment>,
-    ) -> Result<Self> {
-        let sink = match &path {
-            Some(p) => Some(open_disk_journal_sink(p.clone())?),
-            None => None,
-        };
-        Self::open_with_sink(path, sink, project, flags, active, start_step, segment)
     }
 
     pub fn start_step(&self) -> u64 {
@@ -501,8 +291,8 @@ impl TakeJournal {
         self.events.is_empty()
     }
 
-    /// True once the underlying journal sink has reached [`MAX_TAKE_BYTES`] and
-    /// stopped appending further records so the sealed take stays readable.
+    /// True once the journal or its underlying persistence sink has hit its budget cap
+    /// and stopped appending further records so the sealed take stays readable.
     pub fn is_capped(&self) -> bool {
         self.capped || self.sink.as_deref().is_some_and(TakeJournalSink::is_capped)
     }
@@ -528,8 +318,7 @@ impl TakeJournal {
         if bar > self.last_mark_bar {
             self.last_mark_bar = bar;
             if let Some(sink) = self.sink.as_mut() {
-                sink.write_mark(self.end_step);
-                if sink.is_capped() {
+                if !sink.write_mark(self.end_step) || sink.is_capped() {
                     self.capped = true;
                 }
             }
@@ -556,7 +345,7 @@ impl TakeJournal {
                 Change::Song {
                     edits: Some(edits), ..
                 } => TakeChange::Edits {
-                    edits: edits.clone(),
+                    edits: edits.to_vec(),
                 },
                 Change::Song { project, .. } => TakeChange::Replace {
                     project: Box::new((**project).clone()),
@@ -588,10 +377,6 @@ impl TakeJournal {
         self.push(at, label.to_string(), TakeChange::Flags { flags });
     }
 
-    pub fn record_segment(&mut self, at: u64, segment: Segment, label: &str) {
-        self.push(at, label.to_string(), TakeChange::Segment { segment });
-    }
-
     fn push(&mut self, at: u64, label: String, change: TakeChange) {
         if self.is_capped() {
             self.capped = true;
@@ -603,16 +388,18 @@ impl TakeJournal {
             .map_or(self.header.start_step, |e| e.at)
             .max(self.header.start_step);
         let at = at.max(min_at);
-        if at > self.end_step {
-            self.end_step = at;
-        }
         let event = TakeEvent { at, label, change };
         if let Some(sink) = self.sink.as_mut() {
-            sink.write_event(&event);
-            if sink.is_capped() {
+            if !sink.write_event(&event) || sink.is_capped() {
                 self.capped = true;
                 return;
             }
+        } else if self.events.len() >= MAX_IN_MEMORY_TAKE_EVENTS {
+            self.capped = true;
+            return;
+        }
+        if at > self.end_step {
+            self.end_step = at;
         }
         self.events.push(event);
     }
@@ -632,23 +419,28 @@ impl TakeJournal {
 
     /// Seal the journal through its sink and return the finished [`Take`], or
     /// discard it if zero steps elapsed and no changes occurred.
-    pub fn seal(mut self, end_step: u64) -> Result<Option<Take>> {
+    pub fn seal(self, end_step: u64) -> Result<Option<Take>, TakeSealError> {
         let final_end = self.end_step.max(end_step);
         if final_end <= self.header.start_step && self.events.is_empty() {
-            if let Some(sink) = self.sink.take() {
-                sink.discard()?;
+            if let Some(sink) = self.sink {
+                sink.discard().map_err(TakeSealError::Discard)?;
             }
             return Ok(None);
         }
-        let end_step = final_end.max(self.header.start_step + 1);
-        if let Some(sink) = self.sink.take() {
-            sink.seal(end_step)?;
-        }
-        Ok(Some(Take {
+        let take = Take {
+            end_step: final_end.max(self.header.start_step + 1),
             header: self.header,
             events: self.events,
-            end_step,
-        }))
+        };
+        if let Some(sink) = self.sink {
+            if let Err(source) = sink.seal(take.end_step) {
+                return Err(TakeSealError::Write {
+                    source,
+                    take: Box::new(take),
+                });
+            }
+        }
+        Ok(Some(take))
     }
 }
 
@@ -658,11 +450,13 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     let mut edits = Vec::new();
     if before.title != after.title {
         edits.push(Edit::RenameProject {
-            title: after.title.clone(),
+            title: after.title.to_string(),
         });
     }
-    if (before.bpm - after.bpm).abs() > f64::EPSILON {
-        edits.push(Edit::SetTempo { bpm: after.bpm });
+    if (before.bpm.as_f64() - after.bpm.as_f64()).abs() > f64::EPSILON {
+        edits.push(Edit::SetTempo {
+            bpm: after.bpm.as_f64(),
+        });
     }
     if before.time_signature != after.time_signature {
         edits.push(Edit::SetTimeSignature {
@@ -679,139 +473,150 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         edits.push(Edit::SetFeel { amount: after.feel });
     }
     if before.bars != after.bars {
-        edits.push(Edit::SetBars { bars: after.bars });
+        edits.push(Edit::SetBars {
+            bars: after.bars.get(),
+        });
     }
     if before.end != after.end {
         edits.push(Edit::SetEndRule { end: after.end });
     }
 
     // Additions & modifications first (in reference order).
-    // 1. Channels: create new channels (with empty inserts so moved effects settle cleanly),
-    //    update existing channel metadata, and diff strip gain/pan via `Edit::SetParam`.
-    for ch in &after.mixer.channels {
-        match before.channel(ch.id) {
+    // 1. Racks: create new Racks (with empty chain so moved effects settle cleanly),
+    //    update existing Rack metadata/voice, and diff Out strip gain/pan via `Edit::SetParam`.
+    for rack in &after.racks {
+        match before.rack(rack.id) {
             None => {
-                let mut created = ch.clone();
-                created.inserts.clear();
-                edits.push(Edit::CreateChannel { channel: created });
+                let mut created = rack.clone();
+                created.chain.clear();
+                created.modulators.clear();
+                created.mod_links.clear();
+                edits.push(Edit::CreateRack { rack: created });
             }
             Some(prev) => {
-                let name = (prev.name != ch.name).then(|| ch.name.clone());
-                let output = (prev.output != ch.output).then_some(ch.output);
-                let sends = (prev.sends != ch.sends).then(|| ch.sends.clone());
+                let name = (prev.name != rack.name).then(|| rack.name.clone());
+                let output = (prev.out.output != rack.out.output).then_some(rack.out.output);
+                let sends = (prev.out.sends != rack.out.sends).then(|| rack.out.sends.clone());
                 if name.is_some() || output.is_some() || sends.is_some() {
-                    edits.push(Edit::UpdateChannelMeta {
-                        id: ch.id,
+                    edits.push(Edit::UpdateRackMeta {
+                        id: rack.id,
                         name,
                         output,
                         sends,
                     });
                 }
-                if prev.strip.gain != ch.strip.gain {
+                if prev.voice_patch() != rack.voice_patch() {
+                    if let Some(voice) = rack.voice_patch() {
+                        edits.push(Edit::UpdateRackVoice {
+                            id: rack.id,
+                            voice: voice.clone(),
+                        });
+                    }
+                }
+                if prev.out.gain != rack.out.gain {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Channel {
-                            channel: ChannelRef::Channel(ch.id),
-                            param: ChannelParam::Gain,
+                        address: ParamRef::Out {
+                            rack: RackRef::Rack(rack.id),
+                            param: OutParam::Gain,
                         },
-                        value: ch.strip.gain,
+                        value: rack.out.gain,
                     });
                 }
-                if prev.strip.pan != ch.strip.pan {
+                if prev.out.pan != rack.out.pan {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Channel {
-                            channel: ChannelRef::Channel(ch.id),
-                            param: ChannelParam::Pan,
+                        address: ParamRef::Out {
+                            rack: RackRef::Rack(rack.id),
+                            param: OutParam::Pan,
                         },
-                        value: ch.strip.pan,
+                        value: rack.out.pan,
                     });
                 }
             }
         }
     }
-    if before.mixer.master.strip.gain != after.mixer.master.strip.gain {
+    if before.master.out.gain != after.master.out.gain {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Gain,
+            address: ParamRef::Out {
+                rack: RackRef::Master,
+                param: OutParam::Gain,
             },
-            value: after.mixer.master.strip.gain,
+            value: after.master.out.gain,
         });
     }
-    if before.mixer.master.strip.pan != after.mixer.master.strip.pan {
+    if before.master.out.pan != after.master.out.pan {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Pan,
+            address: ParamRef::Out {
+                rack: RackRef::Master,
+                param: OutParam::Pan,
             },
-            value: after.mixer.master.strip.pan,
+            value: after.master.out.pan,
         });
     }
 
-    // 2. Effects across all channels + Master: remove deleted devices, then add/move/update
-    //    inserts in exact target slot order.
-    let mut sim_buses: std::collections::HashMap<ChannelRef, Vec<Id>> =
+    // 2. Effects across all Racks + Master: remove deleted devices, then add/move/update
+    //    chains in exact target slot order.
+    let mut sim_racks: std::collections::HashMap<RackRef, Vec<Id>> =
         std::collections::HashMap::new();
-    for ch in &before.mixer.channels {
-        let mut ids = Vec::with_capacity(ch.inserts.len());
-        for dev in &ch.inserts {
+    for rack in &before.racks {
+        let mut ids = Vec::with_capacity(rack.chain.len());
+        for dev in &rack.chain {
             if after.device(dev.id).is_none() {
                 edits.push(Edit::RemoveEffect { device: dev.id });
             } else {
                 ids.push(dev.id);
             }
         }
-        sim_buses.insert(ChannelRef::Channel(ch.id), ids);
+        sim_racks.insert(RackRef::Rack(rack.id), ids);
     }
-    let mut master_ids = Vec::with_capacity(before.mixer.master.inserts.len());
-    for dev in &before.mixer.master.inserts {
+    let mut master_ids = Vec::with_capacity(before.master.chain.len());
+    for dev in &before.master.chain {
         if after.device(dev.id).is_none() {
             edits.push(Edit::RemoveEffect { device: dev.id });
         } else {
             master_ids.push(dev.id);
         }
     }
-    sim_buses.insert(ChannelRef::Master, master_ids);
-    for ch in &after.mixer.channels {
-        sim_buses.entry(ChannelRef::Channel(ch.id)).or_default();
+    sim_racks.insert(RackRef::Master, master_ids);
+    for rack in &after.racks {
+        sim_racks.entry(RackRef::Rack(rack.id)).or_default();
     }
 
-    let target_buses = after
-        .mixer
-        .channels
+    let target_chains = after
+        .racks
         .iter()
-        .map(|ch| (ChannelRef::Channel(ch.id), ch.inserts.as_slice()))
+        .map(|r| (RackRef::Rack(r.id), r.chain.as_slice()))
         .chain(std::iter::once((
-            ChannelRef::Master,
-            after.mixer.master.inserts.as_slice(),
+            RackRef::Master,
+            after.master.chain.as_slice(),
         )));
-    for (bus, inserts) in target_buses {
-        for (slot, dev) in inserts.iter().enumerate() {
+    for (rack_ref, chain) in target_chains {
+        for (slot, dev) in chain.iter().enumerate() {
             match before.device(dev.id) {
                 None => {
-                    let cur_len = sim_buses.get(&bus).map_or(0, Vec::len);
+                    let cur_len = sim_racks.get(&rack_ref).map_or(0, Vec::len);
                     let index = if slot == cur_len { None } else { Some(slot) };
                     edits.push(Edit::AddEffect {
-                        channel: bus,
+                        rack: rack_ref,
                         device: dev.clone(),
                         index,
                     });
-                    sim_buses.entry(bus).or_default().insert(slot, dev.id);
+                    sim_racks.entry(rack_ref).or_default().insert(slot, dev.id);
                 }
                 Some((_, prev_dev)) => {
-                    let already_in_place = sim_buses
-                        .get(&bus)
+                    let already_in_place = sim_racks
+                        .get(&rack_ref)
                         .and_then(|v| v.get(slot))
                         .is_some_and(|&id| id == dev.id);
                     if !already_in_place {
                         edits.push(Edit::MoveEffect {
                             device: dev.id,
-                            target_channel: bus,
+                            target_rack: rack_ref,
                             target_slot: Some(slot),
                         });
-                        for list in sim_buses.values_mut() {
+                        for list in sim_racks.values_mut() {
                             list.retain(|&id| id != dev.id);
                         }
-                        sim_buses.entry(bus).or_default().insert(slot, dev.id);
+                        sim_racks.entry(rack_ref).or_default().insert(slot, dev.id);
                     }
                     let name = (prev_dev.name != dev.name).then(|| dev.name.clone());
                     let bypassed = (prev_dev.bypassed != dev.bypassed).then_some(dev.bypassed);
@@ -825,6 +630,103 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                         });
                     }
                 }
+            }
+        }
+    }
+
+    // 2b. Rack-level modulators and links across all Racks + Master.
+    let after_racks = after
+        .racks
+        .iter()
+        .map(|r| (RackRef::Rack(r.id), r))
+        .chain(std::iter::once((RackRef::Master, &after.master)));
+    for (rack_ref, after_rack) in after_racks {
+        let prev_rack = before.rack_ref(rack_ref);
+        if let Some(prev) = prev_rack {
+            for prev_link in &prev.mod_links {
+                let keep = after_rack.mod_link(prev_link.id).is_some_and(|al| {
+                    al.from_mod == prev_link.from_mod && al.target == prev_link.target
+                });
+                if !keep {
+                    edits.push(Edit::RemoveRackModLink {
+                        rack: rack_ref,
+                        link: prev_link.id,
+                    });
+                }
+            }
+            for prev_mod in &prev.modulators {
+                let keep = after_rack
+                    .modulator(prev_mod.id)
+                    .is_some_and(|am| am.kind.tag() == prev_mod.kind.tag());
+                if !keep {
+                    edits.push(Edit::RemoveRackModulator {
+                        rack: rack_ref,
+                        modulator: prev_mod.id,
+                    });
+                }
+            }
+        }
+        for m in &after_rack.modulators {
+            let prev_mod = prev_rack
+                .and_then(|pr| pr.modulator(m.id))
+                .filter(|pm| pm.kind.tag() == m.kind.tag());
+            match prev_mod {
+                None => edits.push(Edit::AddRackModulator {
+                    rack: rack_ref,
+                    modulator: m.clone(),
+                }),
+                Some(pm) => {
+                    let name = (pm.name != m.name).then(|| m.name.clone());
+                    let bypassed = (pm.bypassed != m.bypassed).then_some(m.bypassed);
+                    let trigger_lane =
+                        (pm.trigger_lane != m.trigger_lane).then_some(m.trigger_lane);
+                    if name.is_some() || bypassed.is_some() || trigger_lane.is_some() {
+                        edits.push(Edit::UpdateRackModulator {
+                            rack: rack_ref,
+                            modulator: m.id,
+                            name,
+                            bypassed,
+                            trigger_lane,
+                        });
+                    }
+                    if pm.kind != m.kind {
+                        for &param in m.kind.params() {
+                            if let Some(val) = m.kind.read_native(param) {
+                                if pm.kind.read_native(param) != Some(val) {
+                                    edits.push(Edit::SetParam {
+                                        address: ParamRef::RackMod {
+                                            rack: rack_ref,
+                                            modulator: m.id,
+                                            param,
+                                        },
+                                        value: val,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for link in &after_rack.mod_links {
+            let prev_link = prev_rack
+                .and_then(|pr| pr.mod_link(link.id))
+                .filter(|pl| pl.from_mod == link.from_mod && pl.target == link.target);
+            match prev_link {
+                None => edits.push(Edit::AddRackModLink {
+                    rack: rack_ref,
+                    link: *link,
+                }),
+                Some(pl) if pl.amount != link.amount => {
+                    edits.push(Edit::SetParam {
+                        address: ParamRef::RackModLink {
+                            rack: rack_ref,
+                            link: link.id,
+                        },
+                        value: link.amount,
+                    });
+                }
+                Some(_) => {}
             }
         }
     }
@@ -842,32 +744,6 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         edits.push(Edit::SetLiveTiming {
             timing: after.timing,
         });
-    }
-    for inst in &after.instruments {
-        match before.instruments.iter().find(|b| b.id == inst.id) {
-            None => {
-                edits.push(Edit::CreateInstrument {
-                    instrument: inst.clone(),
-                });
-            }
-            Some(prev) => {
-                let name = (prev.name != inst.name).then(|| inst.name.clone());
-                let channel = (prev.channel != inst.channel).then_some(inst.channel);
-                if name.is_some() || channel.is_some() {
-                    edits.push(Edit::UpdateInstrumentMeta {
-                        id: inst.id,
-                        name,
-                        channel,
-                    });
-                }
-                if prev.rack != inst.rack {
-                    edits.push(Edit::UpdateRackPatch {
-                        id: inst.id,
-                        rack: inst.rack.clone(),
-                    });
-                }
-            }
-        }
     }
     for lane in &after.lanes {
         if before.lanes.iter().find(|b| b.id == lane.id) != Some(lane) {
@@ -962,138 +838,20 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
         }
     }
-    for inst in &before.instruments {
-        if !after.instruments.iter().any(|a| a.id == inst.id) {
-            edits.push(Edit::RemoveInstrument { id: inst.id });
-        }
-    }
     for node in &before.nodes {
         if !after.nodes.iter().any(|a| a.id == node.id) {
             edits.push(Edit::RemoveNode { id: node.id });
         }
     }
-    for ch in &before.mixer.channels {
-        if !after.mixer.channels.iter().any(|a| a.id == ch.id) {
-            edits.push(Edit::RemoveChannel { id: ch.id });
+    for rack in &before.racks {
+        if !after.racks.iter().any(|a| a.id == rack.id) {
+            edits.push(Edit::RemoveRack { id: rack.id });
         }
     }
     edits
 }
 
 impl Take {
-    pub fn to_jsonl_bytes(&self) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
-        serde_json::to_writer(&mut buf, &self.header)?;
-        buf.push(b'\n');
-        for event in &self.events {
-            serde_json::to_writer(&mut buf, event)?;
-            buf.push(b'\n');
-        }
-        serde_json::to_writer(&mut buf, &TakeEnd { end: self.end_step })?;
-        buf.push(b'\n');
-        Ok(buf)
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_jsonl_bytes()?;
-        store::write_atomic_bytes(path, MAX_TAKE_BYTES, &bytes)
-    }
-
-    pub fn load(path: &Path) -> Result<Self> {
-        Self::load_inner(path, false)
-    }
-
-    /// Crash-tolerant loader for unsealed session journals: truncates any partial
-    /// or corrupted trailing line and derives `end_step` from the end record, the
-    /// last periodic bar mark, or the last valid event.
-    pub fn load_recover(path: &Path) -> Result<Self> {
-        Self::load_inner(path, true)
-    }
-
-    fn load_inner(path: &Path, recover: bool) -> Result<Self> {
-        let bytes = store::read_bounded(path, MAX_TAKE_BYTES)?;
-        Self::from_jsonl_bytes(&bytes, recover)
-    }
-
-    pub fn from_jsonl_bytes(bytes: &[u8], recover: bool) -> Result<Self> {
-        let text = std::str::from_utf8(bytes).context("Take is not valid UTF-8")?;
-        let mut lines = text.lines();
-        let header: TakeHeader = serde_json::from_str(lines.next().context("Take is empty")?)
-            .context("Invalid take header")?;
-        ensure!(
-            header.take == TAKE_VERSION,
-            "Unsupported take version {}",
-            header.take
-        );
-        header.project.validate()?;
-        header.project.validate_flags(&header.flags)?;
-        let mut events = Vec::new();
-        let mut end = None;
-        let mut last_mark = header.start_step;
-        let remaining: Vec<&str> = lines.collect();
-        for (idx, line) in remaining.iter().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if end.is_some() {
-                if recover {
-                    break;
-                }
-                anyhow::bail!("Take line {}: trailing data after end record", idx + 2);
-            }
-            if let Ok(done) = serde_json::from_str::<TakeEnd>(line) {
-                ensure!(
-                    done.end >= header.start_step,
-                    "Take end {} precedes start {}",
-                    done.end,
-                    header.start_step
-                );
-                ensure!(
-                    events.last().is_none_or(|e: &TakeEvent| e.at <= done.end),
-                    "Take end precedes its last event"
-                );
-                end = Some(done.end);
-                continue;
-            }
-            if let Ok(mark) = serde_json::from_str::<TakeMark>(line) {
-                if mark.mark >= last_mark {
-                    last_mark = mark.mark;
-                }
-                continue;
-            }
-            match serde_json::from_str::<TakeEvent>(line) {
-                Ok(event) => {
-                    ensure!(
-                        events.last().is_none_or(|e: &TakeEvent| e.at <= event.at)
-                            && event.at >= header.start_step,
-                        "Take events must be in order and after the take starts"
-                    );
-                    events.push(event);
-                }
-                Err(err) => {
-                    if recover && idx + 1 == remaining.len() {
-                        // Partial trailing line from a mid-write crash: stop cleanly.
-                        break;
-                    }
-                    return Err(err).with_context(|| format!("Take line {}", idx + 2));
-                }
-            }
-        }
-        let end_step = match end {
-            Some(step) => step,
-            None if recover => {
-                let last_event = events.last().map_or(header.start_step, |e| e.at);
-                last_mark.max(last_event).max(header.start_step + 1)
-            }
-            None => anyhow::bail!("Take has no end; it was not stopped cleanly"),
-        };
-        Ok(Self {
-            header,
-            events,
-            end_step,
-        })
-    }
-
     pub fn steps(&self) -> u64 {
         self.end_step.saturating_sub(self.header.start_step)
     }
@@ -1103,13 +861,49 @@ impl Take {
         self.header.project.time_signature.steps_per_bar() as u64
     }
 
-    /// Whole bars spanned by this take (at least 1) in its header song meter.
+    fn render_step_span_from_states(
+        &self,
+        states: &[(u64, PerformanceState)],
+        tail_bars: u32,
+    ) -> Result<(u64, u64)> {
+        let final_spb = states
+            .last()
+            .map_or(self.header.project.time_signature, |(_, s)| {
+                let query_abs = self.end_step.saturating_sub(1).max(self.header.start_step);
+                let song_len = s.project.arrangement_steps().max(1) as u64;
+                let seg = s
+                    .timeline
+                    .unwrap_or_else(|| Segment::new(0, 0, None, s.project.end));
+                let song_step = seg
+                    .song_step(query_abs, song_len)
+                    .unwrap_or(query_abs % song_len);
+                s.project.time_signature_at(song_step)
+            })
+            .steps_per_bar() as u64;
+        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
+        let total = self
+            .steps()
+            .checked_add(tail_steps)
+            .context("Take length overflowed")?;
+        ensure!(total > 0, "Take has no steps to compile");
+        Ok((self.header.start_step, total))
+    }
+
+    /// Authoritative offline render step span (`(start_step, total_steps)`) including
+    /// `tail_bars` measured in the final folded segment's active time signature.
+    pub fn render_step_span(&self, tail_bars: u32) -> Result<(u64, u64)> {
+        let states = self.states()?;
+        self.render_step_span_from_states(&states, tail_bars)
+    }
+
+    /// Number of selectable bars. Invalid or over-budget takes cannot be reviewed.
     pub fn bars(&self) -> u64 {
-        self.steps().div_ceil(self.steps_per_bar()).max(1)
+        self.review().map_or(0, |review| review.bars().len() as u64)
     }
 
     /// Replay the take through the same [`PerformanceState`] fold used live.
     pub fn states(&self) -> Result<Vec<(u64, PerformanceState)>> {
+        validate_take_header_live_state(&self.header)?;
         let mut state = PerformanceState {
             project: Arc::new((*self.header.project).clone()),
             flags: self.header.flags.clone(),
@@ -1119,6 +913,7 @@ impl Take {
         };
         let mut states = vec![(0, state.clone())];
         for event in &self.events {
+            validate_take_event_payload(event)?;
             let change = match &event.change {
                 TakeChange::Launch { lane, entry } => {
                     ensure!(
@@ -1128,6 +923,11 @@ impl Take {
                     ensure!(
                         state.project.node(entry.node).is_some(),
                         "Take launches missing node {}",
+                        entry.node
+                    );
+                    ensure!(
+                        state.project.node_type(entry.node)? == crate::material::NodeType::Notes,
+                        "Take launches non-Notes node {}",
                         entry.node
                     );
                     Change::Launch {
@@ -1176,20 +976,20 @@ impl Take {
     /// instruments, the mixer, channel flags, tempo, key, or the ring window
     /// roll forward. Supports takes of arbitrary length.
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
+        self.compile_with_grooves(
+            tail_bars,
+            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+        )
+    }
+
+    /// Compile this take with an explicit compiled filter groove bank (zero hidden global catalog reads).
+    pub fn compile_with_grooves(
+        &self,
+        tail_bars: u32,
+        filter_grooves: Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<Vec<(u64, ScoreWindow)>> {
         let states = self.states()?;
-        let final_spb = states
-            .last()
-            .map_or(self.header.project.time_signature, |(_, s)| {
-                s.project.time_signature
-            })
-            .steps_per_bar() as u64;
-        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
-        let total = self
-            .steps()
-            .checked_add(tail_steps)
-            .context("Take length overflowed")?;
-        ensure!(total > 0, "Take has no steps to compile");
-        let start = self.header.start_step;
+        let (start, total) = self.render_step_span_from_states(&states, tail_bars)?;
         let end = start
             .checked_add(total)
             .context("Take end step overflowed")?;
@@ -1218,8 +1018,13 @@ impl Take {
             let mut statics = (&states[start_idx].1.project, &states[start_idx].1.flags);
             scores.push((
                 win_start,
-                statics.0.compile_live_steps_with_audition(
-                    statics.1, win_start, win_steps, &segments, None,
+                statics.0.compile_live_steps_with_grooves(
+                    statics.1,
+                    win_start,
+                    win_steps,
+                    &segments,
+                    None,
+                    Arc::clone(&filter_grooves),
                 )?,
             ));
 
@@ -1235,12 +1040,13 @@ impl Take {
                 statics = (&state.project, &state.flags);
                 scores.push((
                     *from,
-                    state.project.compile_live_steps_with_audition(
+                    state.project.compile_live_steps_with_grooves(
                         &state.flags,
                         win_start,
                         win_steps,
                         &segments,
                         None,
+                        Arc::clone(&filter_grooves),
                     )?,
                 ));
             }
@@ -1249,6 +1055,48 @@ impl Take {
         }
         Ok(scores)
     }
+}
+
+pub fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
+    if let Some(seg) = header.segment {
+        seg.validate().context("Invalid take header segment")?;
+    }
+    let mut seen_lanes = std::collections::HashSet::with_capacity(header.active.len());
+    for ov in &header.active {
+        ensure!(
+            seen_lanes.insert(ov.lane),
+            "Duplicate lane {} in take header overrides",
+            ov.lane
+        );
+        ensure!(
+            header.project.override_valid(ov),
+            "Take header override references missing lane {} or node {}",
+            ov.lane,
+            ov.entry.node
+        );
+        ensure!(
+            header.project.node_type(ov.entry.node)? == crate::material::NodeType::Notes,
+            "Take header override node {} must be a Notes node",
+            ov.entry.node
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_take_event_payload(event: &TakeEvent) -> Result<()> {
+    match &event.change {
+        TakeChange::LiveValue { value: Some(v), .. } => {
+            ensure!(
+                v.is_finite() && (0.0..=1.0).contains(v),
+                "Take live value {v} must be finite and within 0..=1"
+            );
+        }
+        TakeChange::Segment { segment } => {
+            segment.validate().context("Invalid take segment change")?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1260,8 +1108,8 @@ mod tests {
     fn diff_project_edits_reconstructs_modified_project() {
         let base = Project::demo();
         let mut modified = base.clone();
-        modified.title = "Edited Demo".into();
-        modified.bpm = 142.5;
+        modified.title = crate::domain::SongName::parse("Edited Demo").unwrap();
+        modified.bpm = crate::domain::Bpm::new(142.5).unwrap();
         modified.end = EndRule::Continue;
         modified.nodes[0].name = Some("Motif Prime".into());
         modified.lanes[0].placements.pop();
@@ -1283,134 +1131,79 @@ mod tests {
     }
 
     #[test]
-    fn diff_project_edits_emits_typed_instrument_creation_meta_and_rack_edits() {
-        use crate::material::InstrumentInstance;
+    fn diff_project_edits_emits_typed_rack_creation_meta_and_voice_edits() {
+        use crate::mixer::Rack;
         use crate::rack::{ModuleParam, RackPatch};
 
         let base = Project::demo();
         let mut modified = base.clone();
-        // 1. Metadata-only change (name + channel) on existing instrument 0.
-        let inst0_id = modified.instruments[0].id;
-        let alt_ch = modified
-            .mixer
-            .channels
-            .iter()
-            .find(|c| {
-                c.id != modified.instruments[0].channel
-                    && c.kind == crate::mixer::ChannelKind::Audio
-            })
-            .unwrap()
-            .id;
-        modified.instruments[0].name = "Lead Prime".into();
-        modified.instruments[0].channel = alt_ch;
-        // 2. Patch-only change on existing Rack instrument 1.
-        let inst1_id = modified.instruments[1].id;
+        // 1. Metadata-only change (name + output) on existing Voice Rack 0.
+        let rack0_id = modified.racks[0].id;
+        modified.racks[0].name = "Lead Prime".into();
+        modified.racks[0].out.output = RackRef::Master;
+        // 2. Voice-patch-only change on existing Voice Rack 1.
+        let rack1_id = modified.racks[1].id;
         let filter_target = crate::params::InstrumentParam::Module {
             zone: 1,
             module: 3,
             param: ModuleParam::Cutoff,
         };
-        modified.instruments[1]
-            .rack
+        modified.racks[1]
+            .voice_patch_mut()
+            .unwrap()
             .write_param_native(filter_target, 1_800.0)
             .unwrap();
-        // 3. Brand-new Sampler Rack instrument.
+        // 3. Brand-new Sampler Voice Rack.
         let new_id = modified.max_id() + 1;
-        modified.instruments.push(InstrumentInstance {
-            id: new_id,
-            name: "OneShot".into(),
-            channel: alt_ch,
-            rack: RackPatch::default_sampler(),
-        });
+        modified
+            .racks
+            .push(Rack::voice(new_id, "OneShot", RackPatch::default_sampler()));
 
         let edits = diff_project_edits(&base, &modified);
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::UpdateInstrumentMeta {
+            Edit::UpdateRackMeta {
                 id,
                 name: Some(name),
-                channel: Some(ch),
-            } if *id == inst0_id && name == "Lead Prime" && *ch == alt_ch
+                output: Some(RackRef::Master),
+                ..
+            } if *id == rack0_id && name == "Lead Prime"
         )));
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::UpdateRackPatch { id, rack }
-                if *id == inst1_id
-                    && (rack.read_param_native(filter_target).unwrap() - 1_800.0).abs() < 1e-4
+            Edit::UpdateRackVoice { id, voice }
+                if *id == rack1_id
+                    && (voice.read_param_native(filter_target).unwrap() - 1_800.0).abs() < 1e-4
         )));
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::CreateInstrument { instrument } if instrument.id == new_id
+            Edit::CreateRack { rack } if rack.id == new_id
         )));
 
         let mut rebuilt = base.clone();
         rebuilt.apply_transaction_validated(&edits).unwrap();
-        assert_eq!(rebuilt.instruments, modified.instruments);
-    }
-
-    #[test]
-    fn journal_streams_marks_seals_discards_empty_and_recovers_truncated_crash() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::demo();
-        let flags = LiveFlags::default();
-
-        // Empty journal with zero steps elapsed is discarded on seal.
-        let empty_path = dir.path().join("empty.take.jsonl");
-        let empty =
-            TakeJournal::open(Some(empty_path.clone()), &project, &flags, &[], 0, None).unwrap();
-        assert!(empty.seal(0).unwrap().is_none());
-        assert!(!empty_path.exists());
-
-        // Active journal writes header, events, periodic bar marks, and seals cleanly.
-        let path = dir.path().join("live.take.jsonl");
-        let mut journal =
-            TakeJournal::open(Some(path.clone()), &project, &flags, &[], 0, None).unwrap();
-        journal.advance_to(16);
-        journal.record_flags(16, flags.clone(), "flags");
-        journal.advance_to(32);
-        let sealed = journal.seal(32).unwrap().unwrap();
-        assert_eq!(sealed.end_step, 32);
-        let loaded = Take::load(&path).unwrap();
-        assert_eq!(loaded.end_step, 32);
-        assert_eq!(loaded.events.len(), 1);
-
-        // Simulate a mid-write crash: strip the end line and append a partial JSON fragment.
-        let text = fs::read_to_string(&path).unwrap();
-        let mut crashed: Vec<&str> = text.lines().collect();
-        crashed.pop(); // remove TakeEnd
-        let mut payload = crashed.join("\n");
-        payload.push_str("\n{\"at\":40,\"label\":\"half-written");
-        let crash_path = dir.path().join("crashed.take.jsonl");
-        fs::write(&crash_path, payload).unwrap();
-
-        // Strict Take::load refuses unsealed/truncated files; load_recover truncates cleanly.
-        assert!(Take::load(&crash_path).is_err());
-        let recovered = Take::load_recover(&crash_path).unwrap();
-        assert_eq!(recovered.end_step, 32);
-        assert_eq!(recovered.events.len(), 1);
+        assert_eq!(rebuilt.racks, modified.racks);
     }
 
     #[test]
     fn journal_clamps_monotonic_timestamps_and_take_compile_skips_removed_instruments() {
         use crate::material::Modulation;
         use crate::params::VoiceSlotParam;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("monotonic.take.jsonl");
         let base = Project::demo();
         let flags = LiveFlags::default();
         let seg = Segment::new(0, 0, None, EndRule::Loop);
 
         // Out-of-order late-snapped timestamp after a later event must be clamped monotonically.
         let mut journal =
-            TakeJournal::open(Some(path.clone()), &base, &flags, &[], 0, Some(seg)).unwrap();
+            TakeJournal::open_with_sink(None, None, &base, &flags, &[], 0, Some(seg)).unwrap();
         journal.record_flags(20, flags.clone(), "immediate");
         journal.record_flags(16, flags.clone(), "late-snapped");
         assert_eq!(journal.events()[0].at, 20);
         assert_eq!(journal.events()[1].at, 20);
 
-        // Record a live Launchable override and a Score ParamAddress LiveValue to verify
-        // JSONL roundtrip and PerformanceState replay.
-        let score_addr = ParamAddress::Lane {
+        // Record a live Launchable override and a Score ParamRef LiveValue to verify
+        // PerformanceState replay.
+        let score_addr = ParamRef::Lane {
             lane: base.lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };
@@ -1433,18 +1226,17 @@ mod tests {
             },
         ]);
 
-        // Remove instrument 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
-        // gracefully skips arrangement steps referencing removed instruments across segments!
+        // Remove Voice Rack 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
+        // gracefully skips arrangement steps referencing removed racks across segments.
         let mut trimmed = base.clone();
         trimmed.ducks.clear();
         trimmed.lanes.retain(|l| l.id != 3);
-        trimmed.instruments.retain(|i| i.id != 3);
+        trimmed.racks.retain(|r| r.id != 3);
         let edits = diff_project_edits(&base, &trimmed);
         journal.record_song(80, Some(edits), &trimmed, "remove kick");
         let take = journal.seal(128).unwrap().unwrap();
-        let reloaded = Take::load(&path).unwrap();
-        assert_eq!(reloaded.events.len(), 5);
-        let replayed = reloaded.states().unwrap();
+        assert_eq!(take.events.len(), 5);
+        let replayed = take.states().unwrap();
         assert!(replayed
             .iter()
             .any(|(at, st)| *at == 48 && st.live_values.contains(&(score_addr, 0.65))));
@@ -1459,7 +1251,7 @@ mod tests {
         with_macro.modulations.push(Modulation {
             id: with_macro.max_id() + 1,
             name: "Auto M1".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_id,
         });
         let remove_edits = diff_project_edits(&with_macro, &base);
@@ -1475,10 +1267,10 @@ mod tests {
 
         let project = Project::demo();
         let flags = LiveFlags::default();
-        let captured: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let captured: Arc<Mutex<Option<Take>>> = Arc::new(Mutex::new(None));
         let sink_slot = Arc::clone(&captured);
-        let sink = Box::new(MemoryJournalSink::with_on_seal(move |bytes| {
-            *sink_slot.lock().unwrap() = Some(bytes);
+        let sink = Box::new(MemoryJournalSink::with_on_seal(move |take| {
+            *sink_slot.lock().unwrap() = Some(take);
             Ok(())
         }));
 
@@ -1497,14 +1289,13 @@ mod tests {
         let sealed = journal.seal(32).unwrap().unwrap();
         assert_eq!(sealed.end_step, 32);
 
-        let bytes = captured
+        let delivered = captured
             .lock()
             .unwrap()
             .clone()
             .expect("seal callback invoked");
-        let parsed = Take::from_jsonl_bytes(&bytes, false).unwrap();
-        assert_eq!(parsed.end_step, 32);
-        assert_eq!(parsed.events.len(), 1);
+        assert_eq!(delivered.end_step, 32);
+        assert_eq!(delivered.events.len(), 1);
 
         // Discarded empty take never fires on_seal.
         let discard_called = Arc::new(Mutex::new(false));
@@ -1527,102 +1318,12 @@ mod tests {
     }
 
     #[test]
-    fn journal_writer_and_memory_sink_enforce_byte_cap_and_seal_readably() {
-        use std::sync::{Arc, Mutex};
-
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::demo();
-        let flags = LiveFlags::default();
-        let header = TakeHeader {
-            take: TAKE_VERSION,
-            title: project.title.clone(),
-            start_step: 0,
-            active: Vec::new(),
-            project: Box::new(project.clone()),
-            flags: flags.clone(),
-            segment: None,
-        };
-        let header_bytes = serde_json::to_vec(&header).unwrap().len() as u64 + 1;
-        // Budget enough room for header + a few events + end reserve, but well below 200 events.
-        let cap_bytes = header_bytes + 512 + TAKE_END_RESERVE_BYTES;
-
-        // 1. Disk-backed JournalWriter enforces byte cap, marks capped, and seals a loadable file.
-        let disk_path = dir.path().join("capped.take.jsonl");
-        let writer = JournalWriter::spawn_with_limit(disk_path.clone(), cap_bytes).unwrap();
-        let capped_flag = Arc::clone(&writer.capped);
-        let mut journal = TakeJournal::open_with_sink(
-            Some(disk_path.clone()),
-            Some(Box::new(writer)),
-            &project,
-            &flags,
-            &[],
-            0,
-            None,
-        )
-        .unwrap();
-        for i in 0..200u64 {
-            let step = (i + 1) * 4;
-            journal.advance_to(step);
-            journal.record_flags(step, flags.clone(), &format!("event-{i:04}"));
-        }
-        let sealed = journal.seal(900).unwrap().unwrap();
-        assert_eq!(sealed.end_step, 900);
-        assert!(
-            capped_flag.load(Ordering::Acquire),
-            "JournalWriter must mark capped once byte budget is reached"
-        );
-        let disk_len = fs::metadata(&disk_path).unwrap().len();
-        assert!(
-            disk_len <= cap_bytes,
-            "capped take file ({disk_len} bytes) must stay <= cap ({cap_bytes} bytes)"
-        );
-        let reloaded = Take::load(&disk_path).unwrap();
-        assert_eq!(reloaded.end_step, 900);
-        assert!(
-            !reloaded.events.is_empty() && reloaded.events.len() < 200,
-            "capped take must retain events written before cap and skip overflow (got {})",
-            reloaded.events.len()
-        );
-
-        // 2. MemoryJournalSink enforces the exact same cap synchronously.
-        let captured: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&captured);
-        let mem_sink = MemoryJournalSink::with_on_seal(move |bytes| {
-            *slot.lock().unwrap() = Some(bytes);
-            Ok(())
-        })
-        .with_max_bytes(cap_bytes);
-        let mut mem_journal = TakeJournal::open_with_sink(
-            None,
-            Some(Box::new(mem_sink)),
-            &project,
-            &flags,
-            &[],
-            0,
-            None,
-        )
-        .unwrap();
-        for i in 0..200u64 {
-            let step = (i + 1) * 4;
-            mem_journal.advance_to(step);
-            mem_journal.record_flags(step, flags.clone(), &format!("mem-{i:04}"));
-        }
-        assert!(mem_journal.is_capped());
-        mem_journal.seal(900).unwrap().unwrap();
-        let mem_bytes = captured.lock().unwrap().clone().unwrap();
-        assert!(mem_bytes.len() as u64 <= cap_bytes);
-        let mem_loaded = Take::from_jsonl_bytes(&mem_bytes, false).unwrap();
-        assert_eq!(mem_loaded.end_step, 900);
-        assert!(!mem_loaded.events.is_empty() && mem_loaded.events.len() < 200);
-    }
-
-    #[test]
     fn take_steps_uses_saturating_subtraction_without_underflow() {
         let project = Project::demo();
         let take = Take {
             header: TakeHeader {
                 take: TAKE_VERSION,
-                title: project.title.clone(),
+                title: project.title.to_string(),
                 start_step: 64,
                 active: Vec::new(),
                 project: Box::new(project),
@@ -1633,5 +1334,39 @@ mod tests {
             end_step: 16,
         };
         assert_eq!(take.steps(), 0);
+    }
+
+    #[test]
+    fn take_compile_with_grooves_uses_explicit_bank() {
+        let project = Project::demo();
+        let groove = crate::filter_patterns::FilterEnvPreset {
+            id: 5,
+            name: "05 Custom".into(),
+            category: "Test".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: vec![127, 0, 96, 0],
+        };
+        let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove.clone()])
+            .unwrap();
+        let take = Take {
+            header: TakeHeader {
+                take: TAKE_VERSION,
+                title: project.title.to_string(),
+                start_step: 0,
+                active: Vec::new(),
+                project: Box::new(project),
+                flags: LiveFlags::default(),
+                segment: None,
+            },
+            events: Vec::new(),
+            end_step: 16,
+        };
+        let segments = take.compile_with_grooves(0, cat.compiled_bank()).unwrap();
+        assert_eq!(
+            segments[0].1.mixer.filter_grooves.get(5),
+            Some(&groove.compile())
+        );
     }
 }

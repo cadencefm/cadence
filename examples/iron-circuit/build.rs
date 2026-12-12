@@ -16,7 +16,7 @@
 //!   `Gate Pad`, `Delay(Stereo)` 3/16 (`Dub Tape`) + `Delay(PingPong)` 6/16 (`PingPong`) + `Reverb`
 //!   (`Room`), `Chorus`, `Compressor`, `Eq`, and `Master` `Limiter` (`-0.8 dBFS`).
 //! - All 8 assignable Project Macros (`M1..M8`) populated (with inverted bindings on `M6` & `M8`)
-//!   plus automated `ParamAddress::Send` dub throws on phrasing turnarounds.
+//!   plus automated `ParamRef::Send` dub throws on phrasing turnarounds.
 //! - Retained node algebra: `Follow`, `Mask`, `Euclidean`, `Ratchet`, `Swing`, `Velocity`,
 //!   `Control`, `SeededValues`, `RangeFold`, `Every`, `Stack`, `Shape`, and `Ramp` modulation curves.
 //!
@@ -27,20 +27,20 @@
 
 use anyhow::{ensure, Result};
 use cadence_core::assets::load_project_samples;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, Id, InstrumentInstance, Lane, Launchable, LiveFlags, LiveTiming,
-    MixerGraph, Modulation, Node, NodeBody, Placement, Project, Section, SectionInstance,
-    TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
+    Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement, Project,
+    Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch,
-    CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind,
-    EffectParam, EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
+    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
+    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef, RackSend,
+    ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, OutModule, PanelPin, PatchCable,
@@ -49,6 +49,7 @@ use cadence_core::rack::{
 };
 use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_formats::project::write_document_json;
 use std::path::PathBuf;
 
 const ROOT_MIDI: u8 = 45; // A2 (110 Hz)
@@ -93,8 +94,8 @@ fn fx(id: Id, name: &str, kind: EffectKind) -> EffectDevice {
 
 fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(gate))
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
@@ -103,8 +104,8 @@ fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
             .iter()
             .map(|&d| ChordTone {
                 pitch: Pitch::degree(d),
-                velocity,
-                gate,
+                velocity: Velocity::clamped(velocity),
+                gate: NoteGate::clamped(gate),
             })
             .collect(),
     )
@@ -113,15 +114,15 @@ fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
 /// A kit hit on a fixed MIDI note (e.g. `drum_midi::BD = 36`), whatever the song key.
 fn drum_ev(step: u32, midi: u8, velocity: f32) -> NoteEvent {
     NoteEvent::midi(step, midi)
-        .with_velocity(velocity)
-        .with_gate(0.75)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(0.75))
 }
 
 /// A kit hit on a fixed MIDI note with an explicit gate length.
 fn drum_ev_gate(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::midi(step, midi)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(gate))
 }
 
 /// Stack multiple simultaneous drum hits on a single step (same kit).
@@ -131,8 +132,8 @@ fn drum_chord_ev(step: u32, hits: &[(u8, f32)]) -> NoteEvent {
             .iter()
             .map(|&(midi, velocity)| ChordTone {
                 pitch: Pitch::Midi(midi),
-                velocity,
-                gate: 0.75,
+                velocity: Velocity::clamped(velocity),
+                gate: NoteGate::clamped(0.75),
             })
             .collect(),
     )
@@ -181,6 +182,8 @@ fn sample_zone(
         gain_db,
         pan,
         choke_group,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -428,6 +431,8 @@ fn tr808_kick_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -618,6 +623,8 @@ fn electro_stab_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -704,6 +711,8 @@ fn acid_303_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -798,6 +807,8 @@ fn fold_bass_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -900,6 +911,8 @@ fn gate_pad_rack() -> RackPatch {
         gain_db: -11.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             phase_reset: false,
             ..VoiceSettings::default()
@@ -1007,23 +1020,25 @@ fn build_iron_circuit() -> Result<Project> {
     // ─── 1. Pattern IDs needed ahead of mixer (Filter env_node_id) ───
     let pat_pad_gate_groove = ids.next();
 
-    // ─── 2. Mixer Architecture: Nested Group -> Group DAG + 3 Returns + Master ───
-    // Audio (6): 808 Kit, 909 Kit, Fold Bass, Acid 303, Electro Stab, Gate Pad
-    // Groups (3): Percussion -> Rhythm -> Master; Synths -> Master (sidechained off 808 Kick)
-    // Returns (3): Dub Tape (Stereo 3/16), PingPong (PingPong 6/16), Room (Reverb)
-    let ch_perc_grp = ids.next();
-    let ch_rhythm_grp = ids.next();
-    let ch_synths_grp = ids.next();
-    let ch_dub_ret = ids.next();
-    let ch_pp_ret = ids.next();
-    let ch_room_ret = ids.next();
+    // ─── 2. Unified Sound Rack Architecture: Nested Bus -> Bus DAG + 3 Returns + Master ───
+    // Voice Racks (7): 808 Kick, TR-808, TR-909, Fold Bass, Acid 303, Electro Stab, Gate Pad
+    // Bus Racks (4): 808 Kit -> Percussion -> Rhythm -> Master; Synths -> Master (sidechained off 808 Kick)
+    // Return Racks (3): Dub Tape (Stereo 3/16), PingPong (PingPong 6/16), Room (Reverb)
+    let bus_perc = ids.next();
+    let bus_rhythm = ids.next();
+    let bus_synths = ids.next();
+    let ret_dub = ids.next();
+    let ret_pp = ids.next();
+    let ret_room = ids.next();
 
-    let ch_808 = ids.next();
-    let ch_909 = ids.next();
-    let ch_fold = ids.next();
-    let ch_303 = ids.next();
-    let ch_stab = ids.next();
-    let ch_pad = ids.next();
+    let bus_808 = ids.next();
+    let rack_808_kick = ids.next();
+    let rack_808 = ids.next();
+    let rack_909 = ids.next();
+    let rack_fold = ids.next();
+    let rack_303 = ids.next();
+    let rack_stab = ids.next();
+    let rack_pad = ids.next();
 
     // Named FX device IDs for Macro bindings & clean signal graph inspection (22 total <= 22)
     let fx_perc_comp = ids.next();
@@ -1049,11 +1064,11 @@ fn build_iron_circuit() -> Result<Project> {
     let fx_master_eq = ids.next();
     let fx_master_lim = ids.next();
 
-    // Nested Percussion Group -> Rhythm Group
-    let mut perc_grp = Channel::new(ch_perc_grp, ChannelKind::Group, "Percussion");
-    perc_grp.output = ChannelRef::Channel(ch_rhythm_grp);
-    perc_grp.strip.gain = 0.70;
-    perc_grp.inserts = vec![
+    // Nested Percussion Bus -> Rhythm Bus
+    let mut perc_grp = Rack::bus(bus_perc, "Percussion");
+    perc_grp.out.output = RackRef::Rack(bus_rhythm);
+    perc_grp.out.gain = 0.70;
+    perc_grp.chain = vec![
         fx(
             fx_perc_comp,
             "Perc Glue",
@@ -1080,11 +1095,11 @@ fn build_iron_circuit() -> Result<Project> {
         ),
     ];
 
-    // Rhythm Group (Percussion Group + Fold Bass) -> Master
-    let mut rhythm_grp = Channel::new(ch_rhythm_grp, ChannelKind::Group, "Rhythm");
-    rhythm_grp.output = ChannelRef::Master;
-    rhythm_grp.strip.gain = 0.74;
-    rhythm_grp.inserts = vec![
+    // Rhythm Bus (Percussion Bus + Fold Bass) -> Master
+    let mut rhythm_grp = Rack::bus(bus_rhythm, "Rhythm");
+    rhythm_grp.out.output = RackRef::Master;
+    rhythm_grp.out.gain = 0.74;
+    rhythm_grp.chain = vec![
         fx(
             fx_rhythm_eq,
             "Rhythm Sculpt",
@@ -1111,11 +1126,11 @@ fn build_iron_circuit() -> Result<Project> {
         ),
     ];
 
-    // Synths Group (Acid 303 + Electro Stab + Gate Pad) -> Master (sidechain Ducked off 808 Kick!)
-    let mut synths_grp = Channel::new(ch_synths_grp, ChannelKind::Group, "Synths");
-    synths_grp.output = ChannelRef::Master;
-    synths_grp.strip.gain = 0.74;
-    synths_grp.inserts = vec![fx(
+    // Synths Bus (Acid 303 + Electro Stab + Gate Pad) -> Master (sidechain Ducked off 808 Kick!)
+    let mut synths_grp = Rack::bus(bus_synths, "Synths");
+    synths_grp.out.output = RackRef::Master;
+    synths_grp.out.gain = 0.74;
+    synths_grp.chain = vec![fx(
         fx_synths_eq,
         "Synths Pocket",
         EffectKind::Eq(EqPatch {
@@ -1129,9 +1144,9 @@ fn build_iron_circuit() -> Result<Project> {
     )];
 
     // Return 1: Dub Tape (Delay Stereo 3/16 + analog rolloff EQ)
-    let mut dub_ret = Channel::new(ch_dub_ret, ChannelKind::Return, "Dub Tape");
-    dub_ret.strip.gain = 0.68;
-    dub_ret.inserts = vec![
+    let mut dub_ret = Rack::return_rack(ret_dub, "Dub Tape");
+    dub_ret.out.gain = 0.68;
+    dub_ret.chain = vec![
         fx(
             fx_dub_delay,
             "Dub 3/16",
@@ -1157,9 +1172,9 @@ fn build_iron_circuit() -> Result<Project> {
     ];
 
     // Return 2: PingPong (Delay PingPong 6/16)
-    let mut pp_ret = Channel::new(ch_pp_ret, ChannelKind::Return, "PingPong");
-    pp_ret.strip.gain = 0.64;
-    pp_ret.inserts = vec![fx(
+    let mut pp_ret = Rack::return_rack(ret_pp, "PingPong");
+    pp_ret.out.gain = 0.64;
+    pp_ret.chain = vec![fx(
         fx_pp_delay,
         "PingPong 6/16",
         EffectKind::Delay(DelayPatch {
@@ -1171,9 +1186,9 @@ fn build_iron_circuit() -> Result<Project> {
     )];
 
     // Return 3: Room (Hardware Room Reverb)
-    let mut room_ret = Channel::new(ch_room_ret, ChannelKind::Return, "Room");
-    room_ret.strip.gain = 0.52;
-    room_ret.inserts = vec![fx(
+    let mut room_ret = Rack::return_rack(ret_room, "Room");
+    room_ret.out.gain = 0.52;
+    room_ret.chain = vec![fx(
         fx_room_verb,
         "Hardware Room",
         EffectKind::Reverb(ReverbPatch {
@@ -1186,14 +1201,11 @@ fn build_iron_circuit() -> Result<Project> {
         }),
     )];
 
-    // Audio Channels
-    let mut c_808 = Channel::new(ch_808, ChannelKind::Audio, "808 Kit");
-    c_808.output = ChannelRef::Channel(ch_perc_grp);
-    c_808.strip = ChannelStrip {
-        gain: 0.78,
-        pan: 0.0,
-    };
-    c_808.inserts = vec![fx(
+    // 808 Kit Bus receiving 808 Kick + TR-808 Voices -> Percussion Bus
+    let mut r_808_bus = Rack::bus(bus_808, "808 Kit");
+    r_808_bus.out.output = RackRef::Rack(bus_perc);
+    r_808_bus.out.gain = 0.78;
+    r_808_bus.chain = vec![fx(
         fx_808_eq,
         "808 Weight",
         EffectKind::Eq(EqPatch {
@@ -1205,24 +1217,28 @@ fn build_iron_circuit() -> Result<Project> {
             high_db: 1.0,
         }),
     )];
-    c_808.sends = vec![
-        ChannelSend {
-            target: ch_dub_ret,
+    r_808_bus.out.sends = vec![
+        RackSend {
+            target: ret_dub,
             amount: 0.08,
         },
-        ChannelSend {
-            target: ch_room_ret,
+        RackSend {
+            target: ret_room,
             amount: 0.14,
         },
     ];
 
-    let mut c_909 = Channel::new(ch_909, ChannelKind::Audio, "909 Kit");
-    c_909.output = ChannelRef::Channel(ch_perc_grp);
-    c_909.strip = ChannelStrip {
-        gain: 0.62,
-        pan: 0.04,
-    };
-    c_909.inserts = vec![fx(
+    let mut r_808_kick = Rack::voice(rack_808_kick, "808 Kick", tr808_kick_rack());
+    r_808_kick.out.output = RackRef::Rack(bus_808);
+
+    let mut r_808 = Rack::voice(rack_808, "TR-808", tr808_kit());
+    r_808.out.output = RackRef::Rack(bus_808);
+
+    let mut r_909 = Rack::voice(rack_909, "TR-909", tr909_kit());
+    r_909.out.output = RackRef::Rack(bus_perc);
+    r_909.out.gain = 0.62;
+    r_909.out.pan = 0.04;
+    r_909.chain = vec![fx(
         fx_909_eq,
         "909 Crisp",
         EffectKind::Eq(EqPatch {
@@ -1234,24 +1250,21 @@ fn build_iron_circuit() -> Result<Project> {
             high_db: 1.6,
         }),
     )];
-    c_909.sends = vec![
-        ChannelSend {
-            target: ch_dub_ret,
+    r_909.out.sends = vec![
+        RackSend {
+            target: ret_dub,
             amount: 0.06,
         },
-        ChannelSend {
-            target: ch_room_ret,
+        RackSend {
+            target: ret_room,
             amount: 0.18,
         },
     ];
 
-    let mut c_fold = Channel::new(ch_fold, ChannelKind::Audio, "Fold Bass");
-    c_fold.output = ChannelRef::Channel(ch_rhythm_grp);
-    c_fold.strip = ChannelStrip {
-        gain: 0.50,
-        pan: 0.0,
-    };
-    c_fold.inserts = vec![
+    let mut r_fold = Rack::voice(rack_fold, "Fold Bass", fold_bass_rack());
+    r_fold.out.output = RackRef::Rack(bus_rhythm);
+    r_fold.out.gain = 0.50;
+    r_fold.chain = vec![
         fx(
             fx_fold_drive,
             "West Fold",
@@ -1278,13 +1291,10 @@ fn build_iron_circuit() -> Result<Project> {
         ),
     ];
 
-    let mut c_303 = Channel::new(ch_303, ChannelKind::Audio, "Acid 303");
-    c_303.output = ChannelRef::Channel(ch_synths_grp);
-    c_303.strip = ChannelStrip {
-        gain: 0.56,
-        pan: 0.0,
-    };
-    c_303.inserts = vec![
+    let mut r_303 = Rack::voice(rack_303, "Acid 303", acid_303_rack());
+    r_303.out.output = RackRef::Rack(bus_synths);
+    r_303.out.gain = 0.56;
+    r_303.chain = vec![
         fx(
             fx_303_drive,
             "303 Diode",
@@ -1310,24 +1320,22 @@ fn build_iron_circuit() -> Result<Project> {
             }),
         ),
     ];
-    c_303.sends = vec![
-        ChannelSend {
-            target: ch_pp_ret,
+    r_303.out.sends = vec![
+        RackSend {
+            target: ret_pp,
             amount: 0.16,
         },
-        ChannelSend {
-            target: ch_room_ret,
+        RackSend {
+            target: ret_room,
             amount: 0.18,
         },
     ];
 
-    let mut c_stab = Channel::new(ch_stab, ChannelKind::Audio, "Electro Stab");
-    c_stab.output = ChannelRef::Channel(ch_synths_grp);
-    c_stab.strip = ChannelStrip {
-        gain: 1.48,
-        pan: 0.18,
-    };
-    c_stab.inserts = vec![
+    let mut r_stab = Rack::voice(rack_stab, "Electro Stab", electro_stab_rack());
+    r_stab.out.output = RackRef::Rack(bus_synths);
+    r_stab.out.gain = 1.48;
+    r_stab.out.pan = 0.18;
+    r_stab.chain = vec![
         fx(
             fx_stab_chorus,
             "Stab Width",
@@ -1351,24 +1359,22 @@ fn build_iron_circuit() -> Result<Project> {
             }),
         ),
     ];
-    c_stab.sends = vec![
-        ChannelSend {
-            target: ch_pp_ret,
+    r_stab.out.sends = vec![
+        RackSend {
+            target: ret_pp,
             amount: 0.28,
         },
-        ChannelSend {
-            target: ch_room_ret,
+        RackSend {
+            target: ret_room,
             amount: 0.26,
         },
     ];
 
-    let mut c_pad = Channel::new(ch_pad, ChannelKind::Audio, "Gate Pad");
-    c_pad.output = ChannelRef::Channel(ch_synths_grp);
-    c_pad.strip = ChannelStrip {
-        gain: 0.96,
-        pan: -0.14,
-    };
-    c_pad.inserts = vec![
+    let mut r_pad = Rack::voice(rack_pad, "Gate Pad", gate_pad_rack());
+    r_pad.out.output = RackRef::Rack(bus_synths);
+    r_pad.out.gain = 0.96;
+    r_pad.out.pan = -0.14;
+    r_pad.chain = vec![
         fx(
             fx_pad_filter,
             "Pad Gate",
@@ -1395,127 +1401,62 @@ fn build_iron_circuit() -> Result<Project> {
             }),
         ),
     ];
-    c_pad.sends = vec![
-        ChannelSend {
-            target: ch_pp_ret,
+    r_pad.out.sends = vec![
+        RackSend {
+            target: ret_pp,
             amount: 0.14,
         },
-        ChannelSend {
-            target: ch_room_ret,
+        RackSend {
+            target: ret_room,
             amount: 0.34,
         },
     ];
 
-    let mixer = MixerGraph {
-        channels: vec![
-            c_808, c_909, c_fold, c_303, c_stab, c_pad, perc_grp, rhythm_grp, synths_grp, dub_ret,
-            pp_ret, room_ret,
-        ],
-        master: MasterChannel {
-            strip: ChannelStrip {
-                gain: 1.0, // Unity 0.0 dB so Master Limiter -0.8 dBFS ceiling lands exact!
-                pan: 0.0,
-            },
-            inserts: vec![
-                fx(
-                    fx_master_tape,
-                    "Master Tape",
-                    EffectKind::Drive(DrivePatch {
-                        mode: DriveMode::Tape,
-                        drive: 0.14,
-                        asymmetry: 0.0,
-                        tone_hz: 16_800.0,
-                        output_db: 0.0,
-                        mix: 0.28,
-                    }),
-                ),
-                fx(
-                    fx_master_eq,
-                    "Master Tilt",
-                    EffectKind::Eq(EqPatch {
-                        hpf_hz: 26.0,
-                        low_db: 0.6,
-                        mid_db: -0.3,
-                        mid_hz: 360.0,
-                        mid_q: 0.8,
-                        high_db: 0.9,
-                    }),
-                ),
-                fx(
-                    fx_master_lim,
-                    "Master Limiter",
-                    EffectKind::Limiter(LimiterPatch {
-                        ceiling_db: -0.8,
-                        input_drive_db: 2.2,
-                        release_ms: 68.0,
-                        mix: 1.0,
-                    }),
-                ),
-            ],
-        },
-    };
-
-    let total_fx: usize = mixer.master.inserts.len()
-        + mixer
-            .channels
-            .iter()
-            .map(|c| c.inserts.len())
-            .sum::<usize>();
-    ensure!(total_fx <= 22, "FX device count {total_fx} must stay <= 22");
-
-    // ─── 3. Instruments (7 Unified Modular Rack Instruments) ───
-    let inst_808_kick = ids.next();
-    let inst_808 = ids.next();
-    let inst_909 = ids.next();
-    let inst_stab = ids.next();
-    let inst_303 = ids.next();
-    let inst_fold = ids.next();
-    let inst_pad = ids.next();
-
-    let instruments = vec![
-        InstrumentInstance {
-            id: inst_808_kick,
-            name: "808 Kick".into(),
-            channel: ch_808,
-            rack: tr808_kick_rack(),
-        },
-        InstrumentInstance {
-            id: inst_808,
-            name: "TR-808".into(),
-            channel: ch_808,
-            rack: tr808_kit(),
-        },
-        InstrumentInstance {
-            id: inst_909,
-            name: "TR-909".into(),
-            channel: ch_909,
-            rack: tr909_kit(),
-        },
-        InstrumentInstance {
-            id: inst_stab,
-            name: "Electro Stab".into(),
-            channel: ch_stab,
-            rack: electro_stab_rack(),
-        },
-        InstrumentInstance {
-            id: inst_303,
-            name: "Acid 303".into(),
-            channel: ch_303,
-            rack: acid_303_rack(),
-        },
-        InstrumentInstance {
-            id: inst_fold,
-            name: "Fold Bass".into(),
-            channel: ch_fold,
-            rack: fold_bass_rack(),
-        },
-        InstrumentInstance {
-            id: inst_pad,
-            name: "Gate Pad".into(),
-            channel: ch_pad,
-            rack: gate_pad_rack(),
-        },
+    let racks = vec![
+        r_808_kick, r_808, r_909, r_fold, r_303, r_stab, r_pad, r_808_bus, perc_grp, rhythm_grp,
+        synths_grp, dub_ret, pp_ret, room_ret,
     ];
+    let mut master = Rack::master();
+    master.out.gain = 1.0; // Unity 0.0 dB so Master Limiter -0.8 dBFS ceiling lands exact!
+    master.chain = vec![
+        fx(
+            fx_master_tape,
+            "Master Tape",
+            EffectKind::Drive(DrivePatch {
+                mode: DriveMode::Tape,
+                drive: 0.14,
+                asymmetry: 0.0,
+                tone_hz: 16_800.0,
+                output_db: 0.0,
+                mix: 0.28,
+            }),
+        ),
+        fx(
+            fx_master_eq,
+            "Master Tilt",
+            EffectKind::Eq(EqPatch {
+                hpf_hz: 26.0,
+                low_db: 0.6,
+                mid_db: -0.3,
+                mid_hz: 360.0,
+                mid_q: 0.8,
+                high_db: 0.9,
+            }),
+        ),
+        fx(
+            fx_master_lim,
+            "Master Limiter",
+            EffectKind::Limiter(LimiterPatch {
+                ceiling_db: -0.8,
+                input_drive_db: 2.2,
+                release_ms: 68.0,
+                mix: 1.0,
+            }),
+        ),
+    ];
+
+    let total_fx: usize = master.chain.len() + racks.iter().map(|r| r.chain.len()).sum::<usize>();
+    ensure!(total_fx <= 22, "FX device count {total_fx} must stay <= 22");
 
     // ─── 4. Retained Nodes (Named Shared Cells + Unnamed Single-Consumer Chains) ───
     struct NodeList(Vec<Node>);
@@ -1779,9 +1720,24 @@ fn build_iron_circuit() -> Result<Project> {
             period: 32,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::Cutoff.normalize(3200.0)),
-                (16, ModuleParam::Cutoff.normalize(15_000.0)),
-                (31, ModuleParam::Cutoff.normalize(4200.0)),
+                (
+                    0,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    16,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(15_000.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    31,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(4200.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -2598,9 +2554,24 @@ fn build_iron_circuit() -> Result<Project> {
             period: 64,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, ModuleParam::Cutoff.normalize(6500.0)),
-                (32, ModuleParam::Cutoff.normalize(18_500.0)),
-                (63, ModuleParam::Cutoff.normalize(7200.0)),
+                (
+                    0,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(6500.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    32,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(18_500.0, 0)
+                        .unwrap(),
+                ),
+                (
+                    63,
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(7200.0, 0)
+                        .unwrap(),
+                ),
             ]),
         },
     );
@@ -2615,7 +2586,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: lane_808_kick,
             name: "808 Kick".into(),
-            instrument: inst_808_kick,
+            rack: rack_808_kick,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_808_kick),
@@ -2630,7 +2601,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "808 Perc".into(),
-            instrument: inst_808,
+            rack: rack_808,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_808_boot),
@@ -2649,7 +2620,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "909 Kit".into(),
-            instrument: inst_909,
+            rack: rack_909,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_909_groove),
@@ -2678,7 +2649,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Fold Bass".into(),
-            instrument: inst_fold,
+            rack: rack_fold,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_fold_teaser),
@@ -2693,7 +2664,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Acid 303".into(),
-            instrument: inst_303,
+            rack: rack_303,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_303_line),
@@ -2711,7 +2682,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Electro Stab".into(),
-            instrument: inst_stab,
+            rack: rack_stab,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_stab_dub),
@@ -2732,7 +2703,7 @@ fn build_iron_circuit() -> Result<Project> {
         Lane {
             id: ids.next(),
             name: "Gate Pad".into(),
-            instrument: inst_pad,
+            rack: rack_pad,
             voice: VoiceSlots {
                 transpose: None,
                 dynamics: Some(0.84),
@@ -2763,12 +2734,12 @@ fn build_iron_circuit() -> Result<Project> {
         .collect();
     let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
-    // ─── 8. Sidechain Ducking (808 Kick Lane -> Synths Group) ───
+    // ─── 8. Sidechain Ducking (808 Kick Lane -> Synths Bus) ───
     let ducks = vec![Duck {
         id: ids.next(),
         name: "808 -> Synths".into(),
         source_lane: lane_808_kick,
-        target: ChannelRef::Channel(ch_synths_grp),
+        target: RackRef::Rack(bus_synths),
         depth: 0.42,
         recovery_ms: 118.0,
     }];
@@ -2781,27 +2752,33 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_303,
+                    ParamRef::Module {
+                        rack: rack_303,
                         zone: 1,
                         module: ACID_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(190.0),
-                    ModuleParam::Cutoff.normalize(1900.0),
+                    ModuleParam::Cutoff.normalize_with_frames(190.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1900.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_303,
+                    ParamRef::Module {
+                        rack: rack_303,
                         zone: 1,
                         module: ACID_FILTER_MOD,
                         param: ModuleParam::Resonance,
                     },
-                    ModuleParam::Resonance.normalize(0.56),
-                    ModuleParam::Resonance.normalize(0.79),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.56, 0)
+                        .unwrap(),
+                    ModuleParam::Resonance
+                        .normalize_with_frames(0.79, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_303_drive,
                         param: EffectParam::Drive,
                     },
@@ -2809,8 +2786,8 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Drive.normalize(0.54),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Cable {
-                        instrument: inst_303,
+                    ParamRef::Cable {
+                        rack: rack_303,
                         zone: 1,
                         cable: ACID_ENV_MOD_CABLE,
                     },
@@ -2825,7 +2802,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.45,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_fold_drive,
                         param: EffectParam::Drive,
                     },
@@ -2833,7 +2810,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Drive.normalize(0.58),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_fold_drive,
                         param: EffectParam::Tone,
                     },
@@ -2841,14 +2818,16 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Tone.normalize(4400.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_fold,
+                    ParamRef::Module {
+                        rack: rack_fold,
                         zone: 1,
                         module: FOLD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(420.0),
-                    ModuleParam::Cutoff.normalize(1450.0),
+                    ModuleParam::Cutoff.normalize_with_frames(420.0, 0).unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1450.0, 0)
+                        .unwrap(),
                 ),
             ],
         },
@@ -2858,31 +2837,31 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.14,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_stab),
-                        target: ch_pp_ret,
+                    ParamRef::Send {
+                        rack: RackRef::Rack(rack_stab),
+                        target: ret_pp,
                     },
                     0.16,
                     0.78,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_808),
-                        target: ch_dub_ret,
+                    ParamRef::Send {
+                        rack: RackRef::Rack(bus_808),
+                        target: ret_dub,
                     },
                     0.04,
                     0.56,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_909),
-                        target: ch_dub_ret,
+                    ParamRef::Send {
+                        rack: RackRef::Rack(rack_909),
+                        target: ret_dub,
                     },
                     0.02,
                     0.42,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_dub_delay,
                         param: EffectParam::Feedback,
                     },
@@ -2897,44 +2876,56 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_808,
+                    ParamRef::Module {
+                        rack: rack_808,
                         zone: ZONE_808_CB, // CB Cowbell
                         module: KIT_SAMPLER_MOD,
                         param: ModuleParam::CoarseTune,
                     },
-                    ModuleParam::CoarseTune.normalize(-4.0),
-                    ModuleParam::CoarseTune.normalize(4.0),
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(-4.0, 0)
+                        .unwrap(),
+                    ModuleParam::CoarseTune
+                        .normalize_with_frames(4.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_808,
+                    ParamRef::Module {
+                        rack: rack_808,
                         zone: ZONE_808_CB, // CB Cowbell
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(2600.0),
-                    ModuleParam::Cutoff.normalize(16_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(2600.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(16_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_808,
+                    ParamRef::Module {
+                        rack: rack_808,
                         zone: ZONE_808_MC, // MC Mid Conga
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(1400.0),
-                    ModuleParam::Cutoff.normalize(14_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(1400.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(14_000.0, 0)
+                        .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_808,
+                    ParamRef::Module {
+                        rack: rack_808,
                         zone: ZONE_808_LC, // LC Low Conga
                         module: KIT_SAMPLER_MOD,
                         param: ModuleParam::Fine,
                     },
-                    ModuleParam::Fine.normalize(-40.0),
-                    ModuleParam::Fine.normalize(40.0),
+                    ModuleParam::Fine.normalize_with_frames(-40.0, 0).unwrap(),
+                    ModuleParam::Fine.normalize_with_frames(40.0, 0).unwrap(),
                 ),
             ],
         },
@@ -2944,23 +2935,23 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.86, // Live-playable sweet spot (~14 kHz crisp 909 sheen)
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Rack {
-                        instrument: inst_909,
+                    ParamRef::Rack {
+                        rack: rack_909,
                         param: RackParam::Cutoff,
                     },
                     RackParam::Cutoff.normalize(1500.0),
                     RackParam::Cutoff.normalize(20_000.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Rack {
-                        instrument: inst_909,
+                    ParamRef::Rack {
+                        rack: rack_909,
                         param: RackParam::Resonance,
                     },
                     RackParam::Resonance.normalize(0.0),
                     RackParam::Resonance.normalize(0.28),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_909_eq,
                         param: EffectParam::High,
                     },
@@ -2968,14 +2959,18 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::High.normalize(3.2),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
-                        instrument: inst_909,
+                    ParamRef::Module {
+                        rack: rack_909,
                         zone: ZONE_909_CH, // CH Closed Hat
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
                     },
-                    ModuleParam::Cutoff.normalize(3200.0),
-                    ModuleParam::Cutoff.normalize(20_000.0),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(3200.0, 0)
+                        .unwrap(),
+                    ModuleParam::Cutoff
+                        .normalize_with_frames(20_000.0, 0)
+                        .unwrap(),
                 ),
             ],
         },
@@ -2985,7 +2980,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::Cutoff,
                     },
@@ -2993,7 +2988,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Cutoff.normalize(2400.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::EnvAmount,
                     },
@@ -3002,7 +2997,7 @@ fn build_iron_circuit() -> Result<Project> {
                 ),
                 // Inverted resonance binding (min > max): tightens smoothly as gate blooms open!
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::Resonance,
                     },
@@ -3010,7 +3005,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Resonance.normalize(0.20),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::EnvDecay,
                     },
@@ -3025,7 +3020,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.68, // Live-playable stereo field sweet spot
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_stab_chorus,
                         param: EffectParam::Width,
                     },
@@ -3033,7 +3028,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Width.normalize(1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_chorus,
                         param: EffectParam::Mix,
                     },
@@ -3041,23 +3036,23 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Mix.normalize(0.66),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Channel {
-                        channel: ChannelRef::Channel(ch_stab),
-                        param: ChannelParam::Pan,
+                    ParamRef::Out {
+                        rack: RackRef::Rack(rack_stab),
+                        param: OutParam::Pan,
                     },
                     0.50, // Center
                     0.66, // R32 equal-power pan
                 ),
                 MacroBinding::new(
-                    ParamAddress::Channel {
-                        channel: ChannelRef::Channel(ch_pad),
-                        param: ChannelParam::Pan,
+                    ParamRef::Out {
+                        rack: RackRef::Rack(rack_pad),
+                        param: OutParam::Pan,
                     },
                     0.50, // Center
                     0.38, // L24 counter-balanced equal-power pan
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_room_verb,
                         param: EffectParam::Width,
                     },
@@ -3072,7 +3067,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.56, // Live-playable rhythm bus glue sweet spot
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_perc_comp,
                         param: EffectParam::Mix,
                     },
@@ -3080,7 +3075,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Mix.normalize(1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_perc_tape,
                         param: EffectParam::Drive,
                     },
@@ -3089,7 +3084,7 @@ fn build_iron_circuit() -> Result<Project> {
                 ),
                 // Inverted threshold (more glue as knob increases) paired with makeup gain!
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_rhythm_comp,
                         param: EffectParam::Threshold,
                     },
@@ -3097,7 +3092,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Threshold.normalize(-15.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_rhythm_comp,
                         param: EffectParam::Makeup,
                     },
@@ -3108,52 +3103,52 @@ fn build_iron_circuit() -> Result<Project> {
         },
     ];
 
-    // ─── 10. Song Modulations (Unified ParamAddress: Macros + Direct Send & Per-Zone Curves) ───
+    // ─── 10. Song Modulations (Unified ParamRef: Macros + Direct Send & Per-Zone Curves) ───
     let modulations = vec![
         Modulation {
             id: ids.next(),
             name: "M1 Acid Squelch".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_m1_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M2 Fold Grit".into(),
-            target: ParamAddress::Macro { index: 1 },
+            target: ParamRef::Macro { index: 1 },
             node: node_m2_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M3 Dub Throw".into(),
-            target: ParamAddress::Macro { index: 2 },
+            target: ParamRef::Macro { index: 2 },
             node: node_m3_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M4 808 Pitch".into(),
-            target: ParamAddress::Macro { index: 3 },
+            target: ParamRef::Macro { index: 3 },
             node: node_m4_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M6 Pad Gate".into(),
-            target: ParamAddress::Macro { index: 5 },
+            target: ParamRef::Macro { index: 5 },
             node: node_m6_curve,
         },
         Modulation {
             id: ids.next(),
             name: "303 PingPong Dub".into(),
-            target: ParamAddress::Send {
-                channel: ChannelRef::Channel(ch_303),
-                target: ch_pp_ret,
+            target: ParamRef::Send {
+                rack: RackRef::Rack(rack_303),
+                target: ret_pp,
             },
             node: node_303_pp_send,
         },
         Modulation {
             id: ids.next(),
             name: "909 OH Filter".into(),
-            target: ParamAddress::Module {
-                instrument: inst_909,
+            target: ParamRef::Module {
+                rack: rack_909,
                 zone: ZONE_909_OH,
                 module: KIT_FILTER_MOD,
                 param: ModuleParam::Cutoff,
@@ -3164,20 +3159,20 @@ fn build_iron_circuit() -> Result<Project> {
 
     let project = Project {
         version: VERSION,
-        title: "Iron Circuit".into(),
-        bpm: 132.0,
+        title: cadence_core::domain::SongName::parse("Iron Circuit")?,
+        bpm: cadence_core::domain::Bpm::new(132.0)?,
         time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: SCALE_A_MINOR.to_vec(),
-        bars: 48,
+        bars: cadence_core::domain::BarCount::new(48)?,
         harmony: None,
         feel: None,
         nodes: nl.0,
-        instruments,
+        racks,
+        master,
         lanes,
         sections,
         instances,
-        mixer,
         ducks,
         modulations,
         macros,
@@ -3204,28 +3199,29 @@ fn main() -> Result<()> {
     std::fs::write(&out_path, &json)?;
 
     // Verify compilation and all 100% MIT repo-relative sample assets resolve cleanly.
-    let compiled = project.compile()?;
+    let grooves =
+        cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[PathBuf::from(env!(
+            "CARGO_MANIFEST_DIR"
+        ))
+        .join("presets")])
+        .compiled_bank();
+    let compiled = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
     let mut library = SampleLibrary::from_roots(&[], Some(&out_path));
     let samples = load_project_samples(&compiled, &mut library);
     samples.ensure_ready()?;
 
-    let total_fx: usize = project.mixer.master.inserts.len()
-        + project
-            .mixer
-            .channels
-            .iter()
-            .map(|c| c.inserts.len())
-            .sum::<usize>();
+    let total_fx: usize =
+        project.master.chain.len() + project.racks.iter().map(|r| r.chain.len()).sum::<usize>();
     let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Built {} ({} bytes · {} bars @ {:.0} BPM · {} channels · {} FX · {} instruments · {} nodes ({} named) · {} lanes · {} macros · {} samples) -> {}",
+        "Built {} ({} bytes · {} bars @ {:.0} BPM · {} racks ({} voice) · {} FX · {} nodes ({} named) · {} lanes · {} macros · {} samples) -> {}",
         project.title,
         json.len(),
-        project.bars,
-        project.bpm,
-        project.mixer.channels.len(),
+        project.bars.get(),
+        project.bpm.as_f64(),
+        project.racks.len(),
+        project.voice_rack_count(),
         total_fx,
-        project.instruments.len(),
         project.nodes.len(),
         named_nodes,
         project.lanes.len(),
@@ -3236,7 +3232,7 @@ fn main() -> Result<()> {
 
     if std::env::args().any(|a| a == "--analyze") {
         let sr = 48_000_u32;
-        let total_steps = project.bars as u64 * 16;
+        let total_steps = project.bars.get() as u64 * 16;
         let (rep, pcm) = render_schedule_pcm(&[(0, &compiled)], 0, total_steps, samples.bank, sr)?;
         let peak_db = lin_to_db_f64(rep.output.peak[0].max(rep.output.peak[1]));
         let rms_l = lin_to_db_f64(rep.output.rms[0]);
@@ -3247,7 +3243,7 @@ fn main() -> Result<()> {
             "48 kHz Full Render: peak={peak_db:+.2} dBFS  RMS L/R={rms_l:+.2}/{rms_r:+.2} dBFS  clips={}  DC={dc_max:.6}  tail={tail_db:+.2} dBFS",
             rep.output.full_scale_samples
         );
-        let frames_per_step = (f64::from(sr) * 60.0 / project.bpm) / 4.0;
+        let frames_per_step = f64::from(sr) * project.bpm.step_seconds();
         for (instance, sec) in project.form() {
             let f0 = ((instance.start_step as f64) * frames_per_step).round() as usize;
             let f1 = (((instance.start_step + sec.length_steps) as f64) * frames_per_step).round()

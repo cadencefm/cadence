@@ -1,19 +1,42 @@
 //! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset node evaluation.
 
-use super::eval::{shift_degrees, EvalMemo};
+use super::eval::{reverse_step_pair_i64, shift_degrees, timescale_window, EvalMemo};
 use super::{
     ArpMode, EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
     RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE,
 };
+use crate::domain::{NoteGate, Velocity};
 use crate::evaluate::EvaluatedEvent;
 use crate::music::{self, NoteEvent, StepCondition};
 use crate::params::NodeParam;
 use anyhow::{bail, ensure, Context, Result};
 
-struct ArpTone {
+pub(super) struct ArpTone {
+    pub(super) source_step: i64,
     pitch: music::Pitch,
-    velocity: f32,
+    velocity: Velocity,
     controls: Vec<(String, f32)>,
+}
+
+/// When a `Swing` or `Ratchet` transform carries an event from `prev_ctx` (`song_step - 1`)
+/// across a key boundary into `ctx` (`song_step`), freeze any unresolved scale-degree pitches
+/// against `prev_ctx`'s key so downstream compilation does not re-interpret them in `ctx`'s key.
+fn bake_carryover_key_if_changed(
+    prev_ctx: &EvalContext<'_>,
+    ctx: &EvalContext<'_>,
+    event: &mut NoteEvent,
+) {
+    if prev_ctx.root_midi == ctx.root_midi && prev_ctx.scale == ctx.scale {
+        return;
+    }
+    if matches!(event.pitch, music::Pitch::Degree { .. }) {
+        event.pitch = music::Pitch::Midi(prev_ctx.midi_of(event.pitch));
+    }
+    for tone in &mut event.chord {
+        if matches!(tone.pitch, music::Pitch::Degree { .. }) {
+            tone.pitch = music::Pitch::Midi(prev_ctx.midi_of(tone.pitch));
+        }
+    }
 }
 
 impl Project {
@@ -95,11 +118,9 @@ impl Project {
                     let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
                     let mut hit = base.clone();
                     hit.offset = offset;
-                    hit.gate =
-                        (hit.gate / gate_div).clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                    hit.gate = NoteGate::clamped(hit.gate.as_f32() / gate_div);
                     for tone in &mut hit.chord {
-                        tone.gate = (tone.gate / gate_div)
-                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                        tone.gate = NoteGate::clamped(tone.gate.as_f32() / gate_div);
                     }
                     out.push(EvaluatedEvent {
                         offset,
@@ -121,7 +142,8 @@ impl Project {
         out: &mut Vec<f32>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let key = (id, time, ctx.song_step);
+        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.rhythm_offsets.get(&key) {
             out.extend_from_slice(cached);
             return Ok(());
@@ -146,7 +168,7 @@ impl Project {
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
-        if self.cached_node_type(id, memo)? == NodeType::Notes {
+        if self.cached_node_type(ctx.override_scope, id, memo)? == NodeType::Notes {
             let mut tmp = Vec::with_capacity(4);
             self.evaluate_notes_events_memoized(ctx, id, time, depth, memo, &mut tmp)?;
             for ev in tmp {
@@ -178,13 +200,8 @@ impl Project {
                 }
                 match op {
                     TransformOp::TimeScale { num, den } => {
-                        let n = f64::from((*num).max(1));
-                        let d = f64::from((*den).max(1));
-                        let rate = n / d;
-                        let src_start = (time as f64 * n) / d;
-                        let src_end = ((time + 1) as f64 * n) / d;
-                        let first_step = (src_start - 1e-6).floor() as i64;
-                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let (rate, src_start, src_end, first_step, last_step) =
+                            timescale_window(time, *num, *den);
                         let mut tmp = Vec::with_capacity(4);
                         for st in first_step..=last_step {
                             tmp.clear();
@@ -198,7 +215,7 @@ impl Project {
                             )?;
                             for off in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(off);
-                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     out.push(new_off);
@@ -220,11 +237,8 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
-                        let cycle = time.div_euclid(period);
-                        let idx = time.rem_euclid(period);
-                        let rev_zero = cycle * period + (period - 1 - idx);
-                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let period = self.cached_node_period(ctx.override_scope, *main, memo)?;
+                        let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
                             self.evaluate_rhythm_offsets_memoized(
@@ -295,8 +309,14 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
-                        let target =
-                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        let target = self.resolve_every_target_memoized(
+                            ctx.override_scope,
+                            *interval,
+                            *main,
+                            alt,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
                             target,
@@ -307,8 +327,13 @@ impl Project {
                         )?;
                     }
                     TransformOp::Concat => {
-                        let (chosen, rem) =
-                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        let (chosen, rem) = self.resolve_concat_step_memoized(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
                             chosen,
@@ -348,7 +373,8 @@ impl Project {
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let key = (id, time, ctx.song_step);
+        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.notes.get(&key) {
             out.extend(cached.iter().cloned());
             return Ok(());
@@ -357,6 +383,102 @@ impl Project {
         self.evaluate_notes_events_uncached(ctx, id, time, depth, memo, out)?;
         if depth > 0 {
             memo.notes.insert(key, out[start..].to_vec());
+        }
+        Ok(())
+    }
+
+    /// Resolve the actual held tone for every tick. Playback and inspection
+    /// must agree about octave collisions, tick order, rate and random seeds.
+    pub(super) fn visit_arp_tones(
+        &self,
+        ctx: &EvalContext<'_>,
+        node: &super::Node,
+        time: i64,
+        depth: usize,
+        memo: &mut EvalMemo,
+        mut visit: impl FnMut(&ArpTone, f32, f32),
+    ) -> Result<()> {
+        let id = node.id;
+        let NodeBody::Apply {
+            op: TransformOp::Arp { mode, rate },
+            main,
+            ..
+        } = &node.body
+        else {
+            bail!("Expected an arpeggiator")
+        };
+        let period = self.cached_node_period(ctx.override_scope, *main, memo)? as i64;
+        let mut pitches: Vec<ArpTone> = Vec::new();
+        let mut probe = Vec::with_capacity(4);
+        for back in 0..period.min(NoteGate::MAX.as_f32() as i64 + 1) {
+            probe.clear();
+            self.evaluate_notes_events_memoized(
+                ctx,
+                *main,
+                time - back,
+                depth + 1,
+                memo,
+                &mut probe,
+            )?;
+            for ev in &probe {
+                let held = back == 0 || (ev.offset + ev.event.gate.as_f32()) > back as f32;
+                if held {
+                    pitches.push(ArpTone {
+                        source_step: time - back,
+                        pitch: ev.event.pitch,
+                        velocity: ev.event.velocity,
+                        controls: ev.controls.clone(),
+                    });
+                }
+                for t in &ev.event.chord {
+                    if back == 0 || (ev.offset + t.gate.as_f32()) > back as f32 {
+                        pitches.push(ArpTone {
+                            source_step: time - back,
+                            pitch: t.pitch,
+                            velocity: t.velocity,
+                            controls: ev.controls.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if pitches.is_empty() {
+            return Ok(());
+        }
+        pitches.sort_by_key(|tone| ctx.midi_of(tone.pitch));
+        pitches.dedup_by_key(|tone| ctx.midi_of(tone.pitch));
+        let r = (self
+            .effective_node_param(ctx, id, NodeParam::ArpRate, f32::from(*rate))
+            .round() as i32)
+            .clamp(i32::from(*ARP_RATE.start()), i32::from(*ARP_RATE.end())) as u8;
+        let sub_span = 1.0 / f32::from(r);
+        let len = pitches.len();
+        for k in 0..r {
+            let tick = time * i64::from(r) + i64::from(k);
+            let idx = match mode {
+                ArpMode::Up => tick.rem_euclid(len as i64) as usize,
+                ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
+                ArpMode::UpDown => {
+                    if len <= 1 {
+                        0
+                    } else {
+                        let cycle = (2 * len - 2) as i64;
+                        let p = tick.rem_euclid(cycle) as usize;
+                        if p < len {
+                            p
+                        } else {
+                            2 * len - 2 - p
+                        }
+                    }
+                }
+                ArpMode::Random => {
+                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
+                    ((h * len as f32) as usize).min(len - 1)
+                }
+            };
+            let tone = &pitches[idx];
+            let off = (f32::from(k) * sub_span).clamp(0.0, 0.9999);
+            visit(tone, off, sub_span);
         }
         Ok(())
     }
@@ -384,7 +506,7 @@ impl Project {
                 self.expand_slot_events(ctx, id, time, period, events, Some(step), true, out);
             }
             NodeBody::Variation { base, changes } => {
-                let base_period = self.cached_node_period(*base, memo)? as i64;
+                let base_period = self.cached_node_period(ctx.override_scope, *base, memo)? as i64;
                 let step = time.rem_euclid(base_period) as u32;
                 if let Some(change) = changes.iter().find(|c| c.step == step) {
                     self.expand_slot_events(
@@ -433,7 +555,13 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let offset = self
-                                .value_inner(values, time as f64 + f64::from(ev.offset))?
+                                .value_inner_in(
+                                    values,
+                                    time as f64 + f64::from(ev.offset),
+                                    ctx.song_step,
+                                    ctx.override_scope,
+                                    ctx.live_values,
+                                )?
                                 .round() as i16;
                             shift_degrees(&mut ev.event, offset);
                         }
@@ -492,9 +620,9 @@ impl Project {
                             out,
                         )?;
                         for ev in &mut out[start..] {
-                            ev.event.velocity = (ev.event.velocity * factor).clamp(0.0, 1.0);
+                            ev.event.velocity = ev.event.velocity.scaled(factor);
                             for tone in &mut ev.event.chord {
-                                tone.velocity = (tone.velocity * factor).clamp(0.0, 1.0);
+                                tone.velocity = tone.velocity.scaled(factor);
                             }
                         }
                     }
@@ -514,18 +642,34 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let t = time as f64 + f64::from(ev.offset);
-                            let v = self.value_inner(velocity, t)?.clamp(0.0, 1.0);
-                            ev.event.velocity = (ev.event.velocity * v).clamp(0.01, 1.0);
+                            let v = self
+                                .value_inner_in(
+                                    velocity,
+                                    t,
+                                    ctx.song_step,
+                                    ctx.override_scope,
+                                    ctx.live_values,
+                                )?
+                                .clamp(0.0, 1.0);
+                            ev.event.velocity =
+                                Velocity::clamped((ev.event.velocity.as_f32() * v).max(0.01));
                             for tone in &mut ev.event.chord {
-                                tone.velocity = (tone.velocity * v).clamp(0.01, 1.0);
+                                tone.velocity =
+                                    Velocity::clamped((tone.velocity.as_f32() * v).max(0.01));
                             }
                             if let Some(g_id) = gate {
-                                let g = self.value_inner(g_id, t)?.clamp(0.05, 1.0);
-                                ev.event.gate = (ev.event.gate * g * 2.0)
-                                    .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                let g = self
+                                    .value_inner_in(
+                                        g_id,
+                                        t,
+                                        ctx.song_step,
+                                        ctx.override_scope,
+                                        ctx.live_values,
+                                    )?
+                                    .clamp(0.05, 1.0);
+                                ev.event.gate = ev.event.gate.scaled(g * 2.0);
                                 for tone in &mut ev.event.chord {
-                                    tone.gate = (tone.gate * g * 2.0)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    tone.gate = tone.gate.scaled(g * 2.0);
                                 }
                             }
                         }
@@ -545,7 +689,13 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let val = self
-                                .value_inner(curve, time as f64 + f64::from(ev.offset))?
+                                .value_inner_in(
+                                    curve,
+                                    time as f64 + f64::from(ev.offset),
+                                    ctx.song_step,
+                                    ctx.override_scope,
+                                    ctx.live_values,
+                                )?
                                 .clamp(0.0, 1.0);
                             ev.controls.push((target.clone(), val));
                         }
@@ -566,12 +716,18 @@ impl Project {
                                 f32::from(*degree_offset),
                             )
                             .round() as i16;
-                        let vel = self
-                            .effective_node_param(ctx, id, NodeParam::NotesVel, *velocity)
-                            .clamp(0.0, 1.0);
-                        let g = self
-                            .effective_node_param(ctx, id, NodeParam::NotesGate, *gate)
-                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                        let velocity = Velocity::clamped(self.effective_node_param(
+                            ctx,
+                            id,
+                            NodeParam::NotesVel,
+                            velocity.as_f32(),
+                        ));
+                        let gate = NoteGate::clamped(self.effective_node_param(
+                            ctx,
+                            id,
+                            NodeParam::NotesGate,
+                            gate.as_f32(),
+                        ));
                         let mut offsets = Vec::with_capacity(4);
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
@@ -583,7 +739,13 @@ impl Project {
                         )?;
                         for offset in offsets {
                             let degree = (self
-                                .value_inner(*main, time as f64 + f64::from(offset))?
+                                .value_inner_in(
+                                    *main,
+                                    time as f64 + f64::from(offset),
+                                    ctx.song_step,
+                                    ctx.override_scope,
+                                    ctx.live_values,
+                                )?
                                 .round() as i32
                                 + i32::from(deg_off)
                                 + 1)
@@ -591,8 +753,8 @@ impl Project {
                                 as i16;
                             let mut event = NoteEvent::degree(0, degree)
                                 .with_offset(offset)
-                                .with_velocity(vel)
-                                .with_gate(g);
+                                .with_velocity(velocity)
+                                .with_gate(gate);
                             shift_degrees(&mut event, ctx.harmony);
                             out.push(EvaluatedEvent {
                                 offset,
@@ -602,13 +764,8 @@ impl Project {
                         }
                     }
                     TransformOp::TimeScale { num, den } => {
-                        let n = f64::from((*num).max(1));
-                        let d = f64::from((*den).max(1));
-                        let rate = n / d;
-                        let src_start = (time as f64 * n) / d;
-                        let src_end = ((time + 1) as f64 * n) / d;
-                        let first_step = (src_start - 1e-6).floor() as i64;
-                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let (rate, src_start, src_end, first_step, last_step) =
+                            timescale_window(time, *num, *den);
                         let mut tmp = Vec::with_capacity(4);
                         for st in first_step..=last_step {
                             tmp.clear();
@@ -622,16 +779,16 @@ impl Project {
                             )?;
                             for mut ev in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(ev.offset);
-                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     ev.offset = new_off;
                                     ev.event.offset = new_off;
-                                    ev.event.gate = (ev.event.gate / rate as f32)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    ev.event.gate =
+                                        NoteGate::clamped(ev.event.gate.as_f32() / rate as f32);
                                     for tone in &mut ev.event.chord {
-                                        tone.gate = (tone.gate / rate as f32)
-                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                        tone.gate =
+                                            NoteGate::clamped(tone.gate.as_f32() / rate as f32);
                                     }
                                     out.push(ev);
                                 }
@@ -673,35 +830,38 @@ impl Project {
                                 }
                             }
                         } else {
-                            let prev_ctx = EvalContext {
-                                song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
-                                ..*ctx
-                            };
-                            let prev_shift = self
-                                .effective_node_param(
-                                    &prev_ctx,
-                                    id,
-                                    NodeParam::SwingAmount,
-                                    *amount,
-                                )
-                                .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
-                            if prev_shift > 0.0 {
-                                let mut prev = Vec::with_capacity(4);
-                                self.evaluate_notes_events_memoized(
-                                    &prev_ctx,
-                                    *main,
-                                    time - 1,
-                                    depth + 1,
-                                    memo,
-                                    &mut prev,
-                                )?;
-                                for mut ev in prev {
-                                    let shifted = f64::from(ev.offset) + f64::from(prev_shift);
-                                    if shifted >= 1.0 {
-                                        let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
-                                        ev.offset = off;
-                                        ev.event.offset = off;
-                                        out.push(ev);
+                            if let Some(prev_ctx) = self.prev_step_eval_context(ctx, *main, time) {
+                                let prev_shift = self
+                                    .effective_node_param(
+                                        &prev_ctx,
+                                        id,
+                                        NodeParam::SwingAmount,
+                                        *amount,
+                                    )
+                                    .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+                                if prev_shift > 0.0 {
+                                    let mut prev = Vec::with_capacity(4);
+                                    self.evaluate_notes_events_memoized(
+                                        &prev_ctx,
+                                        *main,
+                                        time - 1,
+                                        depth + 1,
+                                        memo,
+                                        &mut prev,
+                                    )?;
+                                    for mut ev in prev {
+                                        let shifted = f64::from(ev.offset) + f64::from(prev_shift);
+                                        if shifted >= 1.0 {
+                                            let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
+                                            ev.offset = off;
+                                            ev.event.offset = off;
+                                            bake_carryover_key_if_changed(
+                                                &prev_ctx,
+                                                ctx,
+                                                &mut ev.event,
+                                            );
+                                            out.push(ev);
+                                        }
                                     }
                                 }
                             }
@@ -752,13 +912,15 @@ impl Project {
                                     let mut hit = ev.event.clone();
                                     let scale = (1.0 - 0.05 * f32::from(k)).max(0.5);
                                     hit.offset = off;
-                                    hit.velocity = (hit.velocity * scale).clamp(0.05, 1.0);
-                                    hit.gate = (hit.gate * step_span)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    hit.velocity = Velocity::clamped(
+                                        (hit.velocity.as_f32() * scale).max(0.05),
+                                    );
+                                    hit.gate = hit.gate.scaled(step_span);
                                     for tone in &mut hit.chord {
-                                        tone.velocity = (tone.velocity * scale).clamp(0.05, 1.0);
-                                        tone.gate = (tone.gate * step_span)
-                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                        tone.velocity = Velocity::clamped(
+                                            (tone.velocity.as_f32() * scale).max(0.05),
+                                        );
+                                        tone.gate = tone.gate.scaled(step_span);
                                     }
                                     dest.push(EvaluatedEvent {
                                         offset: off,
@@ -768,22 +930,21 @@ impl Project {
                                 }
                             };
                         let mut tmp = Vec::with_capacity(4);
-                        let prev_ctx = EvalContext {
-                            song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
-                            ..*ctx
-                        };
-                        let prev_n = resolve_count(&prev_ctx);
-                        if prev_n > 1 {
-                            self.evaluate_notes_events_memoized(
-                                &prev_ctx,
-                                *main,
-                                time - 1,
-                                depth + 1,
-                                memo,
-                                &mut tmp,
-                            )?;
-                            for ev in tmp.drain(..) {
-                                emit_ratchet(ev, prev_n, true, out);
+                        if let Some(prev_ctx) = self.prev_step_eval_context(ctx, *main, time) {
+                            let prev_n = resolve_count(&prev_ctx);
+                            if prev_n > 1 {
+                                self.evaluate_notes_events_memoized(
+                                    &prev_ctx,
+                                    *main,
+                                    time - 1,
+                                    depth + 1,
+                                    memo,
+                                    &mut tmp,
+                                )?;
+                                for mut ev in tmp.drain(..) {
+                                    bake_carryover_key_if_changed(&prev_ctx, ctx, &mut ev.event);
+                                    emit_ratchet(ev, prev_n, true, out);
+                                }
                             }
                         }
                         let cur_n = resolve_count(ctx);
@@ -813,11 +974,8 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
-                        let cycle = time.div_euclid(period);
-                        let idx = time.rem_euclid(period);
-                        let rev_zero = cycle * period + (period - 1 - idx);
-                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let period = self.cached_node_period(ctx.override_scope, *main, memo)?;
+                        let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
                             self.evaluate_notes_events_memoized(
@@ -896,8 +1054,14 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
-                        let target =
-                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        let target = self.resolve_every_target_memoized(
+                            ctx.override_scope,
+                            *interval,
+                            *main,
+                            alt,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_notes_events_memoized(
                             ctx,
                             target,
@@ -907,86 +1071,26 @@ impl Project {
                             out,
                         )?;
                     }
-                    TransformOp::Arp { mode, rate } => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
-                        let mut pitches: Vec<ArpTone> = Vec::new();
-                        let mut probe = Vec::with_capacity(4);
-                        for back in 0..period.min(65) {
-                            probe.clear();
-                            self.evaluate_notes_events_memoized(
-                                ctx,
-                                *main,
-                                time - back,
-                                depth + 1,
-                                memo,
-                                &mut probe,
-                            )?;
-                            for ev in &probe {
-                                let held = back == 0 || (ev.offset + ev.event.gate) > back as f32;
-                                if held {
-                                    pitches.push(ArpTone {
-                                        pitch: ev.event.pitch,
-                                        velocity: ev.event.velocity,
-                                        controls: ev.controls.clone(),
-                                    });
-                                }
-                                for t in &ev.event.chord {
-                                    if back == 0 || (ev.offset + t.gate) > back as f32 {
-                                        pitches.push(ArpTone {
-                                            pitch: t.pitch,
-                                            velocity: t.velocity,
-                                            controls: ev.controls.clone(),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        if pitches.is_empty() {
-                            return Ok(());
-                        }
-                        pitches.sort_by_key(|tone| ctx.midi_of(tone.pitch));
-                        pitches.dedup_by_key(|tone| ctx.midi_of(tone.pitch));
-                        let r = (self
-                            .effective_node_param(ctx, id, NodeParam::ArpRate, f32::from(*rate))
-                            .round() as i32)
-                            .clamp(i32::from(*ARP_RATE.start()), i32::from(*ARP_RATE.end()))
-                            as u8;
-                        let sub_span = 1.0 / f32::from(r);
-                        let len = pitches.len();
-                        for k in 0..r {
-                            let tick = time * i64::from(r) + i64::from(k);
-                            let idx = match mode {
-                                ArpMode::Up => tick.rem_euclid(len as i64) as usize,
-                                ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
-                                ArpMode::UpDown => {
-                                    if len <= 1 {
-                                        0
-                                    } else {
-                                        let cycle = (2 * len - 2) as i64;
-                                        let p = tick.rem_euclid(cycle) as usize;
-                                        if p < len {
-                                            p
-                                        } else {
-                                            2 * len - 2 - p
-                                        }
-                                    }
-                                }
-                                ArpMode::Random => {
-                                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
-                                    ((h * len as f32) as usize).min(len - 1)
-                                }
-                            };
-                            let tone = &pitches[idx];
-                            let off = (f32::from(k) * sub_span).clamp(0.0, 0.999);
-                            out.push(EvaluatedEvent {
-                                offset: off,
-                                event: NoteEvent::note(0, tone.pitch)
-                                    .with_offset(off)
-                                    .with_velocity(tone.velocity)
-                                    .with_gate((0.72 * sub_span).clamp(0.08, 2.0)),
-                                controls: tone.controls.clone(),
-                            });
-                        }
+                    TransformOp::Arp { .. } => {
+                        self.visit_arp_tones(
+                            ctx,
+                            node,
+                            time,
+                            depth,
+                            memo,
+                            |tone, off, sub_span| {
+                                out.push(EvaluatedEvent {
+                                    offset: off,
+                                    event: NoteEvent::note(0, tone.pitch)
+                                        .with_offset(off)
+                                        .with_velocity(tone.velocity)
+                                        .with_gate(NoteGate::clamped(
+                                            (0.72 * sub_span).clamp(0.08, 2.0),
+                                        )),
+                                    controls: tone.controls.clone(),
+                                });
+                            },
+                        )?;
                     }
                     TransformOp::RangeFold {
                         low_midi,
@@ -1050,8 +1154,13 @@ impl Project {
                         }
                     }
                     TransformOp::Concat => {
-                        let (chosen, rem) =
-                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        let (chosen, rem) = self.resolve_concat_step_memoized(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_notes_events_memoized(
                             ctx,
                             chosen,

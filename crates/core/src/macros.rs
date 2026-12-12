@@ -1,9 +1,8 @@
 //! Assignable Project Macros (`MacroControl`, `MacroBinding`) mapping up to 8
 //! song-level performance controls to multi-target normalized parameter ranges
-//! (including inverted `min > max` mappings) via unified `ParamAddress`.
-use crate::params::ParamAddress;
+//! (including inverted `min > max` mappings) via unified `ParamRef`.
+use crate::params::ParamRef;
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Maximum number of assignable Project Macros per project (`M1..M8`, indexed `0..8`).
@@ -20,16 +19,20 @@ pub const MAX_MACRO_NAME_LEN: usize = 32;
 /// `min` and `max` are normalized `0.0..=1.0` bounds and explicitly allow
 /// inverted mappings (`min > max`) so one macro sweep can open one parameter
 /// while closing another simultaneously.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MacroBinding {
-    pub target: ParamAddress,
+    pub target: ParamRef,
     pub min: f32,
     pub max: f32,
 }
 
 impl MacroBinding {
-    pub fn new(target: ParamAddress, min: f32, max: f32) -> Self {
+    /// A macro may drive an automatable parameter, excluding macro controls themselves.
+    pub fn accepts(address: ParamRef) -> bool {
+        !matches!(address, ParamRef::Macro { .. }) && address.is_automatable()
+    }
+
+    pub fn new(target: ParamRef, min: f32, max: f32) -> Self {
         Self { target, min, max }
     }
 
@@ -52,6 +55,10 @@ impl MacroBinding {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
+            Self::accepts(self.target),
+            "Macro bindings require an automatable non-Macro parameter"
+        );
+        ensure!(
             self.min.is_finite() && (0.0..=1.0).contains(&self.min),
             "Macro binding min must be finite and within 0.0..=1.0"
         );
@@ -65,13 +72,11 @@ impl MacroBinding {
 
 /// One assignable Project Macro (`index` in `0..8`) with a normalized `0.0..=1.0`
 /// knob position and up to [`MAX_MACRO_BINDINGS`] multi-target parameter mappings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MacroControl {
     pub index: u8,
     pub name: String,
     pub value: f32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<MacroBinding>,
 }
 
@@ -96,13 +101,7 @@ impl MacroControl {
             self.index,
             MAX_PROJECT_MACROS
         );
-        let trimmed = self.name.trim();
-        ensure!(
-            !trimmed.is_empty()
-                && trimmed.chars().count() <= MAX_MACRO_NAME_LEN
-                && !self.name.chars().any(char::is_control),
-            "Macro name must be 1..={MAX_MACRO_NAME_LEN} printable characters"
-        );
+        crate::params::validate_entity_name(&self.name, MAX_MACRO_NAME_LEN, "Macro")?;
         ensure!(
             self.value.is_finite() && (0.0..=1.0).contains(&self.value),
             "Macro {} value must be finite and within 0.0..=1.0",
@@ -133,8 +132,8 @@ mod tests {
 
     #[test]
     fn macro_binding_evaluates_forward_and_inverted_ranges() {
-        let target = ParamAddress::Module {
-            instrument: 1,
+        let target = ParamRef::Module {
+            rack: 1,
             zone: 1,
             module: 2,
             param: ModuleParam::Cutoff,

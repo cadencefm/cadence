@@ -100,10 +100,9 @@ def perform_steps():
     steps = [
         {
             "label": "Follow playback, loop Seed, and arm take recording",
-            "keys": [{"text": "tftltr"}],
-            "wait_ms": 1000,
+            "keys": ["t", "w", "t", "e", "t", "r", "t"],
         },
-        {"label": "Jam", "keys": ["g", "j"], "expect": {"mode": "JAM"}, "wait_ms": 1000},
+        {"label": "Jam", "keys": ["Ctrl+j"], "expect": {"mode": "JAM"}},
     ]
     first = PERFORMANCE[0][0] - 1 + 0.5
     steps.append(
@@ -111,7 +110,6 @@ def perform_steps():
             "label": "Seed: the five-step cell alone",
             "keys": [{"text": " "}],
             "advance": f"{round(first * 16)} steps",
-            "wait_ms": round(first * BAR_MS),
         }
     )
     position = first
@@ -120,21 +118,18 @@ def perform_steps():
         bars = target - position
         step = {"label": label, **payload}
         step["advance"] = f"{round(bars * 16)} steps"
-        step["wait_ms"] = max(150, round(bars * BAR_MS))
         steps.append(step)
         position = target
     steps.append(
         {
             "label": "Save the recorded take after one pass of Afterglow",
             "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl"},
-            "wait_ms": 600,
         }
     )
     steps.append(
         {
             "label": "Pause, leave Jam and return to the song",
             "keys": [{"text": " "}, "Esc", "Home"],
-            "wait_ms": 1200,
         }
     )
     return steps

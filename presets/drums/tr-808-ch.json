@@ -24,17 +24,17 @@
         "modules": [
           {
             "id": 1,
-            "name": "Osc 1",
+            "name": "CMOS 1",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.42,
+              "pulse_width": 0.5,
               "phase_deg": 0.0,
-              "level": 0.68,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 486.2,
+              "fixed_hz": 205.3,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -42,17 +42,17 @@
           },
           {
             "id": 2,
-            "name": "Osc 2",
+            "name": "CMOS 2",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.43,
-              "phase_deg": 37.0,
-              "level": 0.68,
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 558.4,
+              "fixed_hz": 304.4,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -60,17 +60,17 @@
           },
           {
             "id": 3,
-            "name": "Osc 3",
+            "name": "CMOS 3",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.41,
-              "phase_deg": 113.0,
-              "level": 0.68,
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 630.6,
+              "fixed_hz": 369.6,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -78,17 +78,17 @@
           },
           {
             "id": 4,
-            "name": "Osc 4",
+            "name": "CMOS 4",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.44,
-              "phase_deg": 191.0,
-              "level": 0.68,
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 690.9,
+              "fixed_hz": 522.7,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -96,17 +96,17 @@
           },
           {
             "id": 5,
-            "name": "Osc 5",
+            "name": "CMOS 5",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.43,
-              "phase_deg": 257.0,
-              "level": 0.68,
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 823.8,
+              "fixed_hz": 540.0,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -114,17 +114,17 @@
           },
           {
             "id": 6,
-            "name": "Osc 6",
+            "name": "CMOS 6",
             "kind": {
               "type": "vco",
               "waveform": "pulse",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "pulse_width": 0.41,
-              "phase_deg": 311.0,
-              "level": 0.68,
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 0.7,
               "pitch_tracking": "fixed",
-              "fixed_hz": 852.0,
+              "fixed_hz": 800.0,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -132,25 +132,26 @@
           },
           {
             "id": 7,
-            "name": "Schmitt Mix",
+            "name": "Hat BP 7.1k",
             "kind": {
-              "type": "drive",
-              "mode": "tape",
-              "drive": 0.42,
-              "asymmetry": 0.05,
-              "tone_hz": 18000.0,
-              "output_db": 0.0,
+              "type": "filter",
+              "mode": "band_pass",
+              "cutoff_hz": 7100.0,
+              "resonance": 0.38,
+              "drive": 0.0,
+              "key_tracking": 0.0,
+              "vel_amount": 0.0,
               "mix": 1.0
             }
           },
           {
             "id": 8,
-            "name": "HPF 1 (6.8k)",
+            "name": "Hat HPF 8.4k",
             "kind": {
               "type": "filter",
               "mode": "high_pass",
-              "cutoff_hz": 6800.0,
-              "resonance": 0.14,
+              "cutoff_hz": 8400.0,
+              "resonance": 0.18,
               "drive": 0.0,
               "key_tracking": 0.0,
               "vel_amount": 0.0,
@@ -159,54 +160,15 @@
           },
           {
             "id": 9,
-            "name": "HPF 2 (8.8k)",
-            "kind": {
-              "type": "filter",
-              "mode": "high_pass",
-              "cutoff_hz": 8800.0,
-              "resonance": 0.22,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 10,
-            "name": "Hat BP 7.2k",
-            "kind": {
-              "type": "filter",
-              "mode": "band_pass",
-              "cutoff_hz": 7200.0,
-              "resonance": 0.38,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 0.45
-            }
-          },
-          {
-            "id": 11,
-            "name": "Air Hiss",
-            "kind": {
-              "type": "noise",
-              "color": "white",
-              "highpass_hz": 8800.0,
-              "lowpass_hz": 18500.0,
-              "level": 1.0
-            }
-          },
-          {
-            "id": 12,
             "name": "Hat Env",
             "kind": {
               "type": "env",
               "mode": "adsr",
               "attack_ms": 0.1,
               "hold_ms": 0.0,
-              "decay_ms": 125.0,
+              "decay_ms": 68.0,
               "sustain": 0.0,
-              "release_ms": 10.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 0.0,
               "bursts": 1,
@@ -214,20 +176,20 @@
             }
           },
           {
-            "id": 13,
+            "id": 10,
             "name": "Hat VCA",
             "kind": {
               "type": "vca",
-              "gain": 1.0,
+              "gain": 1.45,
               "bias": 0.0
             }
           },
           {
-            "id": 14,
+            "id": 11,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 10.775757,
+              "gain_db": 8.405757,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -240,7 +202,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 2,
@@ -248,7 +210,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 3,
@@ -256,7 +218,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 4,
@@ -264,7 +226,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 5,
@@ -272,7 +234,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 6,
@@ -280,7 +242,7 @@
             "from_port": "out",
             "to_module": 7,
             "to_port": "in",
-            "amount": 0.36
+            "amount": 0.38
           },
           {
             "id": 7,
@@ -288,55 +250,31 @@
             "from_port": "out",
             "to_module": 8,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 1.25
           },
           {
             "id": 8,
             "from_module": 8,
             "from_port": "out",
-            "to_module": 9,
+            "to_module": 10,
             "to_port": "in",
-            "amount": 1.25
+            "amount": 1.35
           },
           {
             "id": 9,
             "from_module": 9,
             "from_port": "out",
             "to_module": 10,
-            "to_port": "in",
-            "amount": 1.25
+            "to_port": "cv",
+            "amount": 1.0
           },
           {
             "id": 10,
             "from_module": 10,
             "from_port": "out",
-            "to_module": 13,
+            "to_module": 11,
             "to_port": "in",
-            "amount": 1.35
-          },
-          {
-            "id": 11,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 13,
-            "to_port": "in",
-            "amount": 0.1
-          },
-          {
-            "id": 12,
-            "from_module": 12,
-            "from_port": "out",
-            "to_module": 13,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 13,
-            "from_module": 13,
-            "from_port": "out",
-            "to_module": 14,
-            "to_port": "in",
-            "amount": 0.95
+            "amount": 0.92
           }
         ]
       }
@@ -351,53 +289,10 @@
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 12,
+          "module": 9,
           "param": "decay"
         },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 8,
-          "param": "cutoff"
-        },
-        "label": "HPF 1"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 9,
-          "param": "cutoff"
-        },
-        "label": "HPF 2"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 10,
-          "param": "cutoff"
-        },
-        "label": "BP Freq"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 10
-        },
-        "label": "Metallic"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 11
-        },
-        "label": "Air"
+        "label": "CH Decay"
       }
     ]
   }

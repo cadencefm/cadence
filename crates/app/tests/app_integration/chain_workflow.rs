@@ -3,9 +3,8 @@
 //! inline unnamed node GC vs named Bank retention, and automatic derivation names.
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
-use cadence_app::{
-    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound, Request,
-};
+use cadence_app::{workflow::SoundChoice, Action, App, ChainSite, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
@@ -40,14 +39,6 @@ fn chain_names(app: &App, placement: Id) -> Vec<String> {
         .chain(pl.node)
         .into_iter()
         .map(|id| project.node(id).unwrap().display_name())
-        .collect()
-}
-
-fn chain_rows(app: &App) -> Vec<(String, String)> {
-    app.control_descriptors()
-        .into_iter()
-        .filter(|c| matches!(c.target, ControlTarget::Chain { .. }))
-        .map(|c| (c.label, c.display))
         .collect()
 }
 
@@ -117,7 +108,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let gate = app.selected_node.unwrap();
+    let gate = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Answer".into()),
         body: NodeBody::Notes {
@@ -126,7 +117,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let answer = app.selected_node.unwrap();
+    let answer = app.selected_node().unwrap();
 
     // Typed Action::Wrap connects the site's current node as main input for multi-source transforms (`Mask`, `Every`).
     app.apply(Action::Wrap {
@@ -214,7 +205,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         app.project().node(swing).is_some(),
         "Echo still plays the transform"
     );
-    assert!(app.status.contains("still used elsewhere"));
+    assert!(app.status().contains("still used elsewhere"));
 
     app.apply(Action::Unwrap {
         site: ChainSite::Placement(echo_pl),
@@ -245,7 +236,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         app.project().node(saved_swing).is_some(),
         "named transform remains unused in the Bank after unwrap"
     );
-    assert!(app.status.contains("kept unused in Bank"));
+    assert!(app.status().contains("kept unused in Bank"));
 
     let source = app
         .apply(Action::Unwrap {
@@ -284,7 +275,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let line = app.selected_node.unwrap();
+    let line = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Gate".into()),
         body: NodeBody::Rhythm {
@@ -292,14 +283,14 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let gate = app.selected_node.unwrap();
+    let gate = app.selected_node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Played".into()),
         body: NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             },
             bypassed: false,
             main: line,
@@ -307,7 +298,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let played = app.selected_node.unwrap();
+    let played = app.selected_node().unwrap();
     app.apply(Action::UpdatePlacement {
         placement,
         node: Some(played),
@@ -335,8 +326,8 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
 }
 
 #[test]
-fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
-    let (mut app, lane, placement, _) = pad_app();
+fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
+    let (mut app, _lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
@@ -344,72 +335,74 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
         name: None,
     })
     .unwrap();
-    app.open_lane(lane).unwrap();
-    assert_eq!(app.detail, Detail::Lane(lane));
-    assert_eq!(
-        chain_rows(&app),
-        [
-            ("Notes".to_string(), "Notes".to_string()),
-            ("Swing 30%".to_string(), "Swing 30%".to_string()),
-        ]
-    );
+    app.open_placement(placement).unwrap();
+    let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
+    let mr = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view");
+    let stage_names: Vec<&str> = mr.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(stage_names, ["Notes", "Swing 30%"]);
 
-    // `d` asks only for the transform: its main input is given and the new stage is unnamed inline.
-    app.press_keys(["d"]).unwrap();
-    let form = app.authoring_view().unwrap();
-    assert_eq!(form.title, "ADD TRANSFORM · Pad ← Swing 30%");
-    assert_eq!(form.field, DraftField::Operation);
-    assert!(
-        form.fields
-            .iter()
-            .all(|f| f.label != DraftField::Name.label() && f.label != DraftField::Notes.label()),
-        "no name and no main input to fill in"
-    );
-    // `c` picks Chance and moves on to its probability; the seed keeps its default.
-    app.press_keys([
-        cadence_app::KeyStep::text("c25%"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
+    // Wrapping a new Chance stage onto the placement appends cleanly and updates chain order.
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Chance {
+            probability: 0.25,
+            seed: 0,
+        },
+        side: Vec::new(),
+        name: None,
+    })
     .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status);
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Swing 30%", "Chance 25%"]
     );
-    assert_eq!(app.detail, Detail::Lane(lane), "still on the Lane deck");
 
-    // The cursor is on the new row: nudge it, then remove it.
-    let focused = app.control_descriptors()[app.control_cursor].clone();
-    assert_eq!(focused.label, "Chance 25%");
-    assert_eq!(focused.display, "Chance 25%");
-    app.press_keys(["e", "l", "Esc"]).unwrap();
-    assert_eq!(chain_rows(&app)[2].1, "Chance 30%");
-    assert!(app
-        .hints()
-        .iter()
-        .any(|(keys, label)| keys == "d/x/b" && label == "wrap/unwrap/byp"));
-    app.press_keys(["x"]).unwrap();
-    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
+    // Editing the Chance stage parameter updates it in-place, and Unwrap removes it cleanly.
+    let chance_node = app.placement(placement).unwrap().1.node;
+    app.apply(Action::SetParam {
+        address: cadence_core::params::ParamRef::Node {
+            node: chance_node,
+            param: cadence_core::params::NodeParam::ChanceProb,
+        },
+        value: 0.30,
+    })
+    .unwrap();
     assert_eq!(
-        app.control_descriptors()[app.control_cursor].label,
-        "Swing 30%"
+        chain_names(&app, placement),
+        ["Notes", "Swing 30%", "Chance 30%"]
     );
+    app.apply(Action::Unwrap {
+        site: ChainSite::Placement(placement),
+        stage: chance_node,
+    })
+    .unwrap();
+    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
 
-    // On a lower row `d` adds between that row and the one above it.
-    app.press_keys(["k"]).unwrap();
-    assert_eq!(app.control_descriptors()[app.control_cursor].label, "Notes");
-    app.press_keys(["d", "r", "3", "Enter"]).unwrap();
+    // Wrapping an intermediate node inserts between Notes and Swing.
+    let swing_node = app.placement(placement).unwrap().1.node;
+    app.apply(Action::Wrap {
+        site: ChainSite::Node(swing_node),
+        transform: TransformOp::Ratchet { count: 3 },
+        side: Vec::new(),
+        name: None,
+    })
+    .unwrap();
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Ratchet ×3", "Swing 30%"]
     );
-    assert_eq!(chain_rows(&app)[1].1, "Ratchet ×3");
 }
 
 #[test]
 fn a_shared_chain_row_says_how_many_pointers_read_it() {
-    let (mut app, lane, placement, _) = pad_app();
+    let (mut app, _lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
@@ -441,10 +434,19 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         voice: None,
     })
     .unwrap();
-    app.open_lane(lane).unwrap();
-    let rows = chain_rows(&app);
-    assert_eq!(rows[1].1, "Swing 30% · 2 pointers");
-    assert_eq!(rows[0].1, "Notes");
+    app.open_placement(placement).unwrap();
+    let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
+    let mr = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Pattern(p) => p.material_rack.as_ref(),
+            _ => None,
+        })
+        .expect("Material Rack view");
+    assert_eq!(mr.stages[0].name, "Notes");
+    assert_eq!(mr.stages[1].name, "Swing 30%");
+    assert_eq!(mr.stages[1].pointer_count, 2);
 }
 
 #[test]
@@ -459,13 +461,17 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     .unwrap();
     let swing = app.placement(placement).unwrap().1.node;
 
-    // Between the swing and the motif, written the way the control socket sends it.
-    let request: Request = serde_json::from_str(&format!(
-        r#"{{"id":"w","action":{{"op":"wrap","site":{{"node":{swing}}},
-            "transform":{{"op":"chance","probability":0.5,"seed":7}}}}}}"#
-    ))
+    // Between the swing and the motif, targeting the intermediate node directly.
+    app.apply(Action::Wrap {
+        site: ChainSite::Node(swing),
+        transform: TransformOp::Chance {
+            probability: 0.5,
+            seed: 7,
+        },
+        side: Vec::new(),
+        name: None,
+    })
     .unwrap();
-    app.apply(request.action).unwrap();
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Chance 50%", "Swing 30%"]
@@ -517,19 +523,16 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     })
     .unwrap();
     app.apply(Action::SelectNode { node: motif }).unwrap();
-    app.press_keys(["d"]).unwrap();
+    app.press_keys(["D"]).unwrap();
     let form = app.authoring_view().unwrap();
     assert_eq!(form.field, DraftField::Name);
     assert_eq!(form.fields[0].value, "automatic");
-    assert!(form
-        .hints
-        .iter()
-        .any(|(_, label)| *label == "name automatically"));
+    assert!(form.can_commit && form.text.is_empty());
     // Empty name, Transpose, the selected node as its notes, +12.
     app.press_keys(["Enter", "t", "Enter", "1", "2", "Enter"])
         .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status);
-    let created = app.selected_node.unwrap();
+    assert!(app.authoring_view().is_none(), "{:?}", app.status());
+    let created = app.selected_node().unwrap();
     let node = app.project().node(created).unwrap();
     assert_eq!(node.name_str(), Some("Pad motif transpose"));
     assert_eq!(
@@ -544,9 +547,9 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
 
     // A second one takes the next free name.
     app.apply(Action::SelectNode { node: motif }).unwrap();
-    app.press_keys(["d", "Enter", "t", "Enter", "7", "Enter"])
+    app.press_keys(["D", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
-    let second = app.selected_node.unwrap();
+    let second = app.selected_node().unwrap();
     assert_eq!(
         app.project().node(second).unwrap().name_str(),
         Some("Pad motif transpose 2")

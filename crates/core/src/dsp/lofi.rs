@@ -4,6 +4,7 @@
 
 use crate::dsp::math::{
     mix_stereo_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
+    TAIL_SILENCE_FLOOR_F64,
 };
 
 /// Minimum continuous bit-depth for [`LoFiProcessor`].
@@ -103,6 +104,12 @@ impl LoFiProcessor {
         self.sample_rate = sanitize_sample_rate(sample_rate);
     }
 
+    /// Whether the held zero-order-hold registers have settled below silence (`1e-7`).
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.held.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+    }
+
     /// Process one stereo frame at `f64` precision.
     ///
     /// - Sample-rate hold is bypassed when `rate_hz >= sample_rate`.
@@ -124,32 +131,31 @@ impl LoFiProcessor {
         };
 
         let rate = if rate_hz.is_finite() {
-            f64::from(rate_hz.clamp(LOFI_MIN_RATE_HZ, LOFI_MAX_RATE_HZ))
+            f64::from(rate_hz).max(f64::from(LOFI_MIN_RATE_HZ))
         } else {
             self.sample_rate
         };
 
-        let decimated =
-            if rate >= self.sample_rate - 1e-6 || rate >= f64::from(LOFI_MAX_RATE_HZ) - 1.0 {
+        let decimated = if rate >= self.sample_rate - 1e-6 {
+            self.held = dry;
+            self.phase = 0.0;
+            self.primed = true;
+            dry
+        } else {
+            let inc = (rate / self.sample_rate).clamp(1e-6, 1.0);
+            if !self.primed {
                 self.held = dry;
                 self.phase = 0.0;
                 self.primed = true;
-                dry
             } else {
-                let inc = (rate / self.sample_rate).clamp(1e-6, 1.0);
-                if !self.primed {
+                self.phase += inc;
+                if self.phase >= 1.0 {
+                    self.phase -= self.phase.floor();
                     self.held = dry;
-                    self.phase = 0.0;
-                    self.primed = true;
-                } else {
-                    self.phase += inc;
-                    if self.phase >= 1.0 {
-                        self.phase -= self.phase.floor();
-                        self.held = dry;
-                    }
                 }
-                self.held
-            };
+            }
+            self.held
+        };
 
         if m <= 0.0 {
             return dry;
@@ -215,14 +221,16 @@ mod tests {
 
     #[test]
     fn processor_matches_transfer_curve_and_holds_clock_accurately_across_sample_rates() {
-        for sr in [44_100.0, 48_000.0, 96_000.0] {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
             // 1. Full transparent bypass when bits >= 23.95 and rate_hz >= sr.
             let mut proc = LoFiProcessor::new(sr);
+            assert!(proc.quiet());
             let input = [0.314_159, -0.271_828];
             let bypassed = proc.process_stereo(input, 24.0, sr as f32, 1.0);
-            if sr <= f64::from(LOFI_MAX_RATE_HZ) {
-                assert_eq!(bypassed, input);
-            }
+            assert_eq!(bypassed, input);
+            assert!(!proc.quiet());
+            let _ = proc.process_stereo([0.0, 0.0], 24.0, sr as f32, 1.0);
+            assert!(proc.quiet());
 
             // 2. Mix == 0.0 is always exact dry identity regardless of bits/rate.
             proc.reset();
@@ -231,25 +239,22 @@ mod tests {
                 assert_eq!(proc.process_stereo(frame, 2.0, 500.0, 0.0), frame);
             }
 
-            // 3. With rate_hz >= sr (when sr <= 48k), LoFiProcessor matches lofi_transfer_sample.
-            if sr <= f64::from(LOFI_MAX_RATE_HZ) {
-                proc.reset();
-                for i in -20..=20 {
-                    let x = i as f32 / 20.0;
-                    let dsp = proc.process_mono(f64::from(x), 4.0, 48_000.0, 0.75) as f32;
-                    let ui = lofi_transfer_sample(x, 4.0, 0.75);
-                    assert!(
-                        (dsp - ui).abs() < 1e-6,
-                        "sr={sr} x={x}: dsp={dsp} vs ui={ui}"
-                    );
-                }
+            // 3. With rate_hz >= sr, LoFiProcessor matches lofi_transfer_sample at every rate.
+            proc.reset();
+            for i in -20..=20 {
+                let x = i as f32 / 20.0;
+                let dsp = proc.process_mono(f64::from(x), 4.0, sr as f32, 0.75) as f32;
+                let ui = lofi_transfer_sample(x, 4.0, 0.75);
+                assert!(
+                    (dsp - ui).abs() < 1e-6,
+                    "sr={sr} x={x}: dsp={dsp} vs ui={ui}"
+                );
             }
 
             // 4. Phase-accumulating zero-order hold steps at exact rate_hz cadence.
             proc.reset();
             let hold_rate = sr / 8.0; // exact 8-sample hold period
-            if hold_rate >= f64::from(LOFI_MIN_RATE_HZ) && hold_rate <= f64::from(LOFI_MAX_RATE_HZ)
-            {
+            if hold_rate >= f64::from(LOFI_MIN_RATE_HZ) {
                 let mut transitions = 0usize;
                 let mut prev = f64::NAN;
                 for i in 0..80 {
@@ -267,5 +272,20 @@ mod tests {
                 );
             }
         }
+
+        // At 96 kHz, 47_998 Hz and 47_999 Hz must decimate smoothly without a sudden bypass jump.
+        let mut p_below = LoFiProcessor::new(96_000.0);
+        let mut p_edge = LoFiProcessor::new(96_000.0);
+        let mut diff_energy = 0.0_f64;
+        for i in 0..64 {
+            let x = (i as f64) * 0.01;
+            let a = p_below.process_mono(x, 24.0, 47_998.0, 1.0);
+            let b = p_edge.process_mono(x, 24.0, 47_999.0, 1.0);
+            diff_energy += (a - b).abs();
+        }
+        assert!(
+            diff_energy < 1e-6,
+            "96 kHz clock sweep across 47_999 Hz must not jump to bypass: diff_energy={diff_energy}"
+        );
     }
 }

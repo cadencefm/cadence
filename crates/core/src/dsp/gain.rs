@@ -23,8 +23,8 @@
 //! downmixes paired with unity-centered stereo buses.
 
 use crate::dsp::math::{
-    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, LIN_FLOOR_F32,
-    SMOOTH_SETTLE_EPS_F64,
+    db_to_lin, lin_to_db, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample,
+    sanitize_sample_f64, LIN_FLOOR_F32, SMOOTH_SETTLE_EPS_F64,
 };
 use std::f64::consts::FRAC_PI_4;
 
@@ -299,6 +299,245 @@ pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
         f64::from(width),
     );
     [l as f32, r as f32]
+}
+
+/// Quadratic sidechain-ducking target gain (`1 - depth * (1 - clamp(elapsed / recovery, 0, 1))²`).
+///
+/// Single source of truth shared between mixer ducking envelopes and visual curves.
+#[inline]
+pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64) -> f32 {
+    let depth = sanitize_clamp_f32(depth, 0.0, 1.0, 0.0);
+    let rec = if recovery_frames.is_finite() {
+        recovery_frames.max(1.0)
+    } else {
+        1.0
+    };
+    let elapsed = if elapsed_frames.is_finite() {
+        elapsed_frames.max(0.0)
+    } else {
+        rec
+    };
+    let x = (elapsed / rec).clamp(0.0, 1.0) as f32;
+    (1.0 - depth * (1.0 - x).powi(2)).clamp(0.0, 1.0)
+}
+
+/// Apply stereo-balance spread (`pan * width`) to a mono sample `value` (`f64`).
+#[inline]
+pub fn apply_stereo_spread(value: f64, pan: f64, width: f64) -> [f64; 2] {
+    let v = sanitize_sample_f64(value);
+    let p = sanitize_clamp_f64(pan, -1.0, 1.0, 0.0);
+    let w = sanitize_clamp_f64(width, 0.0, 1.0, 0.0);
+    let [pl, pr] = pan_stereo_balance_f64(p * w);
+    [v * pl, v * pr]
+}
+
+/// Ballistic stereo RMS energy, phase correlation, and render-wide energy integrator.
+///
+/// Shared across real-time mixer channels and offline render reporting so ballistic
+/// RMS, stereo phase correlation (`[-1.0, +1.0]`), and silent-block decay share one
+/// denormal-free mathematical implementation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StereoMeterBallistics {
+    out_sq: [f64; 2],
+    out_lr: f64,
+    render_sum_sq: [f64; 2],
+    render_sum_lr: f64,
+    render_frames: u64,
+}
+
+impl StereoMeterBallistics {
+    /// Instantaneous sample cap (`±1e6`, `+120 dBFS`) preventing overflow or multi-minute
+    /// RMS pegging on extreme finite spikes.
+    const SAMPLE_CAP: f64 = 1.0e6;
+
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            out_sq: [0.0; 2],
+            out_lr: 0.0,
+            render_sum_sq: [0.0; 2],
+            render_sum_lr: 0.0,
+            render_frames: 0,
+        }
+    }
+
+    #[inline]
+    pub fn reset_render_stats(&mut self) {
+        self.render_sum_sq = [0.0; 2];
+        self.render_sum_lr = 0.0;
+        self.render_frames = 0;
+    }
+
+    #[inline]
+    pub fn observe(&mut self, output: [f32; 2], decay: f32) {
+        let l64 = if output[0].is_finite() {
+            f64::from(output[0]).clamp(-Self::SAMPLE_CAP, Self::SAMPLE_CAP)
+        } else {
+            0.0
+        };
+        let r64 = if output[1].is_finite() {
+            f64::from(output[1]).clamp(-Self::SAMPLE_CAP, Self::SAMPLE_CAP)
+        } else {
+            0.0
+        };
+        let decay64 = if decay.is_finite() {
+            f64::from(decay).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sq_decay = decay64 * decay64;
+        let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
+        let sq_floor = f64::from(crate::dsp::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::dsp::TAIL_SILENCE_FLOOR_F32);
+        let prev_sq_l = if self.out_sq[0].is_finite() {
+            self.out_sq[0].max(0.0)
+        } else {
+            0.0
+        };
+        let prev_sq_r = if self.out_sq[1].is_finite() {
+            self.out_sq[1].max(0.0)
+        } else {
+            0.0
+        };
+        let prev_lr = if self.out_lr.is_finite() {
+            self.out_lr
+        } else {
+            0.0
+        };
+        let next_sq_l = prev_sq_l * sq_decay + l64 * l64 * alpha;
+        let next_sq_r = prev_sq_r * sq_decay + r64 * r64 * alpha;
+        let next_lr = prev_lr * sq_decay + l64 * r64 * alpha;
+        self.out_sq[0] = if !next_sq_l.is_finite() || next_sq_l < sq_floor {
+            0.0
+        } else {
+            next_sq_l
+        };
+        self.out_sq[1] = if !next_sq_r.is_finite() || next_sq_r < sq_floor {
+            0.0
+        } else {
+            next_sq_r
+        };
+        self.out_lr = if !next_lr.is_finite() || next_lr.abs() < sq_floor {
+            0.0
+        } else {
+            next_lr
+        };
+        let next_sum_l = self.render_sum_sq[0] + l64 * l64;
+        let next_sum_r = self.render_sum_sq[1] + r64 * r64;
+        let next_sum_lr = self.render_sum_lr + l64 * r64;
+        if next_sum_l.is_finite() && next_sum_r.is_finite() && next_sum_lr.is_finite() {
+            self.render_sum_sq[0] = next_sum_l;
+            self.render_sum_sq[1] = next_sum_r;
+            self.render_sum_lr = next_sum_lr;
+        }
+        self.render_frames = self.render_frames.saturating_add(1);
+    }
+
+    #[inline]
+    pub fn observe_silent_frame(&mut self, decay: f32) {
+        let decay64 = if decay.is_finite() {
+            f64::from(decay).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sq_decay = decay64 * decay64;
+        let sq_floor = f64::from(crate::dsp::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::dsp::TAIL_SILENCE_FLOOR_F32);
+        for sq in &mut self.out_sq {
+            let next = *sq * sq_decay;
+            *sq = if !next.is_finite() || next < sq_floor {
+                0.0
+            } else {
+                next
+            };
+        }
+        let next_lr = self.out_lr * sq_decay;
+        self.out_lr = if !next_lr.is_finite() || next_lr.abs() < sq_floor {
+            0.0
+        } else {
+            next_lr
+        };
+    }
+
+    #[inline]
+    pub fn add_silent_render_frames(&mut self, frames: usize) {
+        self.render_frames = self.render_frames.saturating_add(frames as u64);
+    }
+
+    #[inline]
+    pub fn is_settled_zero(&self) -> bool {
+        self.out_sq[0] == 0.0 && self.out_sq[1] == 0.0 && self.out_lr == 0.0
+    }
+
+    #[inline]
+    pub fn rms(&self) -> [f32; 2] {
+        let sanitize_rms = |sq: f64| -> f32 {
+            if !sq.is_finite() || sq <= 0.0 {
+                0.0
+            } else {
+                sq.sqrt().min(f64::from(f32::MAX)) as f32
+            }
+        };
+        [sanitize_rms(self.out_sq[0]), sanitize_rms(self.out_sq[1])]
+    }
+
+    #[inline]
+    pub fn correlation(&self) -> f32 {
+        if !self.out_sq[0].is_finite() || !self.out_sq[1].is_finite() || !self.out_lr.is_finite() {
+            return 0.0;
+        }
+        let denom = self.out_sq[0].max(0.0).sqrt() * self.out_sq[1].max(0.0).sqrt();
+        if !denom.is_finite() || denom <= 1e-12 {
+            0.0
+        } else {
+            let corr = (self.out_lr / denom).clamp(-1.0, 1.0);
+            if corr.is_finite() {
+                corr as f32
+            } else {
+                0.0
+            }
+        }
+    }
+
+    #[inline]
+    pub fn render_rms(&self) -> [f32; 2] {
+        if self.render_frames == 0 {
+            return [0.0, 0.0];
+        }
+        let inv = 1.0 / self.render_frames as f64;
+        let sanitize_rms = |sum_sq: f64| -> f32 {
+            if !sum_sq.is_finite() || sum_sq <= 0.0 {
+                0.0
+            } else {
+                (sum_sq * inv).sqrt().min(f64::from(f32::MAX)) as f32
+            }
+        };
+        [
+            sanitize_rms(self.render_sum_sq[0]),
+            sanitize_rms(self.render_sum_sq[1]),
+        ]
+    }
+
+    #[inline]
+    pub fn render_correlation(&self) -> f32 {
+        if !self.render_sum_sq[0].is_finite()
+            || !self.render_sum_sq[1].is_finite()
+            || !self.render_sum_lr.is_finite()
+        {
+            return 0.0;
+        }
+        let denom = self.render_sum_sq[0].max(0.0).sqrt() * self.render_sum_sq[1].max(0.0).sqrt();
+        if !denom.is_finite() || denom <= 1e-18 {
+            0.0
+        } else {
+            let corr = (self.render_sum_lr / denom).clamp(-1.0, 1.0);
+            if corr.is_finite() {
+                corr as f32
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -584,6 +823,22 @@ mod tests {
         assert_eq!(stereo_ms_decode_f64(0.5, f64::INFINITY), [0.5, 0.5]);
         assert_eq!(
             stereo_ms_decode_f64(f64::NEG_INFINITY, f64::NAN),
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn duck_recovery_and_stereo_spread_behave_cleanly() {
+        assert!((duck_recovery_gain(0.75, 0.0, 4800.0) - 0.25).abs() < 1e-6);
+        assert!((duck_recovery_gain(0.8, 2400.0, 4800.0) - 0.8).abs() < 1e-6);
+        assert_eq!(duck_recovery_gain(0.8, 4800.0, 4800.0), 1.0);
+        assert_eq!(duck_recovery_gain(f32::NAN, f64::NAN, 0.0), 1.0);
+
+        assert_eq!(apply_stereo_spread(0.5, 1.0, 0.0), [0.5, 0.5]);
+        assert_eq!(apply_stereo_spread(0.5, -1.0, 1.0), [0.5, 0.0]);
+        assert_eq!(apply_stereo_spread(0.5, 1.0, 1.0), [0.0, 0.5]);
+        assert_eq!(
+            apply_stereo_spread(f64::NAN, f64::NAN, f64::NAN),
             [0.0, 0.0]
         );
     }

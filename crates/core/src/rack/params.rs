@@ -10,9 +10,11 @@ use crate::dsp::saturate::{
 };
 use crate::mixer::DriveMode;
 use crate::params::{
-    format_choice_index, format_db, format_hz, format_ms, format_pan, normalize_choice_token,
-    nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_midi_or_note,
-    parse_ms, parse_pan, parse_percent_or_unit,
+    format_choice_index, format_compact_bits, format_compact_cents, format_compact_db,
+    format_compact_frames, format_compact_hz, format_compact_ms, format_compact_octaves,
+    format_compact_pan, format_compact_semitones, format_db, format_hz, format_ms, format_pan,
+    normalize_choice_token, nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz,
+    parse_midi_or_note, parse_ms, parse_pan, parse_percent_or_unit,
 };
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
@@ -21,7 +23,6 @@ use crate::rack::types::{
 };
 use crate::sampler::SampleLoopMode;
 use anyhow::{anyhow, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
 pub const LFO_DIVISIONS: &[f32] = &[
     0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
@@ -29,6 +30,7 @@ pub const LFO_DIVISIONS: &[f32] = &[
 pub const LFO_DIVISION_LABELS: &[&str] = &[
     "1/64", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "3/4", "1/1", "2/1", "4/1",
 ];
+pub const LFO_DIVISION_EPS: f32 = 1e-4;
 
 macro_rules! define_rack_params {
     (
@@ -44,8 +46,7 @@ macro_rules! define_rack_params {
         ),+ $(,)?
     ) => {
         /// Rack-wide output bus parameters shared across all zones of a [`RackPatch`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum RackParam {
             $( $variant, )+
@@ -91,13 +92,18 @@ macro_rules! define_rack_params {
                 }
             }
 
-            pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
+            pub fn validate_native(self, value: f32) -> Result<()> {
                 let (lo, hi) = self.range();
                 ensure!(
                     value.is_finite() && (lo..=hi).contains(&value),
                     "Rack {} must be finite and within {lo}..={hi}",
                     self.label()
                 );
+                Ok(())
+            }
+
+            pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
+                self.validate_native(value)?;
                 match self {
                     $( Self::$variant => rack.$field = value, )+
                 }
@@ -132,7 +138,40 @@ impl RackParam {
         true
     }
 
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Gain => 0.0,
+            Self::Pan => 0.0,
+            Self::Tune => 0.0,
+            Self::Cutoff => 20_000.0,
+            Self::Resonance => 0.0,
+        }
+    }
+
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Gain => "dB (-24dB..+12dB)",
+            Self::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Self::Tune => "semitones (-24..+24)",
+            Self::Cutoff => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            Self::Resonance => "0..0.92 or 0%..92%",
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32) -> String {
+        match self {
+            Self::Gain => format_compact_db(v),
+            Self::Pan => format_compact_pan(v),
+            Self::Tune => format_compact_semitones(v),
+            Self::Cutoff => format_compact_hz(v),
+            Self::Resonance => format!("{:.0}%", v * 100.0),
+        }
+    }
+
     pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
         let (lo, hi) = self.range();
         if self == Self::Cutoff {
             log_to_norm(native, lo, hi)
@@ -221,8 +260,7 @@ macro_rules! define_zone_params {
         ),+ $(,)?
     ) => {
         /// Zone-level mix and voice-allocation parameters on a [`RackZone`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum ZoneParam {
             $( $variant, )+
@@ -281,6 +319,30 @@ impl ZoneParam {
         self.policy() != UpdatePolicy::Structural
     }
 
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Gain => 0.0,
+            Self::Pan => 0.0,
+            Self::VoiceMode => 0.0,
+            Self::Legato => 0.0,
+            Self::Glide => 0.0,
+            Self::PitchTracking => 0.0,
+            Self::PhaseReset => 0.0,
+            Self::RootMidi => 60.0,
+        }
+    }
+
+    pub fn is_discrete(self) -> bool {
+        matches!(
+            self,
+            Self::VoiceMode
+                | Self::Legato
+                | Self::PitchTracking
+                | Self::PhaseReset
+                | Self::RootMidi
+        )
+    }
+
     pub fn read_native(self, zone: &RackZone) -> f32 {
         match self {
             Self::Gain => zone.gain_db,
@@ -294,13 +356,49 @@ impl ZoneParam {
         }
     }
 
-    pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Gain => "dB (-36dB..+12dB)",
+            Self::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Self::Glide => "ms or s (e.g. 40ms, 0.2s)",
+            Self::RootMidi => "MIDI 0–127 or note name (e.g. C3, F#4)",
+            Self::VoiceMode | Self::Legato | Self::PitchTracking | Self::PhaseReset => {
+                "named mode or on/off"
+            }
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32) -> String {
+        match self {
+            Self::Gain => format_compact_db(v),
+            Self::Pan => format_compact_pan(v),
+            Self::VoiceMode => format_choice_index::<VoiceMode>(v).into(),
+            Self::Legato | Self::PhaseReset => if v >= 0.5 { "On" } else { "Off" }.into(),
+            Self::Glide => format_compact_ms(v),
+            Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
+            Self::RootMidi => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+        }
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
         let (lo, hi) = self.range();
         ensure!(
             value.is_finite() && (lo..=hi).contains(&value),
             "{} must be finite and within {lo}..={hi}",
             self.label()
         );
+        if self.is_discrete() {
+            ensure!(
+                (value - value.round()).abs() < 1e-4,
+                "{} expects a whole value",
+                self.label()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
+        self.validate_native(value)?;
         match self {
             Self::Gain => zone.gain_db = value,
             Self::Pan => zone.pan = value,
@@ -320,6 +418,9 @@ impl ZoneParam {
     }
 
     pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
         let (lo, hi) = self.range();
         ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
     }
@@ -473,22 +574,22 @@ impl ParamDomain {
         }
     }
 
-    fn normalize(self, value: f32) -> f32 {
+    fn normalize(self, value: f32) -> Option<f32> {
         if !value.is_finite() {
-            return 0.0;
+            return None;
         }
         let (a, b) = self.range();
         match self {
-            Self::Log(_, _) => log_to_norm(value, a, b),
+            Self::Log(_, _) => Some(log_to_norm(value, a, b)),
             Self::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&v| (v - value).abs() < 1e-6)
+                    .position(|&v| (v - value).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0);
-                i as f32 / (LFO_DIVISIONS.len() - 1) as f32
+                Some(i as f32 / (LFO_DIVISIONS.len() - 1) as f32)
             }
-            Self::Frame => 0.0,
-            _ => ((value - a) / (b - a)).clamp(0.0, 1.0),
+            Self::Frame => None,
+            _ => Some(((value - a) / (b - a)).clamp(0.0, 1.0)),
         }
     }
 
@@ -529,8 +630,7 @@ macro_rules! define_module_params {
         ),+ $(,)?
     ) => {
         /// Self-describing parameter identifier across all 11 Eurorack [`crate::rack::ModuleKind`]s.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum ModuleParam {
             $( $variant, )+
@@ -619,7 +719,7 @@ define_module_params! {
     VcaBias        => ("vca_bias",         "Bias",          Continuous, (Linear 0.0, 1.0),                                   Percent),
     // Drive (48..52)
     DriveMode      => ("drive_mode",       "Mode",          OnTrigger,  (Choice DriveMode),                                  Plain),
-    Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  Percent),
+    Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  BipolarPercent),
     ToneHz         => ("tone_hz",          "Tone",          Continuous, (Log DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ),          Hz),
     OutputDb       => ("output_db",        "Output",        Continuous, (Linear DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),   Db),
     // LoFi (52..54)
@@ -695,6 +795,93 @@ impl ModuleParam {
         matches!(self.spec().domain, ParamDomain::Frame)
     }
 
+    pub fn is_logarithmic(self) -> bool {
+        matches!(self.spec().domain, ParamDomain::Log(..))
+    }
+
+    pub fn is_division(self) -> bool {
+        matches!(self.spec().domain, ParamDomain::Division)
+    }
+
+    pub fn units_hint(self) -> &'static str {
+        match self.unit() {
+            Unit::Hz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            Unit::Ms => "ms or s (e.g. 25ms, 0.4s)",
+            Unit::Db => "dB (e.g. -6db, +3db, 0db)",
+            Unit::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Unit::Semitones => "semitones (e.g. -12, +7)",
+            Unit::Cents => "cents (e.g. -12, +7.5)",
+            Unit::Degrees => "degrees (0..360)",
+            Unit::Octaves => "octaves (e.g. +2.0)",
+            Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
+            Unit::Bits => "bits (2..24)",
+            Unit::Percent => "0..1 or 0%..100%",
+            Unit::BipolarPercent => "-1..+1 or -100%..+100%",
+            Unit::Plain => {
+                if self.is_discrete() {
+                    "named mode or index"
+                } else {
+                    "numeric value or % (e.g. 0.5, 50%)"
+                }
+            }
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32, total_frames: usize) -> String {
+        match self.spec().domain {
+            ParamDomain::Boolean => return if v >= 0.5 { "On" } else { "Off" }.into(),
+            ParamDomain::Choice(c) => return c.format(v.round().max(0.0) as usize).into(),
+            ParamDomain::Division => {
+                let i = LFO_DIVISIONS
+                    .iter()
+                    .position(|&d| (d - v).abs() < LFO_DIVISION_EPS)
+                    .unwrap_or(0);
+                return LFO_DIVISION_LABELS[i].into();
+            }
+            ParamDomain::Frame => {
+                let frame = v.round().max(0.0) as usize;
+                let eff = if matches!(self, Self::SampleEnd | Self::LoopEnd) && frame == 0 {
+                    if total_frames > 0 {
+                        total_frames
+                    } else {
+                        return "End".into();
+                    }
+                } else {
+                    frame
+                };
+                return format_compact_frames(eff);
+            }
+            _ => {}
+        }
+        match self.unit() {
+            Unit::Percent => format!("{:.0}%", v * 100.0),
+            Unit::BipolarPercent => {
+                if v.abs() < 0.005 {
+                    "0%".into()
+                } else {
+                    format!("{:+.0}%", v * 100.0)
+                }
+            }
+            Unit::Hz => format_compact_hz(v),
+            Unit::Ms => format_compact_ms(v),
+            Unit::Semitones => format_compact_semitones(v),
+            Unit::Cents => format_compact_cents(v),
+            Unit::Degrees => format!("{v:.0}°"),
+            Unit::Octaves => format_compact_octaves(v),
+            Unit::Note => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Unit::Db => format_compact_db(v),
+            Unit::Pan => format_compact_pan(v),
+            Unit::Bits => {
+                if v >= crate::dsp::lofi::LOFI_BYPASS_BITS {
+                    "Off".into()
+                } else {
+                    format_compact_bits(v)
+                }
+            }
+            Unit::Plain => format!("{v:.0}"),
+        }
+    }
+
     pub fn is_discrete(self) -> bool {
         matches!(
             self.spec().domain,
@@ -726,7 +913,9 @@ impl ModuleParam {
             }
             ParamDomain::Division => {
                 ensure!(
-                    LFO_DIVISIONS.iter().any(|&d| (d - value).abs() < 1e-4),
+                    LFO_DIVISIONS
+                        .iter()
+                        .any(|&d| (d - value).abs() < LFO_DIVISION_EPS),
                     "LFO division is not a supported musical fraction"
                 );
             }
@@ -735,12 +924,36 @@ impl ModuleParam {
         Ok(())
     }
 
-    pub fn normalize(self, native: f32) -> f32 {
+    /// Normalize a native parameter value, requiring `total_frames > 0` for frame-based
+    /// `Sampler` parameters (`SampleStart`, `SampleEnd`, `LoopStart`, `LoopEnd`).
+    /// Returns `None` when a frame parameter cannot be normalized because `total_frames == 0`
+    /// or `native` is non-finite.
+    pub fn normalize_with_frames(self, native: f32, total_frames: usize) -> Option<f32> {
+        if self.is_frame_based() {
+            if !native.is_finite() || total_frames == 0 {
+                return None;
+            }
+            let eff = if matches!(self, Self::SampleEnd | Self::LoopEnd) && native.round() <= 0.0 {
+                total_frames as f32
+            } else {
+                native.max(0.0)
+            };
+            return Some((eff / total_frames as f32).clamp(0.0, 1.0));
+        }
         self.spec().domain.normalize(native)
     }
 
     pub fn denormalize(self, norm: f32, sample_frames: usize) -> f32 {
         self.spec().domain.denormalize(norm, sample_frames)
+    }
+
+    /// Denormalize a `0.0..=1.0` value into native units, returning `None` for frame-based
+    /// `Sampler` parameters when `sample_frames == 0`.
+    pub fn denormalize_with_frames(self, norm: f32, sample_frames: usize) -> Option<f32> {
+        if self.is_frame_based() && sample_frames == 0 {
+            return None;
+        }
+        Some(self.denormalize(norm, sample_frames))
     }
 
     pub fn format_native(self, v: f32, total_frames: usize) -> String {
@@ -750,7 +963,7 @@ impl ModuleParam {
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&d| (d - v).abs() < 1e-6)
+                    .position(|&d| (d - v).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0);
                 return LFO_DIVISION_LABELS[i].into();
             }
@@ -769,13 +982,14 @@ impl ModuleParam {
         }
         match self.unit() {
             Unit::Percent => format!("{:.0}%", v * 100.0),
-            Unit::Hz => {
-                if self == Self::LfoRate {
-                    format!("{v:.2} Hz")
+            Unit::BipolarPercent => {
+                if v.abs() < 0.005 {
+                    "0%".into()
                 } else {
-                    format_hz(v)
+                    format!("{:+.0}%", v * 100.0)
                 }
             }
+            Unit::Hz => format_hz(v),
             Unit::Ms => format_ms(v),
             Unit::Semitones => format!("{v:+.1} st"),
             Unit::Cents => format!("{v:+.0} ct"),
@@ -937,6 +1151,11 @@ impl ModuleParam {
                 return Ok(LFO_DIVISIONS[i]);
             }
             ParamDomain::Frame => {
+                if self == Self::SampleEnd
+                    && matches!(raw.to_ascii_lowercase().as_str(), "end" | "full")
+                {
+                    return Ok(0.0);
+                }
                 let frames = raw
                     .parse::<usize>()
                     .with_context(|| format!("{} expects a frame number", self.label()))?;
@@ -953,9 +1172,19 @@ impl ModuleParam {
                 self.validate_native(v)?;
                 return Ok(v);
             }
-            Unit::Percent => {
+            Unit::Percent | Unit::BipolarPercent => {
                 let v = parse_percent_or_unit(raw)
                     .with_context(|| format!("Invalid value for {}", self.label()))?;
+                self.validate_native(v)?;
+                return Ok(v);
+            }
+            Unit::Hz => {
+                let v = parse_hz(raw)?;
+                self.validate_native(v)?;
+                return Ok(v);
+            }
+            Unit::Ms => {
+                let v = parse_ms(raw)?;
                 self.validate_native(v)?;
                 return Ok(v);
             }
@@ -975,17 +1204,13 @@ impl ModuleParam {
         }
 
         let compact = raw.to_ascii_lowercase().replace(' ', "");
-        const UNITS: [(&str, f32, Unit); 11] = [
+        const UNITS: [(&str, f32, Unit); 7] = [
             ("cents", 1.0, Unit::Cents),
-            ("khz", 1000.0, Unit::Hz),
             ("deg", 1.0, Unit::Degrees),
             ("oct", 1.0, Unit::Octaves),
-            ("hz", 1.0, Unit::Hz),
-            ("ms", 1.0, Unit::Ms),
             ("st", 1.0, Unit::Semitones),
             ("ct", 1.0, Unit::Cents),
             ("°", 1.0, Unit::Degrees),
-            ("s", 1000.0, Unit::Ms),
             ("%", 0.01, Unit::Percent),
         ];
         let mut number = compact.as_str();
@@ -1006,8 +1231,15 @@ impl ModuleParam {
         Ok(value)
     }
 
-    pub fn parse_value(self, input: &str) -> Result<f32> {
-        Ok(self.normalize(self.parse_value_native(input)?))
+    pub fn parse_value(self, input: &str, total_frames: usize) -> Result<f32> {
+        let native = self.parse_value_native(input)?;
+        self.normalize_with_frames(native, total_frames)
+            .with_context(|| {
+                format!(
+                    "{} requires a loaded sample (total_frames > 0) to normalize frame values",
+                    self.label()
+                )
+            })
     }
 
     pub fn nudge_native(self, value: f32, dir: i8, coarse: bool) -> f32 {
@@ -1025,7 +1257,7 @@ impl ModuleParam {
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
                     .iter()
-                    .position(|&v| (v - value).abs() < 1e-6)
+                    .position(|&v| (v - value).abs() < LFO_DIVISION_EPS)
                     .unwrap_or(0) as i32;
                 let next_i = (i + i32::from(dir)).clamp(0, LFO_DIVISIONS.len() as i32 - 1) as usize;
                 LFO_DIVISIONS[next_i]
@@ -1046,6 +1278,7 @@ impl ModuleParam {
                 Unit::Pan => nudge_quantized(value, dir, 50.0, 1.0, 5.0, coarse),
                 Unit::Octaves => nudge_quantized(value, dir, 20.0, 1.0, 10.0, coarse),
                 Unit::Db | Unit::Bits => nudge_quantized(value, dir, 2.0, 1.0, 4.0, coarse),
+                Unit::Ms if self == Self::LoopXfade => value + d * if coarse { 5.0 } else { 1.0 },
                 Unit::Ms => {
                     if matches!(self, Self::Hold | Self::BurstSpacingMs) {
                         nudge_quantized(value, dir, 2.0, 1.0, 10.0, coarse)

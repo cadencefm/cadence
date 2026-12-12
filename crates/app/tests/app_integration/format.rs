@@ -1,18 +1,13 @@
-//! Project and `TAKE_VERSION` format closure tests: strict schema validation,
-//! `LiveFlags` outside undo, `Launchable` invariants, single-newline save hygiene,
-//! and strict rejection of mismatched versions, missing required fields, and unknown fields.
+//! Session document persistence tests: `LiveFlags` outside undo, single-newline save hygiene,
+//! stale-flag pruning, and `Launchable` lifecycle invariants.
 use crate::common::{demo_app, hermetic_app};
-use cadence_app::{load_document, Action};
+use cadence_app::Action;
 use cadence_core::{
-    material::{
-        parse_document_json, write_document_json, Edit, Launchable, LiveFlags, NodeBody, PhaseMode,
-        Project, VERSION,
-    },
-    mixer::ChannelRef,
+    material::{Launchable, LiveFlags, NodeBody, PhaseMode, Project},
+    mixer::RackRef,
     music::NoteEvent,
-    take::{Take, TAKE_VERSION},
 };
-use serde_json::{json, Value};
+use cadence_formats::project::{load_document, parse_document_json, write_document_json};
 
 #[test]
 fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
@@ -20,7 +15,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     let path = dir.path().join("song.json");
     let mut app = hermetic_app(Project::demo(), path.clone());
     let lead = app.project().lanes[0].id;
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let rack = RackRef::Rack(app.project().racks[0].id);
 
     let rev0 = app.revision();
     app.apply(Action::SetLaneMuted {
@@ -28,11 +23,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
         muted: true,
     })
     .unwrap();
-    app.apply(Action::SetChannelSolo {
-        channel: ch,
-        solo: true,
-    })
-    .unwrap();
+    app.apply(Action::SetRackSolo { rack, solo: true }).unwrap();
     assert_eq!(app.revision(), rev0, "flags never bump revision");
     assert!(app.dirty(), "flags mark document dirty for save");
 
@@ -40,9 +31,9 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
     assert_eq!(app.revision(), rev0 + 1);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
     assert!(app.flags().lane_muted(lead));
-    assert!(app.flags().channel_solo(ch));
+    assert!(app.flags().rack_solo(rack));
 
     // Save writes exactly one trailing newline and reloads cleanly via load_document.
     app.save_project(&path).unwrap();
@@ -52,29 +43,13 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
         !raw_text.ends_with("\n\n"),
         "save_project must end with a single trailing newline"
     );
-    let raw: Value = serde_json::from_str(&raw_text).unwrap();
-    assert_eq!(raw["version"], VERSION);
-    assert!(
-        raw.get("end").is_some(),
-        "end rule is serialized explicitly"
-    );
-    assert!(raw.get("flags").is_some());
-    assert!(
-        raw["instruments"][0].get("rack").is_some(),
-        "instruments serialize unified `rack`"
-    );
 
     let (loaded, flags) = load_document(&path).unwrap();
     assert_eq!(&loaded, app.project());
     assert!(flags.lane_muted(lead));
-    assert!(flags.channel_solo(ch));
+    assert!(flags.rack_solo(rack));
 
-    // Stale flags referencing non-existent lanes/channels are rejected on load.
-    let mut bad = raw.clone();
-    bad["flags"]["muted_lanes"] = json!([9999]);
-    assert!(parse_document_json(&serde_json::to_vec(&bad).unwrap()).is_err());
-
-    // write_document_json prunes flags for deleted lanes/channels before writing.
+    // write_document_json prunes flags for deleted lanes/racks before writing.
     let mut stale_flags = LiveFlags::default();
     stale_flags.set_lane_muted(9999, true);
     let mut buf = Vec::new();
@@ -142,92 +117,5 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
             .iter()
             .all(|l| !l.launch.iter().any(|e| e.node == spare_id)),
         "deleting a node drops it from every lane.launch"
-    );
-}
-
-#[test]
-fn strict_schema_rejects_wrong_versions_missing_end_and_unknown_fields() {
-    let project = Project::demo();
-    let base: Value = serde_json::to_value(&project).unwrap();
-
-    // 1. Mismatched Project::VERSION is rejected.
-    for bad_ver in [VERSION - 1, VERSION + 1] {
-        let mut wrong = base.clone();
-        wrong["version"] = json!(bad_ver);
-        assert!(
-            parse_document_json(&serde_json::to_vec(&wrong).unwrap()).is_err(),
-            "project version {bad_ver} must be rejected (expected {VERSION})"
-        );
-    }
-
-    // 2. Missing required `end` rule is rejected.
-    let mut no_end = base.clone();
-    no_end.as_object_mut().unwrap().remove("end");
-    assert!(parse_document_json(&serde_json::to_vec(&no_end).unwrap()).is_err());
-
-    // 3. `deny_unknown_fields` rejects unknown keys across Project, Instrument, Lane, Placement,
-    //    ChannelStrip, ChannelRef, and Edit.
-    let mut bad_top = base.clone();
-    bad_top["unexpected_field"] = json!(1);
-    assert!(parse_document_json(&serde_json::to_vec(&bad_top).unwrap()).is_err());
-
-    let mut bad_inst = base.clone();
-    bad_inst["instruments"][0]["unexpected_field"] = json!({});
-    assert!(parse_document_json(&serde_json::to_vec(&bad_inst).unwrap()).is_err());
-
-    let mut bad_lane = base.clone();
-    bad_lane["lanes"][0]["unexpected_field"] = json!(false);
-    assert!(parse_document_json(&serde_json::to_vec(&bad_lane).unwrap()).is_err());
-
-    let mut bad_place = base.clone();
-    bad_place["lanes"][0]["placements"][0]["unexpected_field"] = json!([]);
-    assert!(parse_document_json(&serde_json::to_vec(&bad_place).unwrap()).is_err());
-
-    let mut bad_strip = base.clone();
-    bad_strip["mixer"]["channels"][0]["strip"]["unexpected_field"] = json!(false);
-    assert!(parse_document_json(&serde_json::to_vec(&bad_strip).unwrap()).is_err());
-
-    let mut bad_ref = base.clone();
-    bad_ref["mixer"]["channels"][0]["output"] = json!({"kind": "unknown_kind", "id": 4});
-    assert!(parse_document_json(&serde_json::to_vec(&bad_ref).unwrap()).is_err());
-
-    assert!(serde_json::from_value::<Edit>(json!({"op": "unknown_edit_op"})).is_err());
-
-    // 4. Mismatched TAKE_VERSION and unknown take event variants are rejected.
-    let dir = tempfile::tempdir().unwrap();
-    let take_path = dir.path().join("bad.take.jsonl");
-
-    for bad_ver in [TAKE_VERSION - 1, TAKE_VERSION + 1] {
-        let wrong_header = json!({
-            "take": bad_ver,
-            "title": "BadVersion",
-            "start_step": 0,
-            "active": [],
-            "project": base,
-        });
-        std::fs::write(&take_path, format!("{wrong_header}\n{{\"end\":16}}\n")).unwrap();
-        let err = Take::load(&take_path).expect_err("wrong take version must be rejected");
-        assert!(
-            format!("{err:#}").contains(&format!("Unsupported take version {bad_ver}")),
-            "take version {bad_ver} error must report version mismatch, got: {err:#}"
-        );
-    }
-
-    let valid_header = json!({
-        "take": TAKE_VERSION,
-        "title": "Current",
-        "start_step": 0,
-        "active": [],
-        "project": base,
-    });
-    let bad_event = json!({"at": 0, "label": "bad", "change": {"op": "unknown_change"}});
-    std::fs::write(
-        &take_path,
-        format!("{valid_header}\n{bad_event}\n{{\"end\":16}}\n"),
-    )
-    .unwrap();
-    assert!(
-        Take::load(&take_path).is_err(),
-        "unknown take event op must be rejected"
     );
 }

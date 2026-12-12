@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Arrangement Space · Cadence</title>
+<title>Meridian · Cadence Arrangement Space</title>
 <style>body { margin: 0; } [hidden] { display: none !important; }</style>
 <style>
 /* Layout: one working surface. The scene sits left with its controls underneath; the trace of the selected block sits right; everything stacks to one column on a phone. */
@@ -111,7 +111,28 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 .sw.box { border-color: var(--fg); background: var(--raised); }
 .sw.beam { border: 0; border-radius: 0; border-left: 2px solid var(--accent); background: none; margin-left: 16px; }
 
+a { color: var(--lead); }
+.tour { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.chip.run { cursor:pointer; border-color: var(--lead); color: var(--lead); min-width: 144px; }
+.chip:disabled { opacity: .5; cursor: default; }
+.ctl select { max-width: min(215px, 65vw); padding: 5px; background: var(--surface); color: var(--fg); border: 1px solid var(--line-strong); border-radius: 5px; font: inherit; }
+.panel .route { font: 600 13px/1.65 var(--font-ui); margin: 8px 0 0; color: var(--lead); }
+.panel .chain { line-height: 1.6; margin: 0 0 4px; }
+.viewport { overflow-x: auto; }
+#caption { padding: 10px 14px; font-size: 15px; color: var(--accent); background: var(--raised); }
+.expand { display: none; }
+@media (max-width: 760px) {
+  .ctl.wide { width: 100%; }
+  .ctl.wide input[type=range] { min-width: 0; flex: 1; }
+  .seg { flex-wrap: wrap; }
+  #scene { min-width: 0; touch-action: pan-y; }
+  .viewport.zoom #scene { min-width: 920px; touch-action: auto; }
+  .expand { display: inline-block; }
+}
 /* Scene marks */
+.tile.silence { fill: url(#hatch); fill-opacity: 1; stroke: var(--hats); }
+.tl.rest { fill: var(--hats); }
+.out.selected { stroke: var(--accent); stroke-width: 2; }
 .s-plane { fill: var(--plane); fill-opacity: .07; stroke: var(--line-strong); stroke-width: 1; }
 .s-grid { stroke: var(--line); stroke-width: 1; }
 .s-grid4 { stroke: var(--line-strong); stroke-width: 1; }
@@ -148,7 +169,6 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 .node.shared rect { stroke: var(--fg); stroke-width: 1.6; }
 .node.on rect { stroke: var(--accent); stroke-width: 2.4; }
 .node text { font: 500 11px var(--font-ui); fill: var(--fg); }
-.node-dot { fill: var(--c); }
 .ph { stroke: var(--accent); stroke-width: 1.4; stroke-opacity: .9; }
 .ph.faint { stroke-opacity: .35; }
 .beam { stroke: var(--accent); stroke-width: 1.6; }
@@ -166,22 +186,35 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 <body>
 <div class="wrap">
   <header>
-    <p class="eyebrow">Cadence · model sketch</p>
-    <h1>The arrangement as a space</h1>
-    <p class="lede">The <b>plane</b> is what you hear: time across, voices down. <b>Above</b> it, sheets decide what plays. <b>Below</b> it, a shared graph says what each thing is made of. Drag the scene to turn it, and select a block to trace how one event gets decided.</p>
+    <p class="eyebrow">Cadence &nbsp; / &nbsp; Arrangement space</p>
+    <h1>One idea, several parts</h1>
+    <p class="lede">A chord becomes both a pad and an arpeggio. A melody comes back in a new key. Follow this 16-bar score to see what changes, what stays linked and which instrument plays each part.</p>
   </header>
 
   <div class="work">
     <figure class="stage">
-      <svg id="scene" role="img" aria-label="A sixteen-bar song drawn in three dimensions. Six lanes and a conductor row lie on a plane. Verse and Chorus hover above it as sheets whose blocks replace the song's blocks on the same lane, and a live launch hovers above the Chorus. Beneath the plane, chains of transforms lead down to shared source patterns."></svg>
+      <nav class="tour" aria-label="Guided examples">
+        <button type="button" class="chip run" id="run">▶ Play Meridian</button>
+        <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
+        <audio id="music" preload="none" src="meridian.mp3"></audio>
+        <button type="button" class="chip expand" id="expand" aria-pressed="false">Enlarge</button>
+        <button type="button" class="chip" data-cue="4" data-target="arp">Shared chord</button>
+        <button type="button" class="chip" data-cue="7.5" data-target="c_lead">Pickup</button>
+        <button type="button" class="chip" data-cue="11" data-target="live">Live launch</button>
+        <button type="button" class="chip" data-cue="13" data-target="mute">Silence</button>
+        <button type="button" class="chip" data-cue="14" data-target="c_kick">Shared kit</button>
+      </nav>
+      <div class="viewport"><svg id="scene" role="img" aria-label="Six lanes share note sources beneath the Score. Section, visit and live sheets sit above the song. A visit silences the hats at bar 14."></svg></div>
 
+      <div id="caption" hidden></div>
       <div class="controls">
+        <label class="ctl">Trace <select id="subject"></select></label>
         <div class="seg" role="group" aria-label="View">
           <button type="button" id="viewPlane">Plane</button>
           <button type="button" id="viewLayers">Layers</button>
           <button type="button" id="view3d">3D</button>
         </div>
-        <label class="ctl wide" for="playhead">Playhead <input type="range" id="playhead" min="0" max="15.75" step="0.25" value="11"> <output id="playheadOut" for="playhead">11.1</output></label>
+        <label class="ctl wide" for="playhead">Playhead <input type="range" id="playhead" min="0" max="15.9375" step="0.0625" value="11"> <output id="playheadOut" for="playhead">12.1</output></label>
         <label class="ctl" for="sep">Separate <input type="range" id="sep" min="0" max="1.5" step="0.05" value="1"></label>
         <label class="ctl" for="turn">Turn <input type="range" id="turn" min="-1.35" max="1.35" step="0.01" value="-0.42"></label>
         <label class="ctl" for="tilt">Tilt <input type="range" id="tilt" min="0.02" max="1.5708" step="0.01" value="0.38"></label>
@@ -191,10 +224,10 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 
       <div class="moves" id="moves">
         <span class="label">Moves</span>
-        <p id="moveSay">Every operation is a move in this space. Pick one to see where it acts on the selected block.</p>
+        <p id="moveSay">Choose an action to see where it applies. The example stays intact.</p>
       </div>
 
-      <figcaption>A 16-bar example. The kick and the arp are placed on the song itself, so they show through both sections. The Chorus replaces the last four bars of kick, its lead starts half a bar early as a pickup, and a live launch sits over three bars of that lead.</figcaption>
+      <figcaption>Drag to turn the score. Select a placement to trace its inputs or a node to cycle through its uses. The playhead shows bar and beat. Play Meridian follows a performance rendered in Cadence. The audio is fixed. Switch context while paused to compare the settings. <a href="https://github.com/cadencefm/cadence/tree/main/examples/meridian">Open the project and take</a>.</figcaption>
     </figure>
 
     <aside class="panel" id="panel" aria-live="polite"></aside>
@@ -204,27 +237,27 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     <div class="card">
       <h3>Reading the marks</h3>
       <div class="key">
-        <div><span class="sw"></span><span>A block is a placement: a lane, a span and a pointer.</span></div>
+        <div><span class="sw"></span><span>A placement refers to an output on a lane for a span of time.</span></div>
         <div><span class="sw cov"></span><span>Dashed means a higher sheet covers it on that lane.</span></div>
         <div><span class="sw pill"></span><span>A pill is a transform in the chain beneath a block.</span></div>
-        <div><span class="sw box"></span><span>A box is a source. “×3” means three things point at it.</span></div>
+        <div><span class="sw box"></span><span>A box is a source. ×3 means three direct references.</span></div>
         <div><span class="sw beam"></span><span>At the playhead, a beam marks the sheet that wins on each lane.</span></div>
       </div>
     </div>
     <div class="card">
-      <h3>The two rules</h3>
+      <h3>Which part plays?</h3>
       <ul>
-        <li><b>Content, by sheet.</b> On one lane the highest sheet that says anything wins. Where it says nothing, the sheet below shows through.</li>
-        <li><b>Context, two ways.</b> Key, tempo and harmony come from the conductor by time, for every lane. Feel and the rest come from whatever the block belongs to.</li>
-        <li><b>Own, follow or anchor.</b> A block in a section reads that section's context for its whole span, so the Chorus lead's pickup is in the Chorus's key. A block on the song follows by time. Either can be switched: select the Chorus lead or the arp and try it.</li>
+        <li>The Score reads the highest covering item on a lane. Live launches outrank written placements. A visit can override its section.</li>
+        <li>At bar 14, Silence blocks the hats for one bar. A gap would let the hats through.</li>
+        <li>The Chorus lead enters at 8.3. Switch between Own and Follow. Its harmony and feel can change while tempo and meter stay with the song.</li>
       </ul>
     </div>
     <div class="card">
-      <h3>Still open</h3>
+      <h3>Which edit travels?</h3>
       <ul>
-        <li>A jump or loop to the Chorus starts at its origin, so the pickup before it is skipped. Should there be a pre-roll?</li>
-        <li>A kit as several lanes, as here, or as one lane with a stack. Both work; which becomes the habit?</li>
-        <li>Does anchoring to a section cover feel as well as key and harmony? Here it covers everything except tempo.</li>
+        <li>Edit the Chord cell in the Material Rack and both Pad and Arp follow. Change the arp direction and only Arp changes.</li>
+        <li>Move the Arp placement and its entrance moves. The shared Chord cell stays put.</li>
+        <li>Kick and Hats play different notes on the same 909 kit. Turning down that Sound Rack lowers both lanes.</li>
       </ul>
     </div>
   </div>
@@ -236,18 +269,19 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
   var LZ = 1.45;
   var LANES = [
     { id: "cond", name: "Conductor" },
-    { id: "kick", name: "Kick", inst: "909 kit", follows: false },
+    { id: "kick", name: "Kick", inst: "909 kit", follows: false, feel: "swing 18%" },
     { id: "hats", name: "Hats", inst: "909 kit", follows: false },
     { id: "bass", name: "Bass", inst: "Sub bass", follows: true },
     { id: "pad", name: "Pad", inst: "Warm pad", follows: true },
     { id: "lead", name: "Lead", inst: "Pulse lead", follows: true },
-    { id: "arp", name: "Arp", inst: "Pluck", follows: true }
+    { id: "arp", name: "Arp", inst: "Pluck", follows: true, dynamics: "80%" }
   ];
   var GROUPS = {
-    song: { name: "Song", level: 0, cond: { key: "D minor", tempo: "124 BPM", harmony: "harmA" }, feel: "swing 18%" },
-    verse: { name: "Verse", level: 1, start: 0, end: 8, cond: {}, feel: null },
-    chorus: { name: "Chorus", level: 1, start: 8, end: 16, cond: { key: "F major", tempo: "128 BPM", harmony: "harmB" }, feel: "straight" },
-    live: { name: "Live", level: 2, cond: {}, feel: null }
+    song: { name: "Song", level: 0, cond: { key: "D minor", tempo: "124 BPM", harmony: "harmA", feel: "swing 18%", meter: "4/4" } },
+    verse: { name: "Verse", level: 1, start: 0, end: 8, cond: {} },
+    chorus: { name: "Chorus", level: 1, start: 8, end: 16, cond: { key: "F major", tempo: "128 BPM", harmony: "harmB", feel: "straight" } },
+    visit: { name: "Visit", level: 2, cond: {} },
+    live: { name: "Live", level: 3, cond: {} }
   };
   var P = [
     { id: "kick", lane: "kick", g: "song", s: 0, e: 16, top: "beat", label: "Beat", ax: 4.5 },
@@ -256,11 +290,12 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     { id: "v_bass", lane: "bass", g: "verse", s: 0, e: 8, top: "basscell", label: "Bass line" },
     { id: "v_pad", lane: "pad", g: "verse", s: 0, e: 8, top: "chordcell", label: "Chords" },
     { id: "v_lead", lane: "lead", g: "verse", s: 2, e: 8, top: "motif", label: "Motif" },
-    { id: "c_kick", lane: "kick", g: "chorus", s: 12, e: 16, top: "ratchet", label: "Kick fill" },
+    { id: "c_kick", lane: "kick", g: "chorus", s: 12, e: 16, top: "fill", label: "Beat + fill" },
     { id: "c_hats", lane: "hats", g: "chorus", s: 8, e: 16, top: "chance", label: "Hats, thinned" },
     { id: "c_bass", lane: "bass", g: "chorus", s: 8, e: 16, top: "basscell", label: "Bass line" },
     { id: "c_pad", lane: "pad", g: "chorus", s: 8, e: 16, top: "chordcell", label: "Chords" },
     { id: "c_lead", lane: "lead", g: "chorus", s: 7.5, e: 16, top: "every", label: "Motif + answer", ax: 14.3, pickup: true },
+    { id: "mute", lane: "hats", g: "visit", s: 13, e: 14, top: null, label: "Silence" },
     { id: "live", lane: "lead", g: "live", parent: "chorus", s: 10, e: 13, top: "up12", label: "Motif +12" }
   ];
   var COND = [
@@ -272,10 +307,13 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     basscell: { label: "Bass cell", kind: "src" }, chordcell: { label: "Chord cell", kind: "src" },
     motif: { label: "Motif", kind: "src" },
     harmA: { label: "Harmony A", kind: "src" }, harmB: { label: "Harmony B", kind: "src" },
-    ratchet: { label: "ratchet ×2", kind: "xf", src: "beat" },
-    fast: { label: "fast ×3", kind: "xf", src: "hats" },
-    chance: { label: "chance 30%", kind: "xf", src: "fast" },
-    every: { label: "every 4: reverse", kind: "xf", src: "motif" },
+    turnaround: { label: "Turnaround", kind: "src" },
+    ratchet: { label: "Ratchet ×2", kind: "xf", src: "turnaround" },
+    fill: { label: "Stack", kind: "xf", src: "beat", side: "ratchet" },
+    fast: { label: "Time Scale ×2", kind: "xf", src: "hats" },
+    chance: { label: "Chance 52%", kind: "xf", src: "fast" },
+    reverse: { label: "Reverse", kind: "xf", src: "motif" },
+    every: { label: "Every 4th", kind: "xf", src: "motif", side: "reverse" },
     up12: { label: "transpose +12", kind: "xf", src: "motif" },
     arpup: { label: "arp up", kind: "xf", src: "chordcell" }
   };
@@ -283,25 +321,24 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
   var NPOS = {
     beat: [4.5, 3, "kick"], hats: [7, 3, "hats"], basscell: [9, 3, "bass"], chordcell: [6, 3, "pad"],
     motif: [10.5, 3, "lead"], harmA: [2.5, 3, "cond"], harmB: [13.5, 3, "cond"],
-    ratchet: [14, 1, "kick"], chance: [12, 1, "hats"], fast: [12, 2, "hats"],
-    every: [14.3, 1, "lead"], up12: [11.5, 2, "lead"], arpup: [8, 1, "arp"]
+    fill: [14.1, 1, "kick"], ratchet: [16, 2, "kick"], turnaround: [16.4, 3, "kick"], chance: [11.1, 1, "hats"], fast: [11.1, 2, "hats"],
+    reverse: [15.5, 2, "lead"], every: [14.3, 1, "lead"], up12: [11.5, 2, "lead"], arpup: [6.7, 1, "arp"]
   };
-  var YL = { sec: 2.6, live: 4.7, d: [0, -1.9, -3.3, -4.8] };
+  var YL = { sec: 3.8, visit: 5.25, live: 7.15, d: [0, -3.5, -4.95, -6.45] };
   var MOVES = [
-    { id: "place", name: "Place", say: "Place: surface a node at a coordinate on a written sheet." },
-    { id: "launch", name: "Launch", say: "Launch: surface a node on the live sheet, over whatever is written." },
-    { id: "keep", name: "Keep", say: "Keep: press the live sheet down into the arrangement." },
-    { id: "release", name: "Release", say: "Release: lift the live sheet off, and what is written shows through again." },
-    { id: "group", name: "Group", say: "Group: add a sheet over a span. That is a section, and it can be placed again." },
-    { id: "wrap", name: "Wrap", say: "Wrap: add a link to the chain beneath a placement." },
-    { id: "name", name: "Name", say: "Name: push a node down so other things can point at it." },
-    { id: "vary", name: "Vary", say: "Vary: a new node that defers to the old one except where it differs." },
-    { id: "freeze", name: "Freeze", say: "Freeze: pull the computed result up into literal notes and cut the roots." }
+    { id: "place", name: "Place", say: "Schedule an output on a lane. The placement points back to its source." },
+    { id: "launch", name: "Launch", say: "Play a temporary part over the lane’s written music." },
+    { id: "keep", name: "Keep", say: "Write the live lead into this visit. The shared Chorus stays intact." },
+    { id: "release", name: "Release", say: "Release the launch. The written lead resumes at the current song position." },
+    { id: "group", name: "Group", say: "Collect a passage into a reusable section." },
+    { id: "wrap", name: "Wrap", say: "Insert a transform between this placement and the material it reads." },
+    { id: "vary", name: "Vary", say: "Override selected steps while following later edits to the other steps." },
+    { id: "freeze", name: "Freeze", say: "Capture the evaluated passage as editable notes with an independent source." }
   ];
 
   var byId = {};
   P.forEach(function (p) { byId[p.id] = p; });
-  var st = { yaw: -0.42, pitch: 0.38, sep: 1, t: 11, sel: "live", move: null, above: true, below: true, W: 900, H: 600 };
+  var st = { yaw: -0.34, pitch: 0.30, sep: 1, t: 5, sel: "arp", move: null, above: true, below: true, W: 900, H: 600 };
   var svg = document.getElementById("scene");
   var panel = document.getElementById("panel");
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -312,56 +349,50 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
   function laneOf(id) { return LANES[laneIdx(id)]; }
   function ZL(i) { return i * LZ; }
   function level(p) { return GROUPS[p.g].level; }
-  function yOfLevel(lv) { return (lv === 0 ? 0 : lv === 1 ? YL.sec : YL.live) * st.sep; }
+  function yOfLevel(lv) { return st.above ? [0, YL.sec, YL.visit, YL.live][lv] * st.sep : 0; }
   function yOfDepth(d) { return YL.d[d] * st.sep; }
   function anchorX(p) { return p.ax != null ? p.ax : (p.s + p.e) / 2; }
   function barText(t) { return (Math.floor(t) + 1) + "." + (Math.floor((t % 1) * 4) + 1); }
 
-  function chainOf(id) { var out = []; while (id) { out.push(id); id = N[id].src; } return out; }
+  function inputs(id) { return [N[id].src, N[id].side].filter(Boolean); }
+  function chainOf(id, seen = new Set()) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      inputs(id).forEach(child => chainOf(child, seen));
+    }
+    return Array.from(seen);
+  }
   function reaching(nodeId) { return P.filter(function (p) { return chainOf(p.top).indexOf(nodeId) >= 0; }); }
   function pointers(nodeId) {
     var n = 0;
     P.forEach(function (p) { if (p.top === nodeId) n++; });
-    Object.keys(N).forEach(function (k) { if (N[k].src === nodeId) n++; });
+    Object.keys(N).forEach(function (k) { if (inputs(k).includes(nodeId)) n++; });
     COND.forEach(function (c) { if (c.ref === nodeId) n++; });
     return n;
   }
+  // The later section owns an overlap, including its pickup before the downbeat.
+  function priority(p) { return level(p) * 16 + (GROUPS[p.g].start || 0); }
   function stackAt(lane, t) {
     return P.filter(function (p) { return p.lane === lane && t >= p.s && t < p.e; })
-      .sort(function (a, b) { return level(b) - level(a); });
+      .sort(function (a, b) { return priority(b) - priority(a); });
   }
   function winner(lane, t) { return stackAt(lane, t)[0] || null; }
   function sectionAt(t) { return t < 8 ? "verse" : "chorus"; }
-  function conductor(slot, t) {
-    var sec = sectionAt(t);
-    if (GROUPS[sec].cond[slot]) return { v: GROUPS[sec].cond[slot], from: sec };
-    return { v: GROUPS.song.cond[slot], from: "song" };
-  }
-  function feelOf(p) {
-    var g = p.g === "live" ? p.parent : p.g;
-    if (GROUPS[g].feel) return { v: GROUPS[g].feel, from: g };
-    return { v: GROUPS.song.feel, from: "song" };
-  }
-  var CTX = {};
+  const CTX = {};
   function spansContexts(p) { return p.s < 8 && p.e > 8; }
   function inSection(p) { return p.g === "verse" || p.g === "chorus"; }
-  // items in a section read their own section's context; items on the song follow by time
   function ctxOf(p) { return CTX[p.id] || (inSection(p) ? "own" : "follow"); }
   function conductorFor(p, slot, t) {
-    var m = ctxOf(p);
-    if (m === "follow" || slot === "tempo" || p.g === "live") { var c = conductor(slot, t); c.how = "by time"; return c; }
-    var g = m === "own" ? p.g : m;
-    return { v: GROUPS[g].cond[slot] || GROUPS.song.cond[slot], from: g, how: m === "own" ? "own" : "anchored" };
-  }
-  function feelFor(p) {
-    var m = ctxOf(p);
-    if (m === "verse" || m === "chorus") return { v: GROUPS[m].feel || GROUPS.song.feel, from: m, how: "anchored" };
-    var f = feelOf(p); f.how = "by membership"; return f;
+    const mode = slot === "tempo" || slot === "meter" || p.g === "live" ? "follow" : ctxOf(p);
+    const group = mode === "follow" ? sectionAt(t) : mode === "own" ? p.g : mode;
+    const from = GROUPS[group].cond[slot] == null ? "song" : group;
+    const how = mode === "follow" ? "by time" : mode === "own" ? "own section" : "anchored";
+    return { v: GROUPS[from].cond[slot], from, how };
   }
   function segments(p) {
-    var lv = level(p), cuts = [];
+    var cuts = [];
     P.forEach(function (o) {
-      if (o !== p && o.lane === p.lane && level(o) > lv && o.e > p.s && o.s < p.e) cuts.push([Math.max(o.s, p.s), Math.min(o.e, p.e)]);
+      if (o !== p && o.lane === p.lane && priority(o) > priority(p) && o.e > p.s && o.s < p.e) cuts.push([Math.max(o.s, p.s), Math.min(o.e, p.e)]);
     });
     cuts.sort(function (a, b) { return a[0] - b[0]; });
     var segs = [], cur = p.s;
@@ -375,12 +406,12 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 
   /* ---------- scene ---------- */
   function build() {
-    var W = st.W, H = st.H, narrow = W < 560;
+    var W = st.W, H = st.H;
     var cy = Math.cos(st.yaw), sy = Math.sin(st.yaw), cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
     var zmin = -0.6, zmax = ZL(6) + 0.6;
-    var ySec = yOfLevel(1), yLive = yOfLevel(2);
+    var ySec = yOfLevel(1), yVisit = yOfLevel(2), yLive = yOfLevel(3);
     var fadeBelow = st.below ? clamp((1.47 - st.pitch) / 0.3, 0, 1) * clamp(st.sep * 2.2, 0, 1) : 0;
-    var showAbove = st.above;
+    var showAbove = st.above && st.sep > 0 && st.pitch < 1.47;
     function raw(x, y, z) {
       var X = x - 8, Z = z - 3 * LZ;
       var x1 = X * cy + Z * sy, z1 = -X * sy + Z * cy;
@@ -400,7 +431,7 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
       var r = raw(f[0], f[1], f[2]);
       fx0 = Math.min(fx0, r[0]); fx1 = Math.max(fx1, r[0]); fy0 = Math.min(fy0, r[1]); fy1 = Math.max(fy1, r[1]);
     });
-    var padL = 78, padR = narrow ? 14 : 138, padT = 30, padB = 24;
+    var padL = 91, padR = 138, padT = 30, padB = 24;
     var S = Math.min((W - padL - padR) / (fx1 - fx0), (H - padT - padB) / (fy1 - fy0), 46);
     var ox = padL + ((W - padL - padR) - (fx1 - fx0) * S) / 2 - fx0 * S;
     var oy = padT + ((H - padT - padB) - (fy1 - fy0) * S) / 2 + fy1 * S;
@@ -422,9 +453,9 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     var path = chainOf(sel.top);
     var te = (st.t >= sel.s && st.t < sel.e) ? st.t : sel.s;
     var harmNow = conductorFor(sel, "harmony", te).v;
-    var selFollows = laneOf(sel.lane).follows;
+    var selFollows = sel.top && laneOf(sel.lane).follows;
     var o = [];
-    o.push('<defs><marker id="ahA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-accent"/></marker>' +
+    o.push('<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke="var(--hats)" stroke-width="2"/></pattern><marker id="ahA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-accent"/></marker>' +
       '<marker id="ahM" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-muted"/></marker></defs>');
 
     // node boxes: project, then nudge apart on screen
@@ -435,14 +466,13 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     }).sort(function (a, b) { return a.p[1] - b.p[1]; }).forEach(function (it) {
       var n = N[it.id], cnt = pointers(it.id);
       var on = path.indexOf(it.id) >= 0 || (selFollows && it.id === harmNow);
-      var dot = narrow && !on && n.kind === "xf";
       var label = n.label + (cnt > 1 ? "  ×" + cnt : "");
-      var w = dot ? 8 : label.length * 6.7 + 14, h = dot ? 8 : 20, x = it.p[0], y = it.p[1], tries = 0;
+      var w = label.length * 6.9 + 18, h = 20, x = it.p[0], y = it.p[1], tries = 0;
       function rr() { return [x - w / 2 - 2, y - h / 2 - 2, x + w / 2 + 2, y + h / 2 + 2]; }
       while (tries < 30 && over(rr(), nodeRects)) { y += 6; tries++; }
       y = Math.min(y, H - 14);
       nodeRects.push(rr());
-      NP[it.id] = { x: x, y: y, w: w, h: h, label: label, depth: it.p[2], cnt: cnt, on: on, dot: dot };
+      NP[it.id] = { x: x, y: y, w: w, h: h, label: label, depth: it.p[2], cnt: cnt, on: on };
     });
     function nodePt(id) { return [NP[id].x, NP[id].y]; }
 
@@ -450,11 +480,14 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     if (fadeBelow > 0.02) {
       o.push('<g opacity="' + fadeBelow.toFixed(2) + '">');
       Object.keys(N).forEach(function (id) {
-        if (!N[id].src) return;
-        var on = path.indexOf(id) >= 0 && path.indexOf(N[id].src) >= 0;
-        o.push(line(nodePt(id), nodePt(N[id].src), "edge" + (on ? " on" : "")));
+        inputs(id).forEach(child => {
+          const on = path.includes(id) && path.includes(child);
+          o.push(line(nodePt(child), nodePt(id), "edge" + (on ? " on" : ""),
+            child === N[id].side ? ' stroke-dasharray="4 3"' : ""));
+        });
       });
       P.forEach(function (p) {
+        if (!p.top) return;
         var z = ZL(laneIdx(p.lane)), on = p === sel;
         var also = !on && path.indexOf(p.top) >= 0;
         o.push(line(q(anchorX(p), 0, z), nodePt(p.top), "edge" + (on ? " on" : also ? " also" : "")));
@@ -465,10 +498,6 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
       });
       Object.keys(NP).sort(function (a, b) { return NP[a].depth - NP[b].depth; }).forEach(function (id) {
         var n = N[id], b = NP[id], ln = NPOS[id][2];
-        if (b.dot) {
-          o.push('<circle data-n="' + id + '" class="node-dot" style="--c:var(--' + ln + ')" cx="' + b.x.toFixed(1) + '" cy="' + b.y.toFixed(1) + '" r="4"/>');
-          return;
-        }
         o.push('<g data-n="' + id + '" class="node ' + n.kind + (b.on ? " on" : "") + (b.cnt > 1 ? " shared" : "") + '" style="--c:var(--' + ln + ')">' +
           '<rect x="' + (b.x - b.w / 2).toFixed(1) + '" y="' + (b.y - b.h / 2).toFixed(1) + '" width="' + b.w.toFixed(1) + '" height="' + b.h + '" rx="' + (n.kind === "xf" ? 10 : 3) + '"/>' +
           '<text x="' + b.x.toFixed(1) + '" y="' + (b.y + 3.8).toFixed(1) + '" text-anchor="middle">' + esc(b.label) + "</text></g>");
@@ -483,28 +512,36 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     for (var i = 0; i <= 6; i++) o.push(line(q(0, 0, ZL(i) + LZ / 2 - 0.125), q(16, 0, ZL(i) + LZ / 2 - 0.125), "s-grid"));
     [0, 4, 8, 12].forEach(function (bb) { want(q(bb + 0.5, 0, zmax + 0.5), "s-small", "bar " + (bb + 1), "middle", 30); });
     LANES.forEach(function (l, i) { want(q(-0.35, 0, ZL(i)), "s-lanelabel", l.name, "end", 70); });
-    want(q(0.25, 0, zmin - 0.45), "frame-label", "SONG", "start", 97);
-    if (!narrow) {
+    want(q(0.25, 0, zmin - 0.45), "frame-label", showAbove ? "SONG" : "SCORE", "start", 97);
+    {
       // instruments at the right edge: two lanes can feed one
       var instZ = {};
       LANES.forEach(function (l, i) { if (!l.inst) return; (instZ[l.inst] = instZ[l.inst] || []).push(ZL(i)); });
       Object.keys(instZ).forEach(function (name) {
         var zs = instZ[name], mid = zs.reduce(function (a, v) { return a + v; }, 0) / zs.length;
-        zs.forEach(function (z) { o.push(line(q(16.1, 0, z), q(17.25, 0, mid), "out", ' marker-end="url(#ahM)"')); });
-        want(q(17.5, 0, mid), "s-small", name + (zs.length > 1 ? " (merged)" : ""), "start", 55);
+        zs.forEach(function (z) { o.push(line(q(16.1, 0, z), q(17.25, 0, mid), "out" + (name === laneOf(sel.lane).inst ? " selected" : ""), ' marker-end="url(#ahM)"')); });
+        want(q(17.5, 0, mid), name === laneOf(sel.lane).inst ? "tl" : "s-small", name + (zs.length > 1 ? " · 2 lanes" : ""), "start", 75);
       });
     }
 
     function drawTile(p) {
-      var lv = level(p), y = yOfLevel(lv), z = ZL(laneIdx(p.lane));
+      var lv = level(p), y = showAbove ? yOfLevel(lv) : 0, z = ZL(laneIdx(p.lane));
       var isSel = p === sel, isNow = winner(p.lane, st.t) === p;
       segments(p).forEach(function (sg) {
+        if (!showAbove && sg.cov) return;
         var poly = [q(sg.s, y, z - 0.4), q(sg.e, y, z - 0.4), q(sg.e, y, z + 0.4), q(sg.s, y, z + 0.4)];
-        o.push('<polygon data-p="' + p.id + '" class="tile' + (sg.cov ? " cov" : "") + (isSel ? " sel" : "") + (isNow && !sg.cov ? " now" : "") + (p.g === "live" ? " livet" : "") + '" style="--c:var(--' + p.lane + ')" points="' + pts(poly) + '"/>');
+        o.push('<polygon data-p="' + p.id + '" class="tile' + (sg.cov ? " cov" : "") + (isSel ? " sel" : "") + (isNow && !sg.cov ? " now" : "") + (p.g === "live" ? " livet" : p.g === "visit" ? " silence" : "") + '" style="--c:var(--' + p.lane + ')" points="' + pts(poly) + '"/>');
       });
       var a = q(p.s, y, z), e2 = q(p.e, y, z), len = Math.hypot(e2[0] - a[0], e2[1] - a[1]);
-      var str = (p.g === "live" ? "LIVE · " : "") + p.label;
-      if (isSel || len > str.length * 6.7 + 6) want(q((p.s + p.e) / 2, y, z), "tl" + (isSel || isNow ? "" : " dim"), str, "middle", isSel ? 96 : isNow ? 80 : 40 + lv * 10);
+      var str = (p.g === "live" ? "Live · " : "") + p.label;
+      if (p.g === "visit") {
+        want(q(anchorX(p), y, z - 0.9), "tl rest", "Visit · Silence", "middle", 94);
+        return;
+      }
+      const longest = segments(p).filter(s => !s.cov).sort((a,b) => (b.e - b.s) - (a.e - a.s))[0];
+      if (!longest && !showAbove) return;
+      const labelTime = longest ? (longest.s + longest.e) / 2 : anchorX(p);
+      if (isSel || p.g === "live" || len > str.length * 6.7 + 6) want(q(labelTime, y, z), "tl" + (isSel || isNow ? "" : " dim"), str, "middle", isSel ? 96 : isNow ? 80 : 40 + lv * 10);
     }
     function condTile(s, e, y, cls) {
       o.push('<polygon class="tile' + cls + '" style="--c:var(--cond);cursor:default" points="' + pts([q(s, y, -0.4), q(e, y, -0.4), q(e, y, 0.4), q(s, y, 0.4)]) + '"/>');
@@ -517,7 +554,8 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     condTile(0, 8, 0, st.t < 8 ? " now" : "");
     condTile(8, 16, 0, showAbove ? " cov" : (st.t >= 8 ? " now" : ""));
     condLabel(0, 8, 0, COND[0].text, st.t < 8);
-    P.filter(function (p) { return level(p) === 0; }).forEach(drawTile);
+    if (!showAbove) condLabel(8, 16, 0, COND[1].text, st.t >= 8);
+    P.filter(p => !showAbove || level(p) === 0).forEach(drawTile);
     o.push(line(q(st.t, 0, zmin), q(st.t, 0, zmax), "ph"));
 
     /* above the plane: section sheets, then the live sheet */
@@ -540,11 +578,16 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
       });
       // the Verse sets no conductor values of its own
       o.push('<polygon class="tile ghost" points="' + pts([q(0, ySec, -0.4), q(8, ySec, -0.4), q(8, ySec, 0.4), q(0, ySec, 0.4)]) + '"/>');
-      condLabel(0, 8, ySec, "inherits the song's", false);
+      condLabel(0, 8, ySec, "Inherits Song", false);
       condTile(8, 16, ySec, st.t >= 8 ? " now" : "");
       condLabel(8, 16, ySec, COND[1].text, st.t >= 8);
       P.filter(function (p) { return level(p) === 1; }).forEach(drawTile);
       o.push(line(q(st.t, ySec, zmin), q(st.t, ySec, zmax), "ph faint"));
+
+      var rest = byId.mute;
+      var hz = ZL(laneIdx(rest.lane));
+      o.push(line(q(anchorX(rest), ySec, hz), q(anchorX(rest), yVisit, hz), "post"));
+      drawTile(rest);
 
       var lv = byId.live, lz = ZL(laneIdx(lv.lane));
       [[lv.s, lz - 0.4], [lv.e, lz - 0.4], [lv.e, lz + 0.4], [lv.s, lz + 0.4]].forEach(function (cn) {
@@ -560,14 +603,14 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     LANES.forEach(function (l, i) {
       if (l.id === "cond") return;
       var z = ZL(i);
-      var w = stackAt(l.id, st.t).filter(function (p) { return showAbove || level(p) === 0; })[0];
+      var w = winner(l.id, st.t);
       if (!w) {
         var pp = q(st.t, 0, z);
         o.push('<circle class="beam-dot none" cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="4" pointer-events="none"/>');
         return;
       }
-      var y = yOfLevel(level(w));
-      if (level(w) > 0) o.push(line(q(st.t, 0, z), q(st.t, y, z), "beam"));
+      var y = showAbove ? yOfLevel(level(w)) : 0;
+      if (showAbove && level(w) > 0) o.push(line(q(st.t, 0, z), q(st.t, y, z), "beam"));
       var d = q(st.t, y, z);
       o.push('<circle class="beam-dot" cx="' + d[0].toFixed(1) + '" cy="' + d[1].toFixed(1) + '" r="4.5" pointer-events="none"/>');
     });
@@ -576,25 +619,29 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     labels.sort(function (a, b) { return b.prio - a.prio; }).forEach(function (L) {
       var w = L.str.length * 6.7 + 6;
       var x = L.a === "start" ? L.x - 3 : L.a === "end" ? L.x - w + 3 : L.x - w / 2;
-      var r = [x, L.y - 8, x + w, L.y + 8];
-      if (L.prio < 95 && over(r, occupied)) return;
+      var r = [x, L.y - 6.15, x + w, L.y + 6.15];
+      if (over(r, occupied)) {
+        if (L.prio < 70) return;
+        const dy = [-14, 14, -28, 28].find(d => L.y + d > 10 && L.y + d < H - 10 && !over([r[0],r[1]+d,r[2],r[3]+d], occupied));
+        if (!dy) return;
+        L.y += dy; r[1] += dy; r[3] += dy;
+      }
       occupied.push(r);
       o.push('<text x="' + L.x.toFixed(1) + '" y="' + (L.y + 3.8).toFixed(1) + '" class="' + L.cls + '" text-anchor="' + L.a + '" pointer-events="none">' + esc(L.str) + "</text>");
     });
 
     /* a move, drawn where it acts */
-    if (st.move) {
+    if (st.move && sel.top && (fadeBelow > 0.02 || !["place","wrap","vary","freeze"].includes(st.move))) {
       var mz = ZL(laneIdx(sel.lane)), cx = anchorX(sel), yT = yOfLevel(level(sel));
       var np = NPOS[sel.top], nW = [np[0], yOfDepth(np[1]), ZL(laneIdx(np[2]))];
       var lvp = byId.live, lcx = anchorX(lvp), lzz = ZL(laneIdx(lvp.lane));
       var A = null, B = null;
       if (st.move === "place" || st.move === "freeze") { A = nW; B = [cx, yT, mz]; }
       else if (st.move === "launch") { A = [cx, 0, mz]; B = [cx, yLive, mz]; }
-      else if (st.move === "keep") { A = [lcx, yLive, lzz]; B = [lcx, ySec, lzz]; }
+      else if (st.move === "keep") { A = [lcx, yLive, lzz]; B = [lcx, yVisit, lzz]; }
       else if (st.move === "release") { A = [lcx, yLive, lzz]; B = [lcx, yLive + 1.5 * Math.max(st.sep, 0.4), lzz]; }
       else if (st.move === "group") { A = [8, ySec, zmax + 0.35]; B = [16, ySec, zmax + 0.35]; }
       else if (st.move === "wrap") { var ym = nW[1] / 2; A = [cx + 2.4, ym, mz]; B = [cx + 0.15, ym, mz]; }
-      else if (st.move === "name") { A = nW; B = [nW[0], yOfDepth(3) - (np[1] === 3 ? 1.1 * st.sep : 0), nW[2]]; }
       else if (st.move === "vary") { A = nW; B = [nW[0] + 2.8, nW[1], nW[2]]; }
       if (A) {
         var pa2 = q(A[0], A[1], A[2]), pb2 = q(B[0], B[1], B[2]);
@@ -604,87 +651,196 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
     }
 
     /* which way is which */
-    if (!narrow) {
+    {
       o.push('<g pointer-events="none"><rect x="10" y="10" width="204" height="64" rx="4" class="hud-bg"/>' +
         line([24, 22], [24, 62], "hud-line", ' marker-start="url(#ahM)" marker-end="url(#ahM)"') +
-        '<text x="36" y="26" class="hud">above: who decides</text>' +
-        '<text x="36" y="46" class="hud strong">the plane: what you hear</text>' +
-        '<text x="36" y="66" class="hud">below: what it is made of</text></g>');
+        '<text x="36" y="26" class="hud">Layers · what plays</text>' +
+        '<text x="36" y="46" class="hud strong">Score · when and where</text>' +
+        '<text x="36" y="66" class="hud">Material · how it’s made</text></g>');
     }
     return o.join("");
   }
 
   /* ---------- trace panel ---------- */
   function sheetName(p) { return GROUPS[p.g].name; }
+  function choose(id, time) {
+    st.sel = id;
+    const p = byId[id];
+    if (time != null) st.t = time;
+    else if (st.t < p.s || st.t >= p.e) st.t = p.s;
+    setMove(null);
+    exploreAt(st.t);
+  }
+
   function tracePanel() {
-    var p = byId[st.sel], lane = laneOf(p.lane);
-    var inside = st.t >= p.s && st.t < p.e;
-    var te = inside ? st.t : p.s;
-    var stack = stackAt(p.lane, te), win = stack[0];
-    var h = [];
-    h.push("<section><h2>" + esc(lane.name) + " · " + esc(p.label) + "</h2>");
-    h.push('<p class="sub">' + esc(sheetName(p)) + " sheet · bars " + barText(p.s) + " to " + barText(p.e - 0.25) + (p.pickup ? " · starts half a bar before the Chorus" : "") + "</p>");
-    if (!inside) h.push('<p class="note">The playhead is outside this block, so the trace below is for its first bar.</p>');
-    else if (win !== p) h.push('<p class="note">Covered here by “' + esc(win.label) + "” on the " + esc(sheetName(win)) + " sheet.</p>");
+    const p = byId[st.sel], lane = laneOf(p.lane);
+    const inside = st.t >= p.s && st.t < p.e;
+    const t = inside ? st.t : p.s;
+    const stack = stackAt(p.lane, t), win = stack[0];
+    let h = [];
+    function row(key, val, note = "") {
+      return '<div class="row"><span class="k">' + esc(key) + '</span><span class="v">' + esc(val) +
+             (note ? ' <small>' + esc(note) + '</small>' : '') + '</span></div>';
+    }
+    function link(part, label) {
+      return '<button class="link" data-sel="' + part.id + '">' + esc(label) + '</button>';
+    }
+    function describe(id) {
+      const n = N[id];
+      if (!n.src) return esc(n.label);
+      const arrow = ' <span class="arrow">→</span> ';
+      if (n.side) {
+        const join = id === "every" ? ' or ' : ' + ';
+        return describe(n.src) + join + '(' + describe(n.side) + ')' + arrow + esc(n.label);
+      }
+      return describe(n.src) + arrow + esc(n.label);
+    }
+    function value(slot, label) {
+      const c = conductorFor(p, slot, t);
+      return row(label, slot === "harmony" ? N[c.v].label : c.v, GROUPS[c.from].name + " · " + c.how);
+    }
+    h.push('<section><h2>' + esc(lane.name) + ' · ' + esc(p.label) + '</h2>');
+    h.push('<p class="sub">' + sheetName(p) + ' · ' + barText(p.s) + ' through ' + barText(p.e - 0.25) +
+      (p.pickup ? ' · half a bar early' : '') + '</p>');
+    if (!inside) h.push('<p class="note">Outside the selection. Inspecting its first beat.</p>');
+    if (win !== p) h.push('<p class="note">Covered by ' + link(win, win.label) + ' at ' + barText(t) + '.</p>');
+    if (!p.top) h.push('<p class="note">Silence blocks the hats on this visit. The kick still plays the same kit.</p>');
     if (spansContexts(p) && p.g !== "live") {
-      var mode = ctxOf(p);
-      h.push('<div class="ctxrow"><span class="k">Context</span><div class="seg" role="group" aria-label="How this block inherits context">' +
-        (inSection(p) ? [["own", "Own: " + GROUPS[p.g].name], ["follow", "Follow"]]
-          : [["follow", "Follow"], ["verse", "Anchor: Verse"], ["chorus", "Anchor: Chorus"]]).map(function (o3) {
-          return '<button type="button" data-ctx="' + o3[0] + '" aria-pressed="' + (mode === o3[0] ? "true" : "false") + '">' + o3[1] + "</button>";
-        }).join("") + "</div></div>");
+      const choices = inSection(p) ? [["own","Own"],["follow","Follow"]]
+        : [["follow","Follow"],["verse","Verse"],["chorus","Chorus"]];
+      h.push('<div class="ctxrow"><span class="k">Context</span><div class="seg" role="group" aria-label="Conductor anchor">' +
+        choices.map(([mode, label]) => '<button data-ctx="' + mode + '" aria-pressed="' + (ctxOf(p) === mode) + '">' + label + '</button>').join("") + '</div></div>');
     }
-    h.push("</section>");
-
-    h.push('<section><h3>Above · who decides at bar ' + barText(te) + '</h3><div class="rows">');
-    [["Live", 2], [GROUPS[sectionAt(te)].name, 1], ["Song", 0]].forEach(function (rw) {
-      var hit = stack.filter(function (s) { return level(s) === rw[1]; })[0];
-      h.push('<div class="row' + (hit && hit === win ? " win" : "") + '"><span class="k">' + esc(rw[0]) + '</span><span class="v">' +
-        (hit ? esc(hit.label) + (hit === win ? '<span class="tag win">plays</span>' : '<span class="tag">covered</span>')
-          : "<small>says nothing, so the sheet below shows through</small>") + "</span></div>");
-    });
+    h.push('</section><section><h3>Score · ' + barText(t) + ' · highest wins</h3><div class="rows">');
+    // Include both visits when the pickup overlaps the preceding part.
+    const sections = [...new Set(stack.filter(inSection).map(part => part.g).concat(sectionAt(t)))];
+    for (const group of ["live","visit", ...sections, "song"]) {
+      const hit = stack.find(part => part.g === group);
+      const tag = hit === win ? (hit.top ? 'plays' : 'blocks') : 'covered';
+      h.push('<div class="row"><span class="k">' + GROUPS[group].name + '</span><span class="v">' +
+        (hit ? (hit === p ? esc(hit.label) : link(hit, hit.label)) + '<span class="tag ' + (hit === win ? 'win' : '') + '">' + tag + '</span>'
+             : '<small>Pass through</small>') + '</span></div>');
+    }
     h.push("</div></section>");
-
-    var chain = chainOf(p.top).slice().reverse();
-    h.push('<section><h3>Below · what it is made of</h3><p class="chain">' + chain.map(function (id) { return esc(N[id].label); }).join(' <span class="arrow">→</span> ') + "</p>");
-    var shared = chain.filter(function (id) { return reaching(id).length > 1; })[0];
-    if (shared) {
-      var others = reaching(shared).filter(function (o2) { return o2 !== p; });
-      h.push('<p class="sub" style="margin-top:6px">“' + esc(N[shared].label) + "” is also under " + others.map(function (o2) {
-        return '<button type="button" class="link" data-sel="' + o2.id + '">' + esc(sheetName(o2)) + " " + esc(laneOf(o2.lane).name.toLowerCase()) + "</button>";
-      }).join(", ") + ".</p>");
+    if (p.top) {
+      const chain = chainOf(p.top).reverse();
+      const shared = chain.find(id => reaching(id).length > 1);
+      h.push('<section><h3>Material Rack · selected part</h3><p class="chain">' +
+        describe(p.top) + '</p>');
+      if (shared) {
+        const others = reaching(shared).filter(o => o !== p);
+        h.push('<p class="sub">' + N[shared].label + ' also feeds ' + others.map(o =>
+          link(o, sheetName(o) + ' ' + laneOf(o.lane).name)).join(', ') + '.</p>');
+      }
+      h.push('</section><section><h3>Context · ' + barText(t) + '</h3><div class="rows">');
+      if (lane.follows) h.push(value("key","Key"), value("harmony","Harmony"));
+      else h.push(row("Pitch","Fixed MIDI notes"));
+      h.push(value("tempo","Tempo"),value("meter","Meter"));
+      h.push(lane.feel ? row("Feel",lane.feel,"lane override") : value("feel","Feel"));
+      h.push(row("Dynamics", lane.dynamics || "100%", "lane"));
+      h.push("</div></section>");
     }
-    h.push("</section>");
-
-    var key = conductorFor(p, "key", te), tempo = conductorFor(p, "tempo", te), harm = conductorFor(p, "harmony", te), feel = feelFor(p);
-    function byTime(c2) {
-      if (c2.how === "anchored") return "<small>anchored to the " + esc(GROUPS[c2.from].name) + "</small>";
-      if (c2.how === "own") return "<small>from the " + esc(GROUPS[c2.from].name) + " it belongs to</small>";
-      return "<small>from the " + esc(GROUPS[c2.from].name) + ", by time</small>";
+    h.push('<section><h3>Sound Rack · lane destination</h3><p class="route">' + lane.name + ' → ' + lane.inst + ' → Master</p>');
+    const mate = LANES.find(l => l.inst === lane.inst && l !== lane);
+    if (mate) {
+      const part = winner(mate.id,t);
+      h.push('<p class="sub">Also played by ' + (part ? link(part, mate.name) : mate.name) + '. Their notes share one output strip.</p>');
     }
-    h.push('<section><h3>Context it hears at bar ' + barText(te) + '</h3><div class="rows">');
-    h.push('<div class="row"><span class="k">Key</span><span class="v">' + (lane.follows ? esc(key.v) + " " + byTime(key) : "<small>ignored: this lane plays fixed pitches</small>") + "</span></div>");
-    h.push('<div class="row"><span class="k">Harmony</span><span class="v">' + (lane.follows ? esc(N[harm.v].label) + " " + byTime(harm) : "<small>ignored: this lane plays fixed pitches</small>") + "</span></div>");
-    h.push('<div class="row"><span class="k">Tempo</span><span class="v">' + esc(tempo.v) + " " + byTime(tempo) + "</span></div>");
-    h.push('<div class="row"><span class="k">Feel</span><span class="v">' + esc(feel.v) + " <small>" + (feel.how === "anchored" ? "anchored to the " + esc(GROUPS[feel.from].name)
-      : "from the " + esc(GROUPS[feel.from].name) + (p.g === "live" ? ", the section under it" : ", by membership")) + "</small></span></div>");
-    var mates = LANES.filter(function (l) { return l.inst === lane.inst && l.id !== lane.id; });
-    h.push('<div class="row"><span class="k">Emits to</span><span class="v">' + esc(lane.inst) + (mates.length ? " <small>merged with the " + esc(mates[0].name) + " lane</small>" : " <small>from the lane</small>") + "</span></div>");
-    h.push("</div></section>");
-
-    h.push('<section><h3>At the playhead · bar ' + barText(st.t) + "</h3>");
-    LANES.forEach(function (l) {
-      if (l.id === "cond") return;
-      var w = winner(l.id, st.t);
-      if (w) h.push('<button type="button" class="row-btn" data-sel="' + w.id + '"' + (w === p ? ' aria-current="true"' : "") + '><span class="ln">' + esc(l.name) + '</span><span class="what">' + esc(w.label) + '</span><span class="sheet">' + esc(sheetName(w)) + "</span></button>");
-      else h.push('<div class="row-btn" style="cursor:default"><span class="ln">' + esc(l.name) + '</span><span class="what"><small style="color:var(--muted)">silent</small></span><span class="sheet"></span></div>');
+    h.push('</section><section><h3>At the playhead · ' + barText(st.t) + "</h3>");
+    LANES.slice(1).forEach(l => {
+      const w = winner(l.id, st.t);
+      if (w) h.push('<button class="row-btn" data-sel="' + w.id + '"' + (w === p ? ' aria-current="true"' : '') +
+        '><span class="ln">' + l.name + '</span><span class="what">' + esc(w.label) + '</span><span class="sheet">' + sheetName(w) + '</span></button>');
+      else h.push('<div class="row"><span class="k">' + esc(l.name) + '</span><span class="v"><small>Gap</small></span></div>');
     });
     h.push("</section>");
+    const active = panel.contains(document.activeElement) ? document.activeElement.dataset : {};
     panel.innerHTML = h.join("");
+    const key = active.ctx ? "ctx" : active.sel ? "sel" : null;
+    if (key) panel.querySelector('[data-' + key + '="' + active[key] + '"]')?.focus({preventScroll:true});
+  }
+
+  // Positions are zero-based bars. Both tempo segments use four quarter notes per bar.
+  const tour = [
+    [0, "kick", "Start with a beat.", "Kick and Hats play separate lines|through one drum kit."],
+    [2, "v_lead", "Bring in the lead.", "The Verse introduces a motif.|Keep that phrase in mind."],
+    [4, "arp", "Share the chord.", "The pad holds a chord. The arp|plays its notes one at a time."],
+    [6, "v_pad", "Two ways to edit.", "Edit the chord and both follow.|Edit the arp and the pad stays put."],
+    [7.5, "c_lead", "Enter early.", "The lead borrows the new key|two beats before the Chorus."],
+    [9, "c_lead", "Vary the repeat.", "Every fourth pass can play|the motif in reverse."],
+    [10, "live", "Play over the song.", "A live launch lifts the lead an octave.|The written part stays underneath."],
+    [13, "mute", "Leave a space.", "Silence blocks the hats|on this visit only."],
+    [14, "c_kick", "Back to the kit.", "The hats return over a drum fill.|Both share one Sound Rack."]
+  ];
+  const barSeconds = group => 4 * 60 / parseFloat(GROUPS[group].cond.tempo);
+  const firstHalf = 8 * barSeconds("song");
+  const duration = firstHalf + 8 * barSeconds("chorus");
+  function seekTour(seconds) {
+    st.t = clamp(seconds < firstHalf ? seconds / barSeconds("song") : 8 + (seconds - firstHalf) / barSeconds("chorus"), 0, 16 - 1e-7);
+    const cue = tour.findLast(c => st.t >= c[0]);
+    st.sel = cue[1];
+    return cue;
   }
 
   /* ---------- wiring ---------- */
   var raf = 0, queued = false;
+  const music = $("music");
+  const run = $("run");
+  let running = false, lastPanel = "", tourFrame = 0, position = 0;
+  // Use the recording as the clock. Pause before exploring a hypothetical context.
+  function stopTour() {
+    cancelAnimationFrame(tourFrame);
+    music.pause();
+    running = false;
+    run.textContent = position > 0 && position < duration ? "▶ Resume" : "▶ Play Meridian";
+    panel.setAttribute("aria-live", "polite");
+    $("caption").hidden = true;
+  }
+  function tick() {
+    if (!running) return;
+    position = music.currentTime;
+    const cue = seekTour(position);
+    const sentence = cue[2] + " " + cue[3].replaceAll("|", " ");
+    if ($("caption").textContent !== sentence) $("caption").textContent = sentence;
+    syncInputs();
+    render();
+    tourFrame = requestAnimationFrame(tick);
+  }
+  function exploreAt(t) {
+    position = t < 8 ? t * barSeconds("song") : firstHalf + (t - 8) * barSeconds("chorus");
+    stopTour();
+    st.t = t;
+    syncInputs();
+    render();
+  }
+  music.addEventListener("ended", () => { position = 0; stopTour(); });
+  $("sound").addEventListener("change", e => { music.muted = !e.target.checked; });
+  run.addEventListener("click", async () => {
+    if (running) { stopTour(); return; }
+    setMove(null);
+    for (const id of Object.keys(CTX)) delete CTX[id];
+    running = true;
+    panel.setAttribute("aria-live","off");
+    run.textContent = "Ⅱ Pause";
+    music.muted = !$("sound").checked;
+    music.currentTime = position;
+    try {
+      await music.play();
+      if (running) { $("caption").hidden = false; tick(); }
+    } catch (error) {
+      if (!running) return;
+      stopTour();
+      $("caption").textContent = "Audio unavailable. Drag the playhead or select an example to explore the score.";
+      $("caption").hidden = false;
+    }
+  });
+  P.forEach(part => $("subject").add(new Option(sheetName(part) + " · " + laneOf(part.lane).name + " · " + part.label, part.id)));
+  $("subject").addEventListener("change", e => choose(e.target.value));
+  document.querySelectorAll("[data-cue]").forEach(btn => btn.addEventListener("click", () => {
+    setMove(null);
+    delete CTX[btn.dataset.target];
+    choose(btn.dataset.target, Number(btn.dataset.cue));
+  }));
   function render() {
     if (queued) return;
     queued = true;
@@ -692,13 +848,18 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
       queued = false;
       svg.setAttribute("viewBox", "0 0 " + st.W + " " + st.H);
       svg.innerHTML = build();
-      tracePanel();
+      const key = [st.sel, barText(st.t), ctxOf(byId[st.sel])].join("/");
+      if (key !== lastPanel) { tracePanel(); lastPanel = key; }
+      for (const b of movesEl.querySelectorAll(".chip")) b.disabled = !byId[st.sel].top;
     });
   }
   function $(id) { return document.getElementById(id); }
   function syncInputs() {
     $("turn").value = st.yaw; $("tilt").value = st.pitch;
+    $("playhead").value = st.t;
     $("playheadOut").textContent = barText(st.t);
+    $("subject").value = st.sel;
+    document.querySelectorAll("[data-cue]").forEach(btn => btn.setAttribute("aria-pressed", btn.dataset.target === st.sel));
   }
   function flyTo(v) {
     cancelAnimationFrame(raf);
@@ -714,8 +875,8 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
   }
   $("viewPlane").addEventListener("click", function () { flyTo({ yaw: 0, pitch: Math.PI / 2 }); });
   $("viewLayers").addEventListener("click", function () { flyTo({ yaw: 0, pitch: 0.16 }); });
-  $("view3d").addEventListener("click", function () { flyTo({ yaw: -0.42, pitch: 0.38 }); });
-  $("playhead").addEventListener("input", function (e) { st.t = parseFloat(e.target.value); syncInputs(); render(); });
+  $("view3d").addEventListener("click", function () { flyTo({ yaw: -0.34, pitch: 0.30 }); });
+  $("playhead").addEventListener("input", function (e) { exploreAt(parseFloat(e.target.value)); });
   $("sep").addEventListener("input", function (e) { st.sep = parseFloat(e.target.value); render(); });
   $("turn").addEventListener("input", function (e) { cancelAnimationFrame(raf); st.yaw = parseFloat(e.target.value); render(); });
   $("tilt").addEventListener("input", function (e) { cancelAnimationFrame(raf); st.pitch = parseFloat(e.target.value); render(); });
@@ -723,14 +884,19 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
   $("showBelow").addEventListener("change", function (e) { st.below = e.target.checked; render(); });
 
   var movesEl = $("moves"), sayEl = $("moveSay");
+  function setMove(move) {
+    st.move = move ? move.id : null;
+    for (const btn of movesEl.querySelectorAll(".chip")) btn.setAttribute("aria-pressed", btn.id === "move-" + st.move);
+    sayEl.textContent = move ? move.say : "Choose an action to see where it applies. The example stays intact.";
+  }
   MOVES.forEach(function (m) {
     var bt = document.createElement("button");
     bt.type = "button"; bt.className = "chip"; bt.id = "move-" + m.id; bt.textContent = m.name;
     bt.setAttribute("aria-pressed", "false");
     bt.addEventListener("click", function () {
-      st.move = st.move === m.id ? null : m.id;
-      Array.prototype.forEach.call(movesEl.querySelectorAll(".chip"), function (c2) { c2.setAttribute("aria-pressed", c2 === bt && st.move ? "true" : "false"); });
-      sayEl.textContent = st.move ? m.say : "Every operation is a move in this space. Pick one to see where it acts on the selected block.";
+      stopTour();
+      if (m.id === "release" || m.id === "keep") choose("live", 11);
+      setMove(st.move === m.id ? null : m);
       render();
     });
     movesEl.insertBefore(bt, sayEl);
@@ -738,9 +904,9 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 
   panel.addEventListener("click", function (e) {
     var bt = e.target.closest("[data-sel]");
-    if (bt) { st.sel = bt.getAttribute("data-sel"); render(); return; }
+    if (bt) { choose(bt.dataset.sel); return; }
     var cx2 = e.target.closest("[data-ctx]");
-    if (cx2) { CTX[st.sel] = cx2.getAttribute("data-ctx"); render(); }
+    if (cx2) { CTX[st.sel] = cx2.dataset.ctx; exploreAt(st.t); }
   });
 
   var drag = null;
@@ -764,10 +930,13 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
       var el = document.elementFromPoint(e.clientX, e.clientY);
       var tp = el && el.closest ? el.closest("[data-p]") : null;
       var nd = el && el.closest ? el.closest("[data-n]") : null;
-      if (tp) { st.sel = tp.getAttribute("data-p"); render(); }
+      if (tp) { choose(tp.dataset.p); }
       else if (nd) {
-        var list = reaching(nd.getAttribute("data-n"));
-        if (list.length) { st.sel = list[(list.indexOf(byId[st.sel]) + 1) % list.length].id; render(); }
+        const node = nd.getAttribute("data-n");
+        const list = COND.some(c => c.ref === node)
+          ? P.filter(p => p.top && laneOf(p.lane).follows && conductorFor(p, "harmony", Math.max(p.s, Math.min(st.t, p.e - .25))).v === node)
+          : reaching(node);
+        if (list.length) choose(list[(list.indexOf(byId[st.sel]) + 1) % list.length].id);
       }
     }
     drag = null; svg.classList.remove("dragging");
@@ -777,10 +946,18 @@ button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px
 
   function measure() {
     var w = Math.max(300, Math.round(svg.clientWidth || svg.getBoundingClientRect().width || 900));
-    st.W = w; st.H = Math.round(clamp(w * 0.72, 340, 660));
-    svg.style.height = st.H + "px";
+    st.W = Math.max(920, w);
+    st.H = Math.min(Math.round(st.W * 0.72), 660);
+    svg.style.height = Math.round(st.H * w / st.W) + "px";
     render();
   }
+  $("expand").addEventListener("click", function () {
+    const zoom = svg.parentNode.classList.toggle("zoom");
+    this.setAttribute("aria-pressed", String(zoom));
+    this.textContent = zoom ? "Fit" : "Enlarge";
+    measure();
+    if (zoom) svg.parentNode.scrollLeft = (svg.clientWidth - svg.parentNode.clientWidth) / 2;
+  });
   if (window.ResizeObserver) new ResizeObserver(measure).observe(svg.parentNode);
   window.addEventListener("resize", measure);
   syncInputs();

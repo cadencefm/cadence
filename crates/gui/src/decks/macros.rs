@@ -1,35 +1,121 @@
-//! GPU Assignable Project Macros Deck (`gk`):
+//! GPU Assignable Project Macros Deck:
 //! 8-slot studio Macro console (`M1..M8`) with tactile 270° rotary arc gauges,
-//! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
+//! glowing live modulated ghost arcs when automated via `ParamRef::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{HitTarget, MacroHit};
 use crate::theme::{Color, Theme};
+use crate::widgets::layout_stack::CardShell;
+use crate::widgets::primitives::{draw_glass_top_sheen, draw_vertical_scrollbar};
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
-    MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
+    macro_window_start, ListZoom, MacroBindingView, MacroSlotView, MacrosDeckView, ParamTargetKind,
+    UiModeKind,
 };
-use std::f32::consts::PI;
 
-const ARC_START_RAD: f32 = 0.75 * PI; // 135° (7:30 clock position)
-const ARC_SWEEP_RAD: f32 = 1.50 * PI; // 270° clockwise sweep to 405° (4:30 clock position)
-const ARC_SEGMENTS: usize = 32;
-
-fn sample_arc(cx: f32, cy: f32, radius: f32, t0: f32, t1: f32, steps: usize) -> Vec<(f32, f32)> {
-    let n = steps.max(2);
-    let a0 = ARC_START_RAD + t0.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    let a1 = ARC_START_RAD + t1.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    (0..=n)
-        .map(|i| {
-            let f = i as f32 / n as f32;
-            let ang = a0 + (a1 - a0) * f;
-            (cx + radius * ang.cos(), cy + radius * ang.sin())
-        })
-        .collect()
+fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
+    let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
+    shell.shadow_offset_y = 2.0;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.16;
+    shell.sheen_inset_x = (radius + 4.0).max(8.0);
+    shell
 }
 
-fn arc_point(cx: f32, cy: f32, radius: f32, norm: f32) -> (f32, f32) {
-    let ang = ARC_START_RAD + norm.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    (cx + radius * ang.cos(), cy + radius * ang.sin())
+const BINDING_GAP: f32 = crate::metrics::LAYOUT_GAP;
+const PANEL_PAD_Y: f32 = 5.0;
+const PANEL_HEADER: f32 = 20.0;
+const ROWS_INSET: f32 = 4.0;
+const ROW_HEIGHT: f32 = 26.0;
+const SUMMARY_HEIGHT: f32 = 15.0;
+const GUTTER_W: f32 = 18.0;
+const CARD_PAD_Y: f32 = 6.0;
+const CARD_HEADER: f32 = 16.0;
+const NAME_HEIGHT: f32 = 17.0;
+const MIN_DIAL: f32 = 56.0;
+const MIN_STRIP: f32 = 2.0 * CARD_PAD_Y + CARD_HEADER + NAME_HEIGHT + 16.0;
+const NORMAL_STRIP: f32 =
+    2.0 * CARD_PAD_Y + CARD_HEADER + 2.0 * NAME_HEIGHT + MIN_DIAL + BINDING_GAP;
+
+/// All distances are measured inside the lens's normalized design bounds.
+#[derive(Clone, Copy)]
+struct MacroGeometry {
+    console_h: f32,
+    panel: Option<BindingGeometry>,
+    gap: f32,
+    slots: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BindingGeometry {
+    header: bool,
+    row_h: f32,
+    visible: usize,
+    footer: bool,
+}
+
+impl MacroGeometry {
+    fn new(w: f32, h: f32, total: usize, bindings: usize, zoom: ListZoom) -> Self {
+        // Reserve a complete binding row before spending height on the dial.
+        // The card's name and percentage remain available for a headerless list.
+        let requested_h = ROW_HEIGHT * zoom.vertical();
+        let available = h - BINDING_GAP - PANEL_PAD_Y * 2.0;
+        let min_row = requested_h.min(ROW_HEIGHT);
+        let (console_h, panel) = if available >= MIN_STRIP + min_row {
+            let heading_h = PANEL_HEADER + ROWS_INSET;
+            let header = available >= MIN_STRIP + min_row + heading_h;
+            let content_h = available - if header { heading_h } else { 0.0 };
+            let row_h = requested_h.min(content_h - MIN_STRIP);
+            let console_h = (h * 0.44).clamp(NORMAL_STRIP, 224.0).min(content_h - row_h);
+            let list_h = content_h - console_h;
+            let capacity = |height: f32| (height / row_h).floor().max(1.0) as usize;
+            let footer = bindings > capacity(list_h) && list_h >= 3.0 * row_h + SUMMARY_HEIGHT;
+            let visible = capacity(list_h - if footer { SUMMARY_HEIGHT } else { 0.0 });
+            (
+                console_h,
+                Some(BindingGeometry {
+                    header,
+                    row_h,
+                    visible,
+                    footer,
+                }),
+            )
+        } else {
+            (h, None)
+        };
+        let gap = if w >= 900.0 { 8.0 } else { 6.0 };
+        let min_card_w = 100.0 * zoom.horizontal();
+        let all_fit_w = total as f32 * min_card_w + total.saturating_sub(1) as f32 * gap;
+        let slots = if w >= all_fit_w {
+            total
+        } else {
+            let inner_w = (w - GUTTER_W * 2.0).max(min_card_w);
+            (((inner_w + gap) / (min_card_w + gap)).floor() as usize)
+                .max(1)
+                .min(total)
+        };
+        Self {
+            console_h,
+            panel,
+            gap,
+            slots,
+        }
+    }
+}
+
+pub(crate) fn update_macros_viewport(
+    app: &mut cadence_app::App,
+    tile: cadence_app::layout::TileId,
+    w: f32,
+    h: f32,
+) {
+    let Some((zoom, bindings)) = app.macro_viewport_context(tile) else {
+        return;
+    };
+    let geometry = MacroGeometry::new(w, h, cadence_app::view::MAX_PROJECT_MACROS, bindings, zoom);
+    let rows = geometry.panel.map_or(1, |p| p.visible);
+    app.set_macros_viewport(tile, geometry.slots, rows);
 }
 
 pub fn draw_macros(
@@ -41,8 +127,9 @@ pub fn draw_macros(
     theme: &Theme,
 ) {
     let subtitle = format!(
-        "{}/8 active  ·  {} binding{}{}",
+        "{}/{} active  ·  {} binding{}{}",
         view.active_count,
+        view.slots.len(),
         view.total_bindings,
         if view.total_bindings == 1 { "" } else { "s" },
         if view.recording { "  ·  ● REC" } else { "" }
@@ -59,93 +146,43 @@ pub fn draw_macros(
         },
         theme,
     );
-    if inner.w < 180.0 || inner.h < 100.0 {
-        return;
-    }
-    dl.push_clip(inner);
-
-    let body = inner;
-
-    // Split top 1D horizontal Macro strip (M1–M8) and bottom scrollable Selected Macro Bindings panel.
-    let console_h = if body.h >= 240.0 {
-        (body.h * 0.44).clamp(148.0, 224.0)
-    } else {
-        body.h
-    };
-    let (console_rect, lower_raw) = body.split_top(console_h);
-
-    let dial_focused = focused && view.selected_binding.is_none();
-    draw_macro_console(dl, console_rect, view, dial_focused, theme);
-
-    if lower_raw.h >= 72.0 {
-        let bindings_rect = Rect::new(
-            lower_raw.x,
-            lower_raw.y + 8.0,
-            lower_raw.w,
-            (lower_raw.h - 8.0).max(0.0),
-        );
-        if let Some(selected) = view.slots.get(view.selected_index) {
-            draw_bindings_panel(dl, bindings_rect, selected, theme);
+    dl.with_lens_geometry(inner, theme, |dl, body, theme| {
+        if body.w < 120.0 || body.h < MIN_STRIP {
+            return;
         }
-    }
-
-    dl.pop_clip();
-}
-
-/// Compute horizontal `(first_slot, visible_slots)` window keeping `selected` in view
-/// across a single horizontal row of `total` slots without wrapping into a 2D grid.
-fn macro_strip_window(
-    area_w: f32,
-    total: usize,
-    selected: usize,
-    min_card_w: f32,
-    gap: f32,
-    gutter_w: f32,
-) -> (usize, usize, bool) {
-    if total == 0 {
-        return (0, 0, false);
-    }
-    let all_fit_w = total as f32 * min_card_w + (total.saturating_sub(1)) as f32 * gap;
-    if area_w >= all_fit_w {
-        return (0, total, false);
-    }
-    let inner_w = (area_w - gutter_w * 2.0).max(min_card_w);
-    let visible = (((inner_w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total);
-    let first = centered_window_start(selected, total, visible);
-    (first, visible, visible < total)
-}
-
-/// Compute vertical `(first_row, visible_rows)` window for the Bindings list keeping
-/// `selected` centered/visible when the list exceeds the panel viewport.
-fn bindings_scroll_window(total: usize, selected: Option<usize>, visible: usize) -> usize {
-    match selected {
-        Some(sel) => centered_window_start(sel, total, visible),
-        None => 0,
-    }
+        let selected = view.slots.get(view.selected_index);
+        let geometry = MacroGeometry::new(
+            body.w,
+            body.h,
+            view.slots.len(),
+            selected.map_or(0, |slot| slot.bindings.len()),
+            view.zoom,
+        );
+        let (console, lower) = body.split_top(geometry.console_h);
+        draw_macro_console(dl, console, view, geometry, focused, theme);
+        if let (Some(panel), Some(slot)) = (geometry.panel, selected) {
+            let (_, list) = lower.split_top(BINDING_GAP);
+            draw_bindings_panel(dl, list, slot, view.binding_scroll, panel, theme);
+        }
+    });
 }
 
 fn draw_macro_console(
     dl: &mut DisplayList,
     area: Rect,
     view: &MacrosDeckView,
-    dial_focused: bool,
+    geometry: MacroGeometry,
+    deck_focused: bool,
     theme: &Theme,
 ) {
-    const MIN_CARD_W: f32 = 100.0;
-    const GUTTER_W: f32 = 18.0;
-    let total = view.slots.len().min(8);
+    let total = view.slots.len();
     if total == 0 {
         return;
     }
-    let gap = if area.w >= 900.0 { 8.0 } else { 6.0 };
-    let (first, visible, scrollable) = macro_strip_window(
-        area.w,
-        total,
-        view.selected_index,
-        MIN_CARD_W,
-        gap,
-        GUTTER_W,
-    );
+    let visible = geometry.slots;
+    let scrollable = visible < total;
+    let gap = geometry.gap;
+    let first = macro_window_start(total, Some(view.selected_index), view.strip_scroll, visible);
     let strip = if scrollable {
         Rect::new(
             area.x + GUTTER_W,
@@ -167,6 +204,22 @@ fn draw_macro_console(
             GUTTER_W - 2.0,
             area.h,
         );
+        if has_left {
+            dl.push_hit_rect(
+                left_r,
+                HitTarget::Macros(MacroHit::ScrollStrip {
+                    target_first: first.saturating_sub(1),
+                }),
+            );
+        }
+        if has_right {
+            dl.push_hit_rect(
+                right_r,
+                HitTarget::Macros(MacroHit::ScrollStrip {
+                    target_first: (first + 1).min(total.saturating_sub(visible)),
+                }),
+            );
+        }
         dl.text(
             left_r,
             "◀",
@@ -175,7 +228,7 @@ fn draw_macro_console(
             if has_left {
                 theme.accent.focus
             } else {
-                theme.text.muted.with_alpha(0.32)
+                theme.dimmed(theme.text.muted, theme.opacity.ghost)
             },
             TextAlign::Center,
         );
@@ -187,14 +240,14 @@ fn draw_macro_console(
             if has_right {
                 theme.accent.focus
             } else {
-                theme.text.muted.with_alpha(0.32)
+                theme.dimmed(theme.text.muted, theme.opacity.ghost)
             },
             TextAlign::Center,
         );
     }
 
     let card_w = ((strip.w - gap * (visible.saturating_sub(1)) as f32) / visible as f32).max(40.0);
-    let card_h = strip.h.max(52.0);
+    let card_h = strip.h;
 
     for (vis_col, slot) in view
         .slots
@@ -210,7 +263,7 @@ fn draw_macro_console(
             card_w,
             card_h,
         );
-        draw_macro_card(dl, rect, slot, slot.selected && dial_focused, theme);
+        draw_macro_card(dl, rect, slot, slot.active_edit && deck_focused, theme);
     }
 }
 
@@ -218,61 +271,83 @@ fn draw_macro_card(
     dl: &mut DisplayList,
     rect: Rect,
     slot: &MacroSlotView,
-    dial_focused: bool,
+    active_edit: bool,
     theme: &Theme,
 ) {
     let accent = theme.track_color(usize::from(slot.index));
     let automated = slot.effective_value.is_some();
-    let card_bg = if slot.learning {
-        theme.surface.recessed.mix(theme.accent.warning_key, 0.22)
-    } else if slot.selected {
-        theme.surface.recessed.mix(accent, 0.20)
-    } else if slot.configured {
-        theme.surface.recessed
-    } else {
-        theme.surface.recessed.with_alpha(0.62)
-    };
     let border_col = if slot.learning {
-        theme.accent.warning_key
-    } else if dial_focused {
-        theme.accent.focus
+        theme.focus_ring(theme.accent.warning_key)
+    } else if active_edit {
+        theme.focus_ring(theme.accent.focus)
     } else if slot.selected {
-        accent.with_alpha(0.70)
-    } else if automated {
-        theme.accent.modulation.with_alpha(0.70)
-    } else if slot.configured {
-        theme.border.hairline
+        theme.subtle_border(accent)
     } else {
-        theme.border.subtle
+        theme.border.hairline
     };
-    let border_w = if slot.selected || slot.learning {
+    let border_w = if active_edit || slot.learning {
         1.8
+    } else if slot.selected {
+        1.2
     } else {
         1.0
     };
     let glow = if slot.learning {
         0.34
-    } else if dial_focused {
+    } else if active_edit {
         0.26
     } else if slot.selected {
-        0.14
+        0.08
     } else if automated {
         0.12
     } else {
         0.0
     };
-    dl.panel(rect, card_bg, border_col, theme.radii.panel, border_w, glow);
 
-    let inner = rect.inset(7.0, 6.0);
+    let inner = if slot.learning || slot.selected || active_edit || automated {
+        let tint_accent = if slot.learning {
+            theme.accent.warning_key
+        } else if automated && !slot.selected {
+            theme.accent.modulation
+        } else {
+            accent
+        };
+        let (fill_top, fill_bot, _) =
+            theme.card_surface(tint_accent, true, active_edit || slot.learning);
+        let shadow = Rect::new(rect.x - 0.5, rect.y + 2.0, rect.w + 1.0, rect.h + 0.25);
+        dl.rounded(shadow, theme.scrim(0.18), theme.radii.panel + 0.5);
+        dl.quad_full(
+            rect,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(theme.radii.panel)
+                .with_border(border_col, border_w)
+                .with_emissive(glow),
+        );
+        draw_glass_top_sheen(dl, rect, theme.radii.panel + 2.0, theme.glass.highlight);
+        rect.inset(7.0, CARD_PAD_Y)
+    } else {
+        let mut shell =
+            macro_glass_shell(theme.radii.panel, 7.0, CARD_PAD_Y).with_border(border_col);
+        if !slot.configured {
+            shell.opacity = 0.72;
+            shell.shadow_alpha = 0.10;
+        }
+        shell.draw(dl, rect, theme)
+    };
+    dl.push_hit_rect(rect, HitTarget::Macros(MacroHit::Dial(slot.index)));
     if inner.w < 24.0 || inner.h < 34.0 {
         return;
     }
 
-    // 1. Top row: M1..M8 index pill on left, LEARN / CC badge on right.
-    let (top_row, rest) = inner.split_top(16.0);
+    // 1. Top row: M1..M8 index pill + clickable/draggable `⊕` mod-assign handle on left,
+    // LEARN / CC / MOD badge on right.
+    let (top_row, rest) = inner.split_top(CARD_HEADER);
+    let idx_label = format!("M{}", usize::from(slot.index) + 1);
+    let idx_w =
+        (idx_label.chars().count() as f32 * theme.char_width(theme.font.small)).ceil() + 2.0;
     dl.text(
-        top_row,
-        format!("M{}", usize::from(slot.index) + 1),
+        Rect::new(top_row.x, top_row.y, idx_w, top_row.h),
+        idx_label,
         theme.font.small,
         true,
         if slot.configured || slot.selected {
@@ -282,109 +357,118 @@ fn draw_macro_card(
         },
         TextAlign::Left,
     );
-    let badge_cw = theme.char_width(theme.font.small - 1.5);
-    let max_badge = ((top_row.w - 28.0) / badge_cw).max(3.0) as usize;
-    if slot.learning {
-        dl.text(
-            top_row,
-            trim_label("◉ LEARN", max_badge),
-            theme.font.small - 1.5,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Right,
+    let assign_w = theme.scale_px(16.0);
+    let assign_h = (top_row.h - 1.0).clamp(12.0, 16.0);
+    let assign_x = top_row.x + idx_w + 6.0;
+    let badge_reserve_left = if assign_x + assign_w <= top_row.right() - 2.0 {
+        let ar = Rect::new(
+            assign_x,
+            top_row.y + (top_row.h - assign_h) * 0.5,
+            assign_w,
+            assign_h,
         );
-    } else if let Some(cc) = &slot.midi_badge {
-        dl.text(
-            top_row,
-            trim_label(cc, max_badge),
-            theme.font.small - 1.5,
-            false,
-            theme.accent.warning_key,
-            TextAlign::Right,
+        let has_bindings = !slot.bindings.is_empty();
+        let (abg, abdr, afg) = if has_bindings || slot.selected {
+            theme.pill_colors(theme.accent.modulation, slot.selected)
+        } else {
+            (
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.text.muted,
+            )
+        };
+        dl.panel(
+            ar,
+            abg,
+            abdr,
+            theme.radii.badge,
+            theme.stroke.hairline,
+            theme.glow.none,
         );
-    } else if automated {
-        dl.text(
-            top_row,
-            if slot.live_value { "LIVE" } else { "MOD" },
-            theme.font.small - 1.5,
-            true,
-            if slot.live_value {
-                theme.accent.warning_key
-            } else {
-                theme.accent.modulation
-            },
-            TextAlign::Right,
-        );
+        dl.text(ar, "⊕", theme.font.micro, true, afg, TextAlign::Center);
+        dl.push_hit_rect(ar, HitTarget::Macros(MacroHit::AssignHandle(slot.index)));
+        ar.right() + 4.0
+    } else {
+        top_row.x + idx_w + 4.0
+    };
+    let badge_rect = Rect::new(
+        badge_reserve_left,
+        top_row.y,
+        (top_row.right() - badge_reserve_left).max(0.0),
+        top_row.h,
+    );
+    let badge_cw = theme.char_width(theme.font.micro).max(1.0);
+    let max_badge = (badge_rect.w / badge_cw).floor() as usize;
+    if max_badge >= 2 {
+        if slot.learning {
+            dl.text(
+                badge_rect,
+                trim_label("◉ LEARN", max_badge),
+                theme.font.micro,
+                true,
+                theme.accent.warning_key,
+                TextAlign::Right,
+            );
+        } else if let Some(cc) = &slot.midi_badge {
+            dl.text(
+                badge_rect,
+                trim_label(cc, max_badge),
+                theme.font.micro,
+                false,
+                theme.accent.warning_key,
+                TextAlign::Right,
+            );
+        } else if automated {
+            dl.text(
+                badge_rect,
+                if slot.live_value { "LIVE" } else { "MOD" },
+                theme.font.micro,
+                true,
+                if slot.live_value {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.modulation
+                },
+                TextAlign::Right,
+            );
+        }
     }
 
     // 2. Bottom text block: custom name + target count / mod badge.
-    let footer_h = if rest.h >= 84.0 { 34.0 } else { 24.0 };
+    let footer_h = if rest.h >= MIN_DIAL + 2.0 * NAME_HEIGHT {
+        2.0 * NAME_HEIGHT
+    } else {
+        NAME_HEIGHT
+    };
     let (dial_area, footer) = rest.split_bottom(footer_h);
 
     // 3. Center tactile 270° rotary arc gauge (falls back cleanly to horizontal bar if very short).
     let display_val = slot.effective_value.unwrap_or(slot.value);
-    if dial_area.h >= 56.0 && dial_area.w >= 54.0 {
+    if dial_area.h >= MIN_DIAL && dial_area.w >= 54.0 {
         let cx = dial_area.x + dial_area.w * 0.5;
         let cy = dial_area.y + dial_area.h * 0.52;
         let radius = ((dial_area.w.min(dial_area.h)) * 0.40).clamp(18.0, 44.0);
         let stroke = (radius * 0.14).clamp(3.2, 5.4);
 
-        // Background track rail (270°).
-        let track_pts = sample_arc(cx, cy, radius, 0.0, 1.0, ARC_SEGMENTS);
-        dl.polyline(&track_pts, stroke, theme.border.hairline, 0.0, None);
-
-        // Authored static arc.
-        if slot.value > 0.004 {
-            let val_steps = ((slot.value * ARC_SEGMENTS as f32).ceil() as usize).max(2);
-            let val_pts = sample_arc(cx, cy, radius, 0.0, slot.value, val_steps);
-            let static_col = if automated {
-                accent.with_alpha(0.42)
-            } else {
-                accent
-            };
-            let static_glow = if automated { 0.08 } else { 0.30 };
-            dl.polyline(&val_pts, stroke, static_col, static_glow, None);
-        }
-
-        // Static knob pointer tick on inner perimeter.
-        let p_in = arc_point(cx, cy, (radius - stroke * 1.45).max(4.0), slot.value);
-        let p_out = arc_point(cx, cy, radius + 0.5, slot.value);
-        dl.polyline(
-            &[p_in, p_out],
-            2.0,
-            if slot.configured {
-                theme
-                    .text
-                    .primary
-                    .with_alpha(if automated { 0.55 } else { 0.92 })
-            } else {
-                theme.text.muted
+        draw_rotary_dial(
+            dl,
+            &RotaryDialSpec {
+                cx,
+                cy,
+                radius,
+                stroke,
+                base_norm: slot.value,
+                effective_norm: slot.effective_value,
+                bipolar: false,
+                show_inner_cap: false,
+                mod_from_origin: true,
+                rim_dot_only: true,
+                disabled: false,
+                active: slot.configured || slot.selected,
+                accent,
             },
-            0.0,
-            None,
+            theme,
         );
-
-        // Glowing live modulated ghost arc + dot when automated via `ParamAddress::Macro`.
-        if let Some(eff) = slot.effective_value {
-            if eff > 0.004 {
-                let eff_steps = ((eff * ARC_SEGMENTS as f32).ceil() as usize).max(2);
-                let eff_pts = sample_arc(cx, cy, radius + stroke * 0.72, 0.0, eff, eff_steps);
-                dl.polyline(
-                    &eff_pts,
-                    (stroke * 0.62).max(2.2),
-                    theme.accent.modulation,
-                    0.52,
-                    None,
-                );
-            }
-            let (gx, gy) = arc_point(cx, cy, radius + stroke * 0.72, eff);
-            dl.rounded_glow(
-                Rect::new(gx - 3.5, gy - 3.5, 7.0, 7.0),
-                theme.accent.modulation,
-                3.5,
-                0.70,
-            );
-        }
 
         // Centered live percentage readout inside the dial.
         let pct_h = 16.0;
@@ -416,7 +500,7 @@ fn draw_macro_card(
             dl.text(
                 Rect::new(dial_area.x, cy + 7.0, dial_area.w, 12.0),
                 if slot.live_value { "LIVE" } else { "MOD" },
-                theme.font.small - 2.0,
+                theme.font.micro,
                 true,
                 if slot.live_value {
                     theme.accent.warning_key
@@ -427,13 +511,31 @@ fn draw_macro_card(
             );
         }
     } else {
-        // Ultra-compact horizontal bar fallback for tiny split heights.
+        // Even the shortest split keeps the current percentage alongside the rail.
+        let (meter, value) = dial_area.split_right(theme.char_width(theme.font.small) * 5.0);
+        dl.text(
+            value,
+            format!("{:.0}%", display_val * 100.0),
+            theme.font.small,
+            true,
+            if automated {
+                theme.accent.modulation
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Right,
+        );
         let bar_y = dial_area.y + (dial_area.h - 8.0).max(0.0) * 0.5;
-        let rail = Rect::new(dial_area.x, bar_y, dial_area.w, 6.0);
+        let rail = Rect::new(meter.x, bar_y, meter.w, 6.0);
         dl.rounded(rail, theme.meter.track_bg, 3.0);
         let fw = rail.w * slot.value.clamp(0.0, 1.0);
         if fw > 0.5 {
-            dl.rounded_glow(Rect::new(rail.x, rail.y, fw, rail.h), accent, 3.0, 0.20);
+            dl.rounded_glow(
+                Rect::new(rail.x, rail.y, fw, rail.h),
+                accent,
+                3.0,
+                theme.glow.active,
+            );
         }
         if let Some(eff) = slot.effective_value {
             let gx = rail.x + rail.w * eff.clamp(0.0, 1.0);
@@ -441,7 +543,7 @@ fn draw_macro_card(
                 Rect::new(gx - 2.5, rail.y - 2.0, 5.0, rail.h + 4.0),
                 theme.accent.modulation,
                 2.5,
-                0.55,
+                theme.glow.active,
             );
         }
     }
@@ -449,7 +551,7 @@ fn draw_macro_card(
     // 4. Footer: Custom Macro Name + binding/mod summary.
     let name_cw = theme.char_width(theme.font.small);
     let max_name = (footer.w / name_cw).max(3.0) as usize;
-    let (name_row, sub_row) = footer.split_top(17.0);
+    let (name_row, sub_row) = footer.split_top(NAME_HEIGHT);
     dl.text(
         name_row,
         trim_label(&slot.name, max_name),
@@ -463,7 +565,7 @@ fn draw_macro_card(
         TextAlign::Center,
     );
     if sub_row.h >= 12.0 {
-        let sub_text = if let Some(pat) = &slot.mod_pattern_name {
+        let sub_text = if let Some(pat) = &slot.driver_label {
             if slot.live_value {
                 format!("◆ live · {pat}")
             } else {
@@ -480,12 +582,12 @@ fn draw_macro_card(
         } else {
             "empty".into()
         };
-        let sub_cw = theme.char_width(theme.font.small - 1.5);
+        let sub_cw = theme.char_width(theme.font.micro);
         let max_sub = (sub_row.w / sub_cw).max(4.0) as usize;
         dl.text(
             sub_row,
             trim_label(&sub_text, max_sub),
-            theme.font.small - 1.5,
+            theme.font.micro,
             automated,
             if automated {
                 theme.accent.modulation
@@ -499,27 +601,110 @@ fn draw_macro_card(
     }
 }
 
-fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
+fn target_kind_color(kind: ParamTargetKind, theme: &Theme) -> Color {
     theme.macro_target_color(kind)
 }
 
-fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, theme: &Theme) {
+fn draw_bindings_panel(
+    dl: &mut DisplayList,
+    area: Rect,
+    slot: &MacroSlotView,
+    binding_scroll: Option<usize>,
+    geometry: BindingGeometry,
+    theme: &Theme,
+) {
     let accent = theme.track_color(usize::from(slot.index));
-    dl.panel(
-        area,
-        theme.surface.recessed,
-        theme.border.subtle,
-        theme.radii.panel,
-        1.0,
-        0.0,
-    );
-    let inner = area.inset(10.0, 7.0);
-    if inner.w < 120.0 || inner.h < 36.0 {
+    let inner = macro_glass_shell(theme.radii.panel, 10.0, PANEL_PAD_Y).draw(dl, area, theme);
+    let rows_rect = if geometry.header {
+        draw_binding_header(dl, inner, slot, theme)
+    } else {
+        inner
+    };
+    if slot.bindings.is_empty() {
+        let idx1 = usize::from(slot.index) + 1;
+        dl.text(
+            rows_rect,
+            format!("M{idx1} has no parameter bindings."),
+            theme.font.small,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+        );
         return;
     }
 
+    let row_h = geometry.row_h;
+    let total = slot.bindings.len();
+    let visible = geometry.visible;
+    let (mut list_rect, footer_rect) = if geometry.footer {
+        let (top, bottom) = rows_rect.split_bottom(SUMMARY_HEIGHT);
+        (top, Some(bottom))
+    } else {
+        (rows_rect, None)
+    };
+    let selected_idx = slot.bindings.iter().position(|b| b.selected);
+    let first = macro_window_start(total, selected_idx, binding_scroll, visible);
+    let automated = slot.effective_value.is_some();
+
+    if total > visible {
+        let (rows, gutter) = list_rect.split_right(theme.space.sm);
+        let (_, track) = gutter.split_right(theme.space.xs);
+        draw_vertical_scrollbar(dl, track, first, visible, total, accent, theme);
+        list_rect = rows;
+    }
+    dl.with_clip(list_rect, |dl| {
+        for (vis_i, b) in slot.bindings.iter().skip(first).take(visible).enumerate() {
+            let r = Rect::new(
+                list_rect.x,
+                list_rect.y + vis_i as f32 * row_h,
+                list_rect.w,
+                row_h - 3.0,
+            );
+            draw_binding_row(
+                dl,
+                r,
+                b,
+                BindingRowStyle {
+                    vis_index: first + vis_i,
+                    accent,
+                    automated,
+                },
+                theme,
+            );
+            dl.push_hit_rect(
+                r,
+                HitTarget::Macros(MacroHit::BindingRow {
+                    macro_index: slot.index,
+                    binding_index: first + vis_i,
+                }),
+            );
+        }
+    });
+
+    if let Some(foot) = footer_rect {
+        let shown_end = (first + visible).min(total);
+        let up = if first > 0 { "▲ " } else { "" };
+        let dn = if shown_end < total { " ▼" } else { "" };
+        dl.text(
+            foot,
+            format!("{up}showing #{}–#{shown_end} of {total}{dn}", first + 1),
+            theme.font.micro,
+            false,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+    }
+}
+
+fn draw_binding_header(
+    dl: &mut DisplayList,
+    inner: Rect,
+    slot: &MacroSlotView,
+    theme: &Theme,
+) -> Rect {
+    let accent = theme.track_color(usize::from(slot.index));
     // Header row inside bindings matrix.
-    let (hdr, list_area) = inner.split_top(22.0);
+    let (hdr, list_area) = inner.split_top(PANEL_HEADER);
     let hdr_left = format!(
         "M{}  ·  {}   ({} BINDING{})",
         usize::from(slot.index) + 1,
@@ -531,7 +716,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
     let cw = theme.char_width(theme.font.small);
     dl.text(
         hdr_l,
-        trim_label(&hdr_left, (hdr_l.w / cw).max(8.0) as usize),
+        trim_label(&hdr_left, (hdr_l.w / cw) as usize),
         theme.font.small,
         true,
         accent,
@@ -539,7 +724,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
     );
 
     let right_info =
-        if let Some((eff, pat)) = slot.effective_value.zip(slot.mod_pattern_name.as_deref()) {
+        if let Some((eff, pat)) = slot.effective_value.zip(slot.driver_label.as_deref()) {
             if slot.live_value {
                 format!("LIVE VALUE {:.0}%  ·  OVER {}", eff * 100.0, pat)
             } else {
@@ -555,8 +740,11 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
         };
     dl.text(
         hdr_r,
-        trim_label(&right_info, (hdr_r.w / cw).max(8.0) as usize),
-        theme.font.small - 0.5,
+        trim_label(
+            &right_info,
+            (hdr_r.w / theme.char_width(theme.font.caption)) as usize,
+        ),
+        theme.font.caption,
         slot.effective_value.is_some(),
         if slot.effective_value.is_some() {
             theme.accent.modulation
@@ -572,75 +760,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
         theme.border.subtle,
     );
 
-    let rows_rect = Rect::new(
-        list_area.x,
-        list_area.y + 5.0,
-        list_area.w,
-        (list_area.h - 5.0).max(0.0),
-    );
-    if slot.bindings.is_empty() {
-        let idx1 = usize::from(slot.index) + 1;
-        dl.text(
-            rows_rect,
-            format!(
-                "No parameter bindings on M{idx1} · press a to bind a parameter · r to rename · e for modulation"
-            ),
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        return;
-    }
-
-    let row_h = 26.0;
-    let total = slot.bindings.len();
-    let max_rows_full = (rows_rect.h / row_h).floor().max(1.0) as usize;
-    let needs_scroll = total > max_rows_full;
-    let (list_rect, footer_rect) = if needs_scroll && rows_rect.h >= row_h + 16.0 {
-        let (top, bot) = rows_rect.split_bottom(15.0);
-        (top, Some(bot))
-    } else {
-        (rows_rect, None)
-    };
-    let visible = (list_rect.h / row_h).floor().max(1.0) as usize;
-    let selected_idx = slot.bindings.iter().position(|b| b.selected);
-    let first = bindings_scroll_window(total, selected_idx, visible);
-    let automated = slot.effective_value.is_some();
-
-    for (vis_i, b) in slot.bindings.iter().skip(first).take(visible).enumerate() {
-        let r = Rect::new(
-            list_rect.x,
-            list_rect.y + vis_i as f32 * row_h,
-            list_rect.w,
-            row_h - 3.0,
-        );
-        draw_binding_row(
-            dl,
-            r,
-            b,
-            BindingRowStyle {
-                vis_index: first + vis_i,
-                accent,
-                automated,
-            },
-            theme,
-        );
-    }
-
-    if let Some(foot) = footer_rect {
-        let shown_end = (first + visible).min(total);
-        let up = if first > 0 { "▲ " } else { "" };
-        let dn = if shown_end < total { " ▼" } else { "" };
-        dl.text(
-            foot,
-            format!("{up}showing #{}–#{shown_end} of {total}{dn}", first + 1),
-            theme.font.small - 1.5,
-            false,
-            theme.text.muted,
-            TextAlign::Right,
-        );
-    }
+    list_area.split_top(ROWS_INSET).1
 }
 
 #[derive(Clone, Copy)]
@@ -663,24 +783,25 @@ fn draw_binding_row(
         automated,
     } = style;
     if b.selected {
+        let (sbg, _, _) = theme.row_colors(true, false);
         dl.panel(
             r,
-            theme.surface.selection,
-            theme.accent.focus,
+            sbg,
+            theme.focus_ring(theme.accent.focus),
             theme.radii.badge,
-            1.4,
+            theme.stroke.focus,
             theme.glow.focus_border,
         );
     } else if vis_i % 2 == 1 {
         dl.rounded(
             r,
-            theme.surface.elevated.with_alpha(0.50),
+            theme.dimmed(theme.surface.elevated, theme.opacity.muted),
             theme.radii.badge,
         );
     } else {
         dl.rounded(
             r,
-            theme.surface.elevated.with_alpha(0.24),
+            theme.dimmed(theme.surface.elevated, theme.opacity.faint),
             theme.radii.badge,
         );
     }
@@ -697,13 +818,47 @@ fn draw_binding_row(
     };
     let name_x = r.x + idx_w + kind_w + 14.0;
     let right_block_w = range_w + bar_w + val_w + if bar_w > 0.0 { 28.0 } else { 18.0 };
-    let name_w = (r.right() - name_x - right_block_w).max(60.0);
+    let name_w = r.right() - name_x - right_block_w;
+    // A narrow vertical split gives the target and current value priority
+    // over the kind badge and range trace. Keep the inversion direction.
+    let (label, value) = r
+        .inset(theme.space.xs, 0.0)
+        .split_right(val_w.min(r.w * 0.38));
+    dl.text(
+        value,
+        trim_label(&b.current_display, (value.w / cw).floor() as usize),
+        theme.font.small,
+        true,
+        if automated {
+            theme.accent.modulation
+        } else {
+            theme.text.primary
+        },
+        TextAlign::Right,
+    );
+    if name_w < cw * 9.0 {
+        let direction = if b.inverted { " ↓" } else { "" };
+        let name = format!("#{}{}  {}", b.index + 1, direction, b.target_name);
+        dl.text(
+            label,
+            trim_label(&name, (label.w / cw).floor() as usize),
+            theme.font.small,
+            true,
+            if b.inverted {
+                theme.accent.warning_key
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Left,
+        );
+        return;
+    }
 
     // 1. 1-based binding index (`#1`).
     dl.text(
         Rect::new(r.x + 6.0, r.y, idx_w, r.h),
         format!("#{}", b.index + 1),
-        theme.font.small - 0.5,
+        theme.font.caption,
         false,
         theme.text.muted,
         TextAlign::Left,
@@ -712,20 +867,21 @@ fn draw_binding_row(
     // 2. Kind badge pill (`RACK`, `MOD`, `CABLE`, `ZONE`, `FX`, `CH`, `SEND`).
     let kcol = target_kind_color(b.target_kind, theme);
     let krect = Rect::new(r.x + idx_w + 4.0, r.y + 3.0, kind_w, r.h - 6.0);
+    let (kbg, kbdr, kfg) = theme.pill_colors(kcol, false);
     dl.panel(
         krect,
-        kcol.with_alpha(0.16),
-        kcol.with_alpha(0.65),
+        kbg,
+        kbdr,
         theme.radii.badge,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     dl.text(
         krect,
         b.target_kind.badge(),
-        theme.font.small - 1.5,
+        theme.font.micro,
         true,
-        kcol,
+        kfg,
         TextAlign::Center,
     );
 
@@ -746,31 +902,27 @@ fn draw_binding_row(
     } else {
         format!("{} → {}", b.min_display, b.max_display)
     };
-    let range_font = theme.font.small - 0.5;
+    let range_font = theme.font.caption;
     let range_cw = theme.char_width(range_font);
-    let range_col = if b.inverted {
-        theme.accent.warning_key
-    } else {
-        theme.accent.focus
-    };
     if b.inverted {
         let pill_w = (range_text.chars().count() as f32 * range_cw + 16.0).clamp(112.0, range_w);
         let inv_pill = Rect::new(rx + range_w - pill_w, r.y + 2.5, pill_w, r.h - 5.0);
         let max_chars = ((pill_w - 8.0) / range_cw).max(6.0) as usize;
+        let (ibg, ibdr, ifg) = theme.pill_colors(theme.accent.warning_key, false);
         dl.panel(
             inv_pill,
-            theme.accent.warning_key.with_alpha(0.14),
-            theme.accent.warning_key.with_alpha(0.75),
+            ibg,
+            ibdr,
             theme.radii.badge,
-            1.0,
-            0.12,
+            theme.stroke.hairline,
+            theme.glow.subtle,
         );
         dl.text(
             inv_pill.inset(4.0, 0.0),
             trim_label(&range_text, max_chars),
             range_font,
             true,
-            range_col,
+            ifg,
             TextAlign::Center,
         );
     } else {
@@ -780,7 +932,7 @@ fn draw_binding_row(
             trim_label(&range_text, max_chars),
             range_font,
             false,
-            range_col,
+            theme.accent.focus,
             TextAlign::Right,
         );
     }
@@ -795,9 +947,9 @@ fn draw_binding_row(
         let sx = track.x + track.w * lo;
         let sw = (track.w * (hi - lo)).max(2.0);
         let span_col = if b.inverted {
-            theme.accent.warning_key.with_alpha(0.42)
+            theme.dimmed(theme.accent.warning_key, theme.opacity.muted)
         } else {
-            accent.with_alpha(0.38)
+            theme.dimmed(accent, theme.opacity.ghost)
         };
         dl.rounded(Rect::new(sx, track.y, sw, track.h), span_col, 3.5);
 
@@ -813,24 +965,13 @@ fn draw_binding_row(
             Rect::new(cur_x - 3.5, track.y - 2.0, 7.0, track.h + 4.0),
             dot_col,
             3.5,
-            if automated { 0.55 } else { 0.30 },
+            if automated {
+                theme.glow.active
+            } else {
+                theme.glow.subtle
+            },
         );
-        rx += bar_w + 8.0;
     }
-
-    // 6. Right-aligned live evaluated native value readout (`2.45 kHz`, `L45`, `72%`).
-    dl.text(
-        Rect::new(rx, r.y, (r.right() - rx - 6.0).max(32.0), r.h),
-        trim_label(&b.current_display, (val_w / cw).max(5.0) as usize),
-        theme.font.small,
-        true,
-        if automated {
-            theme.accent.modulation
-        } else {
-            theme.text.primary
-        },
-        TextAlign::Right,
-    );
 }
 
 #[cfg(test)]
@@ -845,35 +986,35 @@ mod tests {
             Theme::studio_light(),
         ] {
             assert_eq!(
-                target_kind_color(MacroTargetKind::Rack, &theme),
+                target_kind_color(ParamTargetKind::Rack, &theme),
                 theme.accent.routing
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Module, &theme),
+                target_kind_color(ParamTargetKind::Module, &theme),
                 theme.accent.routing
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Cable, &theme),
+                target_kind_color(ParamTargetKind::Cable, &theme),
                 theme.accent.jam
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Zone, &theme),
+                target_kind_color(ParamTargetKind::Zone, &theme),
                 theme.accent.focus
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Effect, &theme),
+                target_kind_color(ParamTargetKind::Effect, &theme),
                 theme.accent.modulation
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Channel, &theme),
+                target_kind_color(ParamTargetKind::Out, &theme),
                 theme.accent.playhead
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Send, &theme),
+                target_kind_color(ParamTargetKind::Send, &theme),
                 theme.accent.warning_key
             );
-            // Every MacroTargetKind maps to a semantic accent color and non-empty badge.
-            for kind in MacroTargetKind::ALL {
+            // Every ParamTargetKind maps to a semantic accent color and non-empty badge.
+            for kind in ParamTargetKind::ALL {
                 assert!(!kind.badge().is_empty());
                 assert_ne!(
                     target_kind_color(kind, &theme),
@@ -892,7 +1033,7 @@ mod tests {
                     (0..12)
                         .map(|b| MacroBindingView {
                             index: b,
-                            target_kind: MacroTargetKind::Module,
+                            target_kind: ParamTargetKind::Module,
                             target_name: format!("TargetParam{b:02}"),
                             min_norm: 0.1,
                             max_norm: 0.9,
@@ -913,16 +1054,20 @@ mod tests {
                     name: format!("Slot{}", i + 1),
                     value: 0.5,
                     effective_value: None,
-                    mod_pattern_name: None,
+                    driver_label: None,
                     live_value: false,
                     midi_badge: None,
                     learning: false,
+                    active_edit: false,
                     selected: usize::from(i) == selected_slot,
                     bindings,
                 }
             })
             .collect();
         MacrosDeckView {
+            zoom: ListZoom::default(),
+            strip_scroll: None,
+            binding_scroll: None,
             slots,
             selected_index: selected_slot,
             selected_binding,
@@ -979,6 +1124,46 @@ mod tests {
                 && dl.base.texts.iter().any(|t| t.text == "▶"),
             "horizontal scroll indicators must render when < 8 slots fit"
         );
+    }
+
+    #[test]
+    fn compact_binding_retains_the_selected_target_and_its_value_without_overlap() {
+        let mut view = sample_macros_view(0, Some(9));
+        view.slots[0].bindings[9].inverted = true;
+        for height in [148.0, 196.0] {
+            let mut dl = DisplayList::new(320.0, height, 1.0);
+            draw_macros(
+                &mut dl,
+                Rect::new(0.0, 0.0, 320.0, height),
+                &view,
+                true,
+                UiModeKind::Normal,
+                &Theme::cadence_dark(),
+            );
+            let selected = dl
+                .hits()
+                .find_target(HitTarget::Macros(MacroHit::BindingRow {
+                    macro_index: 0,
+                    binding_index: 9,
+                }))
+                .expect("selected binding");
+            let in_row = dl
+                .base
+                .texts
+                .iter()
+                .filter(|text| !text.rect.intersect(selected.bounds).is_empty());
+            let target = in_row
+                .clone()
+                .find(|t| t.text.contains("TargetParam09"))
+                .expect("visible target");
+            let value = in_row
+                .clone()
+                .find(|t| t.text == "50%")
+                .expect("visible value");
+            assert!(target.text.contains('↓'));
+            assert!(target.rect.right() <= value.rect.x);
+            assert!(selected.bounds.h >= 18.0);
+        }
     }
 
     #[test]

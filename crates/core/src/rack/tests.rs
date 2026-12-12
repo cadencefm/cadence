@@ -2,14 +2,11 @@ use super::*;
 use crate::params::InstrumentParam;
 
 #[test]
-fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
-    // FilterMode: serde JSON matches slug(), and both "low_pass_6" and "low_pass6" parse cleanly.
+fn shared_enums_roundtrip_slug_label_and_parse_aliases() {
+    // FilterMode: both "low_pass_6" and "low_pass6" parse cleanly.
     for (i, &mode) in FilterMode::ALL.iter().enumerate() {
         assert_eq!(mode.to_index(), i);
         assert_eq!(FilterMode::from_index(i), mode);
-        let json = serde_json::to_string(&mode).unwrap();
-        assert_eq!(json, format!("\"{}\"", mode.slug()));
-        assert_eq!(serde_json::from_str::<FilterMode>(&json).unwrap(), mode);
         assert_eq!(FilterMode::parse(mode.slug()), Some(mode));
         assert_eq!(FilterMode::parse(mode.label()), Some(mode));
         assert_eq!(FilterMode::parse(&i.to_string()), Some(mode));
@@ -26,9 +23,6 @@ fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
     for (i, &rm) in ResonatorMode::ALL.iter().enumerate() {
         assert_eq!(rm.to_index(), i);
         assert_eq!(ResonatorMode::from_index(i), rm);
-        let json = serde_json::to_string(&rm).unwrap();
-        assert_eq!(json, format!("\"{}\"", rm.slug()));
-        assert_eq!(serde_json::from_str::<ResonatorMode>(&json).unwrap(), rm);
         assert_eq!(ResonatorMode::parse(rm.slug()), Some(rm));
         assert_eq!(ResonatorMode::parse(rm.label()), Some(rm));
     }
@@ -58,13 +52,11 @@ fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
     }
     for &tag in ModuleKindTag::ALL {
         assert_eq!(ModuleKindTag::parse(tag.slug()), Some(tag));
-        let json = serde_json::to_string(&tag).unwrap();
-        assert_eq!(json, format!("\"{}\"", tag.slug()));
     }
 }
 
 #[test]
-fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
+fn all_templates_and_demo_racks_validate_and_compile() {
     let racks = [
         ("default_synth", RackPatch::default_synth()),
         ("default_sampler", RackPatch::default_sampler()),
@@ -78,10 +70,6 @@ fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
     for (name, rack) in racks {
         rack.validate()
             .unwrap_or_else(|e| panic!("{name} failed validate: {e:#}"));
-        let json = serde_json::to_string_pretty(&rack).unwrap();
-        let parsed: RackPatch = serde_json::from_str(&json)
-            .unwrap_or_else(|e| panic!("{name} failed JSON roundtrip: {e:#}"));
-        assert_eq!(parsed, rack, "{name} JSON roundtrip mismatch");
         for zone in &rack.zones {
             let graph = compile_zone_graph(zone)
                 .unwrap_or_else(|e| panic!("{name} zone '{}' failed compile: {e:#}", zone.name));
@@ -314,11 +302,12 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
     let k2 = module_sample_key(1, 1, 2);
     let k3 = module_sample_key(1, 2, 1);
     let k4 = module_sample_key(2, 1, 1);
+    let k5 = module_sample_key((1u64 << 31) + 1, 1, 1);
     assert_ne!(k1, k2);
     assert_ne!(k1, k3);
     assert_ne!(k1, k4);
     assert_ne!(k2, k3);
-    assert!(k1 > (1u64 << 63));
+    assert_ne!(k1, k5);
 
     let entries = vec![
         (
@@ -373,6 +362,8 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules,
             cables,
@@ -467,5 +458,112 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     let g_mixed = compile_zone_graph(&z_mixed).unwrap();
     let res_slot_m = g_mixed.slot_for_module(2).unwrap() as u8;
     assert!(g_mixed.env_gated_vcas.is_empty());
+    assert!(!g_mixed.out_env_gated);
     assert!(g_mixed.post_gate_tail_slots.contains(&res_slot_m));
+    assert!(g_out.out_env_gated);
+    assert!(!g_chain.out_env_gated);
+    assert!(!g_dia.out_env_gated);
+
+    // 5. Post-VCA LoFi module is tracked in post_gate_tail_slots so ZOH tail settles cleanly.
+    let z_lofi = make_zone(
+        vec![
+            RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Vca", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(3, "Env", ModuleKind::Env(EnvModule::default())),
+            RackModule::new(4, "LoFi", ModuleKind::LoFi(LoFiModule::default())),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+            PatchCable::new(3, 2, 4, InPort::In, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let g_lofi = compile_zone_graph(&z_lofi).unwrap();
+    let lofi_slot = g_lofi.slot_for_module(4).unwrap() as u8;
+    assert!(g_lofi.post_gate_tail_slots.contains(&lofi_slot));
+}
+
+#[test]
+fn frame_based_sampler_params_honor_total_frames_and_zone_param_is_discrete() {
+    assert!(
+        (ModuleParam::SampleStart
+            .normalize_with_frames(1000.0, 4000)
+            .unwrap()
+            - 0.25)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (ModuleParam::SampleStart
+            .denormalize_with_frames(0.25, 4000)
+            .unwrap()
+            - 1000.0)
+            .abs()
+            < 1e-4
+    );
+    assert_eq!(
+        ModuleParam::SampleEnd.parse_value_native("end").unwrap(),
+        0.0
+    );
+    assert_eq!(
+        ModuleParam::SampleEnd.parse_value_native("FULL").unwrap(),
+        0.0
+    );
+    assert!((ModuleParam::SampleStart.parse_value("2000", 4000).unwrap() - 0.5).abs() < 1e-6);
+    assert_eq!(
+        ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
+        None
+    );
+
+    let mut smp = ModuleKind::Sampler(SamplerModule::default());
+    assert!(!smp.write_normalized(ModuleParam::SampleEnd, 0.5, 0));
+    assert_eq!(smp.read_native(ModuleParam::SampleEnd), Some(0.0));
+    assert!(smp.read_normalized(ModuleParam::SampleEnd, 0).is_none());
+
+    assert!(ZoneParam::VoiceMode.is_discrete());
+    assert!(ZoneParam::Legato.is_discrete());
+    assert!(!ZoneParam::Gain.is_discrete());
+    assert!(!ZoneParam::Pan.is_discrete());
+}
+
+#[test]
+fn rack_module_bypass_and_zone_mute_solo_invariants() {
+    let mut patch = RackPatch::default_synth();
+    let zone = &mut patch.zones[0];
+    // Out module cannot be bypassed.
+    let out_idx = zone
+        .modules
+        .iter()
+        .position(|m| m.kind.tag() == ModuleKindTag::Out)
+        .unwrap();
+    zone.modules[out_idx].bypassed = true;
+    assert!(zone.validate().is_err());
+    zone.modules[out_idx].bypassed = false;
+
+    // Bypassing the Amp Env or VCA updates compiled lifetime_envs / env_gated_vcas cleanly.
+    let base_graph = compile_zone_graph(zone).unwrap();
+    assert!(!base_graph.lifetime_envs.is_empty());
+    let vca_idx = zone
+        .modules
+        .iter()
+        .position(|m| m.kind.tag() == ModuleKindTag::Vca)
+        .unwrap();
+    zone.modules[vca_idx].bypassed = true;
+    zone.validate().unwrap();
+    let bypassed_vca_graph = compile_zone_graph(zone).unwrap();
+    assert!(bypassed_vca_graph.env_gated_vcas.is_empty());
+    assert!(bypassed_vca_graph.lifetime_envs.is_empty());
+
+    // Zone mute / solo audibility rules: solo overrides mute across sibling zones.
+    let mut kit = RackPatch::default_synth_kit();
+    assert!(kit.zones.len() >= 3);
+    assert!(kit.zone_audible(&kit.zones[0]));
+    kit.zones[0].muted = true;
+    assert!(!kit.zone_audible(&kit.zones[0]));
+    assert!(kit.zone_audible(&kit.zones[1]));
+    kit.zones[0].solo = true;
+    assert!(kit.zone_audible(&kit.zones[0]));
+    assert!(!kit.zone_audible(&kit.zones[1]));
 }

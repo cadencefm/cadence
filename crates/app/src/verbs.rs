@@ -7,64 +7,116 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Replace {
     Node,
-    Instrument,
+    Rack,
 }
 
 impl App {
-    pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Instrument(_)) => self.open_replace(id, Replace::Instrument),
-            Some(ControlTarget::Chain { node, .. }) => {
-                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
+    /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
+    /// Entities with downstream dependencies route through confirmation overlays; leaf entities
+    /// delete directly with single-step Undo.
+    pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Placement(id) => self.apply_delete_placement(id),
+            EntityRef::Lane(id) => self.request_delete_lane(id),
+            EntityRef::Section(id) => self.request_delete_section(id),
+            EntityRef::Node(id) => self.request_delete_node(id),
+            EntityRef::Rack(RackRef::Rack(id)) => self.request_delete_rack(id),
+            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be deleted"),
+            EntityRef::Effect(id) => self.request_delete_effect(id),
+            EntityRef::Zone { rack, zone } => self.remove_rack_zone(rack, zone),
+            EntityRef::Module { rack, zone, module } => {
+                self.apply_rack_remove_module(rack, zone, module)
             }
-            Some(ControlTarget::SongHarmony(_)) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
-                Ok(Outcome::default())
+            EntityRef::Cable { rack, zone, cable } => {
+                self.apply_rack_disconnect_cable(rack, zone, cable)
             }
-            Some(ControlTarget::SongFeel) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
-                Ok(Outcome::default())
+            EntityRef::RackMod { rack, modulator } => {
+                self.apply_rack_remove_modulator(rack, modulator)
             }
-            _ => self.open_replace(id, Replace::Node),
+            EntityRef::RackModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
+            EntityRef::Modulation(id) => self.apply_delete_modulation(id),
+            EntityRef::Duck(id) => self.apply_delete_duck(id),
+            other => bail!("{} entities cannot be deleted here", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed bypass toggle SPOT across radial menus, palette, and pointer ops.
+    pub(crate) fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Node(id) => {
+                let node = self.node(id).context("Node missing")?;
+                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
+                    bail!("'{}' is not a transform stage", node.display_name());
+                };
+                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+                self.apply_set_node_bypass(id, !bypassed)
+            }
+            EntityRef::Module { rack, zone, module } => {
+                let bypassed = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone)?.module(module))
+                    .is_some_and(|m| m.bypassed);
+                self.apply_rack_set_module_bypass(rack, zone, module, !bypassed)
+            }
+            EntityRef::Effect(id) => self.toggle_effect_bypass(id),
+            EntityRef::RackMod { rack, modulator } => {
+                let Some(bypassed) = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .map(|m| m.bypassed)
+                else {
+                    return Ok(Outcome::default());
+                };
+                self.apply_rack_set_modulator_bypass(rack, modulator, !bypassed)
+            }
+            other => bail!("{} entities cannot be bypassed", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
+    pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),
+            EntityRef::Rack(rack) => self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)),
+            EntityRef::Zone { rack, zone } => {
+                let muted = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .is_some_and(|z| z.muted);
+                self.apply_rack_set_zone_muted(rack, zone, !muted)
+            }
+            other => bail!("{} entities cannot be muted", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
+    pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
+            EntityRef::Rack(RackRef::Master) => Ok(Outcome::default()),
+            EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)),
+            EntityRef::Zone { rack, zone } => {
+                let solo = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .is_some_and(|z| z.solo);
+                self.apply_rack_set_zone_solo(rack, zone, !solo)
+            }
+            other => bail!("{} entities cannot be soloed", other.badge()),
         }
     }
 
     pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((_, placement)) = self.placement(id) else {
+        let Some((lane, placement)) = self.placement(id) else {
             return Ok(Outcome::default());
         };
         let node = placement.node;
+        let rack = lane.rack;
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
-            self.start_audition(node, None)
+            self.start_audition_on(node, rack, None)
         }
-    }
-
-    pub(super) fn lane_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Instrument(_)) => self.open_replace_lane_instrument(id),
-            Some(ControlTarget::Chain { node, .. }) => {
-                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
-            }
-            Some(ControlTarget::SongHarmony(_)) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
-                Ok(Outcome::default())
-            }
-            Some(ControlTarget::SongFeel) => {
-                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
-                Ok(Outcome::default())
-            }
-            _ => self.begin_workflow(WorkflowKind::RenameLane(id)),
-        }
-    }
-
-    pub(super) fn placement_add_transform(&mut self, id: Id) -> Result<Outcome> {
-        let site = match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { site, .. }) => site,
-            _ => ChainSite::Placement(id),
-        };
-        self.begin_wrap(site)
     }
 
     pub(super) fn lane_add_transform(&mut self, id: Id) -> Result<Outcome> {
@@ -72,7 +124,7 @@ impl App {
             return self.begin_wrap(site);
         }
         if let Some(pid) = self
-            .selected_placement
+            .selected_placement()
             .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == id))
         {
             return self.begin_wrap(ChainSite::Placement(pid));
@@ -86,15 +138,6 @@ impl App {
         bail!("Place or add a launchable node on this lane before wrapping a transform")
     }
 
-    pub(super) fn detail_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
-        match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { node, site }) => {
-                Some(self.apply(Action::Unwrap { site, stage: node }))
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
         let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
         else {
@@ -103,13 +146,11 @@ impl App {
         let node_obj = self.node(node)?;
         if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
             if !op.can_bypass() {
-                self.status = format!("{} cannot be bypassed", op.label());
+                self.feedback
+                    .show(format!("{} cannot be bypassed", op.label()));
                 return Some(Ok(Outcome::default()));
             }
-            return Some(self.apply(Action::SetNodeBypass {
-                node,
-                bypassed: !bypassed,
-            }));
+            return Some(self.apply_set_node_bypass(node, !bypassed));
         }
         None
     }
@@ -173,7 +214,8 @@ impl App {
     pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         if placement.exceptions.is_empty() {
-            self.status = "Placement has no local exceptions to clear".into();
+            self.feedback
+                .show("Placement has no local exceptions to clear".into());
             return Ok(Outcome::default());
         }
         let lane_id = lane.id;
@@ -183,45 +225,23 @@ impl App {
         self.commit(
             vec![self.put_placement(lane_id, updated)?],
             format!(
-                "Cleared {count} local exception{} · u restores",
+                "Cleared {count} local exception{}",
                 if count == 1 { "" } else { "s" }
             ),
         )
     }
 
-    /// Rebind an existing `Lane`'s instrument in-place.
-    pub(super) fn replace_lane_instrument(
-        &mut self,
-        lane_id: Id,
-        instrument_id: Id,
-    ) -> Result<Outcome> {
+    /// Rebind an existing `Lane`'s Voice Rack in-place.
+    pub(super) fn replace_lane_rack(&mut self, lane_id: Id, rack_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
-        if lane.instrument == instrument_id {
-            self.status = "Lane already uses that instrument".into();
+        if lane.rack == rack_id {
+            self.feedback.show("Lane already uses that rack".into());
             return Ok(Outcome::default());
         }
-        let out = self.apply(Action::UpdateLane {
-            lane: lane_id,
-            instrument: Some(instrument_id),
-            voice: None,
-        })?;
-        self.selected_instrument = Some(instrument_id);
+        let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
+        self.set_selected_rack(RackRef::Rack(rack_id));
         self.sync_view();
         Ok(out)
-    }
-
-    /// Reorder an arrangement lane vertically by `delta` (`-1` up, `+1` down).
-    pub(super) fn reorder_lane_by(&mut self, lane: Id, delta: isize) -> Result<Outcome> {
-        let lanes = &self.doc.project().lanes;
-        let Some(cur_idx) = lanes.iter().position(|l| l.id == lane) else {
-            return Ok(Outcome::default());
-        };
-        let target_index =
-            (cur_idx as isize + delta).clamp(0, lanes.len().saturating_sub(1) as isize) as usize;
-        if target_index == cur_idx {
-            return Ok(Outcome::default());
-        }
-        self.apply(Action::ReorderLane { lane, target_index })
     }
 
     /// Active meter stride (in 16th-note steps) for nudging a placement horizontally:
@@ -253,8 +273,34 @@ impl App {
         allow_negative_pickup: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
+        self.set_placement_span_with_lane_and_key(
+            id,
+            None,
+            start,
+            length,
+            moved_start,
+            allow_negative_pickup,
+            document::CoalesceKey::PlacementShape(id),
+            coalesce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_placement_span_with_lane_and_key(
+        &mut self,
+        id: Id,
+        target_lane: Option<Id>,
+        start: i64,
+        length: i64,
+        moved_start: bool,
+        allow_negative_pickup: bool,
+        key: document::CoalesceKey,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
-        let lane = block.lane;
+        let lane = target_lane
+            .filter(|&lid| self.lane(lid).is_some())
+            .unwrap_or(block.lane);
         let home = block.home;
         ensure!(
             length >= 4,
@@ -288,14 +334,12 @@ impl App {
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
             ensure!(
-                local.unsigned_abs()
-                    <= (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR)
-                        as u64,
+                local.unsigned_abs() <= cadence_core::material::MAX_SONG_STEPS as u64,
                 "Placement start exceeds arrangement bounds"
             );
         }
         let mut edits = Vec::new();
-        if home == Home::Song && end_bar > self.doc.project().bars {
+        if home == Home::Song && end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let what = self.block_label(&block);
@@ -342,20 +386,16 @@ impl App {
                 .context("The section this silence block belongs to is gone")?,
         };
         edits.push(edit);
-        let out = self.commit_coalesced(
-            edits,
-            label,
-            document::CoalesceKey::PlacementShape(id),
-            coalesce,
-        )?;
+        let out = self.commit_coalesced(edits, label, key, coalesce)?;
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
-        if moved_start {
-            self.arrange_ui.step = audible_start;
+        let step = if moved_start {
+            audible_start
         } else {
-            self.arrange_ui.step = self.arrange_ui.step.clamp(audible_start, audible_last);
-        }
-        self.selected_placement = Some(id);
+            self.arrange_ui().step.clamp(audible_start, audible_last)
+        };
+        self.workspace
+            .focus_score_block(self.doc.project(), id, step)?;
         Ok(out)
     }
 
@@ -375,50 +415,6 @@ impl App {
         self.set_placement_span(id, start, length, shift != 0, false, coalesce)
     }
 
-    /// Move a placement vertically across arrangement lanes (`j`/`k` in `Mode::Edit`).
-    pub(super) fn move_placement_lane(
-        &mut self,
-        id: Id,
-        delta: isize,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let block = self.block(id).context("Placement missing")?;
-        let cur_lane_id = block.lane;
-        let lanes = &self.doc.project().lanes;
-        let Some(cur_idx) = lanes.iter().position(|l| l.id == cur_lane_id) else {
-            return Ok(Outcome::default());
-        };
-        let next_idx =
-            (cur_idx as isize + delta).clamp(0, lanes.len().saturating_sub(1) as isize) as usize;
-        if next_idx == cur_idx {
-            return Ok(Outcome::default());
-        }
-        let target_lane_id = lanes[next_idx].id;
-        let target_lane_name = lanes[next_idx].name.clone();
-        let what = self.block_label(&block);
-        let edit = match block.kind {
-            BlockKind::Play { placement, .. } => self.put_placement(target_lane_id, placement)?,
-            BlockKind::Silence {
-                id,
-                start_step,
-                length_steps,
-            } => self
-                .doc
-                .project()
-                .put_silence(block.home, id, target_lane_id, start_step, length_steps)
-                .context("The section this silence block belongs to is gone")?,
-        };
-        let out = self.commit_coalesced(
-            vec![edit],
-            format!("Moved {what} → {target_lane_name}"),
-            document::CoalesceKey::PlacementShape(id),
-            coalesce,
-        )?;
-        self.selected_lane = Some(target_lane_id);
-        self.selected_placement = Some(id);
-        Ok(out)
-    }
-
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let subject = match &block.kind {
@@ -427,40 +423,61 @@ impl App {
         };
         let status = match (block.home, self.placed_section_of(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
-                "Removed this {}'s own {subject} · the section's plays here again · u restores it",
+                "Removed this {}'s own {subject} · the section's plays here again",
                 placed.name
             ),
-            (_, Some(placed)) => format!(
-                "Removed {subject} from every {} · u restores it",
-                placed.name
-            ),
-            (_, None) => "Deleted the placement · u restores it".into(),
+            (_, Some(placed)) => format!("Removed {subject} from every {}", placed.name),
+            (_, None) => "Deleted the placement".into(),
         };
-        let out = self.apply(Action::Edit {
-            edit: Edit::RemovePlacement { id },
-        })?;
+        let out = self.commit_edit(Edit::RemovePlacement { id })?;
         self.select_at_cursor();
-        self.status = status;
+        self.feedback.show(status);
         Ok(out)
     }
 
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
-    pub(super) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement else {
-            self.status = "No placement under cursor · Enter places material".into();
+    pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
+        let Some(id) = self.selected_placement() else {
+            self.feedback.show("No placement under cursor".into());
             return Ok(Outcome::default());
         };
+        self.duplicate_placement_to(id, None, None)
+    }
+
+    /// Duplicate `id` onto `target_lane` (defaulting to its current lane) at `target_start_step`
+    /// (defaulting to immediately after `id`).
+    pub(crate) fn duplicate_placement_to(
+        &mut self,
+        id: Id,
+        target_lane: Option<Id>,
+        target_start_step: Option<u32>,
+    ) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
-        let lane_id = block.lane;
-        let home = block.home;
+        let lane_id = target_lane
+            .filter(|&l| self.lane(l).is_some())
+            .unwrap_or(block.lane);
         let mut duplicated = block
             .as_play()
             .context("Cannot duplicate a silence block")?
             .clone();
-        let start_step_i64 = i64::from(duplicated.start_step) + i64::from(duplicated.length_steps);
-        let start_step = u32::try_from(start_step_i64)
-            .ok()
-            .context("Duplicated placement start is outside song bounds")?;
+        let start_step = match target_start_step {
+            Some(s) => s,
+            None => {
+                let start_step_i64 =
+                    i64::from(duplicated.start_step) + i64::from(duplicated.length_steps);
+                u32::try_from(start_step_i64)
+                    .ok()
+                    .context("Duplicated placement start is outside song bounds")?
+            }
+        };
+        let home = if target_start_step.is_some() {
+            match self.doc.project().instance_at(u64::from(start_step)) {
+                Some((inst_at, _)) if block.home != Home::Song => Home::Section(inst_at.into()),
+                _ => Home::Song,
+            }
+        } else {
+            block.home
+        };
         let end_step = start_step
             .checked_add(duplicated.length_steps)
             .context("Duplicated placement extends past arrangement bounds")?;
@@ -471,25 +488,42 @@ impl App {
             "Cannot duplicate placement past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        duplicated.id = self.doc.fresh_ids(1)?[0];
+        let new_id = self.doc.fresh_ids(1)?[0];
+        duplicated.id = new_id;
         duplicated.start_step = start_step as i32;
         let node_name = self.node_name(duplicated.node);
         let mut edits = Vec::new();
-        if end_bar > self.doc.project().bars {
+        if end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {
-            None => format!(
-                "Duplicated '{node_name}' at bar {}",
-                bar_map.bar_at_step(u64::from(start_step)).bar + 1
-            ),
+            None => {
+                let span = bar_map.bar_at_step(u64::from(start_step));
+                let rel = start_step.saturating_sub(span.start_step as u32);
+                let sp_beat = span.meter.steps_per_beat().max(1) as u32;
+                let bar = span.bar + 1;
+                if rel == 0 {
+                    format!("Duplicated '{node_name}' at bar {bar}")
+                } else if rel.is_multiple_of(sp_beat) {
+                    format!(
+                        "Duplicated '{node_name}' at bar {bar}.{}",
+                        rel / sp_beat + 1
+                    )
+                } else {
+                    format!(
+                        "Duplicated '{node_name}' at bar {bar}.{}.{}",
+                        rel / sp_beat + 1,
+                        rel % sp_beat + 1
+                    )
+                }
+            }
             Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
-        self.arrange_ui.step = start_step;
-        self.selected_lane = Some(lane_id);
-        self.select_at_cursor();
+        self.move_score_cursor(Some(lane_id), start_step);
+        self.workspace
+            .focus_score_block(self.doc.project(), new_id, start_step)?;
         Ok(out)
     }
 
@@ -505,7 +539,7 @@ impl App {
         match what {
             Replace::Node => {
                 if placement.node == with {
-                    self.status = "Already playing that".into();
+                    self.feedback.show("Already playing that".into());
                     return Ok(Outcome::default());
                 }
                 let node_name = self.node_name(with);
@@ -515,11 +549,11 @@ impl App {
                     vec![self.put_placement(lane_id, updated)?],
                     format!("Placement → {node_name}"),
                 )?;
-                self.selected_node = Some(with);
+                self.workspace.select_node(Some(with));
                 self.sync_view();
                 Ok(out)
             }
-            Replace::Instrument => self.replace_lane_instrument(lane_id, with),
+            Replace::Rack => self.replace_lane_rack(lane_id, with),
         }
     }
 
@@ -547,7 +581,7 @@ impl App {
             ],
             format!("Varied '{base_name}' for this placement"),
         )?;
-        self.selected_node = Some(var_id);
+        self.workspace.select_node(Some(var_id));
         self.sync_view();
         Ok(out)
     }
@@ -582,8 +616,52 @@ impl App {
             ],
             label,
         )?;
-        self.selected_node = Some(fork);
+        self.workspace.select_node(Some(fork));
         self.sync_view();
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_ref_verbs_mute_solo_rename_and_guard_master_consistently() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/virtual/demo.json"))
+            .expect("in-memory app");
+        let lane_id = app.project().lanes[0].id;
+        let rack_id = app.project().voice_racks().next().unwrap().id;
+        let section_id = app.project().sections[0].id;
+
+        // Mute & solo via EntityRef on both Lane and Rack.
+        assert!(!app.effective_lane_muted(lane_id));
+        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        assert!(app.effective_lane_muted(lane_id));
+        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        assert!(!app.effective_lane_muted(lane_id));
+
+        assert!(!app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        app.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(rack_id)))
+            .unwrap();
+        assert!(app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+
+        // Master delete and rename are uniformly guarded.
+        assert!(app
+            .request_delete_entity(EntityRef::Rack(RackRef::Master))
+            .is_err());
+        assert!(app
+            .begin_rename_entity(EntityRef::Rack(RackRef::Master))
+            .is_err());
+
+        // Section rename flows through the unified EntityRef rename prompt.
+        app.begin_rename_entity(EntityRef::Section(section_id))
+            .unwrap();
+        app.press_keys([KeyStep::text("Intro Prime"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.project().section(section_id).unwrap().name,
+            "Intro Prime"
+        );
     }
 }

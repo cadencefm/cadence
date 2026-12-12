@@ -1,1060 +1,790 @@
-//! Mode names, contextual key hints and the tutorial.
+//! Mode badges, contextual bimanual left-hand + mouse hints, and interactive tutorial steps.
 use super::*;
-use crate::keymap::NormalScope;
+use crate::commands::browser::{
+    self as browser_keys, FileVerb, GrooveVerb, PickerVerb, PresetVerb, SampleVerb,
+};
+use crate::commands::dialog::{DialogAction, ProvenanceAction};
+use crate::commands::performance::{self, JamVerb as Jam, LiveVerb as Live};
+use crate::commands::{
+    ChordVerb as Chord, ConfirmVerb, FileHubExportVerb as Export, FileHubSaveVerb as Save,
+    HelpVerb, InspectVerb, NormalScope, NormalVerb as Studio, PropertyVerb, SettingsVerb,
+    ShortcutHint, ShortcutIndex,
+};
 
-/// Dynamic view flags that select sub-variant labels within a [`NormalScope`]'s hint bar.
+/// Dynamic view flags that select contextual hint labels within a [`NormalScope`].
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct NormalHintFlags {
-    pub on_chain: bool,
-    pub recording: bool,
-    pub visual_take: bool,
-    pub take_armed: bool,
-    pub pattern_nudgable: bool,
+struct NormalHintFlags {
+    recording: bool,
+    visual_take: bool,
+    take_armed: bool,
 }
 
-/// Authoritative `Mode::Edit` key hints for each [`NormalScope`].
-pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'static str)> {
-    match scope {
-        NormalScope::ArrangePlacements => vec![
-            ("h/l H/L", "move"),
-            ("j/k", "lane"),
-            (",/. </>", "resize"),
-            ("s", "silence"),
-            ("o/c/D", "own/cap/detach"),
-            ("w", "wrap"),
-            ("d/x", "dup/del"),
-            ("Enter", "open"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternNotes => vec![
-            ("j/k J/K", "pitch/oct"),
-            ("h/l H/L", "gate"),
-            (",/. </>", "vel"),
-            ("(/)/n", "offset"),
-            ("o/O/s", "chord/sub/div"),
-            ("v/V", "voice"),
-            ("c/p/t", "cond/prob/ret"),
-            ("x/X", "del"),
-            ("w/b {/}", "note/bar"),
-            ("i", "insert"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternValues => vec![
-            ("j/k J/K", "value"),
-            ("h/l H/L", "slide"),
-            ("m", "Hold/Ramp"),
-            ("x", "del point"),
-            ("w/b {/}", "point/bar"),
-            ("Enter", "exact"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternRhythm => vec![
-            ("h/l", "step"),
-            ("j/k/Enter", "toggle hit"),
-            ("w/b {/}", "hit/bar"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternDerived | NormalScope::PatternGenerator => vec![
-            ("h/l H/L", "parameter"),
-            ("w/b {/}", "event/bar"),
-            ("r", "edit"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::GraphComposition => vec![
-            ("h/l H/L", "parameter"),
-            ("j/k", "node"),
-            ("d/x/r", "add/rem/edit"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailInstrumentPatchbay => vec![
-            ("h/l H/L", "cable amt"),
-            ("j/k w/b", "cable"),
-            ("c/x/p", "patch/cut/pin"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::BankLaunch => vec![
-            ("j/k", "reorder lane"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Sample => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "ctrl"),
-            ("[/] {/}", "crop/loop"),
-            ("m/s/d/D", "mode/split/slice"),
-            ("x/X", "del/clr"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Mixer => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder fx"),
-            ("m/s/b", "mute/solo/byp"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Macros => vec![
-            ("h/l H/L", "dial/min/max"),
-            ("j/k", "row"),
-            ("J/K", "reorder"),
-            ("1–8", "slot"),
-            ("v", "invert"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailLane | NormalScope::DetailPlacement => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder chain"),
-            ("w/b", "group/byp"),
-            ("Enter", "open/exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        _ => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder"),
-            ("w/b", "group"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
+/// Only gesture descriptions and local editing protocols carry literal labels.
+/// Bound commands are looked up in the same responder scope as the palette.
+struct HintList {
+    keys: ShortcutIndex,
+    rows: Vec<(String, String)>,
+}
+
+impl HintList {
+    fn new(keys: ShortcutIndex) -> Self {
+        Self {
+            keys,
+            rows: Vec::new(),
+        }
     }
-}
 
-/// Authoritative `Mode::Normal` key hints for every [`NormalScope`].
-pub(crate) fn normal_hints_for_scope(
-    scope: NormalScope,
-    flags: NormalHintFlags,
-) -> Vec<(&'static str, &'static str)> {
-    match scope {
-        NormalScope::DetailPlacement => vec![
-            ("j/k", "field"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("r", "replace"),
-            if flags.on_chain {
-                ("d/x/b", "wrap/unwrap/byp")
-            } else {
-                ("d", "wrap")
-            },
-            ("f/v/o", "fork/vary/local"),
-            ("X", "clear exc"),
-            ("A", "audition"),
-            ("Esc", "back"),
-        ],
-        NormalScope::DetailLane => vec![
-            ("j/k", "field"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            if flags.on_chain {
-                ("d/x/b", "wrap/unwrap/byp")
-            } else {
-                ("d", "wrap")
-            },
-            ("&", "links"),
-            if flags.on_chain {
-                ("r", "edit")
-            } else {
-                ("r", "rebind/rename")
-            },
-            ("X", "delete lane"),
-            ("A", "audition"),
-            ("Esc", "back"),
-        ],
-        NormalScope::DetailChannel => vec![
-            ("j/k", "row"),
-            ("w/b", "group/byp"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("a/f/d", "add/fx/duck"),
-            ("&/r/v", "links/ren/move"),
-            ("C", "clear clip"),
-            ("m/s", "mute/solo"),
-        ],
-        NormalScope::DetailFilterEffect => vec![
-            ("j/k", "param"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact/pick"),
-            ("P/f", "grooves/fork"),
-            ("&", "links"),
-            ("r/v", "rename/move"),
-            ("m/X", "bypass/del"),
-            ("Esc", "back"),
-        ],
-        NormalScope::DetailEffect => vec![
-            ("j/k", "param"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("&", "links"),
-            ("r/v", "rename/move"),
-            ("m/X", "bypass/del"),
-            ("M", "MIDI learn"),
-            ("Esc", "back"),
-        ],
-        NormalScope::Sample => {
-            if flags.recording {
-                vec![
-                    ("ta", "stop/disarm rec"),
-                    ("Space", "stop & save"),
-                    ("ti", "monitor"),
-                    ("tA", "rec dialog"),
-                    ("B", "browse"),
-                ]
-            } else {
-                vec![
-                    ("h/l H/L", "scrub"),
-                    ("w/b", "slice"),
-                    ("=/-", "zoom"),
-                    ("e", "edit"),
-                    ("x/X", "del/clr"),
-                    ("E", "edit WAV"),
-                    ("T/N", "trim/norm"),
-                    ("ta", "rec"),
-                    ("A", "play"),
-                    ("K", "kit"),
-                    ("W", "write RIFF"),
-                    ("B", "browse"),
-                ]
+    fn add(&mut self, label: impl Into<String>, description: impl Into<String>) {
+        self.rows.push((label.into(), description.into()));
+    }
+
+    fn command(&mut self, verb: impl ShortcutHint, description: &str) {
+        if let Some(label) = self.keys.hint(verb) {
+            self.add(label, description);
+        }
+    }
+
+    /// Each action in a group describes the key at the same position.
+    /// Hide the whole row if any action is unavailable in this context.
+    fn group<V: ShortcutHint, const N: usize>(&mut self, verbs: [V; N], description: &str) {
+        let labels: Option<Vec<_>> = verbs.into_iter().map(|verb| self.keys.hint(verb)).collect();
+        if let Some(labels) = labels {
+            self.add(labels.join(" / "), description);
+        }
+    }
+
+    fn gesture(&mut self, gesture: &str, verb: impl ShortcutHint, description: &str) {
+        if let Some(label) = self.keys.hint(verb) {
+            self.add(format!("{gesture} / {label}"), description);
+        }
+    }
+
+    fn workspace(&mut self, scope: NormalScope, flags: NormalHintFlags) {
+        use Studio::*;
+        match scope {
+            NormalScope::ArrangePlacements => {
+                self.add("Drag / Alt+Drag", "move / dup");
+                self.command(ComposeOrCreate, "create");
+                self.group([DuplicateOrDerive, DeleteOrClear], "dup / del");
+                self.group([MuteOrBypass, SoloTarget], "mute / solo");
+                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(AuditionTarget, "audition");
+                self.command(FitFrameZoom, "fit song");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "lens / pie",
+                );
+            }
+            NormalScope::ArrangeEvaluated => {
+                self.gesture("Click", ActivateOrOpen, "provenance");
+                self.group([MuteOrBypass, SoloTarget], "mute / solo");
+                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(FitFrameZoom, "fit song");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "lens / pie",
+                );
+            }
+            NormalScope::PatternNotes => {
+                self.add("Click / Drag", "note / gate");
+                self.add("Mid-Click", "Phrase Bloom");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.group([DuplicateOrDerive, DeleteOrClear], "fork / del");
+                self.command(AuditionTarget, "audition");
+                self.command(FitFrameZoom, "fit");
+                self.command(OpenTargetPie, "note pie");
+            }
+            NormalScope::PatternValues => {
+                self.add("Drag", "breakpoint");
+                self.group([ExactValueEntry, ActivateOrOpen], "exact");
+                self.group([ResetDefault, DeleteOrClear], "del point");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.command(FitFrameZoom, "fit");
+                self.command(OpenTargetPie, "pie");
+            }
+            NormalScope::PatternRhythm => {
+                self.gesture("Click", DeleteOrClear, "toggle hit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.command(AuditionTarget, "audition");
+                self.command(FitFrameZoom, "fit");
+                self.command(OpenTargetPie, "pie");
+            }
+            NormalScope::PatternDerived | NormalScope::PatternGenerator => {
+                self.add("Click source", "follow");
+                self.command(MuteOrBypass, "bypass");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.command(AuditionTarget, "audition");
+                self.command(FitFrameZoom, "fit");
+                self.command(OpenTargetPie, "pie");
+            }
+            NormalScope::DetailRackBus => {
+                self.add("Drag", "knobs");
+                self.command(ComposeOrCreate, "add FX/send/duck");
+                self.group([MuteOrBypass, SoloTarget], "mute / solo");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename");
+                self.command(DeleteOrClear, "remove item");
+                self.command(OpenTargetPie, "bind pie");
+            }
+            NormalScope::DetailFilterEffect | NormalScope::DetailEffect => {
+                self.add("Drag", "knobs / 2D plot");
+                self.command(MuteOrBypass, "bypass");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename");
+                self.command(DeleteContainer, "del FX");
+                self.gesture("R-Click", OpenTargetPie, "bind pie");
+            }
+            NormalScope::DetailRackPanel => {
+                self.add("Drag", "knobs / 2D plot");
+                self.add("Shift+Drag", "10× fine");
+                self.group([ComposeOrCreate, DeleteOrClear], "add / del mod");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename");
+                self.command(AuditionTarget, "audition");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "tab / bind pie",
+                );
+            }
+            NormalScope::DetailRackPatchbay => {
+                self.add("Drag port", "patch cable");
+                self.add("Drag knob", "cable amount");
+                self.group([ComposeOrCreate, DeleteOrClear], "add mod / cut");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(AuditionTarget, "audition");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "tab / pie",
+                );
+            }
+            NormalScope::DetailRackZones => {
+                self.add("Drag", "knobs / 2D zones");
+                self.group(
+                    [ComposeOrCreate, DuplicateOrDerive, DeleteOrClear],
+                    "add / dup / del zone",
+                );
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename");
+                self.command(AuditionTarget, "audition");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "tab / bind pie",
+                );
+            }
+            NormalScope::Orbit => {
+                self.add("Drag handle", "phase");
+                self.add("Alt+Click", "reset phase");
+                self.add("Click / Dbl", "select / material");
+                self.gesture("R-Click", OpenTargetPie, "pie");
+                self.add(DialogAction::Cancel.label(), "back");
+            }
+            NormalScope::Sample if flags.recording => {
+                self.command(
+                    OpenLeader(crate::RadialLeader::Transport),
+                    "transport / rec pie",
+                );
+                self.command(TogglePlay, "stop & save");
+                self.command(Chord::BrowseSamples, "browse samples");
+            }
+            NormalScope::Sample => {
+                self.add("Drag", "flags / knobs");
+                self.group([ComposeOrCreate, DeleteOrClear], "slice / del");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename slice");
+                self.command(AuditionTarget, "audition");
+                self.command(FitFrameZoom, "fit wave");
+                self.command(OpenTargetPie, "sample pie");
+            }
+            NormalScope::Mixer => {
+                self.add("Drag", "fader / pan / send");
+                self.group([MuteOrBypass, SoloTarget], "mute / solo");
+                self.command(ComposeOrCreate, "add FX/send/duck");
+                self.group([ExactValueEntry, ResetDefault], "exact / unity");
+                self.command(RenameOrProperties, "rename");
+                self.group([DeleteOrClear, DeleteContainer], "del item / ch");
+                self.gesture("R-Click", OpenTargetPie, "bind pie");
+            }
+            NormalScope::Macros => {
+                self.add("Drag", "macro dial");
+                self.command(ComposeOrCreate, "bind param");
+                self.group([ExactValueEntry, ResetDefault], "exact / reset");
+                self.command(RenameOrProperties, "rename");
+                self.group([DeleteOrClear, DeleteContainer], "unbind / clear");
+                self.gesture("R-Click", OpenTargetPie, "bind pie");
+            }
+            NormalScope::Bank => {
+                self.gesture("Click", ActivateOrOpen, "launch / open");
+                self.command(ComposeOrCreate, "create / add");
+                self.group([MuteOrBypass, SoloTarget], "mute / solo");
+                self.group(
+                    [DuplicateOrDerive, RenameOrProperties, DeleteOrClear],
+                    "fork / edit / rel",
+                );
+                self.command(AuditionTarget, "audition");
+                self.command(OpenSearch, "filter");
+                self.gesture("R-Click", OpenTargetPie, "pie");
+            }
+            NormalScope::Take if flags.visual_take => {
+                self.add("Click", "extend range");
+                self.command(ActivateOrOpen, "keep range");
+                self.add(DialogAction::Cancel.label(), "clear marks");
+            }
+            NormalScope::Take => {
+                self.gesture("Click", ActivateOrOpen, "select / keep");
+                self.command(Chord::SaveActive, "save take");
+                self.group([DeleteOrClear, DeleteContainer], "clear / discard");
+                self.command(
+                    OpenLeader(crate::RadialLeader::Transport),
+                    if flags.take_armed {
+                        "take pie"
+                    } else {
+                        "arm take"
+                    },
+                );
+                self.command(OpenTargetPie, "pie");
+            }
+            NormalScope::GraphSignal => {
+                self.gesture("Dbl-Click", ActivateOrOpen, "open node");
+                self.group([ComposeOrCreate, DeleteOrClear], "add / unlink cable");
+                self.command(FitFrameZoom, "fit");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "comp / pie",
+                );
+            }
+            NormalScope::GraphComposition => {
+                self.gesture("Dbl-Click", ActivateOrOpen, "open node");
+                self.group(
+                    [ComposeOrCreate, MuteOrBypass, DeleteOrClear],
+                    "wrap / byp / unwrap",
+                );
+                self.command(RenameOrProperties, "props");
+                self.command(FitFrameZoom, "fit");
+                self.group(
+                    [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
+                    "signal / pie",
+                );
+            }
+            NormalScope::DevicesAudio => {
+                self.add("Click", "pick / run");
+                self.command(RenameOrProperties, "rescan");
+                self.command(OpenLeader(crate::RadialLeader::Lens), "MIDI tab");
+                self.command(Chord::SaveActive, "save");
+            }
+            NormalScope::DevicesMidi => {
+                self.add("Click", "pick / learn");
+                self.group([ComposeOrCreate, DeleteOrClear], "add / del map");
+                self.command(RenameOrProperties, "rescan");
+                self.command(OpenLeader(crate::RadialLeader::Lens), "Audio tab");
+                self.command(Chord::SaveActive, "save");
+            }
+            NormalScope::Global => {
+                self.group(
+                    [
+                        FocusDeck(DeckKind::Arrange),
+                        FocusDeck(DeckKind::Pattern),
+                        FocusDeck(DeckKind::Rack),
+                        FocusDeck(DeckKind::Mixer),
+                        FocusDeck(DeckKind::Sample),
+                    ],
+                    "decks",
+                );
+                self.command(CycleFocusNext, "next pane");
+                self.group(
+                    [
+                        OpenTargetPie,
+                        OpenLeader(crate::RadialLeader::Go),
+                        OpenLeader(crate::RadialLeader::Transport),
+                        OpenLeader(crate::RadialLeader::Window),
+                        OpenLeader(crate::RadialLeader::Lens),
+                    ],
+                    "cursor pies",
+                );
+                self.command(OpenPalette, "palette");
+                self.command(OpenHelp, "help");
             }
         }
-        NormalScope::DetailInstrumentPanel => vec![
-            ("H/L", "tab"),
-            ("h/l", "module"),
-            ("j/k", "param"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("a/x", "add/del mod"),
-            ("p/&/r", "pin/links/ren"),
-            ("o/X", "route/del inst"),
-            ("P", "presets"),
-            ("B", "sample"),
-            ("W", "wave"),
-            ("A", "audition"),
-        ],
-        NormalScope::DetailInstrumentPatchbay => vec![
-            ("H/L", "tab"),
-            ("hjkl", "node"),
-            ("w/b", "cable"),
-            ("e", "edit"),
-            ("c/C/x", "patch/amt/cut"),
-            ("Enter", "panel/exact"),
-            ("a/&/r", "add/links/ren"),
-            ("p/o/X", "pin/route/del"),
-            ("A", "audition"),
-        ],
-        NormalScope::DetailInstrumentZones => vec![
-            ("H/L", "tab"),
-            ("h/l", "zone"),
-            ("j/k", "ctrl"),
-            ("e", "edit"),
-            ("a/d/x", "add/dup/del"),
-            ("&/r/o/X", "links/ren/rt/del"),
-            ("Enter", "exact/browse"),
-            ("A", "audition"),
-        ],
-        NormalScope::PatternValues => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("w/b", "point"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("&", "consumers"),
-            ("x", "del point"),
-            ("y/p", "yank/paste"),
-        ],
-        NormalScope::PatternRhythm => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("w/b", "hit"),
-            ("e", "edit"),
-            ("Enter/x", "toggle hit"),
-            ("r/d/f/I/X", "edit/der/fork/insp/del"),
-            ("y/p", "yank/paste"),
-            ("A", "audition"),
-        ],
-        NormalScope::PatternDerived => {
-            let mut hints = vec![
-                ("h/l", "step"),
-                ("{/}", "bar"),
-                ("w/b", "event"),
-                ("H/L", "source"),
-                ("Enter/gs", "open source"),
-            ];
-            if flags.pattern_nudgable {
-                hints.push(("e", "edit"));
-            }
-            hints.extend([
-                ("r/d", "edit/derive"),
-                ("F/f/I/X", "frz/fork/insp/del"),
-                ("=/-", "zoom"),
-                ("y", "yank"),
-                ("A", "audition"),
-            ]);
-            hints
+    }
+
+    fn text(&mut self, description: &str, accept: &str, escape: &str) {
+        self.add("type", description);
+        self.add(DialogAction::Accept.label(), accept);
+        self.add(crate::commands::clear_text_hint(), "clear");
+        self.add(DialogAction::Cancel.label(), escape);
+    }
+
+    fn filter(&mut self, description: &str, select: &str, escape: &str) {
+        self.add("type", description);
+        self.add(DialogAction::rows(), select);
+        self.add(DialogAction::Accept.label(), "apply filter");
+        self.add(crate::commands::clear_text_hint(), "clear");
+        self.add(DialogAction::Cancel.label(), escape);
+    }
+
+    fn properties(&mut self) {
+        self.add("Click", "cycle / edit");
+        self.group(
+            [PropertyVerb::Adjust(-1), PropertyVerb::Adjust(1)],
+            "adjust",
+        );
+        self.gesture("Alt-Click", PropertyVerb::ResetRow, "reset");
+    }
+
+    fn confirm(&mut self, quit_dirty: bool, untitled: bool) {
+        if quit_dirty {
+            self.command(
+                ConfirmVerb::SaveAndContinue,
+                if untitled { "save as" } else { "save & quit" },
+            );
         }
-        NormalScope::PatternGenerator => {
-            let mut hints = vec![("h/l", "step"), ("{/}", "bar"), ("w/b", "event")];
-            if flags.pattern_nudgable {
-                hints.push(("e", "edit"));
+        self.command(
+            ConfirmVerb::Confirm,
+            if quit_dirty {
+                "discard & quit"
+            } else {
+                "confirm"
+            },
+        );
+        self.add(DialogAction::Cancel.label(), "cancel");
+    }
+
+    fn inspect(&mut self) {
+        self.group([InspectVerb::ScrollUp, InspectVerb::ScrollDown], "scroll");
+        self.command(InspectVerb::ReloadSamples, "reload samples");
+        self.add(DialogAction::Cancel.label(), "back");
+    }
+
+    fn radial(&mut self, menu: &RadialMenuState) {
+        match menu.leader().filter(|_| !menu.can_go_back()) {
+            Some(leader @ (RadialLeader::Stage | RadialLeader::Interpolation)) => {
+                if let Some(ring) = menu.active_ring() {
+                    for petal in &ring.petals {
+                        if let Some(tag) = petal.tag {
+                            self.add(tag.to_string(), petal.label.clone());
+                        }
+                    }
+                }
+                self.add(
+                    DialogAction::Cancel.label(),
+                    if leader == RadialLeader::Stage {
+                        "keep staging"
+                    } else {
+                        "cancel"
+                    },
+                );
             }
-            hints.extend([
-                ("r/d", "edit/derive"),
-                ("F/f/I/X", "frz/fork/insp/del"),
-                ("=/-", "zoom"),
-                ("y", "yank"),
-                ("A", "audition"),
-            ]);
-            hints
+            Some(_) => {
+                self.add("flick / [tag]", "choose");
+                self.add(DialogAction::cycle(), "move");
+                self.add(DialogAction::Cancel.label(), "close");
+            }
+            None => {
+                self.add("flick / [tag]", "choose");
+                self.add("Drag", "sculpt");
+                self.add(
+                    format!(
+                        "{} / {}",
+                        DialogAction::Reset.label(),
+                        DialogAction::Exact.label()
+                    ),
+                    "reset / exact",
+                );
+                self.add("← Center / R-Click", "back");
+                self.add(DialogAction::Cancel.label(), "close");
+            }
         }
-        NormalScope::PatternNotes => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("j/k", "voice"),
-            ("w/b", "note"),
-            ("e/i", "edit/insert"),
-            ("x/X", "del"),
-            ("r/f/F/I", "edit/fork/frz/insp"),
-            ("y/p", "yank/paste"),
-            ("A", "audition"),
-        ],
-        NormalScope::Take if flags.visual_take => vec![
-            ("h/l", "extend range"),
-            ("v", "lock range"),
-            ("Enter/Alt+c", "keep range"),
-            ("Esc", "clear marks"),
-        ],
-        NormalScope::Take => vec![
-            ("h/l", "bar"),
-            ("v", "visual mark"),
-            ("Enter/Alt+c", "keep range"),
-            ("Ctrl+s", "save"),
-            ("Ctrl+Shift+s", "save as"),
-            ("o", "load"),
-            ("x", "clear marks"),
-            ("X", "discard"),
-            ("tr", if flags.take_armed { "disarm" } else { "arm" }),
-            ("Esc", "back"),
-        ],
-        NormalScope::GraphComposition => vec![
-            ("hjkl", "node"),
-            ("Enter", "open"),
-            ("e", "edit"),
-            ("d/x", "add/remove transform"),
-            ("r", "edit def"),
-            ("v", "signal graph"),
-            ("Esc", "back"),
-        ],
-        NormalScope::GraphSignal => vec![
-            ("hjkl", "node"),
-            ("Enter", "open"),
-            ("o/r", "route"),
-            ("a s/m/d", "add link"),
-            ("e", "edit cable"),
-            ("x/X", "unlink/all"),
-            ("v", "composition"),
-            ("Esc", "back"),
-        ],
-        NormalScope::DevicesAudio => vec![
-            ("H/L", "tab"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "pick/run"),
-            ("r", "rescan"),
-            ("Ctrl+s", "save"),
-        ],
-        NormalScope::DevicesMidi => vec![
-            ("H/L", "tab"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "pick/learn"),
-            ("a", "add map"),
-            ("v/r", "inv/rescan"),
-            ("x/X", "del/clear"),
-            ("R", "MIDI rec"),
-            ("Ctrl+s", "save"),
-        ],
-        NormalScope::Macros => vec![
-            ("h/l 1–8", "slot"),
-            ("j/k", "dial/binding"),
-            ("e", "edit"),
-            ("a/r/&", "bind/ren/links"),
-            ("Enter/v", "exact/inv"),
-            ("x/X", "unbind/clear"),
-        ],
-        NormalScope::ArrangeEvaluated => vec![
-            ("h/l", "step"),
-            ("j/k", "lane"),
-            ("w/b", "event"),
-            ("H/L", "section"),
-            ("=/-", "zoom"),
-            ("Enter", "provenance"),
-            ("r", "sec/lane"),
-            ("f", "fold"),
-            ("v", "view"),
-        ],
-        NormalScope::ArrangePlacements => vec![
-            ("hjkl", "move"),
-            ("H/L", "section"),
-            ("e", "edit"),
-            ("=/-", "zoom"),
-            ("Enter", "open/place"),
-            ("r", "sec/lane"),
-            ("d/x/X", "dup/del/del sec"),
-            ("y/p", "yank/paste"),
-            ("m/s/f", "mute/solo/fold"),
-            ("v", "view"),
-        ],
-        NormalScope::BankLaunch => vec![
-            ("hjkl", "lane/slot"),
-            ("Enter/Shift+Enter", "launch/now"),
-            ("e", "reorder"),
-            ("a", "add slot"),
-            ("r", "phase"),
-            ("X", "drop"),
-            ("x", "release"),
-            ("A", "audition"),
-            ("v", "material"),
-        ],
-        NormalScope::BankMaterial => vec![
-            ("j/k", "select"),
-            ("Enter", "open"),
-            ("r/f/F", "edit/fork/freeze"),
-            ("I/X", "inspect/del"),
-            ("A", "audition"),
-            ("/", "find"),
-            ("v", "launch"),
-            ("n", "new"),
-        ],
-        NormalScope::Mixer => vec![
-            ("h/l", "strip"),
-            ("j/k", "row"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("a", "add"),
-            ("o/&", "channel/links"),
-            ("m/s/b", "mute/solo/byp"),
-            ("C", "clear clip"),
-            ("x/X", "del item/ch"),
-        ],
-        NormalScope::Global => vec![
-            ("Tab", "next deck"),
-            ("g", "decks"),
-            ("z", "layout"),
-            ("?", "guide"),
-        ],
+    }
+
+    fn file_hub(&mut self, tab: FileHubTab, has_query: bool, editing: bool) {
+        if editing {
+            self.group([Export::AdjustOption(-1), Export::AdjustOption(1)], "cycle");
+            self.group([Export::PrevRow, Export::NextRow], "row");
+            self.command(Export::ActivateOrRender, "render");
+            self.add(DialogAction::Cancel.label(), "browse");
+            return;
+        }
+        match tab {
+            FileHubTab::Save => {
+                self.group([Save::PrevTab, Save::NextTab], "tab");
+                self.group([Save::PrevRow, Save::NextRow], "select");
+                self.command(Save::RunRow, "run");
+                self.command(Save::EditPath, "edit path");
+            }
+            FileHubTab::Export => {
+                self.group([Export::PrevTab, Export::NextTab], "tab");
+                self.group([Export::PrevRow, Export::NextRow], "select");
+                self.command(Export::EnterEditOrPath, "edit");
+                self.command(Export::ActivateOrRender, "cycle/render");
+            }
+            FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => {
+                self.group([FileVerb::PreviousTab, FileVerb::NextTab], "tab");
+                self.add(DialogAction::rows(), "select");
+                self.command(
+                    FileVerb::Open,
+                    match tab {
+                        FileHubTab::Quick => "open",
+                        FileHubTab::Import => "import/dir",
+                        _ => "open/dir",
+                    },
+                );
+                self.command(FileVerb::Parent, "up");
+                self.group([FileVerb::Home, FileVerb::Project], "home/proj");
+                self.add(
+                    DialogAction::Filter.label(),
+                    if tab == FileHubTab::Quick {
+                        "search all"
+                    } else {
+                        "filter"
+                    },
+                );
+                self.command(FileVerb::Reload, "reload");
+            }
+        }
+        self.add(format!("1–{}", FileHubTab::ALL.len()), "select tab");
+        self.add(browser_keys::system_dialog_hint(), "Finder");
+        self.add(browser_keys::play_hint(), "play/pause");
+        self.add(
+            DialogAction::Cancel.label(),
+            if has_query { "clear filter" } else { "close" },
+        );
+    }
+
+    fn jam(&mut self, lane_layer: bool, staging: bool, banks: usize) {
+        if lane_layer {
+            self.add(performance::parts(), "launch live override");
+            self.add("lane key", "toggle override");
+            self.add(Live::group(&[Live::Release, Live::Keep]), "release/keep");
+            self.add("other keys", "close layer");
+            self.add(DialogAction::Cancel.label(), "back");
+            return;
+        }
+        self.add(performance::sections(KeyModifiers::NONE), "section");
+        self.add(
+            performance::lanes(KeyModifiers::NONE),
+            if staging { "stage lane" } else { "lane" },
+        );
+        if banks > 1 {
+            self.add(Jam::NextBank.label(), "bank");
+        }
+        if staging {
+            self.add(Jam::Fire.label(), "fire staged");
+            self.add(Jam::Play.label(), "play");
+        } else {
+            self.add(performance::notes(), "notes");
+            self.add("Shift", "accent");
+            self.add(Jam::octave_keys(), "octave");
+            self.add(
+                Live::group(&[Live::Mute, Live::Solo, Live::Release, Live::Keep]),
+                "mute/solo/rel/keep",
+            );
+            self.add(Jam::CancelQueued.label(), "cancel queued");
+        }
+        self.add(Jam::Leave.label(), "leave");
     }
 }
 
-pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
-    if editing_values {
-        vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("Bksp", "reset"),
-            ("Enter", "exact/toggle"),
-            ("Ctrl+s", "save"),
-            ("Esc", "browse"),
-        ]
-    } else {
-        vec![
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact/toggle"),
-            ("a/x", "add/del dir"),
-            ("F", "Finder"),
-            ("Ctrl+s", "save"),
-            ("r", "defaults"),
-            ("Esc", "close"),
-        ]
+impl crate::state::OverlayStack {
+    fn append_hints(
+        &self,
+        hints: &mut HintList,
+        dirty: bool,
+        untitled: bool,
+        sample_query: &str,
+    ) -> bool {
+        use crate::state::ActiveOverlay;
+        let Some(top) = self.top() else {
+            return false;
+        };
+        match top {
+            ActiveOverlay::Confirm(action) => {
+                hints.confirm(matches!(action, ConfirmAction::Quit) && dirty, untitled)
+            }
+            ActiveOverlay::ValueInput(_) => {
+                hints.add(DialogAction::Accept.label(), "commit value");
+                hints.add(DialogAction::Cancel.label(), "cancel");
+                hints.add(crate::commands::clear_text_hint(), "clear");
+            }
+            ActiveOverlay::Radial(menu) => hints.radial(menu),
+            ActiveOverlay::Properties(sheet) if sheet.is_chooser() => {
+                for &(tag, label, _) in crate::drafts::CREATE_CHOICES {
+                    hints.add(tag.to_string(), label);
+                }
+                hints.add(DialogAction::rows(), "select");
+                hints.add(DialogAction::Cancel.label(), "cancel");
+            }
+            ActiveOverlay::Properties(_) => {
+                hints.add(DialogAction::Accept.label(), "accept field");
+                hints.add(crate::commands::commit_entry_hint(), "commit");
+                hints.add(DialogAction::rows(), "choose");
+                hints.add(DialogAction::Filter.label(), "filter");
+                hints.add(DialogAction::Back.label(), "back");
+                hints.add(DialogAction::Cancel.label(), "cancel");
+            }
+            ActiveOverlay::Picker(picker) if picker.searching() => {
+                hints.filter("filter", "select", "clear search")
+            }
+            ActiveOverlay::Picker(picker) => {
+                hints.add(picker.choose_hint(), "choose");
+                hints.add(DialogAction::rows(), "move");
+                hints.add(DialogAction::Filter.label(), "filter");
+                hints.command(PickerVerb::Audition, "audition");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if picker.query().is_empty() {
+                        "back"
+                    } else {
+                        "clear filter"
+                    },
+                );
+            }
+            ActiveOverlay::Browser(b) if b.input.searching() => {
+                hints.filter("filter", "select", "clear search")
+            }
+            ActiveOverlay::Browser(_) => {
+                hints.add(DialogAction::rows(), "select");
+                hints.add(DialogAction::Filter.label(), "filter");
+                hints.command(SampleVerb::Audition, "audition");
+                hints.add(DialogAction::Accept.label(), "choose");
+                hints.group([SampleVerb::Reload, SampleVerb::Rescan], "reload/rescan");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if sample_query.is_empty() {
+                        "back"
+                    } else {
+                        "clear filter"
+                    },
+                );
+            }
+            ActiveOverlay::PresetBrowser(p) if p.list.searching() => {
+                hints.filter("filter presets", "preview", "cancel filter")
+            }
+            ActiveOverlay::PresetBrowser(p) => {
+                hints.group(
+                    [PresetVerb::PreviousCategory, PresetVerb::NextCategory],
+                    "category",
+                );
+                hints.add(DialogAction::rows(), "live preview");
+                hints.command(PresetVerb::Save, "save preset");
+                hints.command(PresetVerb::Reload, "reload");
+                hints.command(PresetVerb::Audition, "audition");
+                hints.add(DialogAction::Filter.label(), "filter");
+                hints.add(browser_keys::play_hint(), "play/pause");
+                hints.add(DialogAction::Accept.label(), "load preset");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if p.list.query.is_empty() {
+                        "restore"
+                    } else {
+                        "clear filter"
+                    },
+                );
+            }
+            ActiveOverlay::GrooveBrowser(g) if g.list.searching() => {
+                hints.filter("filter grooves", "preview", "cancel filter")
+            }
+            ActiveOverlay::GrooveBrowser(g) => {
+                hints.add(DialogAction::rows(), "live preview");
+                hints.add(DialogAction::Filter.label(), "filter");
+                hints.command(GrooveVerb::Fork, "fork pattern");
+                hints.command(GrooveVerb::Save, "save groove");
+                hints.command(GrooveVerb::LoadBank, "load bank");
+                hints.add(browser_keys::play_hint(), "play/pause");
+                hints.add(DialogAction::Accept.label(), "load groove");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if g.list.query.is_empty() {
+                        "restore"
+                    } else {
+                        "clear filter"
+                    },
+                );
+            }
+            ActiveOverlay::SongProperties(sp) if sp.title_buf.is_some() => {
+                hints.text("song title", "rename", "cancel")
+            }
+            ActiveOverlay::SongProperties(sp) => {
+                hints.properties();
+                hints.command(Chord::Undo, "undo");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if sp.editing_values { "browse" } else { "close" },
+                );
+            }
+            ActiveOverlay::Palette(_) => {
+                hints.add("type", "fuzzy search");
+                hints.add(DialogAction::cycle(), "select");
+                hints.add(DialogAction::Accept.label(), "run");
+                hints.add(crate::commands::clear_text_hint(), "clear");
+                hints.add(DialogAction::Cancel.label(), "close");
+            }
+            ActiveOverlay::Search { .. } => {
+                hints.add("type", "filter");
+                hints.add(DialogAction::rows(), "select");
+                hints.add(DialogAction::Accept.label(), "keep");
+                hints.add(DialogAction::Cancel.label(), "clear");
+            }
+            ActiveOverlay::ArrangementInspect => {
+                hints.rows.extend(
+                    ProvenanceAction::hints().map(|(label, text)| (label, text.to_owned())),
+                );
+            }
+            ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            } if self.help().searching() => hints.filter("filter help", "scroll", "clear search"),
+            ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            } => {
+                hints.group([HelpVerb::PrevTab, HelpVerb::NextTab], "tab");
+                hints.group([HelpVerb::ScrollUp, HelpVerb::ScrollDown], "scroll");
+                hints.command(HelpVerb::StartSearch, "search");
+                hints.add(
+                    DialogAction::Cancel.label(),
+                    if self.help().query().is_empty() {
+                        "close"
+                    } else {
+                        "clear filter"
+                    },
+                );
+            }
+            ActiveOverlay::Settings if self.settings().editing().is_some() => {
+                hints.text("folder path", "add dir", "cancel")
+            }
+            ActiveOverlay::Settings => {
+                hints.properties();
+                hints.group(
+                    [SettingsVerb::AddDir, SettingsVerb::RemoveDir],
+                    "add/del dir",
+                );
+                hints.command(SettingsVerb::PickFolderDialog, "Finder");
+                hints.command(Chord::SaveConfig, "save");
+                hints.add(DialogAction::Cancel.label(), "close");
+            }
+            ActiveOverlay::FileHub(h) if h.input.searching() => {
+                hints.filter("filter", "select", "clear search")
+            }
+            ActiveOverlay::FileHub(h) if h.editing_field.is_some() => {
+                hints.text("path", "apply path", "cancel")
+            }
+            ActiveOverlay::FileHub(h) => {
+                hints.file_hub(h.tab, !h.query.is_empty(), h.editing_export)
+            }
+            ActiveOverlay::Card {
+                kind: OverlayCard::Inspect | OverlayCard::Assets,
+                ..
+            } => hints.inspect(),
+        }
+        true
     }
 }
-
-pub(crate) fn song_props_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
-    if editing_values {
-        vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("Bksp", "reset"),
-            ("Enter", "exact/rename"),
-            ("u/U", "undo/redo"),
-            ("Esc", "browse"),
-        ]
-    } else {
-        vec![
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact/rename"),
-            ("u/U", "undo/redo"),
-            ("Esc", "close"),
-        ]
-    }
-}
-
-pub(crate) fn help_overlay_hints(has_query: bool) -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("H/L Tab", "tab"),
-        ("j/k", "scroll"),
-        ("/", "search"),
-        ("Esc", if has_query { "clear filter" } else { "close" }),
-    ]
-}
-
-pub(crate) fn confirm_overlay_hints(
-    quit_dirty: bool,
-    is_untitled: bool,
-) -> Vec<(&'static str, &'static str)> {
-    if quit_dirty {
-        vec![
-            (
-                "s",
-                if is_untitled {
-                    "save as"
-                } else {
-                    "save & quit"
-                },
-            ),
-            ("y/Enter", "discard & quit"),
-            ("Esc", "cancel"),
-        ]
-    } else {
-        vec![("y/Enter", "confirm"), ("Esc", "cancel")]
-    }
-}
-
-pub(crate) fn inspect_overlay_hints(assets: bool) -> Vec<(&'static str, &'static str)> {
-    if assets {
-        vec![("j/k", "scroll"), ("r", "reload samples"), ("Esc", "back")]
-    } else {
-        vec![("j/k", "scroll"), ("Esc", "back")]
-    }
-}
-
-pub(crate) fn tutorial_overlay_hints() -> Vec<(&'static str, &'static str)> {
-    vec![("j/k", "lesson"), ("Enter", "try action"), ("Esc", "back")]
-}
-
-pub(crate) fn file_hub_export_hints(editing_export: bool) -> Vec<(&'static str, &'static str)> {
-    if editing_export {
-        vec![
-            ("h/l", "cycle"),
-            ("j/k", "row"),
-            ("Enter", "render"),
-            ("Esc", "browse"),
-        ]
-    } else {
-        vec![("e", "edit"), ("Enter", "cycle/render")]
-    }
-}
-
-pub(crate) fn file_hub_save_hints() -> Vec<(&'static str, &'static str)> {
-    vec![("Enter", "run"), ("e", "edit path")]
-}
-
-pub const TUTORIAL: &[(&str, &str, &str)] = &[
-    (
-        "1 · Material before sound",
-        "Open the Pattern deck (gp) to inspect and sculpt notes, rhythms, and value curves independent of any lane or instrument.",
-        "Open Pattern Deck",
-    ),
-    (
-        "2 · Author reusable nodes",
-        "Press n (or choose New Node in the Action Palette) to create Notes, Rhythm, Values, or Euclidean material nodes.",
-        "New Node",
-    ),
-    (
-        "3 · Retain the relationship",
-        "Press d to derive or wrap a node (follow harmony, mask rhythm, swing, arp, transpose, velocity, control) without expanding variants.",
-        "Derive Node",
-    ),
-    (
-        "4 · Give a sound a destination",
-        "Press ni to create a unified Rack instrument (Synth, Sampler, Kit, or Modular) with its own Audio channel.",
-        "New Instrument",
-    ),
-    (
-        "5 · Bind a lane to an instrument",
-        "Press nl to add an arrangement Lane with its instrument, voice slots, placements, and launch slots.",
-        "New Lane",
-    ),
-    (
-        "6 · Schedule material on the timeline",
-        "Press no to place a Node onto a Lane with an explicit Song or Restart clock and harmonic context.",
-        "Place Node on Arrangement",
-    ),
-    (
-        "7 · Create a placed lane in one step",
-        "Press np to create a Node, Instrument, Lane, and Arrangement placement together.",
-        "New Placed Lane",
-    ),
-    (
-        "8 · Listen and inspect",
-        "Space plays the song. Press I to reveal node source dependencies and consumers.",
-        "Inspect Node Dependencies",
-    ),
-    (
-        "9 · Shape song properties",
-        "Press gP to adjust song Title, BPM, Key, Scale, Length, End Rule, and Live Timing on the undo stack.",
-        "Song Properties",
-    ),
-    (
-        "10 · Save the relationships",
-        "The project stores nodes, transforms, lanes, and placements—not expanded phrase banks. Press Ctrl+s or open File Hub (gf).",
-        "Save Project / Save As / Bundle",
-    ),
-];
 
 impl App {
     pub fn mode_name(&self) -> &'static str {
-        match self.input.mode {
-            Mode::Normal => "NORMAL",
-            Mode::Edit => "EDIT",
-            Mode::Insert => "STEP INSERT",
-            Mode::Jam => "JAM",
-            Mode::Stage => "STAGE",
-            Mode::Pick => "PICK",
-            Mode::Authoring => "AUTHORING",
-            Mode::Create => "NEW",
-            Mode::Workflow => "WORKFLOW",
-            Mode::Browser => "SAMPLES",
-            Mode::PresetBrowser => "PRESETS",
-            Mode::GrooveBrowser => "FILTER GROOVES",
-            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
-                "SONG PROPS · EDIT"
-            }
-            Mode::SongProperties => "SONG PROPS",
-            Mode::ValueInput => "VALUE ENTRY",
-            Mode::Interpolation => "INTERPOLATION",
-            Mode::Palette => "PALETTE",
-            Mode::Search(_) => "SEARCH",
-            Mode::Go => "GO",
-            Mode::Transport => "TRANSPORT",
-            Mode::Window => "WINDOW",
-            Mode::Help => "HELP",
-            Mode::Settings if self.settings_ui.editing_values => "SETTINGS · EDIT",
-            Mode::Settings => "SETTINGS",
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
-                "FILES · EDIT"
-            }
-            Mode::FileHub => "FILES",
-            Mode::Inspect => "INSPECT",
-            Mode::Assets => "ASSETS",
-            Mode::Tutorial => "TUTORIAL",
-            Mode::Confirm(_) => "CONFIRM",
-            Mode::ArrangeViews => "ARRANGE VIEWS",
-            Mode::ArrangementInspect => "EVENT PROVENANCE",
+        use crate::state::{ActiveOverlay, WorkspaceMode};
+        match self.overlays.top() {
+            Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
+            Some(ActiveOverlay::ValueInput(_)) => "VALUE ENTRY",
+            Some(ActiveOverlay::Radial(r)) => r.mode_name(),
+            Some(ActiveOverlay::Picker(_)) => "PICK",
+            Some(ActiveOverlay::Properties(sheet)) => sheet.mode_name(),
+            Some(ActiveOverlay::Browser(_)) => "SAMPLES",
+            Some(ActiveOverlay::PresetBrowser(_)) => "PRESETS",
+            Some(ActiveOverlay::GrooveBrowser(_)) => "FILTER GROOVES",
+            Some(ActiveOverlay::SongProperties(sp)) if sp.editing_values => "SONG PROPS · EDIT",
+            Some(ActiveOverlay::SongProperties(_)) => "SONG PROPS",
+            Some(ActiveOverlay::Palette(_)) => "PALETTE",
+            Some(ActiveOverlay::Search { .. }) => "SEARCH",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => "HELP",
+            Some(ActiveOverlay::Settings) => "SETTINGS",
+            Some(ActiveOverlay::FileHub(h)) if h.editing_export => "FILES · EDIT",
+            Some(ActiveOverlay::FileHub(_)) => "FILES",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect,
+                ..
+            }) => "INSPECT",
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Assets,
+                ..
+            }) => "ASSETS",
+            Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
+            None => match self.input.mode() {
+                WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
+                WorkspaceMode::Normal => "STUDIO",
+                WorkspaceMode::Jam => "JAM",
+            },
+        }
+    }
+
+    pub fn mode_badge_tone(&self) -> crate::view::ChromeModeBadgeTone {
+        use crate::radial::RadialLeader;
+        use crate::state::ActiveOverlay;
+        use crate::view::{ChromeModeBadgeTone, UiModeKind};
+
+        match self.ui_mode_kind() {
+            UiModeKind::Jam => ChromeModeBadgeTone::Jam,
+            UiModeKind::Compose => ChromeModeBadgeTone::Edit,
+            UiModeKind::Normal | UiModeKind::Overlay => match self.overlays.top() {
+                Some(ActiveOverlay::ValueInput(_)) => ChromeModeBadgeTone::ValueEntry,
+                Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
+                    ChromeModeBadgeTone::Stage
+                }
+                Some(
+                    ActiveOverlay::Palette(_)
+                    | ActiveOverlay::PresetBrowser(_)
+                    | ActiveOverlay::SongProperties(_)
+                    | ActiveOverlay::Search { .. },
+                ) => ChromeModeBadgeTone::CommandModal,
+                _ => ChromeModeBadgeTone::Focus,
+            },
         }
     }
 
     pub fn hints(&self) -> Vec<(String, String)> {
-        if self.input.mode == Mode::Pick && !self.picker_searching() {
-            let choose = crate::picker::quick_digit_choose_hint(self.picker_visible_count());
-            let esc = if !self.picker_query().is_empty() {
-                "clear filter"
-            } else {
-                "back"
-            };
-            let mut items = vec![
-                (choose, "choose".into()),
-                ("j/k".into(), "move".into()),
-                ("/".into(), "filter".into()),
-            ];
-            if self.picker_supports_audition() {
-                items.push(("A".into(), "audition".into()));
-            }
-            items.push(("Esc".into(), esc.into()));
-            return items;
+        use crate::state::WorkspaceMode;
+        let mut hints = HintList::new(self.binding_hints());
+        if self.overlays.append_hints(
+            &mut hints,
+            self.dirty(),
+            self.doc.is_untitled(),
+            self.assets.sample_query(),
+        ) {
+            return hints.rows;
         }
-        let pairs = match &self.input.mode {
-            Mode::Stage => vec![
-                ("Enter/f", "fire on boundary"),
-                ("x", "discard"),
-                ("Esc", "keep staging"),
-            ],
-            Mode::Jam if self.input.lane_layer.is_some() => vec![
-                ("1–9", "launch live override"),
-                ("lane key", "toggle override"),
-                ("Alt+x/c", "release/keep"),
-                ("other keys", "close layer"),
-                ("Esc", "back"),
-            ],
-            Mode::Jam if self.staging.is_some() => {
-                let mut hints = vec![("1–0", "section"), ("q–p", "stage lane")];
-                if self.jam_bank_count() > 1 {
-                    hints.push(("Tab", "bank"));
-                }
-                hints.extend([
-                    ("Enter", "fire staged"),
-                    ("Space", "play"),
-                    ("Esc", "leave"),
-                ]);
-                hints
-            }
-            Mode::Jam => {
-                let mut hints = vec![("1–0", "section"), ("q–p", "lane")];
-                if self.jam_bank_count() > 1 {
-                    hints.push(("Tab", "bank"));
-                }
-                hints.extend([
-                    ("z–,", "notes"),
-                    ("Shift", "accent"),
-                    ("</>", "octave"),
-                    ("Alt+m/s/x/c", "mute/solo/rel/keep"),
-                    ("Bksp", "cancel queued"),
-                    ("Esc", "leave"),
-                ]);
-                hints
-            }
-            Mode::Create => vec![
-                ("p", "placed lane"),
-                ("n/r/d/v/s/g/e/a", "node/derive"),
-                ("i/l/o/t", "song objects"),
-                ("c/f/w/u/y", "ch/fx/send/duck/mod"),
-                ("j/k", "select"),
-                ("Esc", "cancel"),
-            ],
-            Mode::Browser => {
-                if self.modal.browser().is_some_and(|b| b.searching) {
-                    vec![
-                        ("type", "filter"),
-                        ("↑/↓", "select"),
-                        ("Enter", "apply filter"),
-                        ("Ctrl+u", "clear"),
-                        ("Esc", "clear search"),
-                    ]
-                } else {
-                    vec![
-                        ("j/k", "select"),
-                        ("/", "filter"),
-                        ("A", "audition"),
-                        ("Enter", "choose"),
-                        ("r/R", "reload/rescan"),
-                        (
-                            "Esc",
-                            if !self.assets.library.query.is_empty() {
-                                "clear filter"
-                            } else {
-                                "back"
-                            },
-                        ),
-                    ]
+        match self.input.mode() {
+            WorkspaceMode::Jam => hints.jam(
+                self.input.lane_layer().is_some(),
+                self.session.is_staging(),
+                self.jam_bank_count(),
+            ),
+            WorkspaceMode::Normal if self.is_compose_halo_active() => {
+                for (keys, label) in hints.keys.bloom_hints() {
+                    hints.add(keys, label);
                 }
             }
-            Mode::Workflow | Mode::Authoring => vec![
-                ("Enter", "accept field"),
-                ("Ctrl+Enter", "commit"),
-                ("j/k", "choose"),
-                ("/", "filter"),
-                ("Shift+Tab", "back"),
-                ("Esc", "cancel"),
-            ],
-            Mode::PresetBrowser => {
-                if self.modal.preset_browser().is_some_and(|p| p.searching) {
-                    vec![
-                        ("type", "filter presets"),
-                        ("↑/↓", "preview"),
-                        ("Enter", "apply filter"),
-                        ("Ctrl+u", "clear"),
-                        ("Esc", "cancel filter"),
-                    ]
-                } else {
-                    vec![
-                        ("h/l H/L", "category"),
-                        ("j/k", "live preview"),
-                        ("s", "save preset"),
-                        ("R", "reload"),
-                        ("A", "audition"),
-                        ("/", "filter"),
-                        ("Space", "play/pause"),
-                        ("Enter", "load preset"),
-                        (
-                            "Esc",
-                            if self
-                                .modal
-                                .preset_browser()
-                                .is_some_and(|p| !p.query.is_empty())
-                            {
-                                "clear filter"
-                            } else {
-                                "restore"
-                            },
-                        ),
-                    ]
-                }
+            WorkspaceMode::Normal if self.session.is_staging() => {
+                hints.add(Live::Stage.label(), "finish staging");
+                hints.command(Chord::Undo, "pop");
+                hints.add(DialogAction::Cancel.label(), "discard");
+                hints.add(
+                    Live::group(&[Live::Mute, Live::Solo, Live::Release]),
+                    "stage lane",
+                );
+                hints.add(performance::sections(KeyModifiers::ALT), "stage section");
             }
-            Mode::GrooveBrowser => {
-                if self.modal.groove_browser().is_some_and(|g| g.searching) {
-                    vec![
-                        ("type", "filter grooves"),
-                        ("↑/↓", "preview"),
-                        ("Enter", "apply filter"),
-                        ("Ctrl+u", "clear"),
-                        ("Esc", "cancel filter"),
-                    ]
-                } else {
-                    vec![
-                        ("j/k", "live preview"),
-                        ("/", "filter"),
-                        ("f", "fork pattern"),
-                        ("s", "save groove"),
-                        ("o", "load bank"),
-                        ("Space", "play/pause"),
-                        ("Enter", "load groove"),
-                        (
-                            "Esc",
-                            if self
-                                .modal
-                                .groove_browser()
-                                .is_some_and(|g| !g.query.is_empty())
-                            {
-                                "clear filter"
-                            } else {
-                                "restore"
-                            },
-                        ),
-                    ]
-                }
-            }
-            Mode::SongProperties
-                if self
-                    .modal
-                    .song_props()
-                    .is_some_and(|sp| sp.title_buf.is_some()) =>
-            {
-                vec![
-                    ("type", "song title"),
-                    ("Enter", "rename"),
-                    ("Ctrl+u", "clear"),
-                    ("Esc", "cancel"),
-                ]
-            }
-            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
-                song_props_overlay_hints(true)
-            }
-            Mode::SongProperties => song_props_overlay_hints(false),
-            Mode::ValueInput => vec![
-                ("Enter", "commit value"),
-                ("Esc", "cancel"),
-                ("Ctrl+u", "clear"),
-            ],
-            Mode::Interpolation => vec![
-                ("h", "Hold"),
-                ("r", "Ramp"),
-                ("m", "toggle Hold/Ramp"),
-                ("Enter", "keep"),
-                ("Esc", "cancel"),
-            ],
-            Mode::Palette => vec![
-                ("type", "fuzzy search"),
-                ("↑/↓ Tab", "select"),
-                ("Enter", "run"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "close"),
-            ],
-            Mode::Window => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::WINDOW_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| b.hint)
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::Search(_) => vec![
-                ("type", "filter"),
-                ("↑/↓", "select"),
-                ("Enter", "keep"),
-                ("Esc", "clear"),
-            ],
-            Mode::ArrangeViews => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::ARRANGE_VIEWS_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| b.hint)
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::ArrangementInspect => vec![
-                ("j/k", "source row"),
-                ("s/Enter", "follow source"),
-                ("o", "local occurrence"),
-                ("i", "instrument"),
-                ("Esc", "back"),
-            ],
-            Mode::Transport => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::TRANSPORT_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| {
-                            let (k, desc) = b.hint?;
-                            if b.verb == crate::keymap::TransportVerb::ToggleTakeArmed
-                                && self.takes.armed
-                            {
-                                Some((k, "disarm take"))
-                            } else {
-                                Some((k, desc))
-                            }
-                        })
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::Go => crate::keymap::GO_PREFIX_BINDINGS
-                .iter()
-                .filter_map(|b| b.hint)
-                .collect(),
-            Mode::Help if self.help_ui.searching => vec![
-                ("type", "filter help"),
-                ("↑/↓", "scroll"),
-                ("Enter", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "clear search"),
-            ],
-            Mode::Help => help_overlay_hints(!self.help_ui.query.is_empty()),
-            Mode::Settings if self.settings_ui.editing.is_some() => vec![
-                ("type", "folder path"),
-                ("Enter", "add dir"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "cancel"),
-            ],
-            Mode::Settings if self.settings_ui.editing_values => settings_overlay_hints(true),
-            Mode::Settings => settings_overlay_hints(false),
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.searching) => vec![
-                ("type", "filter"),
-                ("↑/↓", "select"),
-                ("Enter", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "clear search"),
-            ],
-            Mode::FileHub
-                if self
-                    .modal
-                    .file_hub()
-                    .is_some_and(|h| h.editing_field.is_some()) =>
-            {
-                vec![
-                    ("type", "path"),
-                    ("Enter", "apply path"),
-                    ("Ctrl+u", "clear"),
-                    ("Esc", "cancel"),
-                ]
-            }
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
-                file_hub_export_hints(true)
-            }
-            Mode::FileHub => {
-                use crate::file_hub::FileHubTab;
-                let (tab, has_query) = self
-                    .modal
-                    .file_hub()
-                    .map_or((FileHubTab::Quick, false), |h| (h.tab, !h.query.is_empty()));
-                let mut items = vec![("H/L 1–5", "tab"), ("j/k", "select")];
-                match tab {
-                    FileHubTab::Quick => {
-                        items.extend([("Enter", "open"), ("/", "search all")]);
-                    }
-                    FileHubTab::Browse => {
-                        items.extend([
-                            ("Enter", "open/dir"),
-                            ("Bksp", "up"),
-                            ("~ / .", "home/proj"),
-                            ("/", "filter"),
-                        ]);
-                    }
-                    FileHubTab::Import => {
-                        items.extend([
-                            ("Enter", "import/dir"),
-                            ("Bksp", "up"),
-                            ("~ / .", "home/proj"),
-                            ("/", "filter"),
-                            ("R", "reload"),
-                        ]);
-                    }
-                    FileHubTab::Save => {
-                        items.extend(file_hub_save_hints());
-                    }
-                    FileHubTab::Export => {
-                        items.extend(file_hub_export_hints(false));
-                    }
-                }
-                items.extend([
-                    ("F", "Finder"),
-                    ("Space", "play/pause"),
-                    ("Esc", if has_query { "clear filter" } else { "close" }),
-                ]);
-                items
-            }
-            Mode::Inspect => inspect_overlay_hints(false),
-            Mode::Assets => inspect_overlay_hints(true),
-            Mode::Tutorial => tutorial_overlay_hints(),
-            Mode::Confirm(ConfirmAction::Quit) if self.dirty() => {
-                confirm_overlay_hints(true, self.doc.is_untitled())
-            }
-            Mode::Confirm(_) => confirm_overlay_hints(false, false),
-            Mode::Insert => vec![
-                ("1–8", "degree"),
-                ("z–,", "piano notes"),
-                ("Shift", "accent"),
-                ("</>", "octave"),
-                (".", "rest"),
-                ("Esc", "normal"),
-            ],
-            Mode::Pick if self.picker_searching() => vec![
-                ("type", "filter"),
-                ("↑/↓", "select"),
-                ("Enter", "apply filter"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "clear search"),
-            ],
-            Mode::Pick => unreachable!("non-searching Mode::Pick handled above"),
-            Mode::Edit => edit_hints_for_scope(self.normal_scope()),
-            Mode::Normal if self.staging.is_some() => vec![
-                ("S/Alt+Enter", "fire"),
-                ("u", "pop"),
-                ("Esc", "discard"),
-                ("Alt+m/s/x", "stage lane"),
-                ("Alt+1–0", "stage section"),
-            ],
-            Mode::Normal => {
-                let flags = NormalHintFlags {
-                    on_chain: matches!(
-                        self.selected_control().map(|c| c.target),
-                        Some(ControlTarget::Chain { .. })
-                    ),
-                    recording: self.recording.is_active(),
-                    visual_take: self.takes.visual_anchor.is_some(),
-                    take_armed: self.takes.armed,
-                    pattern_nudgable: self
-                        .selected_node_object()
-                        .is_some_and(|n| n.body.nudged(1, false).is_some()),
-                };
-                normal_hints_for_scope(self.normal_scope(), flags)
-            }
-        };
-        pairs
-            .into_iter()
-            .map(|(a, b)| (a.into(), b.into()))
-            .collect()
+            WorkspaceMode::Normal => hints.workspace(
+                self.normal_scope(),
+                NormalHintFlags {
+                    recording: self.capture.recording().is_active(),
+                    visual_take: self.session.takes().visual_anchor.is_some(),
+                    take_armed: self.session.takes().armed,
+                },
+            ),
+        }
+        hints.rows
     }
 }
 
@@ -1070,38 +800,36 @@ mod tests {
         let path = dir.path().join("song.json");
         let snap = AudioSnapshot::default();
 
-        // 1. Default demo (<= 10 lanes and <= 10 sections): no `Tab bank`.
         let mut app = App::new_in_memory(Project::demo(), path.clone()).unwrap();
         assert!(app.project().lanes.len() <= LANE_KEYS.len());
         assert!(app.project().sections.len() <= SECTION_KEYS.len());
-        app.press_keys(["g", "j"]).unwrap();
+        app.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.staging = Some(Vec::new());
+        app.session.start_staging();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.staging = None;
+        app.session.clear_staging();
         let hud = app.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud.bank, 0);
         assert_eq!(hud.bank_count, 1);
 
-        // 2. Exceeding 10 lanes (11 lanes): surfaces `Tab bank` in Jam hints + JamHudView.
         let mut project_lanes = Project::demo();
         let mut next_id = project_lanes.max_id() + 1;
-        let inst_id = project_lanes.instruments[0].id;
+        let rack_id = project_lanes.racks[0].id;
         while project_lanes.lanes.len() < 11 {
             let n = project_lanes.lanes.len() + 1;
             project_lanes
                 .lanes
-                .push(Lane::new(next_id, format!("Extra Lane {n}"), inst_id));
+                .push(Lane::new(next_id, format!("Extra Lane {n}"), rack_id));
             next_id += 1;
         }
         let mut app_lanes = App::new_in_memory(project_lanes, path.clone()).unwrap();
-        app_lanes.press_keys(["g", "j"]).unwrap();
+        app_lanes.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_lanes
                 .hints()
@@ -1109,7 +837,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.staging = Some(Vec::new());
+        app_lanes.session.start_staging();
         assert!(
             app_lanes
                 .hints()
@@ -1117,7 +845,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.staging = None;
+        app_lanes.session.clear_staging();
         let hud1 = app_lanes.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud1.bank, 0);
         assert_eq!(hud1.bank_count, 2);
@@ -1131,10 +859,8 @@ mod tests {
         assert_eq!(hud2.lanes[0].0, 'q');
         assert_eq!(hud2.lanes[0].1, "Extra Lane 11");
 
-        // 3. Exceeding 10 sections (11 sections, <= 10 lanes): surfaces `Tab bank` + bank 2 section!
         let mut project_secs = Project::demo();
         let mut next_id = project_secs.max_id() + 1;
-        // One-bar sections placed end to end after the demo's own.
         let song_end = project_secs.arrangement_steps() as u32;
         while project_secs.sections.len() < 11 {
             let n = project_secs.sections.len() + 1;
@@ -1146,11 +872,11 @@ mod tests {
                 next_id,
                 song_end + (n as u32 - 3) * 16,
             ));
-            project_secs.bars += 1;
+            project_secs.bars = (project_secs.bars.get() + 1).try_into().unwrap();
             next_id += 2;
         }
         let mut app_secs = App::new_in_memory(project_secs, path).unwrap();
-        app_secs.press_keys(["g", "j"]).unwrap();
+        app_secs.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_secs
                 .hints()
@@ -1176,9 +902,8 @@ mod tests {
         let lane_id = app.project().lanes[0].id;
         let pl_id = app.project().lanes[0].placements[0].id;
 
-        // Context picker does NOT support audition -> no ("A", "audition") hint.
         app.open_placement_context_picker(pl_id).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        assert_eq!(app.mode_name(), "PICK");
         assert!(
             !app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
             "Placement context picker must not advertise audition"
@@ -1186,12 +911,34 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
 
-        // Replace lane instrument picker DOES support audition -> ("A", "audition") shown.
-        app.open_replace_lane_instrument(lane_id).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        app.open_replace_lane_rack(lane_id).unwrap();
+        assert_eq!(app.mode_name(), "PICK");
         assert!(
             app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
-            "Instrument picker must advertise audition"
+            "Rack picker must advertise audition"
         );
+    }
+
+    #[test]
+    fn workspace_hints_advertise_modeless_studio_controls() {
+        let app = App::new_in_memory(Project::demo(), "hints.json".into()).unwrap();
+        for &scope in NormalScope::ALL {
+            let mut hints = HintList::new(app.binding_hints());
+            hints.workspace(scope, NormalHintFlags::default());
+            assert!(!hints.rows.is_empty());
+            for (keys, desc) in hints.rows {
+                assert!(
+                    !keys.contains("hjkl")
+                        && !keys.contains("j/k")
+                        && !keys.contains("h/l")
+                        && !keys.contains(';'),
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) must stay pointer- and chord-driven"
+                );
+                assert_ne!(
+                    desc, "edit",
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) must remain modeless"
+                );
+            }
+        }
     }
 }

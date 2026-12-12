@@ -1,5 +1,5 @@
 //! MIDI mapping execution: transport, launches, mutes/solos, Project Macros, continuous params, and tap tempo.
-use super::{PICKUP_TOLERANCE, RELATIVE_STEP};
+use super::RELATIVE_STEP;
 use crate::*;
 use cadence_core::midi_map::{
     MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiTransportAction, MidiValueMode,
@@ -15,7 +15,7 @@ enum ContinuousMidiStep {
 
 impl App {
     /// Shared continuous MIDI value decoder + soft-pickup takeover gate for both
-    /// `ParamAddress` targets and Project Macro targets (single point of truth).
+    /// `ParamRef` targets and Project Macro targets (single point of truth).
     fn resolve_midi_continuous_value(
         &mut self,
         mapping: &MidiMapping,
@@ -57,53 +57,40 @@ impl App {
             MidiValueMode::Absolute => {
                 let raw_norm = f32::from(raw_u8) / 127.0;
                 let mapped = mapping.map_normalized(raw_norm);
-                if mapping.pickup && self.config.midi_pickup {
-                    let latched = self
-                        .midi
-                        .pickup_latched
-                        .get(&mapping.id)
-                        .copied()
-                        .unwrap_or(false);
-                    if !latched {
-                        if (mapped - current).abs() <= PICKUP_TOLERANCE {
-                            self.midi.pickup_latched.insert(mapping.id, true);
-                        } else {
-                            let arrow = if mapped < current { "->" } else { "<-" };
-                            let hint = format!(
-                                "Pickup {pickup_hint_label} {arrow} {:.0}%",
-                                current * 100.0
-                            );
-                            self.status = hint.clone();
-                            let fb = MidiFeedback::Display {
-                                line1: format!("Pickup {pickup_display_label}"),
-                                line2: format!("{arrow} {:.0}%", current * 100.0),
-                                value_bar: Some((current * 127.0).round() as u8),
-                            };
-                            return ContinuousMidiStep::PickupWait(fb, hint);
-                        }
-                    }
+                if mapping.pickup
+                    && self.config().midi_pickup
+                    && !self.capture.midi_pickup_ready(mapping.id, mapped, current)
+                {
+                    let arrow = if mapped < current { "->" } else { "<-" };
+                    let hint =
+                        format!("Pickup {pickup_hint_label} {arrow} {:.0}%", current * 100.0);
+                    self.feedback.show(hint.clone());
+                    let fb = MidiFeedback::Display {
+                        line1: format!("Pickup {pickup_display_label}"),
+                        line2: format!("{arrow} {:.0}%", current * 100.0),
+                        value_bar: Some((current * 127.0).round() as u8),
+                    };
+                    return ContinuousMidiStep::PickupWait(fb, hint);
                 }
                 ContinuousMidiStep::Apply(mapped)
             }
         }
     }
 
-    /// Write a normalized `0.0..=1.0` value to any `ParamAddress` via the validated coalescing path.
+    /// Write a normalized `0.0..=1.0` value to any `ParamRef` via the validated coalescing path.
     /// Returns `(Outcome, short_name, formatted_value)`.
     fn apply_param_normalized(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
-        let (native, short_name, value_str) =
-            self.resolve_param_normalized_display(address, norm)?;
-        // A knob on a parameter driven by a curve (or currently ridden live) rides it by hand.
-        if self.driven_target(address).is_some() || self.live.live_value(address).is_some() {
-            let out = self.ride(address, &short_name, norm.clamp(0.0, 1.0))?;
-            return Ok((out, short_name, value_str));
-        }
-        let label = self.describe_param(address, native);
-        let out = self.commit_param(address, native, label, true)?;
+        let out = self.set_param_normalized_with_key(
+            address,
+            norm,
+            Some(document::CoalesceKey::Param(address)),
+        )?;
+        let (_, short_name, value_str) =
+            self.resolve_param_normalized_display(address, norm.clamp(0.0, 1.0))?;
         Ok((out, short_name, value_str))
     }
 
@@ -149,11 +136,7 @@ impl App {
                         let lane_id = lane.id;
                         if let Some(&entry) = lane.launch.get(slot_index) {
                             let label = self.lane_launch_label(lane_id, entry.node);
-                            let mut out = self.apply(Action::Launch {
-                                lane: lane_id,
-                                entry,
-                                at: None,
-                            })?;
+                            let mut out = self.launch(lane_id, entry, None)?;
                             out.midi_feedback.push(MidiFeedback::Display {
                                 line1: "Launch Slot".into(),
                                 line2: label.clone(),
@@ -176,10 +159,7 @@ impl App {
                     _ if raw_u8 > 0 => !self.effective_lane_muted(lane_id),
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.apply(Action::SetLaneMuted {
-                    lane: lane_id,
-                    muted: next_muted,
-                })?;
+                let mut out = self.set_lane_muted(lane_id, next_muted)?;
                 let label = format!(
                     "{lane_name} {}",
                     if next_muted { "MUTED" } else { "ACTIVE" }
@@ -202,10 +182,7 @@ impl App {
                     _ if raw_u8 > 0 => !self.effective_lane_solo(lane_id),
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.apply(Action::SetLaneSolo {
-                    lane: lane_id,
-                    solo: next_solo,
-                })?;
+                let mut out = self.set_lane_solo(lane_id, next_solo)?;
                 let label = format!("{lane_name} {}", if next_solo { "SOLO" } else { "OFF" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
@@ -228,7 +205,8 @@ impl App {
         };
         // A knob picks up from where the parameter is heard: a live ride, a driving curve, or base.
         let current = self
-            .live
+            .session
+            .performance()
             .live_value(address)
             .or_else(|| {
                 self.driven_target(address)
@@ -257,8 +235,8 @@ impl App {
             ContinuousMidiStep::Apply(v) => v,
         };
 
-        let (mut out, short_name, val_str) = if self.midi.record
-            && self.transport.playing
+        let (mut out, short_name, val_str) = if self.midi().recording()
+            && self.session.performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -319,8 +297,8 @@ impl App {
             ContinuousMidiStep::Apply(v) => v,
         };
 
-        let (mut out, short_name, val_str) = if self.midi.record
-            && self.transport.playing
+        let (mut out, short_name, val_str) = if self.midi().recording()
+            && self.session.performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -362,46 +340,42 @@ impl App {
             let mut line1 = "Navigate".to_string();
             let mut line2 = String::new();
             if self.macros_focused() {
-                let max = cadence_core::macros::MAX_PROJECT_MACROS - 1;
-                self.view_state.macro_cursor = if down {
-                    (self.view_state.macro_cursor + steps).min(max)
-                } else {
-                    self.view_state.macro_cursor.saturating_sub(steps)
-                };
-                let slot = self.view_state.macro_cursor as u8;
+                self.workspace.step_macro(
+                    self.doc.project(),
+                    if down {
+                        steps as isize
+                    } else {
+                        -(steps as isize)
+                    },
+                );
+                let slot = self.macro_ui().slot();
                 let (name, val) = self.doc.project().macro_control(slot).map_or_else(
                     || (cadence_core::macros::MacroControl::default_name(slot), 0.0),
                     |m| (m.name.clone(), m.value),
                 );
-                line1 = format!("M{} {name}", self.view_state.macro_cursor + 1);
+                line1 = format!("M{} {name}", slot + 1);
                 line2 = format!("{:.0}%", val * 100.0);
-            } else if self.midi_focused() && self.devices.tab == DevicesTab::Audio {
-                let total = AudioDeckRow::ALL.len();
-                self.devices.cursor = if down {
-                    (self.devices.cursor + steps).min(total - 1)
-                } else {
-                    self.devices.cursor.saturating_sub(steps)
-                };
-                if let Some(row) = AudioDeckRow::from_index(self.devices.cursor) {
-                    line1 = "Audio Device".into();
-                    line2 = row.label().into();
-                }
-            } else if self.midi_focused() {
+            } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Audio {
+                let row = self.capture.step_audio_row(down, steps);
+                line1 = "Audio Device".into();
+                line2 = row.label().into();
+            } else if self.devices_focused() {
                 let mappings = self.effective_midi_mappings();
-                let total = super::MidiDeckRow::COUNT + mappings.len();
-                self.midi.cursor = if down {
-                    (self.midi.cursor + steps).min(total.saturating_sub(1))
+                let cursor = self.midi().cursor();
+                let row = if down {
+                    cursor.saturating_add(steps)
                 } else {
-                    self.midi.cursor.saturating_sub(steps)
+                    cursor.saturating_sub(steps)
                 };
-                match super::MidiDeckRow::from_index(self.midi.cursor) {
+                self.capture.select_midi_row(row, mappings.len());
+                match super::MidiDeckRow::from_index(self.midi().cursor()) {
                     Some(super::MidiDeckRow::In) => {
                         line1 = "MIDI IN".into();
-                        line2 = self.midi.port.clone().unwrap_or_else(|| "Off".into());
+                        line2 = self.midi().input_port().unwrap_or("Off").to_owned();
                     }
                     Some(super::MidiDeckRow::Out) => {
                         line1 = "MIDI OUT".into();
-                        line2 = self.midi.out_port.clone().unwrap_or_else(|| "Off".into());
+                        line2 = self.midi().output_port().unwrap_or("Off").to_owned();
                     }
                     Some(super::MidiDeckRow::Profile) => {
                         line1 = "Profile".into();
@@ -409,15 +383,20 @@ impl App {
                     }
                     Some(super::MidiDeckRow::Pads) => {
                         line1 = "Pad Mode".into();
-                        line2 = self.config.midi_pad_mode.label().into();
+                        line2 = self.config().midi_pad_mode.label().into();
                     }
                     Some(super::MidiDeckRow::Pickup) => {
                         line1 = "Soft Pickup".into();
-                        line2 = if self.config.midi_pickup { "On" } else { "Off" }.into();
+                        line2 = if self.config().midi_pickup {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                        .into();
                     }
                     None => {
                         if let Some((m, _)) =
-                            mappings.get(self.midi.cursor - super::MidiDeckRow::COUNT)
+                            mappings.get(self.midi().cursor() - super::MidiDeckRow::COUNT)
                         {
                             line1 = m.source.short_badge();
                             line2 = m.label.clone();
@@ -427,12 +406,16 @@ impl App {
             } else if self.deck_focused() {
                 let controls = self.control_descriptors();
                 if !controls.is_empty() {
-                    self.control_cursor = if down {
-                        (self.control_cursor + steps).min(controls.len() - 1)
+                    let delta = if down {
+                        steps as isize
                     } else {
-                        self.control_cursor.saturating_sub(steps)
+                        -(steps as isize)
                     };
-                    if let Some(c) = controls.get(self.control_cursor) {
+                    self.workspace.focus_control(
+                        &controls,
+                        self.control_cursor().saturating_add_signed(delta),
+                    );
+                    if let Some(c) = controls.get(self.workspace.control_cursor()) {
                         line1 = c.label.clone();
                         line2 = c.display.clone();
                     }
@@ -444,11 +427,11 @@ impl App {
                     -(steps as isize)
                 });
                 line1 = self.deck_label(
-                    self.layout
+                    self.layout()
                         .focused()
                         .unwrap_or(&layout::Deck::song(layout::DeckKind::Arrange)),
                 );
-                line2 = self.status.clone();
+                line2 = self.status().to_owned();
             }
             let mut out = Outcome::default();
             out.midi_feedback.push(MidiFeedback::Display {
@@ -463,10 +446,10 @@ impl App {
             return Ok((Outcome::default(), String::new()));
         }
         let mut out = match action {
-            MidiTransportAction::PlayPause => self.apply(Action::Play {
-                playing: !self.transport.playing,
-            })?,
-            MidiTransportAction::Stop => self.apply(Action::Stop)?,
+            MidiTransportAction::PlayPause => {
+                self.apply_play(!self.session.performance().playing)?
+            }
+            MidiTransportAction::Stop => self.apply_stop()?,
             MidiTransportAction::Record => self.toggle_midi_record(),
             MidiTransportAction::LoopToggle => {
                 if self.playing_loop().is_some() {
@@ -494,8 +477,8 @@ impl App {
             MidiTransportAction::ConfirmControl => {
                 if self.macros_focused() {
                     self.toggle_midi_learn()
-                } else if self.midi_focused() {
-                    if self.devices.tab == DevicesTab::Audio {
+                } else if self.devices_focused() {
+                    if self.capture.devices().tab == DevicesTab::Audio {
                         self.activate_audio_deck_row()?
                     } else {
                         self.activate_midi_deck_row()?
@@ -503,9 +486,7 @@ impl App {
                 } else if self.deck_focused() {
                     self.open_current()?
                 } else {
-                    self.apply(Action::Play {
-                        playing: !self.transport.playing,
-                    })?
+                    self.apply_play(!self.session.performance().playing)?
                 }
             }
             MidiTransportAction::KeepLive => self.keep_all_overrides()?,
@@ -515,7 +496,7 @@ impl App {
         if out.midi_feedback.is_empty() {
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: label.clone(),
-                line2: self.status.clone(),
+                line2: self.status().to_owned(),
                 value_bar: None,
             });
         }
@@ -523,18 +504,9 @@ impl App {
     }
 
     fn handle_tap_tempo(&mut self) -> Result<Outcome> {
-        let now = Instant::now();
-        if let Some(&prev) = self.midi.tap_instants.back() {
-            if now.duration_since(prev).as_secs_f64() > 2.5 {
-                self.midi.tap_instants.clear();
-            }
-        }
-        self.midi.tap_instants.push_back(now);
-        while self.midi.tap_instants.len() > 5 {
-            self.midi.tap_instants.pop_front();
-        }
-        if self.midi.tap_instants.len() < 2 {
-            self.status = "Tap Tempo: tap again…".into();
+        let taps = self.capture.tap_tempo(Instant::now());
+        if taps.len() < 2 {
+            self.feedback.show("Tap Tempo: tap again…".into());
             return Ok(Outcome {
                 midi_feedback: vec![MidiFeedback::Display {
                     line1: "Tap Tempo".into(),
@@ -546,7 +518,6 @@ impl App {
         }
         let mut sum = 0.0;
         let mut count = 0usize;
-        let taps: Vec<Instant> = self.midi.tap_instants.iter().copied().collect();
         for w in taps.windows(2) {
             let dt = w[1].duration_since(w[0]).as_secs_f64();
             if (0.2..=2.0).contains(&dt) {
@@ -560,10 +531,8 @@ impl App {
         let avg_dt = sum / count as f64;
         let bpm = ((60.0 / avg_dt) * 2.0).round() / 2.0;
         let bpm = bpm.clamp(20.0, 300.0);
-        let mut out = self.apply(Action::Edit {
-            edit: Edit::SetTempo { bpm },
-        })?;
-        self.status = format!("Tap Tempo → {bpm:.1} BPM");
+        let mut out = self.commit_edit(Edit::SetTempo { bpm })?;
+        self.feedback.show(format!("Tap Tempo → {bpm:.1} BPM"));
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "Tap Tempo".into(),
             line2: format!("{bpm:.1} BPM"),

@@ -8,9 +8,9 @@ mod nodes;
 
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
-    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f32,
-    smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator, CHOKE_MS,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate,
+    smooth_step_f32, smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator,
+    CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
@@ -59,7 +59,7 @@ pub struct VoiceStart {
 /// Borrowed zone trigger specification for staging or retargeting a [`ModularVoice`].
 #[derive(Clone, Copy)]
 pub struct ZoneTriggerSpec<'a> {
-    pub inst_id: u64,
+    pub rack_id: u64,
     pub zone: &'a RackZone,
     pub graph: &'a CompiledZoneGraph,
     pub sample_rate: f64,
@@ -234,6 +234,7 @@ pub struct ModularVoice {
     out_slot: u8,
     lifetime_envs: [u8; MAX_MODULES_PER_ZONE],
     lifetime_env_count: usize,
+    out_env_gated: bool,
     env_gated_vcas: [u8; MAX_MODULES_PER_ZONE],
     env_gated_vca_count: usize,
     post_gate_tail_slots: [u8; MAX_MODULES_PER_ZONE],
@@ -241,16 +242,19 @@ pub struct ModularVoice {
     sampler_slots: [u8; MAX_MODULES_PER_ZONE],
     sampler_slot_count: usize,
 
-    // Smoothed cable attenuverters and self-contained per-slot module nodes.
+    // Smoothed cable attenuverters and heap-hosted per-slot module nodes (pre-allocated once).
     cable_current: [f32; MAX_CABLES_PER_ZONE],
     cable_target: [f32; MAX_CABLES_PER_ZONE],
-    nodes: [ModuleNode; MAX_MODULES_PER_ZONE],
+    nodes: Box<[ModuleNode]>,
     // Heap-hosted 32-mode physical resonator banks (pre-allocated once per voice, zero RT allocs).
     resonator_banks: Box<[ModalResonator]>,
 
     // Stereo audio/CV slot buffers (`prev_slots` serves `z⁻¹` feedback edges).
     slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
     prev_slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
+    /// Per-slot click-free bypass crossfade (`0.0 = active`, `1.0 = bypassed`).
+    bypass_mix: [f64; MAX_MODULES_PER_ZONE],
+    bypass_target: [f64; MAX_MODULES_PER_ZONE],
 
     // Inline per-voice P-lock overrides (zero heap allocs).
     locked_keys: [Option<VoiceLockKey>; MAX_VOICE_LOCKS],
@@ -265,7 +269,7 @@ impl ModularVoice {
             active: false,
             released: true,
             sample_rate: sr,
-            bpm: 120.0,
+            bpm: DEFAULT_TEMPO_BPM,
             age: 0,
             gate_frames: None,
             voice_settings: VoiceSettings::default(),
@@ -301,6 +305,7 @@ impl ModularVoice {
             out_slot: 0,
             lifetime_envs: [0; MAX_MODULES_PER_ZONE],
             lifetime_env_count: 0,
+            out_env_gated: false,
             env_gated_vcas: [0; MAX_MODULES_PER_ZONE],
             env_gated_vca_count: 0,
             post_gate_tail_slots: [0; MAX_MODULES_PER_ZONE],
@@ -309,11 +314,13 @@ impl ModularVoice {
             sampler_slot_count: 0,
             cable_current: [0.0; MAX_CABLES_PER_ZONE],
             cable_target: [0.0; MAX_CABLES_PER_ZONE],
-            nodes: [ModuleNode::default(); MAX_MODULES_PER_ZONE],
+            nodes: vec![ModuleNode::default(); MAX_MODULES_PER_ZONE].into_boxed_slice(),
             resonator_banks: vec![ModalResonator::new(sr); MAX_RESONATORS_PER_ZONE]
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
             prev_slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
+            bypass_mix: [0.0; MAX_MODULES_PER_ZONE],
+            bypass_target: [0.0; MAX_MODULES_PER_ZONE],
             locked_keys: [None; MAX_VOICE_LOCKS],
             locked_count: 0,
         })
@@ -529,7 +536,7 @@ impl ModularVoice {
     /// [`set_trigger_zone_overrides`] before calling [`finalize_trigger`].
     pub fn begin_trigger_from_zone(&mut self, spec: &ZoneTriggerSpec<'_>) -> bool {
         let ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             zone,
             graph,
             sample_rate,
@@ -542,11 +549,7 @@ impl ModularVoice {
         let same_topology = self.active && self.matches_topology(graph);
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
-        self.bpm = if bpm.is_finite() {
-            bpm.clamp(20.0, 300.0)
-        } else {
-            120.0
-        };
+        self.bpm = sanitize_bpm(bpm);
         self.smoothing = one_pole_coeff_ms(5.0, sr);
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
@@ -568,11 +571,17 @@ impl ModularVoice {
             let orig_idx = usize::from(graph.ops[s].module_index);
             if let Some(module) = zone.modules.get(orig_idx) {
                 self.nodes[s].stage_from_kind(&module.kind, sr);
+                self.bypass_target[s] = if module.bypassed && module.kind.tag().is_bypassable() {
+                    1.0
+                } else {
+                    0.0
+                };
             } else {
                 self.nodes[s] = ModuleNode::default();
+                self.bypass_target[s] = 0.0;
             }
             if let ModuleNode::Sampler(smp) = &mut self.nodes[s] {
-                let new_key = module_sample_key(inst_id, zone.id, self.ops[s].module_id);
+                let new_key = module_sample_key(rack_id, zone.id, self.ops[s].module_id);
                 if smp.sample_key != new_key {
                     smp.sample_key = new_key;
                     smp.cached_bank_idx = None;
@@ -599,6 +608,7 @@ impl ModularVoice {
         self.lifetime_env_count = graph.lifetime_envs.len().min(MAX_MODULES_PER_ZONE);
         self.lifetime_envs[..self.lifetime_env_count]
             .copy_from_slice(&graph.lifetime_envs[..self.lifetime_env_count]);
+        self.out_env_gated = graph.out_env_gated;
 
         self.env_gated_vca_count = graph.env_gated_vcas.len().min(MAX_MODULES_PER_ZONE);
         self.env_gated_vcas[..self.env_gated_vca_count]
@@ -615,6 +625,22 @@ impl ModularVoice {
         same_topology
     }
 
+    pub(crate) fn apply_trigger_frames(
+        &mut self,
+        module_id: u16,
+        controls: cadence_core::score::FrameControls,
+        frames: usize,
+    ) {
+        if let Some(slot) = self
+            .slot_for_module(module_id)
+            .filter(|&slot| slot < self.op_count)
+        {
+            if let ModuleNode::Sampler(sampler) = &mut self.nodes[slot] {
+                sampler.target.apply_frame_controls(controls, frames);
+            }
+        }
+    }
+
     /// Apply a trigger-time normalized value to a module parameter before [`finalize_trigger`].
     #[inline]
     pub fn apply_trigger_module_param(
@@ -629,13 +655,7 @@ impl ModularVoice {
             return;
         };
         if slot < self.op_count {
-            if self.nodes[slot].write_target_normalized(param, norm, total_frames)
-                && param == ModuleParam::RootMidi
-            {
-                if let ModuleNode::Sampler(smp) = &self.nodes[slot] {
-                    self.zone_root_midi = smp.target.root_midi;
-                }
-            }
+            let _ = self.nodes[slot].write_target_normalized(param, norm, total_frames);
             if lock {
                 self.record_lock(VoiceLockKey::Module { module_id, param });
             }
@@ -793,6 +813,7 @@ impl ModularVoice {
             self.zone_pan = self.target_zone_pan;
             self.rack_tune = self.target_rack_tune;
             self.cable_current[..cable_count].copy_from_slice(&self.cable_target[..cable_count]);
+            self.bypass_mix[..op_count].copy_from_slice(&self.bypass_target[..op_count]);
         }
 
         if !eff_retarget {
@@ -862,7 +883,7 @@ impl ModularVoice {
     #[inline]
     pub fn set_bpm(&mut self, bpm: f64) {
         if bpm.is_finite() {
-            self.bpm = bpm.clamp(20.0, 300.0);
+            self.bpm = sanitize_bpm(bpm);
         }
     }
 
@@ -888,6 +909,11 @@ impl ModularVoice {
             }
             let locks = VoiceLocks::new(&self.locked_keys[..self.locked_count]);
             self.nodes[slot].update_continuous(&m.kind, m.id, locks);
+            self.bypass_target[slot] = if m.bypassed && m.kind.tag().is_bypassable() {
+                1.0
+            } else {
+                0.0
+            };
         }
 
         for c in &zone.cables {
@@ -1006,6 +1032,16 @@ impl ModularVoice {
             smooth_step_f32(&mut self.cable_current[ci], self.cable_target[ci], s32);
         }
 
+        for s in 0..self.op_count {
+            let target = self.bypass_target[s];
+            let cur = &mut self.bypass_mix[s];
+            if (*cur - target).abs() > 1e-5 {
+                smooth_step_f64(cur, target, s64);
+            } else {
+                *cur = target;
+            }
+        }
+
         for node in &mut self.nodes[..self.op_count] {
             node.smooth_step(s64);
         }
@@ -1077,6 +1113,8 @@ impl ModularVoice {
 
         let op_count = self.op_count;
         let cable_count = self.cable_count;
+        let use_fallback_gate = (self.lifetime_env_count == 0 && !self.sampler_only)
+            || (self.fallback_releasing && !self.all_env_gates_closed());
         let mut pctx = ProcessCtx {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
@@ -1085,7 +1123,7 @@ impl ModularVoice {
             velocity: self.velocity,
             zone_pan: self.zone_pan,
             control_tick,
-            use_fallback_gate: self.lifetime_env_count == 0 && !self.sampler_only,
+            use_fallback_gate,
             fallback_env: self.fallback_env,
             bank,
             preview,
@@ -1102,7 +1140,25 @@ impl ModularVoice {
                 &self.prev_slots[..op_count],
                 cable_peaks,
             );
-            let out = self.nodes[s].process(&inputs, &mut pctx);
+            let wet = self.nodes[s].process(&inputs, &mut pctx);
+            let b = self.bypass_mix[s];
+            let out = if b <= 0.0 {
+                wet
+            } else {
+                let dry = if self.ops[s].kind.is_audio_processor() {
+                    inputs.in_audio
+                } else {
+                    [0.0, 0.0]
+                };
+                if b >= 1.0 {
+                    dry
+                } else {
+                    [
+                        wet[0] + (dry[0] - wet[0]) * b,
+                        wet[1] + (dry[1] - wet[1]) * b,
+                    ]
+                }
+            };
             let flushed = [flush_denormal_f64(out[0]), flush_denormal_f64(out[1])];
             self.slots[s] = flushed;
             if RECORD_ACTIVITY {
@@ -1203,11 +1259,20 @@ impl ModularVoice {
 
     #[inline]
     fn all_env_gates_closed(&self) -> bool {
+        if !self.out_env_gated && self.env_gated_vca_count == 0 {
+            return false;
+        }
         self.env_gated_vcas[..self.env_gated_vca_count]
             .iter()
-            .all(|&s| match self.nodes.get(usize::from(s)) {
-                Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
-                _ => true,
+            .all(|&s| {
+                let idx = usize::from(s);
+                if self.bypass_target[idx] >= 0.5 {
+                    return false;
+                }
+                match self.nodes.get(idx) {
+                    Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
+                    _ => true,
+                }
             })
     }
 
@@ -1250,9 +1315,15 @@ impl ModularVoice {
         let envs_done = if self.lifetime_env_count > 0 {
             self.lifetime_envs[..self.lifetime_env_count]
                 .iter()
-                .all(|&s| match self.nodes.get(usize::from(s)) {
-                    Some(ModuleNode::Env(node)) => node.env.is_done(),
-                    _ => true,
+                .all(|&s| {
+                    let idx = usize::from(s);
+                    if self.bypass_target[idx] >= 0.5 && self.bypass_mix[idx] >= 0.999 {
+                        return true;
+                    }
+                    match self.nodes.get(idx) {
+                        Some(ModuleNode::Env(node)) => node.env.is_done(),
+                        _ => true,
+                    }
                 })
         } else {
             true
@@ -1261,15 +1332,27 @@ impl ModularVoice {
         let samplers_done = if self.sampler_slot_count > 0 {
             self.sampler_slots[..self.sampler_slot_count]
                 .iter()
-                .all(|&s| match self.nodes.get(usize::from(s)) {
-                    Some(ModuleNode::Sampler(node)) => !node.cursor.is_playing(),
-                    _ => true,
+                .all(|&s| {
+                    let idx = usize::from(s);
+                    if self.bypass_target[idx] >= 0.5 && self.bypass_mix[idx] >= 0.999 {
+                        return true;
+                    }
+                    match self.nodes.get(idx) {
+                        Some(ModuleNode::Sampler(node)) => !node.cursor.is_playing(),
+                        _ => true,
+                    }
                 })
         } else {
             true
         };
 
-        let sources_done = if self.lifetime_env_count > 0 {
+        let forced_fallback_closed = self.fallback_releasing
+            && !self.all_env_gates_closed()
+            && self.fallback_env <= TAIL_SILENCE_FLOOR_F64;
+
+        let sources_done = if forced_fallback_closed {
+            true
+        } else if self.lifetime_env_count > 0 {
             let auto_finish_on_samplers = self.sampler_only && !self.any_sampler_has_trig_in;
             envs_done || (auto_finish_on_samplers && samplers_done)
         } else if self.sampler_only {
@@ -1307,7 +1390,11 @@ impl ModularVoice {
 
     #[inline]
     fn tails_quiet(&self, envs_done: bool) -> bool {
-        if self.lifetime_env_count == 0 && !self.sampler_only {
+        if (self.lifetime_env_count == 0 && !self.sampler_only)
+            || (self.fallback_releasing
+                && !self.all_env_gates_closed()
+                && self.fallback_env <= TAIL_SILENCE_FLOOR_F64)
+        {
             let out_idx = usize::from(self.out_slot).min(self.op_count.saturating_sub(1));
             return self
                 .nodes

@@ -3,14 +3,12 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{ChannelRef, MAX_EFFECT_DEVICES};
-use crate::rack::{MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_MODULATORS};
+use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
-use crate::score::MAX_INSTRUMENTS;
-use serde::Serialize;
 use std::sync::Arc;
 
-pub type SampleBank = Vec<(u64, Arc<SampleData>)>;
+pub type SampleBank = Vec<(ModuleSampleKey, Arc<SampleData>)>;
 
 /// Sort a [`SampleBank`] in ascending key order (deduplicating duplicate keys,
 /// preserving the first entry per key) so real-time audio lookups run in strict
@@ -27,8 +25,8 @@ pub fn sort_sample_bank(bank: &mut SampleBank) {
 /// returning `(slot_index, &Arc<SampleData>)`.
 #[inline]
 pub fn lookup_sample_in_bank(
-    bank: &[(u64, Arc<SampleData>)],
-    key: u64,
+    bank: &[(ModuleSampleKey, Arc<SampleData>)],
+    key: ModuleSampleKey,
 ) -> Option<(usize, &Arc<SampleData>)> {
     debug_assert!(
         bank.is_sorted_by_key(|(id, _)| *id),
@@ -125,8 +123,7 @@ pub struct AudioInputRequest {
 }
 
 /// Coarse status of the optional hardware audio input stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioInputStatus {
     /// No audio input device selected or stream closed.
@@ -158,8 +155,7 @@ impl AudioInputStatus {
 
 /// Lock-free capture gate phase published atomically between output transport,
 /// input callback, and host recorder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CapturePhase {
     #[default]
@@ -208,7 +204,7 @@ pub struct CaptureArmSpec {
 
 /// Lock-free live audio input metering, monitoring, and capture gate telemetry
 /// published on [`AudioSnapshot`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AudioInputTelemetry {
     pub status: AudioInputStatus,
     pub sample_rate: u32,
@@ -308,8 +304,7 @@ pub struct AudioStreamRequest {
 }
 
 /// Coarse health state of the live audio engine stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioStreamStatus {
     /// No active hardware device (e.g. `--silent` clock or test snapshot).
@@ -344,8 +339,7 @@ impl AudioStreamStatus {
 }
 
 /// Fixed lock-free error category stored in audio-thread atomics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AudioErrorCode {
     #[default]
@@ -378,7 +372,7 @@ impl AudioErrorCode {
 }
 
 /// Lock-free live audio stream health & callback budget telemetry published on [`AudioSnapshot`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AudioHealth {
     pub status: AudioStreamStatus,
     /// Smoothed EMA ratio of callback execution time to buffer period (`0.0..`, `1.0` = 100%).
@@ -424,6 +418,7 @@ impl AudioHealth {
     /// Compact human-readable sample format label (e.g. `"32-bit float"`, `"16-bit int"`).
     pub fn format_label(self) -> &'static str {
         match (self.bit_depth, self.sample_format_is_float) {
+            (0, _) => "—",
             (32, true) => "32-bit float",
             (64, true) => "64-bit float",
             (32, false) => "32-bit int",
@@ -484,36 +479,77 @@ pub enum TransportIntent {
     },
 }
 
+/// A rack-local control signal. Silence is a valid sample, distinct from a missing or bypassed source.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChannelMeter {
-    pub channel: ChannelRef,
+pub struct RackModOutput {
+    id: std::num::NonZeroU16,
+    signal: f32,
+}
+
+impl RackModOutput {
+    pub fn new(id: u16, signal: f32) -> Option<Self> {
+        let id = std::num::NonZeroU16::new(id)?;
+        signal.is_finite().then_some(Self { id, signal })
+    }
+
+    pub const fn id(self) -> u16 {
+        self.id.get()
+    }
+
+    pub const fn signal(self) -> f32 {
+        self.signal
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RackMeter {
+    pub rack: RackRef,
+    /// Current LFO and envelope outputs, addressed by stable rack-local ID, before link depth.
+    pub modulators: [Option<RackModOutput>; MAX_RACK_MODULATORS],
     pub input_peak: [f32; 2],
     pub input_peak_hold: [f32; 2],
     pub output_peak: [f32; 2],
     pub output_peak_hold: [f32; 2],
+    /// Smoothed post-fader stereo RMS (`[left, right]`, linear `0.0..`).
+    pub output_rms: [f32; 2],
+    /// Smoothed stereo phase correlation (`-1.0` inverted, `0.0` uncorrelated, `+1.0` mono/in-phase).
+    pub stereo_correlation: f32,
     /// Informational 32-bit float headroom flag: true when an internal float bus
     /// exceeds 0 dBFS (`> 1.0`) on input or output (does NOT mean audible clipping!).
     pub hot: bool,
     /// True digital clipping flag: strictly true when non-finite occurs anywhere OR
-    /// Master post-insert post-fader output exceeds `1.0` (0 dBFS DAC/WAV ceiling).
+    /// Master post-chain post-fader output exceeds `1.0` (0 dBFS DAC/WAV ceiling).
     pub clipped: bool,
 }
 
-impl Default for ChannelMeter {
+impl RackMeter {
+    pub fn modulator_output(&self, id: u16) -> Option<f32> {
+        self.modulators
+            .iter()
+            .flatten()
+            .find(|sample| sample.id() == id)
+            .map(|sample| sample.signal())
+    }
+}
+
+impl Default for RackMeter {
     fn default() -> Self {
         Self {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
+            modulators: [None; MAX_RACK_MODULATORS],
             input_peak: [0.0; 2],
             input_peak_hold: [0.0; 2],
             output_peak: [0.0; 2],
             output_peak_hold: [0.0; 2],
+            output_rms: [0.0; 2],
+            stereo_correlation: 0.0,
             hot: false,
             clipped: false,
         }
     }
 }
 
-/// Live zero-alloc telemetry for one active insert effect device.
+/// Live zero-alloc telemetry for one active rack-chain effect device.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EffectMeter {
     pub device_id: u64,
@@ -524,16 +560,16 @@ pub struct EffectMeter {
 }
 
 /// Live zero-alloc per-module and per-cable peak telemetry for one watched Eurorack
-/// Modular Rack zone (`(instrument_id, zone_id)`), published on [`AudioSnapshot`].
+/// Modular Rack zone (`(rack_id, zone_id)`), published on [`AudioSnapshot`].
 ///
 /// Audio modules and `InPort::In` cables report unclamped 32-bit float linear peaks
 /// (`> 1.0` indicates internal float headroom); CV/Env/LFO modules and non-audio
 /// modulation cables report normalized `0.0..=1.0` activity magnitudes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackActivityTelemetry {
-    /// Watched instrument ID (`0` when inactive / no Patchbay target is watched).
-    pub instrument_id: u64,
-    /// Watched zone ID inside `instrument_id`.
+    /// Watched Voice Rack ID (`0` when inactive / no Patchbay target is watched).
+    pub rack_id: u64,
+    /// Watched zone ID inside `rack_id`.
     pub zone_id: u16,
     pub module_count: u8,
     pub module_ids: [u16; MAX_MODULES_PER_ZONE],
@@ -546,7 +582,7 @@ pub struct RackActivityTelemetry {
 impl Default for RackActivityTelemetry {
     fn default() -> Self {
         Self {
-            instrument_id: 0,
+            rack_id: 0,
             zone_id: 0,
             module_count: 0,
             module_ids: [0; MAX_MODULES_PER_ZONE],
@@ -559,11 +595,11 @@ impl Default for RackActivityTelemetry {
 }
 
 impl RackActivityTelemetry {
-    /// Create a zeroed telemetry snapshot bound to `(instrument_id, zone_id)`.
+    /// Create a zeroed telemetry snapshot bound to `(rack_id, zone_id)`.
     #[inline]
-    pub fn for_zone(instrument_id: u64, zone_id: u16) -> Self {
+    pub fn for_zone(rack_id: u64, zone_id: u16) -> Self {
         Self {
-            instrument_id,
+            rack_id,
             zone_id,
             ..Self::default()
         }
@@ -571,114 +607,92 @@ impl RackActivityTelemetry {
 
     #[inline]
     pub const fn is_active(&self) -> bool {
-        self.instrument_id != 0
+        self.rack_id != 0
     }
 
     #[inline]
-    pub const fn is_for(&self, instrument_id: u64, zone_id: u16) -> bool {
-        self.instrument_id != 0 && self.instrument_id == instrument_id && self.zone_id == zone_id
+    pub const fn is_for(&self, rack_id: u64, zone_id: u16) -> bool {
+        self.rack_id != 0 && self.rack_id == rack_id && self.zone_id == zone_id
     }
 
     /// Peak output magnitude for `module_id` (`0.0` if absent or non-finite).
     #[inline]
     pub fn module_peak(&self, module_id: u16) -> f32 {
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                let peak = self.module_peaks[i];
-                return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-            }
-        }
-        0.0
+        lookup_tracked_peak(
+            &self.module_ids,
+            &self.module_peaks,
+            self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+        )
     }
 
     /// Peak signal magnitude carried on `cable_id` (`0.0` if absent or non-finite).
     #[inline]
     pub fn cable_peak(&self, cable_id: u16) -> f32 {
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                let peak = self.cable_peaks[i];
-                return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-            }
-        }
-        0.0
+        lookup_tracked_peak(
+            &self.cable_ids,
+            &self.cable_peaks,
+            self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+        )
     }
 
     /// Record or raise `module_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                if sanitized > self.module_peaks[i] {
-                    self.module_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+            peak,
+            true,
+        );
     }
 
     /// Record or raise `cable_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                if sanitized > self.cable_peaks[i] {
-                    self.cable_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+            peak,
+            true,
+        );
     }
 
     /// Set `module_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                self.module_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+            peak,
+            false,
+        );
     }
 
     /// Set `cable_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                self.cable_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+            peak,
+            false,
+        );
     }
 
     /// Apply uniform exponential decay across all tracked module and cable peaks,
@@ -691,29 +705,15 @@ impl RackActivityTelemetry {
             0.0
         };
         let mc = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for peak in &mut self.module_peaks[..mc] {
-            let next = *peak * f;
-            *peak = if next < floor || !next.is_finite() {
-                0.0
-            } else {
-                next
-            };
-        }
+        decay_tracked_peaks(&mut self.module_peaks[..mc], f, floor);
         let cc = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for peak in &mut self.cable_peaks[..cc] {
-            let next = *peak * f;
-            *peak = if next < floor || !next.is_finite() {
-                0.0
-            } else {
-                next
-            };
-        }
+        decay_tracked_peaks(&mut self.cable_peaks[..cc], f, floor);
     }
 
     /// Merge all module and cable peaks from `other` (preserving max per ID) when
-    /// both track the same `(instrument_id, zone_id)`.
+    /// both track the same `(rack_id, zone_id)`.
     pub fn merge_from(&mut self, other: &Self) {
-        if !other.is_for(self.instrument_id, self.zone_id) {
+        if !other.is_for(self.rack_id, self.zone_id) {
             return;
         }
         let mc = usize::from(other.module_count).min(MAX_MODULES_PER_ZONE);
@@ -724,6 +724,57 @@ impl RackActivityTelemetry {
         for i in 0..cc {
             self.merge_cable_peak(other.cable_ids[i], other.cable_peaks[i]);
         }
+    }
+}
+
+#[inline]
+fn lookup_tracked_peak(ids: &[u16], peaks: &[f32], count: u8, cap: usize, target_id: u16) -> f32 {
+    let n = usize::from(count).min(cap);
+    for i in 0..n {
+        if ids[i] == target_id {
+            let peak = peaks[i];
+            return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
+        }
+    }
+    0.0
+}
+
+#[inline]
+fn upsert_tracked_peak(
+    ids: &mut [u16],
+    peaks: &mut [f32],
+    count: &mut u8,
+    cap: usize,
+    target_id: u16,
+    peak: f32,
+    merge_max: bool,
+) {
+    let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
+    let n = usize::from(*count).min(cap);
+    for i in 0..n {
+        if ids[i] == target_id {
+            if !merge_max || sanitized > peaks[i] {
+                peaks[i] = sanitized;
+            }
+            return;
+        }
+    }
+    if n < cap {
+        ids[n] = target_id;
+        peaks[n] = sanitized;
+        *count = (n + 1) as u8;
+    }
+}
+
+#[inline]
+fn decay_tracked_peaks(peaks: &mut [f32], factor: f32, floor: f32) {
+    for peak in peaks {
+        let next = *peak * factor;
+        *peak = if next < floor || !next.is_finite() {
+            0.0
+        } else {
+            next
+        };
     }
 }
 
@@ -739,12 +790,12 @@ pub struct AudioSnapshot {
     pub peak_right: f32,
     pub waveform: Vec<f32>,
     pub sample_rate: u32,
-    pub track_ids: [u64; MAX_INSTRUMENTS],
+    pub track_ids: [u64; MAX_RACKS],
     pub track_count: usize,
-    /// Full-rate dry instrument output; no channel gain/pan, mute, or shared FX.
+    /// Dry voice signals and post-fader Bus and Return signals, keyed by rack ID.
     pub track_waveforms: Vec<Vec<f32>>,
     pub event_overflows: u64,
-    pub channel_meters: Vec<ChannelMeter>,
+    pub rack_meters: Vec<RackMeter>,
     /// Fixed-size zero-alloc live effect metering (e.g. dynamics gain reduction dB).
     pub effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
     pub effect_meter_count: usize,
@@ -759,6 +810,11 @@ pub struct AudioSnapshot {
     pub input: AudioInputTelemetry,
     /// Live hardware audio input oscilloscope trace (populated when input stream is running).
     pub input_waveform: Vec<f32>,
+    /// True while any off-timeline preview/audition voice is active (including natural release tail).
+    pub audition_active: bool,
+    /// Monotonic generation echoed by the audio thread once an audition request is observed,
+    /// preventing async `observe_snapshot` races from prematurely clearing UI preview state.
+    pub audition_generation: u32,
 }
 
 impl Default for AudioSnapshot {
@@ -772,11 +828,11 @@ impl Default for AudioSnapshot {
             peak_right: 0.0,
             waveform: Vec::new(),
             sample_rate: 0,
-            track_ids: [0; MAX_INSTRUMENTS],
+            track_ids: [0; MAX_RACKS],
             track_count: 0,
             track_waveforms: Vec::new(),
             event_overflows: 0,
-            channel_meters: Vec::new(),
+            rack_meters: Vec::new(),
             effect_meters: [EffectMeter::default(); MAX_EFFECT_DEVICES],
             effect_meter_count: 0,
             rack_activity: RackActivityTelemetry::default(),
@@ -785,15 +841,99 @@ impl Default for AudioSnapshot {
             health: AudioHealth::default(),
             input: AudioInputTelemetry::default(),
             input_waveform: Vec::new(),
+            audition_active: false,
+            audition_generation: 0,
         }
     }
 }
 
 impl AudioSnapshot {
-    pub fn channel_meter(&self, channel: ChannelRef) -> Option<&ChannelMeter> {
-        self.channel_meters
+    /// True when any live audio visual (transport, audition voice, master/dry/input scopes,
+    /// decaying channel peak/RMS/hold meters, effect gain-reduction holds, or watched
+    /// Rack Patchbay LEDs) is above silence and requires active UI refresh.
+    pub fn has_visual_activity(&self) -> bool {
+        const EPS: f32 = 1e-4;
+        if self.playing || self.audition_active {
+            return true;
+        }
+        if self.peak > EPS || self.peak_left > EPS || self.peak_right > EPS {
+            return true;
+        }
+        if self.input.status == AudioInputStatus::Running
+            && (self.input.peak[0] > EPS
+                || self.input.peak[1] > EPS
+                || self.input.peak_hold[0] > EPS
+                || self.input.peak_hold[1] > EPS
+                || self.input.capture_phase != CapturePhase::Idle)
+        {
+            return true;
+        }
+        if self
+            .waveform
             .iter()
-            .find(|meter| meter.channel == channel)
+            .any(|&s| s.is_finite() && s.abs() > EPS)
+        {
+            return true;
+        }
+        if self
+            .track_waveforms
+            .iter()
+            .any(|w| w.iter().any(|&s| s.is_finite() && s.abs() > EPS))
+        {
+            return true;
+        }
+        if self
+            .input_waveform
+            .iter()
+            .any(|&s| s.is_finite() && s.abs() > EPS)
+        {
+            return true;
+        }
+        if self.rack_meters.iter().any(|m| {
+            m.input_peak[0] > EPS
+                || m.input_peak[1] > EPS
+                || m.input_peak_hold[0] > EPS
+                || m.input_peak_hold[1] > EPS
+                || m.output_peak[0] > EPS
+                || m.output_peak[1] > EPS
+                || m.output_peak_hold[0] > EPS
+                || m.output_peak_hold[1] > EPS
+                || m.output_rms[0] > EPS
+                || m.output_rms[1] > EPS
+        }) {
+            return true;
+        }
+        let em_count = self.effect_meter_count.min(MAX_EFFECT_DEVICES);
+        if self.effect_meters[..em_count]
+            .iter()
+            .any(|m| m.gain_reduction_db > EPS || m.gr_hold_db > EPS)
+        {
+            return true;
+        }
+        if self.rack_activity.is_active() {
+            let mc = usize::from(self.rack_activity.module_count).min(MAX_MODULES_PER_ZONE);
+            if self.rack_activity.module_peaks[..mc]
+                .iter()
+                .any(|&p| p.is_finite() && p > EPS)
+            {
+                return true;
+            }
+            let cc = usize::from(self.rack_activity.cable_count).min(MAX_CABLES_PER_ZONE);
+            if self.rack_activity.cable_peaks[..cc]
+                .iter()
+                .any(|&p| p.is_finite() && p > EPS)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    pub fn rack_meter(&self, rack: RackRef) -> Option<&RackMeter> {
+        self.rack_meters.iter().find(|meter| meter.rack == rack)
+    }
+
+    pub fn rack_mod_output(&self, rack: RackRef, id: u16) -> Option<f32> {
+        self.rack_meter(rack)?.modulator_output(id)
     }
 
     pub fn effect_meter(&self, device_id: u64) -> Option<&EffectMeter> {
@@ -853,29 +993,29 @@ impl AudioSnapshot {
         }
     }
 
-    pub fn track_waveform(&self, track_id: u64) -> &[f32] {
+    pub fn track_waveform(&self, rack_id: u64) -> &[f32] {
         self.track_ids
             .iter()
-            .take(self.track_count.min(MAX_INSTRUMENTS))
-            .position(|&id| id == track_id)
+            .take(self.track_count.min(MAX_RACKS))
+            .position(|&id| id == rack_id)
             .and_then(|index| self.track_waveforms.get(index))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Live peak magnitude for `module_id` in `(instrument_id, zone_id)` (`0.0` when unwatched/silent).
+    /// Live peak magnitude for `module_id` in `(rack_id, zone_id)` (`0.0` when unwatched/silent).
     #[inline]
-    pub fn rack_module_peak(&self, instrument_id: u64, zone_id: u16, module_id: u16) -> f32 {
-        if self.rack_activity.is_for(instrument_id, zone_id) {
+    pub fn rack_module_peak(&self, rack_id: u64, zone_id: u16, module_id: u16) -> f32 {
+        if self.rack_activity.is_for(rack_id, zone_id) {
             self.rack_activity.module_peak(module_id)
         } else {
             0.0
         }
     }
 
-    /// Live peak magnitude for `cable_id` in `(instrument_id, zone_id)` (`0.0` when unwatched/silent).
+    /// Live peak magnitude for `cable_id` in `(rack_id, zone_id)` (`0.0` when unwatched/silent).
     #[inline]
-    pub fn rack_cable_peak(&self, instrument_id: u64, zone_id: u16, cable_id: u16) -> f32 {
-        if self.rack_activity.is_for(instrument_id, zone_id) {
+    pub fn rack_cable_peak(&self, rack_id: u64, zone_id: u16, cable_id: u16) -> f32 {
+        if self.rack_activity.is_for(rack_id, zone_id) {
             self.rack_activity.cable_peak(cable_id)
         } else {
             0.0
@@ -889,8 +1029,38 @@ impl AudioSnapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// A complete scan of one MIDI direction. The previous endpoint may have
+/// disappeared even if another device now has the very same display name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiPortScan {
+    pub names: Vec<String>,
+    pub connection_lost: bool,
+}
+
+impl From<Vec<String>> for MidiPortScan {
+    fn from(names: Vec<String>) -> Self {
+        Self {
+            names,
+            connection_lost: false,
+        }
+    }
+}
+
+/// A transport gap is ordered between accepted events. It also arrives
+/// when the lost event was the last key release before the input went idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidiInputEvent {
+    Message(MidiMessage),
+    Lost(std::num::NonZeroU64),
+}
+
+impl From<MidiMessage> for MidiInputEvent {
+    fn from(message: MidiMessage) -> Self {
+        Self::Message(message)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MidiMessage {
     NoteOn {
         channel: u8,
@@ -931,7 +1101,9 @@ impl MidiMessage {
             // Standard MMC SysEx: F0 7F <device_id> 06 <command> F7
             if bytes.len() == 6
                 && bytes[1] == 0x7f
+                && bytes[2] < 0x80
                 && bytes[3] == 0x06
+                && bytes[4] < 0x80
                 && bytes[bytes.len() - 1] == 0xf7
             {
                 return Some(Self::Mmc { command: bytes[4] });
@@ -1135,25 +1307,58 @@ mod tests {
                 meta: crate::sampler::SampleMetadata::default(),
             })
         };
+        let k10 = crate::rack::module_sample_key(10, 1, 1);
+        let k15 = crate::rack::module_sample_key(15, 1, 1);
+        let k20 = crate::rack::module_sample_key(20, 1, 1);
+        let k30 = crate::rack::module_sample_key(30, 1, 1);
         let mut bank: SampleBank = vec![
-            (30, mk("thirty", 30)),
-            (10, mk("ten-first", 10)),
-            (20, mk("twenty", 20)),
-            (10, mk("ten-dup", 99)),
+            (k30, mk("thirty", 30)),
+            (k10, mk("ten-first", 10)),
+            (k20, mk("twenty", 20)),
+            (k10, mk("ten-dup", 99)),
         ];
         sort_sample_bank(&mut bank);
         assert_eq!(bank.len(), 3);
-        assert_eq!(bank[0].0, 10);
+        assert_eq!(bank[0].0, k10);
         assert_eq!(
             bank[0].1.frames, 10,
             "stable sort + dedup preserves first entry"
         );
-        assert_eq!(bank[1].0, 20);
-        assert_eq!(bank[2].0, 30);
+        assert_eq!(bank[1].0, k20);
+        assert_eq!(bank[2].0, k30);
 
-        let (idx, data) = lookup_sample_in_bank(&bank, 20).expect("present key");
+        let (idx, data) = lookup_sample_in_bank(&bank, k20).expect("present key");
         assert_eq!(idx, 1);
         assert_eq!(data.frames, 20);
-        assert!(lookup_sample_in_bank(&bank, 15).is_none());
+        assert!(lookup_sample_in_bank(&bank, k15).is_none());
+    }
+
+    #[test]
+    fn audio_snapshot_visual_activity_audition_generation_and_stereo_meter_defaults() {
+        let mut snap = AudioSnapshot::default();
+        assert_eq!(snap.audition_generation, 0);
+        assert!(!snap.audition_active);
+        assert!(!snap.has_visual_activity());
+
+        let meter = RackMeter::default();
+        assert_eq!(meter.output_rms, [0.0, 0.0]);
+        assert_eq!(meter.stereo_correlation, 0.0);
+
+        snap.audition_active = true;
+        assert!(snap.has_visual_activity());
+        snap.audition_active = false;
+        snap.peak = 0.05;
+        assert!(snap.has_visual_activity());
+        snap.peak = 0.0;
+        snap.playing = true;
+        assert!(snap.has_visual_activity());
+
+        assert_eq!(AudioHealth::default().format_label(), "—");
+        // MMC SysEx with invalid high-bit data byte must not parse as a transport command.
+        assert!(MidiMessage::parse(&[0xF0, 0x7F, 0x80, 0x06, 0x02, 0xF7]).is_none());
+        assert_eq!(
+            MidiMessage::parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x02, 0xF7]),
+            Some(MidiMessage::Mmc { command: 0x02 })
+        );
     }
 }

@@ -3,23 +3,19 @@
 //! a live multi-zone modular synth kit preset (`--out-synth-preset`), and/or individual
 //! 1-zone modular drum voice presets (`--out-voices-dir`).
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::load_document;
 use cadence_core::assets::load_project_samples;
-use cadence_core::dsp::{hann_fade_out, lin_to_db};
-use cadence_core::material::{InstrumentInstance, Project};
-use cadence_core::mixer::{Channel, ChannelKind, LiveFlags};
+use cadence_core::dsp::extract_trimmed_voice_buffers;
+use cadence_core::mixer::{LiveFlags, Rack, RackRef, RackRole};
 use cadence_core::params::InstrumentParam;
-use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
-use cadence_core::rack::{
-    drum_midi, ModuleKind, ModuleParam, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS,
-};
+use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
+use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-/// -72 dBFS linear threshold for trailing silence trimming (`10^(-72/20)`).
-const TAIL_THRESHOLD: f32 = 0.000_251_188_64;
+/// -72 dBFS threshold for trailing silence trimming (computed via `cadence_core::dsp::db_to_lin`).
+const TAIL_THRESHOLD_DB: f32 = -72.0;
 /// Sample-accurate onset threshold for leading silence trimming.
 const ONSET_THRESHOLD: f32 = 1e-6;
 /// Smooth half-cosine fade-out duration at the trimmed tail end (milliseconds).
@@ -41,6 +37,7 @@ pub struct KitRenderOptions<'a> {
     pub kit_name_override: Option<&'a str>,
     pub sample_rate: u32,
     pub extra_sample_dirs: &'a [PathBuf],
+    pub sample_roots_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +117,17 @@ fn remap_pin_to_zone(pin: &PanelPin, zone_id: u16, voice_name: &str) -> Option<P
         },
         InstrumentParam::Rack { .. } => return None,
     };
-    let raw_label = format!("{} {}", voice_name.trim(), pin.display_label());
+    let voice_trimmed = voice_name.trim();
+    let pin_label = pin.display_label().trim();
+    let already_prefixed = !voice_trimmed.is_empty()
+        && pin_label.len() > voice_trimmed.len()
+        && pin_label[..voice_trimmed.len()].eq_ignore_ascii_case(voice_trimmed)
+        && pin_label[voice_trimmed.len()..].starts_with([' ', '-', '·', ':']);
+    let raw_label = if already_prefixed || voice_trimmed.is_empty() {
+        pin_label.to_string()
+    } else {
+        format!("{voice_trimmed} {pin_label}")
+    };
     let label: String = raw_label
         .chars()
         .filter(|c| !c.is_control())
@@ -129,13 +136,13 @@ fn remap_pin_to_zone(pin: &PanelPin, zone_id: u16, voice_name: &str) -> Option<P
     Some(PanelPin { target, label })
 }
 
-fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, instrument_id: u64) -> f32 {
-    let Some(inst_idx) = score.instrument_index(instrument_id) else {
+fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, rack_id: u64) -> f32 {
+    let Some(rack_idx) = score.rack_index(rack_id) else {
         return 1.0;
     };
     let mut max_vel = 0.0_f32;
     for ev in &score.events {
-        if usize::from(ev.inst_idx) == inst_idx {
+        if usize::from(ev.rack_idx) == rack_idx {
             max_vel = max_vel.max(ev.velocity.clamp(0.0, 1.0));
             for tone in ev.chord_tones() {
                 max_vel = max_vel.max(tone.velocity.clamp(0.0, 1.0));
@@ -149,67 +156,26 @@ fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, instrument
     }
 }
 
-/// Fold source-project channel/master/velocity gain and pan into a live synth zone so
-/// playback matches the baked `[Sampler -> Out(pan = 0)]` WAV kit 1:1.
-///
-/// Reference bake velocity is folded into `Out.gain_db` so playback at velocity `1.0`
-/// drives `OutNode`'s soft safety guard identically to the baked WAV render; the remaining
-/// post-`Out` gain (including `FRAC_1_SQRT_2` center-pan parity with baked sample playback)
-/// is returned in dB for the caller to lift onto `RackPatch.gain_db` + relative `zone.gain_db`.
-fn fold_channel_into_zone(
-    zone: &mut RackZone,
-    inst_rack: &RackPatch,
-    ch: &Channel,
-    master_gain: f32,
-    ref_velocity: f32,
-) -> f32 {
-    let ref_vel_db = lin_to_db(ref_velocity.max(1e-6));
-    let (out_lo, out_hi) = ModuleParam::GainDb.range();
-    let mut rem_ref_db = ref_vel_db;
-    for module in &mut zone.modules {
-        if let ModuleKind::Out(out) = &mut module.kind {
-            let target = out.gain_db + ref_vel_db;
-            let clamped = target.clamp(out_lo, out_hi);
-            out.gain_db = clamped;
-            rem_ref_db = target - clamped;
-        }
-    }
-    let post_db = zone.gain_db
-        + inst_rack.gain_db
-        + rem_ref_db
-        + lin_to_db((ch.strip.gain * master_gain * std::f32::consts::FRAC_1_SQRT_2).max(1e-6));
-    zone.gain_db = 0.0;
-    zone.pan = (zone.pan + inst_rack.pan + ch.strip.pan).clamp(-1.0, 1.0);
-    post_db
-}
-
-fn resolve_channel_voice<'a>(project: &'a Project, ch: &Channel) -> Result<&'a InstrumentInstance> {
+fn resolve_rack_voice(rack: &Rack) -> Result<&RackPatch> {
     ensure!(
-        ch.inserts.is_empty(),
-        "Audio channel '{}' has {} mixer insert(s) that cannot be embedded into a RackZone; fold FX into the Rack before synth kit export",
-        ch.name,
-        ch.inserts.len()
+        rack.chain.is_empty(),
+        "Voice Rack '{}' has {} chain effect(s) that cannot be embedded into a RackZone; fold FX into the Rack patch before synth kit export",
+        rack.name,
+        rack.chain.len()
     );
-    let mut insts = project.instruments.iter().filter(|i| i.channel == ch.id);
-    let inst = insts.next().with_context(|| {
+    let patch = rack.voice_patch().with_context(|| {
         format!(
-            "Audio channel '{}' has no routed instrument for synth kit export",
-            ch.name
+            "Sound Rack '{}' has no voice patch for synth kit export",
+            rack.name
         )
     })?;
     ensure!(
-        insts.next().is_none(),
-        "Audio channel '{}' has multiple instruments; synth kit export requires 1 instrument per Audio channel",
-        ch.name
+        patch.zones.len() == 1,
+        "Voice Rack '{}' has {} zones; synth kit export requires a 1-zone Voice Rack per drum voice",
+        rack.name,
+        patch.zones.len()
     );
-    ensure!(
-        inst.rack.zones.len() == 1,
-        "Instrument '{}' on channel '{}' has {} zones; synth kit export requires a 1-zone Rack per Audio channel",
-        inst.name,
-        ch.name,
-        inst.rack.zones.len()
-    );
-    Ok(inst)
+    Ok(patch)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,9 +285,9 @@ fn portable_kit_locator(wav_path: &Path, preset_dir: Option<&Path>) -> Result<St
 }
 
 /// Export each active Audio channel of `opts.source_project` into any combination of:
-/// - baked 16-bit WAV samples (`out_samples`) + `[Sampler -> Out]` `InstrumentPreset` (`out_preset`)
-/// - live multi-zone modular synth kit `InstrumentPreset` (`out_synth_preset`)
-/// - individual 1-zone modular synth drum voice `InstrumentPreset`s (`out_voices_dir`)
+/// - baked 16-bit WAV samples (`out_samples`) + `[Sampler -> Out]` `RackPreset` (`out_preset`)
+/// - live multi-zone modular synth kit `RackPreset` (`out_synth_preset`)
+/// - individual 1-zone modular synth drum voice `RackPreset`s (`out_voices_dir`)
 pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     ensure!(
         opts.out_samples.is_some() == opts.out_preset.is_some(),
@@ -334,19 +300,18 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         "--render-kit requires at least one output: --out-samples + --out-preset, --out-synth-preset, or --out-voices-dir"
     );
 
-    let (project, base_flags) = load_document(opts.source_project)?;
+    let (project, base_flags) = cadence_formats::project::load_document(opts.source_project)?;
     project.validate()?;
 
-    let audio_channels: Vec<_> = project
-        .mixer
-        .channels
+    let voice_racks: Vec<_> = project
+        .racks
         .iter()
-        .filter(|c| c.kind == ChannelKind::Audio)
-        .filter(|c| !base_flags.channel_muted(cadence_core::mixer::ChannelRef::Channel(c.id)))
+        .filter(|r| r.role() == RackRole::Voice)
+        .filter(|r| !base_flags.rack_muted(RackRef::Rack(r.id)))
         .collect();
     ensure!(
-        !audio_channels.is_empty(),
-        "Source project '{}' has no active Audio channels to export",
+        !voice_racks.is_empty(),
+        "Source project '{}' has no active Voice Racks to export",
         opts.source_project.display()
     );
 
@@ -364,10 +329,10 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
     // Resolve canonical MIDI note + choke group once so baked kit, live synth kit,
     // and single-voice presets share identical mappings.
-    let mut used_notes = Vec::with_capacity(audio_channels.len());
-    let mut mappings = Vec::with_capacity(audio_channels.len());
-    for ch in &audio_channels {
-        let (midi, choke) = drum_midi::infer_mapping(&ch.name, &used_notes);
+    let mut used_notes = Vec::with_capacity(voice_racks.len());
+    let mut mappings = Vec::with_capacity(voice_racks.len());
+    for rack in &voice_racks {
+        let (midi, choke) = drum_midi::infer_mapping(&rack.name, &used_notes);
         used_notes.push(midi);
         mappings.push((midi, choke));
     }
@@ -378,8 +343,12 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
     if let (Some(out_samples), Some(out_preset)) = (opts.out_samples, opts.out_preset) {
         ensure!(
-            (8_000..=192_000).contains(&opts.sample_rate),
-            "Sample rate must be between 8000 and 192000 Hz"
+            (cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
+                ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
+                .contains(&opts.sample_rate),
+            "Sample rate must be between {} and {} Hz",
+            cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+            cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
         );
         let preset_dir = out_preset.parent().filter(|p| !p.as_os_str().is_empty());
         // Fail fast before rendering audio or creating output directories if sample locators would be non-portable.
@@ -397,33 +366,46 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
         }
 
-        let mut library =
-            SampleLibrary::discover(opts.extra_sample_dirs, Some(opts.source_project));
-        let full_score = project.compile_with_flags(&base_flags)?;
+        let mut library = if opts.sample_roots_only {
+            SampleLibrary::from_roots_only(opts.extra_sample_dirs, Some(opts.source_project))
+        } else {
+            cadence_formats::samples::discover_samples_with_config(
+                opts.extra_sample_dirs,
+                Some(opts.source_project),
+                &cadence_formats::config::load_user_config_default(),
+            )
+        };
+        let groove_roots: Vec<PathBuf> = opts
+            .source_project
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| vec![p.to_path_buf(), p.join("presets")])
+            .unwrap_or_default();
+        let grooves =
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
+                .compiled_bank();
+        let full_score = project.compile_with_grooves(&base_flags, &[], grooves.clone())?;
         let loaded_samples = load_project_samples(&full_score, &mut library);
         if !loaded_samples.issues.is_empty() {
             let first = &loaded_samples.issues[0];
             bail!(
                 "Source project '{}' has unavailable sample '{}': {}",
                 opts.source_project.display(),
-                first.instrument_name,
+                first.rack_name,
                 first.message
             );
         }
 
         let steps = project.arrangement_steps().max(1) as u64;
-        let fade_frames =
-            ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
 
-        let mut zones = Vec::with_capacity(audio_channels.len());
-        voices.reserve(audio_channels.len());
+        let mut zones = Vec::with_capacity(voice_racks.len());
+        voices.reserve(voice_racks.len());
 
-        for (idx, (ch, &(midi, choke_group))) in
-            audio_channels.iter().zip(mappings.iter()).enumerate()
+        for (idx, (ch, &(midi, choke_group))) in voice_racks.iter().zip(mappings.iter()).enumerate()
         {
             let mut solo_flags = LiveFlags::default();
-            solo_flags.solo_channels.insert(ch.id);
-            let score = project.compile_with_flags(&solo_flags)?;
+            solo_flags.solo_racks.insert(ch.id);
+            let score = project.compile_with_grooves(&solo_flags, &[], grooves.clone())?;
             let (report, frames) = audio::render_schedule_f32(
                 &[(0, &score)],
                 0,
@@ -432,74 +414,20 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 opts.sample_rate,
             )?;
             ensure!(
-                report.channels.iter().all(|c| !c.clipped),
-                "Voice '{}' clipped during render (reduce channel gain in source project)",
+                report.racks.iter().all(|r| !r.clipped),
+                "Voice '{}' clipped during render (reduce Rack Out gain in source project)",
                 ch.name
             );
 
-            let onset = frames
-                .iter()
-                .position(|f| f[0].abs().max(f[1].abs()) > ONSET_THRESHOLD)
-                .with_context(|| {
-                    format!(
-                        "Voice '{}' produced silence — check its node/placement in {}",
-                        ch.name,
-                        opts.source_project.display()
-                    )
-                })?;
-            let last_audible = frames
-                .iter()
-                .rposition(|f| f[0].abs().max(f[1].abs()) > TAIL_THRESHOLD)
-                .unwrap_or(onset);
-            let end = (last_audible + 1 + fade_frames).min(frames.len());
-            ensure!(
-                end > onset,
-                "Voice '{}' produced an empty trimmed slice",
-                ch.name
-            );
-
-            let slice = &frames[onset..end];
-            let mut left: Vec<f32> = Vec::with_capacity(slice.len());
-            let mut right: Vec<f32> = Vec::with_capacity(slice.len());
-            let mut peak = 0.0_f32;
-            let mut max_lr_diff = 0.0_f32;
-            let mut sum_l = 0.0_f64;
-            let mut sum_r = 0.0_f64;
-            for &frame in slice {
-                ensure!(
-                    frame[0].is_finite() && frame[1].is_finite(),
-                    "Voice '{}' produced non-finite samples",
-                    ch.name
-                );
-                left.push(frame[0]);
-                right.push(frame[1]);
-                peak = peak.max(frame[0].abs()).max(frame[1].abs());
-                max_lr_diff = max_lr_diff.max((frame[0] - frame[1]).abs());
-                sum_l += f64::from(frame[0]);
-                sum_r += f64::from(frame[1]);
-            }
-            ensure!(
-                peak <= 1.0,
-                "Voice '{}' peak {:.4} exceeds 0 dBFS",
-                ch.name,
-                peak
-            );
-
-            // Apply 2 ms smooth half-cosine fade-out so the tail lands cleanly on 0.0 with zero click.
-            let actual_fade = fade_frames.min(left.len());
-            let fade_start = left.len() - actual_fade;
-            for i in 0..actual_fade {
-                let t = if actual_fade <= 1 {
-                    1.0_f32
-                } else {
-                    i as f32 / (actual_fade - 1) as f32
-                };
-                let gain = hann_fade_out(t);
-                left[fade_start + i] *= gain;
-                right[fade_start + i] *= gain;
-            }
-
-            let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
+            let trimmed = extract_trimmed_voice_buffers(
+                &frames,
+                opts.sample_rate,
+                ONSET_THRESHOLD,
+                TAIL_THRESHOLD_DB,
+                TAIL_FADE_MS,
+                MONO_EPSILON,
+            )
+            .with_context(|| format!("Voice '{}' in {}", ch.name, opts.source_project.display()))?;
             let filename = format!("{:02}-{}.wav", idx + 1, slugify_voice(&ch.name));
             let wav_path = out_samples.join(&filename);
             let locator = portable_kit_locator(&wav_path, preset_dir)?;
@@ -512,15 +440,17 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 high_vel: Some(127),
                 ..SampleMetadata::default()
             };
-            let is_mono = max_lr_diff < MONO_EPSILON;
+            let is_mono = trimmed.right.is_none();
             write_wav_with_metadata(
                 &wav_path,
-                &left,
-                if is_mono { None } else { Some(&right) },
+                &trimmed.left,
+                trimmed.right.as_deref(),
                 opts.sample_rate,
                 &meta,
             )?;
-            let bytes = std::fs::metadata(&wav_path).map(|m| m.len()).unwrap_or(0);
+            let bytes = std::fs::metadata(&wav_path)
+                .with_context(|| format!("Reading written WAV metadata {}", wav_path.display()))?
+                .len();
             total_bytes += bytes;
 
             let mut zone =
@@ -533,9 +463,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 midi,
                 choke_group,
                 channels: if is_mono { 1 } else { 2 },
-                frames: left.len(),
-                peak,
-                dc_abs,
+                frames: trimmed.left.len(),
+                peak: trimmed.peak,
+                dc_abs: trimmed.dc_abs,
                 wav_path,
                 locator,
                 bytes,
@@ -553,13 +483,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             panel_pins: Vec::new(),
         };
         patch.validate()?;
-        let preset = InstrumentPreset {
-            version: INSTRUMENT_PRESET_VERSION,
+        let preset = RackPreset {
+            version: RACK_PRESET_VERSION,
             name: kit_name.clone(),
             category: Some("Kit".into()),
             patch,
         };
-        preset.save(out_preset)?;
+        cadence_formats::presets::save_preset(out_preset, &preset)?;
         preset_path = Some(out_preset.to_path_buf());
     }
 
@@ -569,11 +499,20 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     let mut voice_presets = Vec::new();
 
     if opts.out_synth_preset.is_some() || opts.out_voices_dir.is_some() {
-        let reference_score = project.compile()?;
-        let mut resolved_voices = Vec::with_capacity(audio_channels.len());
-        for (ch, &(midi, choke_group)) in audio_channels.iter().zip(mappings.iter()) {
-            let inst = resolve_channel_voice(&project, ch)?;
-            resolved_voices.push((ch, inst, midi, choke_group));
+        let groove_roots: Vec<PathBuf> = opts
+            .source_project
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| vec![p.to_path_buf(), p.join("presets")])
+            .unwrap_or_default();
+        let grooves =
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
+                .compiled_bank();
+        let reference_score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
+        let mut resolved_voices = Vec::with_capacity(voice_racks.len());
+        for (rack, &(midi, choke_group)) in voice_racks.iter().zip(mappings.iter()) {
+            let patch = resolve_rack_voice(rack)?;
+            resolved_voices.push((rack, patch, midi, choke_group));
         }
 
         if let Some(out_synth_preset) = opts.out_synth_preset {
@@ -593,26 +532,26 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             let mut per_voice_pins: Vec<(u16, &str, &[PanelPin])> =
                 Vec::with_capacity(resolved_voices.len());
 
-            for (idx, (ch, inst, midi, choke_group)) in resolved_voices.iter().enumerate() {
+            for (idx, (rack, patch, midi, choke_group)) in resolved_voices.iter().enumerate() {
                 let zone_id = (idx + 1) as u16;
-                let mut zone = inst.rack.zones[0].clone();
+                let mut zone = patch.zones[0].clone();
                 zone.id = zone_id;
-                zone.name = ch.name.clone();
+                zone.name = rack.name.clone();
                 zone.low_midi = *midi;
                 zone.high_midi = *midi;
                 zone.set_root_midi(*midi);
                 zone.choke_group = zone.choke_group.or(*choke_group);
-                let ref_vel = voice_reference_velocity(&reference_score, inst.id);
-                let post_db = fold_channel_into_zone(
-                    &mut zone,
-                    &inst.rack,
-                    ch,
-                    project.mixer.master.strip.gain,
+                let ref_vel = voice_reference_velocity(&reference_score, rack.id);
+                let post_db = zone.fold_channel_mix(
+                    patch,
+                    rack.out.gain,
+                    rack.out.pan,
+                    project.master.out.gain,
                     ref_vel,
                 );
                 synth_zones.push(zone);
                 post_dbs.push(post_db);
-                per_voice_pins.push((zone_id, ch.name.as_str(), &inst.rack.panel_pins));
+                per_voice_pins.push((zone_id, rack.name.as_str(), &patch.panel_pins));
             }
 
             let (rack_lo, rack_hi) = RackParam::Gain.range();
@@ -674,13 +613,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             synth_zone_count = patch.zones.len();
             synth_pin_count = patch.panel_pins.len();
 
-            let preset = InstrumentPreset {
-                version: INSTRUMENT_PRESET_VERSION,
+            let preset = RackPreset {
+                version: RACK_PRESET_VERSION,
                 name: synth_kit_name.clone(),
                 category: Some("Kit".into()),
                 patch,
             };
-            preset.save(out_synth_preset)?;
+            cadence_formats::presets::save_preset(out_synth_preset, &preset)?;
             synth_preset_path = Some(out_synth_preset.to_path_buf());
         }
 
@@ -693,21 +632,22 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             })?;
             let kit_slug = slugify_voice(&kit_name);
             voice_presets.reserve(resolved_voices.len());
+            let mut used_voice_slugs: HashSet<String> = HashSet::new();
 
-            for (idx, (ch, inst, midi, _choke_group)) in resolved_voices.iter().enumerate() {
-                let mut voice_rack = inst.rack.clone();
+            for (idx, (rack, patch, midi, _choke_group)) in resolved_voices.iter().enumerate() {
+                let mut voice_rack = (*patch).clone();
                 let zone = &mut voice_rack.zones[0];
                 zone.id = 1;
                 zone.low_midi = 0;
                 zone.high_midi = 127;
                 zone.set_root_midi(*midi);
                 zone.choke_group = None;
-                let ref_vel = voice_reference_velocity(&reference_score, inst.id);
-                let post_db = fold_channel_into_zone(
-                    zone,
-                    &inst.rack,
-                    ch,
-                    project.mixer.master.strip.gain,
+                let ref_vel = voice_reference_velocity(&reference_score, rack.id);
+                let post_db = zone.fold_channel_mix(
+                    patch,
+                    rack.out.gain,
+                    rack.out.pan,
+                    project.master.out.gain,
                     ref_vel,
                 );
                 let (rack_lo, rack_hi) = RackParam::Gain.range();
@@ -729,20 +669,27 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 voice_rack.prune_invalid_pins();
                 voice_rack.validate()?;
 
-                let preset_name = format!("{kit_name} {}", ch.name);
-                let filename = format!("{kit_slug}-{}.json", slugify_voice(&ch.name));
+                let preset_name = format!("{kit_name} {}", rack.name);
+                let base_slug = slugify_voice(&rack.name);
+                let mut voice_slug = base_slug.clone();
+                let mut suffix = 2usize;
+                while !used_voice_slugs.insert(voice_slug.clone()) {
+                    voice_slug = format!("{base_slug}-{suffix}");
+                    suffix += 1;
+                }
+                let filename = format!("{kit_slug}-{voice_slug}.json");
                 let voice_path = out_voices_dir.join(filename);
                 let modules = voice_rack.zones[0].modules.len();
                 let cables = voice_rack.zones[0].cables.len();
                 let pins = voice_rack.panel_pins.len();
 
-                let preset = InstrumentPreset {
-                    version: INSTRUMENT_PRESET_VERSION,
+                let preset = RackPreset {
+                    version: RACK_PRESET_VERSION,
                     name: preset_name.clone(),
                     category: Some("Drum".into()),
                     patch: voice_rack,
                 };
-                preset.save(&voice_path)?;
+                cadence_formats::presets::save_preset(&voice_path, &preset)?;
                 voice_presets.push(ExportedVoicePreset {
                     index: idx + 1,
                     name: preset_name,

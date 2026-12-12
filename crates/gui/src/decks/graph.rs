@@ -1,35 +1,162 @@
-//! GPU Live Relationship / Patchbay Graph deck (`gG`):
+//! GPU Live Relationship / Patchbay Signal Graph deck:
 //! 5 signal-flow columns (`SOURCES` → `DERIVED` → `LANES` → `INSTRUMENTS` → `MIXER / FX`)
 //! linked by smooth cubic-Bezier GPU patch cables with upstream + downstream path illumination
 //! and Reason/ReWire back-panel offscreen cable routing + scroll indicators.
 //!
 //! All multi-column layout, node card rendering, offscreen scroll stubs, and cubic-Bezier
 //! cable rendering are delegated to the shared [`crate::decks::cable_graph`] SPOT module.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::decks::cable_graph::{
-    audio_activity_norm, draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph,
-    CableNode, CableRouting,
+use crate::chrome::{
+    deck_frame_header_rect_scaled, draw_deck_frame, DeckFrameSpec, DeckHeaderGeometry,
 };
-use crate::display::{DisplayList, Rect};
+use crate::decks::cable_graph::{
+    draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
+    CableRouting,
+};
+use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{GraphHit, HitTarget};
 use crate::theme::{Color, Theme};
+use crate::widgets::HStack;
+use cadence_app::layout::GraphViewport;
 use cadence_app::view::{GraphDeckView, GraphEdgeKind, GraphNode, GraphTarget, UiModeKind};
+use cadence_app::GraphMode;
+
+/// Graph mode controls take priority over selection and zoom details.
+pub(super) struct GraphHeader<'a> {
+    pub active: GraphMode,
+    pub summary: &'a str,
+    pub viewport: GraphViewport,
+}
+
+impl GraphHeader<'_> {
+    /// Preserve the zoom readout when only part of a long selection fits.
+    fn badge(&self, capacity: usize) -> Option<String> {
+        if let Some(zoom) = self.viewport.zoom_badge() {
+            let zoom_len = zoom.chars().count();
+            if zoom_len <= capacity {
+                let remaining = capacity.saturating_sub(zoom_len + 3);
+                return Some(if remaining >= 4 && !self.summary.is_empty() {
+                    format!("{} · {zoom}", trim_label(self.summary, remaining))
+                } else {
+                    zoom
+                });
+            }
+        }
+        (capacity >= 4 && !self.summary.is_empty()).then(|| trim_label(self.summary, capacity))
+    }
+
+    pub(super) fn draw(
+        self,
+        dl: &mut DisplayList,
+        area: Rect,
+        focused: bool,
+        mode: UiModeKind,
+        theme: &Theme,
+    ) -> Rect {
+        let hdr = deck_frame_header_rect_scaled(area, theme.ui_scale());
+        const COMPOSITION_TITLE: &str = "COMPOSITION GRAPH";
+        let (title, accent) = match self.active {
+            GraphMode::Signal => ("SIGNAL GRAPH", theme.accent.routing),
+            GraphMode::Composition => (COMPOSITION_TITLE, theme.accent.focus),
+        };
+        let mut spec = DeckFrameSpec {
+            title,
+            accent,
+            focused,
+            mode,
+            right_badge: None,
+        };
+        let font = theme.font.caption;
+        let cell = theme.char_width(font);
+        let gap = theme.space.xs;
+        let full = ["Signal", "Composition"];
+        let compact = ["Sig", "Comp"];
+        // Reserve the longer mode title in both modes, so switching the
+        // graph never moves the controls under the pointer.
+        let variants = [
+            (title, COMPOSITION_TITLE, full),
+            ("GRAPH", "GRAPH", full),
+            ("GRAPH", "GRAPH", compact),
+            ("", "", compact),
+            ("", "", ["S", "C"]),
+        ];
+        let layout = variants
+            .into_iter()
+            .find_map(|(heading, measured_title, labels)| {
+                let geometry =
+                    DeckHeaderGeometry::measure(hdr, measured_title, None, dl.tile_zoomed, theme);
+                let widths = labels.map(|text| {
+                    (text.chars().count() as f32 * cell + theme.space.md).max(theme.space.pill_h)
+                });
+                let needed = widths.iter().sum::<f32>() + gap;
+                (needed <= geometry.actions.w && !geometry.actions.is_empty()).then(|| {
+                    let capacity = geometry.badge_capacity_after(needed, theme);
+                    (
+                        heading,
+                        labels,
+                        widths,
+                        geometry.actions.split_left(needed).0,
+                        capacity,
+                    )
+                })
+            });
+        let Some((heading, labels, widths, actions, capacity)) = layout else {
+            return draw_deck_frame(dl, area, &spec, theme);
+        };
+        spec.title = heading;
+        let badge = self.badge(capacity);
+        spec.right_badge = badge.as_deref();
+        let inner = draw_deck_frame(dl, area, &spec, theme);
+        let mut row = HStack::new(actions, gap);
+        for ((mode, accent), (label, width)) in [
+            (GraphMode::Signal, theme.accent.routing),
+            (GraphMode::Composition, theme.accent.focus),
+        ]
+        .into_iter()
+        .zip(labels.into_iter().zip(widths))
+        {
+            let rect = row.take_full(width);
+            let (bg, border, fg) = if self.active == mode {
+                theme.pill_colors(accent, true)
+            } else {
+                (
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                rect,
+                bg,
+                border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(rect, label, font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(rect, HitTarget::Graph(GraphHit::ModeToggle(mode)));
+        }
+        inner
+    }
+}
 
 fn edge_base_color(kind: GraphEdgeKind, color_index: usize, theme: &Theme) -> Color {
     match kind {
-        GraphEdgeKind::Pattern => theme.track_color(color_index).mix(theme.accent.focus, 0.35),
+        GraphEdgeKind::Pattern => {
+            theme.blend(theme.track_color(color_index), theme.accent.focus, 0.35)
+        }
         GraphEdgeKind::Signal => theme.accent.routing,
         GraphEdgeKind::Routing => theme.accent.playhead,
         GraphEdgeKind::Modulation => theme.accent.modulation,
-        GraphEdgeKind::Macro => theme
-            .track_color(color_index)
-            .mix(theme.accent.audition, 0.45),
+        GraphEdgeKind::Macro => {
+            theme.blend(theme.track_color(color_index), theme.accent.audition, 0.45)
+        }
         GraphEdgeKind::Sidechain => theme.accent.warning_key,
     }
 }
 
 fn node_accent(node: &GraphNode, theme: &Theme) -> Color {
     if node.is_effect {
-        theme.accent.modulation.mix(theme.accent.routing, 0.45)
+        theme.blend(theme.accent.modulation, theme.accent.routing, 0.45)
     } else if node.is_master {
         theme.accent.playhead
     } else {
@@ -37,7 +164,7 @@ fn node_accent(node: &GraphNode, theme: &Theme) -> Color {
     }
 }
 
-pub fn draw_graph(
+pub(crate) fn draw_graph(
     dl: &mut DisplayList,
     area: Rect,
     view: &GraphDeckView,
@@ -45,101 +172,105 @@ pub fn draw_graph(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let inner = draw_deck_frame(
-        dl,
-        area,
-        &DeckFrameSpec {
-            title: "SIGNAL GRAPH",
-            right_badge: Some(&view.selected_summary),
-            accent: theme.accent.routing,
-            focused,
-            mode,
-        },
-        theme,
-    );
+    let viewport = view.viewport;
+    let (zh, zv) = (viewport.horizontal, viewport.vertical);
+    let inner = GraphHeader {
+        active: GraphMode::Signal,
+        summary: &view.selected_summary,
+        viewport,
+    }
+    .draw(dl, area, focused, mode, theme);
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }
-    dl.push_clip(inner);
+    dl.with_clip(inner, |dl| {
+        let (legend_row, canvas) = inner.split_top(theme.scale_px(22.0));
+        draw_cable_legend(
+            dl,
+            legend_row,
+            &[
+                ("NODE", theme.accent.focus),
+                ("SIGNAL", theme.accent.routing),
+                ("MOD", theme.accent.modulation),
+                ("MACRO", theme.accent.audition),
+                ("DUCK", theme.accent.warning_key),
+                ("BUS", theme.accent.playhead),
+            ],
+            (!view.selected_cables.is_empty()).then_some(view.selected_cables.as_str()),
+            theme,
+        );
 
-    let (legend_row, canvas) = inner.split_top(22.0);
-    draw_cable_legend(
-        dl,
-        legend_row,
-        &[
-            ("NODE", theme.accent.focus),
-            ("SIGNAL", theme.accent.routing),
-            ("MOD", theme.accent.modulation),
-            ("MACRO", theme.accent.audition),
-            ("DUCK", theme.accent.warning_key),
-            ("BUS", theme.accent.playhead),
-        ],
-        (!view.selected_cables.is_empty()).then_some(view.selected_cables.as_str()),
-        theme,
-    );
+        let columns: Vec<CableColumn<'_>> = view
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(col_idx, col)| {
+                let nodes = col
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(row_idx, node)| {
+                        let activity = match node.target {
+                            GraphTarget::Rack(_) => node.meter_norm,
+                            GraphTarget::Node(_)
+                            | GraphTarget::Lane(_)
+                            | GraphTarget::Macro(_)
+                            | GraphTarget::Effect(_) => node.activity.clamp(0.0, 1.0),
+                        };
+                        let mut cn = CableNode::new(
+                            &node.name,
+                            &node.badge,
+                            &node.detail,
+                            node_accent(node, theme),
+                        );
+                        cn.activity = activity;
+                        cn.hot = node.hot || node.activity > 1.0;
+                        cn.clipped = node.clipped;
+                        cn.bypassed = node.is_bypassed;
+                        cn.selected = node.selected;
+                        cn.in_path = node.in_path;
+                        cn.indented = node.is_effect;
+                        cn.hit = Some(HitTarget::Graph(GraphHit::SignalNode {
+                            col: col_idx,
+                            row: row_idx,
+                        }));
+                        cn
+                    })
+                    .collect();
+                CableColumn::new(col.title, nodes)
+            })
+            .collect();
 
-    let columns: Vec<CableColumn<'_>> = view
-        .columns
-        .iter()
-        .map(|col| {
-            let nodes = col
-                .nodes
-                .iter()
-                .map(|node| {
-                    let activity = match node.target {
-                        GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
-                            audio_activity_norm(node.activity)
-                        }
-                        GraphTarget::Node(_)
-                        | GraphTarget::Lane(_)
-                        | GraphTarget::Macro(_)
-                        | GraphTarget::Effect(_) => node.activity.clamp(0.0, 1.0),
-                    };
-                    let mut cn = CableNode::new(
-                        &node.name,
-                        &node.badge,
-                        &node.detail,
-                        node_accent(node, theme),
-                    );
-                    cn.activity = activity;
-                    cn.hot = node.hot || node.activity > 1.0;
-                    cn.clipped = node.clipped;
-                    cn.bypassed = node.is_bypassed;
-                    cn.selected = node.selected;
-                    cn.in_path = node.in_path;
-                    cn.indented = node.is_effect;
-                    cn
-                })
-                .collect();
-            CableColumn::new(col.title, nodes)
-        })
-        .collect();
+        let edges: Vec<CableEdge<'_>> = view
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(edge_idx, edge)| {
+                let routing = if edge.kind == GraphEdgeKind::Signal {
+                    CableRouting::InsertSpine
+                } else {
+                    CableRouting::Bezier
+                };
+                CableEdge::new(
+                    edge.from_col,
+                    edge.from_row,
+                    edge.to_col,
+                    edge.to_row,
+                    edge_base_color(edge.kind, edge.color_index, theme),
+                    edge.highlighted,
+                )
+                .with_routing(routing)
+                .with_hit(Some(HitTarget::Graph(GraphHit::SignalCable(edge_idx))))
+            })
+            .collect();
 
-    let edges: Vec<CableEdge<'_>> = view
-        .edges
-        .iter()
-        .map(|edge| {
-            let routing = if edge.kind == GraphEdgeKind::Signal {
-                CableRouting::InsertSpine
-            } else {
-                CableRouting::Bezier
-            };
-            CableEdge::new(
-                edge.from_col,
-                edge.from_row,
-                edge.to_col,
-                edge.to_row,
-                edge_base_color(edge.kind, edge.color_index, theme),
-                edge.highlighted,
-            )
-            .with_routing(routing)
-        })
-        .collect();
-
-    let cable_graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
-    draw_cable_graph(dl, canvas, &cable_graph, theme);
-
-    dl.pop_clip();
+        let cable_graph =
+            CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
+                .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
+                .with_zoom(zh, zv)
+                .with_scroll(viewport.column, viewport.row);
+        draw_cable_graph(dl, canvas, &cable_graph, theme);
+    });
 }
 
 #[cfg(test)]
@@ -165,6 +296,7 @@ mod tests {
             detail: "16 steps".into(),
             color_index: row,
             activity: 0.0,
+            meter_norm: 0.0,
             hot: false,
             clipped: false,
             selected,
@@ -185,6 +317,7 @@ mod tests {
             .collect();
         let col1_nodes = vec![dummy_node(1, 0, false, true), dummy_node(1, 1, false, true)];
         let view = GraphDeckView {
+            viewport: Default::default(),
             columns: vec![
                 GraphColumn {
                     title: "SOURCES",
@@ -280,6 +413,7 @@ mod tests {
     #[test]
     fn non_overflowing_columns_emit_zero_scroll_indicators() {
         let view = GraphDeckView {
+            viewport: Default::default(),
             columns: vec![
                 GraphColumn {
                     title: "SOURCES",
@@ -330,22 +464,23 @@ mod tests {
 
     #[test]
     fn audio_node_shimmer_bars_use_db_norm_and_hot_clip_theme_tokens() {
-        use cadence_core::mixer::ChannelRef;
+        use cadence_core::mixer::RackRef;
 
         let make_ch =
             |row: usize, peak: f32, hot: bool, clipped: bool, is_master: bool| GraphNode {
                 col: 0,
                 row,
-                target: GraphTarget::Channel(if is_master {
-                    ChannelRef::Master
+                target: GraphTarget::Rack(if is_master {
+                    RackRef::Master
                 } else {
-                    ChannelRef::Channel(row as u64 + 1)
+                    RackRef::Rack(row as u64 + 1)
                 }),
                 name: format!("Ch{row}"),
                 badge: "AUDIO".into(),
                 detail: "+0.0 dB".into(),
                 color_index: row,
                 activity: peak,
+                meter_norm: cadence_core::dsp::lin_to_meter_norm(peak),
                 hot,
                 clipped,
                 selected: false,
@@ -355,6 +490,7 @@ mod tests {
                 is_bypassed: false,
             };
         let view = GraphDeckView {
+            viewport: Default::default(),
             columns: vec![GraphColumn {
                 title: "MIXER / FX",
                 nodes: vec![

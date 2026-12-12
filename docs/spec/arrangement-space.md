@@ -1,21 +1,23 @@
 # Arrangement Space: Nodes, Sheets & Context
 
-This specification defines Cadence's arrangement-space material model: addressable nodes, lanes that own their instrument, sections whose sheets override the song beneath them, unified parameter addressing, and musical context resolved by conductor time or by voice. See [Material & Timing](material-and-timing.md) for schema bounds, meter mapping, transaction invariants, and executable score compilation.
+This specification defines Cadence's arrangement-space material model: addressable nodes, lanes targeting Voice Racks, sections whose sheets override the song beneath them, unified parameter addressing, and musical context resolved by conductor time or by voice. See [Material & Timing](material-and-timing.md) for authoritative bounds, meter mapping, transaction invariants, and score compilation.
 
-> **Related specifications:** [Material & Timing](material-and-timing.md) · [Decks & Interaction](decks-and-interaction.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md) · [Design Decisions](../design-decisions.md)
+> **Target design.** See the [user guide](../guide/02-patterns-and-algebra.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](#material-rack-and-sound-rack) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
 ## 1. Principles
 
-Cadence is a score you can play: music kept as linked material, edited at an explicit scope, and performed by overriding the arrangement and deciding afterwards what to keep.
+Cadence keeps musical ideas linked. Choose which uses an edit affects, play variations over the arrangement and decide afterwards what to keep.
 
 Four principles govern the model:
 
 1. **Identity is universal and names are optional.** Every musical node is addressable by stable `Id` from the moment it exists. A name is an optional label for finding material again, not a prerequisite for referencing it.
-2. **Things point at things.** No glue object exists solely to join two others. A lane owns its instrument, a placement points at a node, and a transform points at its main and side inputs.
+2. **Things point at things.** No glue object exists solely to join two others. A lane points directly at a Voice Rack, a placement points at a node, and a transform points at its main and side inputs.
 3. **One rule decides what plays and one decides its context.** What plays is decided by sheets stacked over the arrangement. Context is inherited either by conductor time or by voice.
-4. **Whatever can be set can be driven, and every operation is available on every surface.** Sound parameters, score parameters, and project macros share one `ParamAddress` space. Keys, the Action Palette, and typed JSON actions over the control socket expose the same operations.
+4. **The target declares its capabilities.** Sound parameters, score parameters and project macros share one `ParamRef` address space. Structural edits require a transaction. Every surface offering a given action uses the same domain operation.
 
 ---
 
@@ -25,7 +27,7 @@ Picture the arrangement as a plane with sheets stacked above it and one shared m
 
 ![The arrangement plane with section and live sheets above it and the shared graph below](arrangement-space.svg)
 
-An [interactive version of this figure](arrangement-space-figure.html) can be turned, scrubbed, and traced.
+Play [Meridian in the interactive figure](arrangement-space-figure.html) to hear the [sixteen-bar example](#121-sixteen-bars). Pause at the Chorus pickup, switch between Own and Follow, then inspect the Hats lane in bar 14. The recording plays the original performance. The inspector shows the context of your selection.
 
 - **The plane** is what you hear. Time runs across it and voices run down it.
 - **Above the plane** are sheets that decide what plays: the song's placements at the base, section items and instance overrides over spans of it, and live overrides on top.
@@ -35,15 +37,47 @@ An [interactive version of this figure](arrangement-space-figure.html) can be tu
 
 | Noun | What it is |
 | --- | --- |
-| **Node** | Anything musical: a source (notes, rhythm, a value curve), a variation, or a transform of other nodes. A node is a pure function from time to musical output with no timeline position of its own. |
-| **Lane** | A voice line: owns its instrument (`instrument: Id`), voice context slots, launchable node slots, and song-sheet placements. |
+| **Node** | Anything musical: a source (notes, rhythm, a value curve), a variation, or a transform of other nodes. A node computes musical output for a given time and context. It has no timeline position of its own. |
+| **Lane** | A voice line: targets a Voice Rack (`rack: Id`), owns voice context slots, launchable node slots, and song-sheet placements. |
 | **Section** | A named length of time with items, conductor context, and pinned parameter values, defined once and placed on the song as one or more disjoint `SectionInstance`s. |
 | **Placement** | A span of time on a lane pointing at a `Notes` node, with phase clock, conductor context mode, voice overrides, and optional step exceptions. It is where the graph surfaces on the plane. |
 
 ### Two Rules
 
-1. **Content is decided by sheet.** On one lane, the highest sheet that covers a step wins (Live overrides beat section instances; later section instances beat earlier ones across pickup/tail overlaps, with each instance's `Instance` overrides over its `Section` items; everything sits over the `Song` sheet). Where higher sheets say nothing, lower sheets show through.
-2. **Context is decided two ways.** Key, harmony, tempo, feel, and time signature come from the conductor, by time. Transpose, dynamics, and optional local feel overrides come from the voice (the lane and its placement).
+1. **Content is decided by sheet.** The highest [covering item](#53-sheet-resolution) wins on that lane. A gap lets lower sheets through. Explicit Silence blocks them.
+2. **Context comes from the conductor and the voice.** Tempo and meter follow song time. Key, harmony and feel follow the placement’s conductor anchor. The lane and placement add transposition, multiply dynamics and can override feel. The [phase clock](#54-pattern-time-phasemode) independently determines which source step plays.
+
+### Material Rack and Sound Rack
+
+The Score connects two graphs. Read across time to find when a phrase enters, repeats or rests. Follow its lane to find the instrument and the route to Master. A placement can play a literal melody or the result of a whole chain. In either case its **occurrence** identifies the particular use being heard, including the visit to a repeated section.
+
+| Question | Material Rack | Sound Rack |
+| --- | --- | --- |
+| What do you open? | A musical output and its upstream definitions, optionally at a specific occurrence | An instrument, bus, return or Master with its own processing and output strip |
+| What travels over a connection? | Notes, a rhythm mask, scale degrees or normalized values | Audio, triggers or modulation signals at typed ports |
+| What determines the result? | The definitions, requested time and musical context | The input signals and accumulated voice and effect state |
+| What is shared? | A definition can appear in several chains and placements | Several lanes can play the same Voice Rack, and several racks can feed the same bus |
+
+In **Panel**, a stage opens its own editor, such as a piano roll or a filter response plot. **Patchbay** shows how the inputs combine. A `Stack` layers parts, a `Concat` sequences them in port order, and a filter sums its audio inputs while reading cutoff modulation on a separate port. Panel order alone cannot describe those connections.
+
+For example, the [Afterglow arrangement](#123-a-song-with-form) uses the same chord both as a pad and as the source of an arpeggio.
+
+```text
+Chord Cell (16 steps) ─┐
+                       ├─ Follow → Pad Chords ─┬─ Lush Pad (Velocity)
+Harmony (64 steps) ────┘                       └─ Sparkle Arp → Shape → Arp Shimmer (Velocity)
+                                                                 ↑
+                                                            Arp Accent
+
+Placed output      Lane       Voice Rack     Bus
+Lush Pad       →   Chords  →  Supersaw   ─┐
+                                           ├→ Music → Master
+Arp Shimmer    →   Arp     →  Glass Arp  ─┘
+```
+
+Changing **Chord Cell** reaches both branches. Changing the arp rate leaves the pad's notes intact. Opening **Chord Cell** from the arp preserves the arp's destination. The lane delivers compiled events with pitch, timing, gate, velocity and per-note controls to the Voice Rack. Its zones render voices, which feed the rack processors and output. The Mixer shows those same outputs.
+
+The distinction matters during a rest. A material query can establish that no note begins at a given step. A delay in the [signal graph](dsp-and-audio-engine.md) can still be ringing from the previous beat. Changing the delay can alter the sound while the compiled notes stay valid. See [which clock drives a control](../guide/05-macros-and-modulation.md#choose-what-the-control-follows).
 
 ---
 
@@ -103,9 +137,9 @@ A transform (`NodeBody::Apply`) takes one `main: Id` input and zero or more `sid
   2. Rack-level parameter name (`gain`, `pan`, `tune`, `cutoff`, `resonance`) or explicit unpinned cable ID (`cN` / `cableN`, flagging `Ambiguous` if multiple zones share that cable ID).
   3. Unique matching automatable `ModuleParam` across all zones and modules (`Ambiguous` if more than one matches).
   4. Explicit qualified path: `ModuleName.param`, `ZoneName.cN` / `zN.cN`, `ZoneName.param` / `zN.param`, `rack.param` / `bus.param`, or `zN.ModuleName.param` (automatable only; ambiguous matches report `Ambiguous`).
-  A compiled chain holds at most `MAX_LINKS = 16` unique resolved targets (with downstream controls overriding duplicate resolved targets). `Project::check_control_warnings()` surfaces structured `ControlWarning` diagnostics (`ControlWarningKind::{Unresolved, Ambiguous, DuplicateTarget, ExceedsMaxLinks}`) in the UI and `--check`; unresolved or ambiguous names are otherwise ignored safely at compile time.
+  A compiled chain holds at most `MAX_LINKS = 16` unique resolved targets. Downstream controls override duplicate targets, including at capacity. A seventeenth distinct target rejects the transaction before publication, with the lane, material and step identified. The same bound applies to hand-built score windows. `Project::check_control_warnings()` surfaces structured `ControlWarning` diagnostics (`ControlWarningKind::{Unresolved, Ambiguous, DuplicateTarget, ExceedsMaxLinks}`) in the UI and `--check`; unresolved or ambiguous names are otherwise ignored safely at compile time.
 
-**Bypass (`TransformOp::can_bypass`).** A transform may set `bypassed: true` whenever bypassing preserves its output type and static period. That covers every transform except `NotesFromValues`, `TimeScale`, `Every`, `Concat`, and `Stack`. Bypassed `Follow` and `Swing` stages do not opt out of inherited harmony or feel.
+**Bypass (`TransformOp::can_bypass`).** Bypass sends the main input onward without applying the transform. The output keeps the main input’s type and period. The available transforms exclude `NotesFromValues`, `TimeScale`, `Every`, `Concat`, and `Stack`. Bypassed `Follow` and `Swing` stages do not opt out of inherited harmony or feel.
 
 ### 3.4 Variations & Placement Exceptions
 
@@ -116,9 +150,9 @@ struct StepChange { step: u32, events: Vec<NoteEvent> } // empty `events` means 
 ```
 
 - In **`NodeBody::Variation`**, `step` indexes within the base node's natural period (`0..base_period`) and replaces everything the base plays on that step on every pass (supporting per-event pass conditions). Untouched steps continue to evaluate `base`, so edits to the base reach every untouched step.
-- In **`Placement.exceptions`**, `step` indexes within the placement's own span (`0..length_steps`), applying only to that one occurrence (and requiring unconditional `StepCondition::ALWAYS` events).
+- In **`Placement.exceptions`**, `step` indexes within the placement's own span (`0..length_steps`) and requires unconditional `StepCondition::ALWAYS` events. An exception belongs to the placement and can recur on each visit to a shared section.
 - **`Vary`** creates a `NodeBody::Variation { base, changes: Vec::new() }` following its base. **`Detach`** (`Action::DetachNode`) materializes an independent copy (flattening a literal variation to `Notes`, cloning a literal via `Edit::ForkNode`, or freezing a derived node via `Edit::FreezeNode`) that no longer follows the base.
-- When editing notes on a placement whose node is shared or varied, the interface requires an explicit edit scope: **definition** (edit the underlying node), **variation** (record a `StepChange` on a `Variation`), or **local exception** (record a `StepChange` on `Placement.exceptions`).
+- The [edit scope](../guide/02-patterns-and-algebra.md#choose-the-scope-before-editing) determines whether a change applies to the shared source, a section, one visit or a placement’s local steps. A Variation is itself a reusable node.
 
 ### 3.5 Note Events
 
@@ -162,35 +196,24 @@ enum NodeBody {
 }
 
 struct NoteEvent {
-    step: u32, offset: f32, pitch: Pitch, velocity: f32, gate: f32,
+    step: u32, offset: f32, pitch: Pitch, velocity: Velocity, gate: NoteGate,
     condition: StepCondition, probability: f32, retrigger: u8, chord: Vec<ChordTone>,
 }
 ```
 
 ---
 
-## 4. Lanes & Instruments
+## 4. Lanes & Voice Racks
 
-```rust
-struct Lane {
-    id: Id,
-    name: String,
-    instrument: Id,
-    voice: VoiceSlots,
-    launch: Vec<Launchable>,
-    placements: Vec<Placement>,
-}
+A `Lane` holds its target Voice Rack (`rack: Id`), voice context (`VoiceSlots`), launchable node slots (`launch: Vec<Launchable>`), and song-sheet placements (`placements: Vec<Placement>`).
 
-struct Launchable { node: Id, phase: PhaseMode, offset_steps: i32 }
-```
-
-- **A lane owns its instrument (`lane.instrument`).** Placements never name an instrument.
-- **Several lanes may share one instrument.** The instrument receives every event from every lane naming it, ordered by step, sub-step offset, and lane order, and applies its own Rack voice rules (key/velocity zones, polyphony/mono, and choke groups).
-- **A lane is one non-overlapping line per sheet.** Within the song sheet (`lane.placements`), within any one `Section.items`, and within any one `SectionInstance.overrides`, items on the same lane do not overlap. Layering is a second lane targeting the same instrument.
-- **Deterministic tie-breaking.** Events arriving at the same step and sub-step offset reach an instrument in `Project.lanes` order; a monophonic zone plays the last of them.
+- **A lane targets a Voice Rack directly (`lane.rack`).** Placements never name a Rack, and there is no intermediate `Instrument → Channel` indirection — the Voice Rack itself terminates in its `Out` console strip.
+- **Several lanes may share one Voice Rack.** The Rack receives every event from every lane naming it, ordered by step, sub-step offset, and lane order, and applies its own zone rules (key/velocity splits, polyphony/mono, mute/solo, and choke groups).
+- **A lane is one non-overlapping line per sheet.** Within the song sheet (`lane.placements`), within any one `Section.items`, and within any one `SectionInstance.overrides`, items on the same lane do not overlap. Layering is a second lane targeting the same Rack.
+- **Deterministic tie-breaking.** Events arriving at the same step and sub-step offset reach a Voice Rack in `Project.lanes` order; a monophonic zone plays the last of them.
 - **Sidechain ducks are triggered by lanes (`Duck.source_lane`).**
 
-Compiled `ScoreEvent`s carry `lane_id: Option<Id>`, and `EventOrigin` provenance records `(song_step, lane, placement, node, instrument, pattern_time, local_exception)`.
+Compiled `ScoreEvent`s carry `lane_id: Option<Id>`, and `EventOrigin` provenance records `(song_step, lane, placement, node, rack, pattern_time, local_exception)`.
 
 ---
 
@@ -204,7 +227,8 @@ struct Section {
     name: String,
     length_steps: u32,
     conductor: ConductorSlots,
-    values: Vec<(ParamAddress, f32)>,
+    values: Vec<(ParamRef, f32)>,
+    node_overrides: Vec<(Id, Id)>,
     items: Vec<Item>,
 }
 
@@ -213,7 +237,8 @@ struct SectionInstance {
     section: Id,
     start_step: u32,
     conductor: ConductorSlots,
-    values: Vec<(ParamAddress, f32)>,
+    values: Vec<(ParamRef, f32)>,
+    node_overrides: Vec<(Id, Id)>,
     overrides: Vec<Item>,
 }
 
@@ -236,14 +261,14 @@ struct Placement {
 ```
 
 - **Song placements live on `Lane.placements` (`start_step >= 0`).** Section items and instance overrides live in `Section.items` and `SectionInstance.overrides` using `Item::{Play, Silence}`. `PhaseMode` (`Song | Section | Restart`) is shared by placements and launch slots.
-- **A section is defined once and placed as disjoint `SectionInstance`s.** Nominal spans `[start_step, start_step + length_steps)` never overlap and fit within `Project::arrangement_steps()`. Sections and instances carry strictly Conductor context and pinned section values across all lanes; sections do not nest.
+- **A section is defined once and placed as disjoint `SectionInstance`s.** Nominal spans `[start_step, start_step + length_steps)` never overlap and fit within `Project::arrangement_steps()`. Sections and instances can supply conductor context, pinned values and substitutions for shared nodes across lanes. Sections do not nest.
 - **Pickups and tails extend past nominal section boundaries.** An item inside a section or instance may carry a negative `start_step` (pickup) or run past `section.length_steps` (tail). Spans outside `[0, arrangement_steps)` clip cleanly at sheet resolution time.
-- **Instance overrides localize changes.** `SectionInstance.{conductor, values, overrides}` override the section for that single instance (such as modulating a final chorus up a step, pinning a parameter value, or replacing/silencing a lane). When creating an instance override from a section item with `start_step < 0`, the override spans the item's full relative range so the pickup does not leak through from the `Section` sheet underneath.
+- **Instance overrides localize changes.** `SectionInstance.{conductor, values, node_overrides, overrides}` override the section for that single visit (modulating a final chorus up a step, pinning a parameter value, substituting a shared upstream node via `node_overrides` so a visit-local edit reaches every consuming branch inside that visit without cloning chains, or replacing/silencing a lane). When creating an instance override from a section item with `start_step < 0`, the override spans the item's full relative range so the pickup does not leak through from the `Section` sheet underneath.
 - **`Item::Silence` is content.** It occludes lower sheets on its lane so a section or instance override can close a lane running underneath (including when keeping a muted lane over a section).
 
 ### 5.2 Sheet Stack
 
-From lowest to highest:
+Within one section visit, from lowest to highest:
 
 | Sheet | Holds |
 | --- | --- |
@@ -252,9 +277,9 @@ From lowest to highest:
 | `Instance` | Each section instance's `SectionInstance.overrides`, offset by `instance.start_step` |
 | `Live` | Active live overrides (`PerformanceState.active`) (§7) |
 
-### 5.3 Sheet Resolution (`Project::sheets` in `crates/core/src/material/sheets.rs`)
+### 5.3 Sheet Resolution
 
-For any lane at a song step:
+Resolve one lane at a song step in this order.
 
 1. If the `Live` sheet has an active override on that lane, the live override plays.
 2. Beneath `Live`, `Project::sheets()` resolves authored sheets in strict descending precedence:
@@ -270,6 +295,8 @@ For any lane at a song step:
 | `Song` | `song_step + offset_steps`. Material keeps its place against the song clock. |
 | `Section` | `(song_step - instance.start_step) + offset_steps` (valid on section/instance items and live launch slots; Song placements reject `Section`). Periodic nodes wrap via Euclidean modulo so negative pickups align cleanly into beat 1 of the section. |
 | `Restart` | `(song_step - item_abs_start) + offset_steps` (or `transport_step - anchor + offset_steps` on live launches). Counts from the block's own start. |
+
+Moving a placement shifts its entrance. Slipping its offset selects a different point in the source cycle at that entrance. Both edits preserve the source reference.
 
 A jump or loop to a section begins at `instance.start_step`. A negative pickup sounds only when playback arrives through the steps preceding that origin.
 
@@ -316,7 +343,7 @@ Song-level conductor defaults live directly on `Project` (`root_midi`, `scale`, 
 - **Key application:** Read when degrees resolve to MIDI and by chromatic transforms (`Transpose`, `RangeFold`, `Arp`).
 - **Voice application:** `transpose` adds and `dynamics` multiplies after the node chain. `feel` resolves `placement.voice.feel → lane.voice.feel (including dynamic overrides) → conductor feel` and delays odd 16th steps on the song grid, carrying `offset + feel >= 1.0` cleanly onto the following step (`Project::sounding_events`).
 - **Absolute notes (`Pitch::Midi`):** Ignore key, harmony, transpose, and range folding.
-- **Explicit beats inherited (`Project::inheritance`):** A chain containing a non-bypassed `TransformOp::Follow` opts out of inherited harmony; a chain containing a non-bypassed `TransformOp::Swing` opts out of inherited feel (both conductor and voice). `transpose` and `dynamics` always combine with chain transforms.
+- **Explicit transforms and inheritance (`Project::inheritance`).** An active `Follow` stage opts out of inherited harmony. An active `Swing` stage opts out of inherited feel from both conductor and voice. Transposition and dynamics still combine with the chain.
 
 ### 6.3 Context Modes & `ConductorAnchor`
 
@@ -331,7 +358,7 @@ enum ConductorAnchor { Song, Instance(InstanceAt) }
 - **`Own`** (default inside `Section.items` and `SectionInstance.overrides`): Anchors to the section instance owning the item across its entire span — including negative pickups (with harmony clamped to step `0`) and overhanging tails.
 - **`Instance(Id)`**: Anchors a placement (typically on the `Song` sheet) to a specific `SectionInstance`. If that instance or its section is removed (`Edit::RemoveInstance` / `Edit::RemoveSection`), `reset_instance_context_refs` resets referencing placements to `ContextMode::Follow`.
 
-Tempo and time signature are never anchored per placement, because two clocks cannot run simultaneously.
+All lanes share one tempo and time signature at each song position, even when different placement clocks or conductor anchors are active.
 
 Two ways to write a pickup:
 
@@ -340,85 +367,76 @@ Two ways to write a pickup:
 | Section item with negative `start_step` (`ContextMode::Own`) | Inside `Section.items` | Moves and repeats with every instance |
 | Song placement anchored via `ContextMode::Instance(id)` | Inside `Lane.placements` | Stays where written on the song |
 
+### Musical controls on an output
+
+A musician can expose a small set of controls on a material output. For example, **Density** can vary a Chance stage and **Register** can vary a transposition. Each binding identifies the output, the addressed stage and parameter, the playable range and the direction. Display names can change without redirecting a binding. A topology edit must account for bindings to removed or replaced stages.
+
+The output owns the control definition and default. An individual use can supply a value for that control. Resolve supplied values in the evaluation context of that use, including intermediate stages. Include the effective inputs when sharing computed results. A shared node can therefore produce different results for two simultaneous readers. Use the [parameter resolver](material-and-timing.md#exact-5-tier-parameter-precedence) for driven values and report the winning driver. Exposing a control creates no new project-wide precedence tier.
+
+Keep the clock explicit. A per-note accent moves with its phrase. A change on the second visit follows that visit. A return fade written against the song stays on the song ruler. Moving the arp while a pad reads the same chords must preserve all three relationships. A control on a single use must leave the pad alone. An edit to the shared chord source can reach both parts.
+
 ---
 
 ## 7. The Live Sheet
 
 - **Launch** places a `Launchable` on the live sheet (`Override { lane, entry, anchor }`) for one lane; **Release** removes it. Both land on a quantized `Boundary` (`Now`, `Beat`, `Bar`, `Bars`, or `Cycle { node }`), honoring `BarMap` meters and `late_tolerance_steps`.
 - **Staging** (`StagedChange`) queues multiple launches, releases, lane mutes/solos, and section jumps to land atomically on one boundary.
-- **Live context:** A launched item reads Conductor context by song time (`ContextMode::Follow`) and Voice context from its own lane (`lane.instrument`, `lane.voice`).
-- **Keep** writes what was heard back into the arrangement: splitting the kept span at section boundaries, writing pieces inside section instances as `SectionInstance.overrides` (or `Item::Silence` when keeping a muted lane over a section), and writing pieces outside sections onto `Lane.placements`. Because `Instance` overrides sit above `Section` items, kept material remains audible on replay.
+- **Live context:** A launched item reads Conductor context by song time (`ContextMode::Follow`) and Voice context from its own lane (`lane.rack`, `lane.voice`).
+- **Keep** writes the chosen performance into the Score according to [the heard intervals](material-and-timing.md#keeping-a-performance). Write a visit override when a shared section would otherwise win. Use `Item::Silence` to suppress an underlying part and leave genuine gaps uncovered. Preserve unaffected placements and shared material.
 
 Parameters share the same live layer:
 
-- Any valid `ParamAddress` (§8) may carry a normalized **live value** (`Change::LiveValue`, stored in `PerformanceState.live_values`) overriding its written or driven value immediately without waiting for a boundary.
-- Interacting with a driven control (keys, value field, or mapped MIDI knob) writes a live value; explicit `:set` / `Edit::SetParam` commands write the authored constant.
+- Any valid `ParamRef` (§8) may carry a normalized **live value** (`Change::LiveValue`, stored in `PerformanceState.live_values`) overriding its written or driven value immediately without waiting for a boundary.
+- A driven control can accept a temporary ride. A directly modulated output gain retains a separate fader trim. The [parameter resolver](material-and-timing.md#exact-5-tier-parameter-precedence) determines what a hand edit changes.
 - **Release** clears the live value back to its driven or written state; **Keep** commits the live value to the authored constant (or inserts a breakpoint at the current step if driven by a curve).
 - `LiveFlags` (mute and solo) persist alongside the project document but remain outside undo history and the authored song revision.
 
 ---
 
-## 8. One Address Space (`ParamAddress`)
+## 8. One Address Space (`ParamRef`)
 
-### 8.1 All 12 `ParamAddress` Variants (`crates/core/src/params.rs`)
+### 8.1 Unified Parameter Targets
 
-| Variant | Class | Reaches |
+A `ParamRef` identifies one control. Its `ParamSpec` provides the domain, display and editing rules. Preserve the exact owner at each level, even when a panel displays only the control name.
+
+| Owner | Target families | What they control |
 | --- | --- | --- |
-| `Rack { instrument, param: RackParam }` | `Sound` | Rack bus (`Gain`, `Pan`, `Tune`, `Cutoff`, `Resonance`) |
-| `Zone { instrument, zone, param: ZoneParam }` | `Sound` / `Structural` | Zone gain, pan, glide, pitch tracking, phase reset, root MIDI (`VoiceMode`, `Legato` are `Structural`) |
-| `Module { instrument, zone, module, param: ModuleParam }` | `Sound` / `Structural` | Any of the 62 Eurorack module parameters (`LoopMode`, `LoopXfade`, `OneShot` are `Structural`) |
-| `Cable { instrument, zone, cable }` | `Sound` | Bipolar patch cable attenuverter amount |
-| `Channel { channel, param: ChannelParam }` | `Sound` | Channel/Master `Gain` or `Pan` |
-| `Send { channel, target }` | `Sound` | Audio/Group send amount to a Return bus |
-| `Effect { device, param: EffectParam }` | `Sound` | Any insert effect parameter across all 8 `EffectKind`s |
-| `Node { node, param: NodeParam }` | `Score` | All 12 automatable transform params (`Transpose`, `Velocity`, `SwingAmount`, `RatchetCount`, `ShiftSteps`, `ChanceProb`, `ArpRate`, `RangeLow`, `RangeHigh`, `DegreeOffset`, `NotesVel`, `NotesGate`) |
-| `Lane { lane, slot: VoiceSlotParam }` | `Score` | Lane voice slots (`Transpose`, `Dynamics`, `Feel`) |
-| `Song { slot: ConductorSlotParam }` | `Score` | Song conductor `Tempo` and `Feel` |
-| `Section { section, slot: ConductorSlotParam }` | `Score` | Section conductor `Tempo` and `Feel` |
-| `Macro { index }` | `Sound` or `Score` | Project Macro `M1..M8` (`0..8`); `Project::address_class` classifies as `Score` if any binding targets a `Score` address, `Sound` otherwise |
-
-A direct `Modulation` targeting `ParamAddress::Channel { channel, param: ChannelParam::Gain }` compiles to multiplicative `MixerParamTarget::ChannelGainScale`, scaling the fader trim and ducks independently (`gain * scale * duck`) rather than overwriting the fader.
+| Voice patch | `Rack`, `Zone`, `Module`, `Cable` | Rack-wide synthesis settings, zone behavior, module parameters and cable amounts. Modules and cables are scoped to a zone within a rack. |
+| Mix and processing | `Out`, `Send`, `Effect`, `RackMod`, `RackModLink` | Output strip, return level, insert parameter, rack modulator and modulation depth. A rack's patch gain and its output fader are different controls. |
+| Music | `Node`, `Lane`, `Placement` | Transform parameters and the voice slots of a lane or placement |
+| Conductor | `Song`, `Section` | Tempo and feel |
+| Performance | `Macro` | One project macro, classified according to its destinations |
 
 ### 8.2 Address Classes (`AddressClass`)
 
 | Class | Examples | Driven over time | Effect of a change |
-| --- | --- | --- | --- |
-| `Sound` | Automatable Rack/Zone/Module/Cable, Channel, Send, Effect, sound-only Macros | Yes | Heard immediately via the sound-only update path |
-| `Score` | `NodeParam`, `VoiceSlotParam`, `ConductorSlotParam`, score-bound Macros | Yes | Alters evaluated events or tempo map; recompiles and lands on the edit boundary |
-| `Structural` | `ZoneParam::{VoiceMode, Legato}`, `ModuleParam::{LoopMode, LoopXfade, OneShot}`, and structural node fields (`TimeScale` ratio, `Every` interval, `Euclidean` steps, `Concat`/`Stack` inputs) | No | Alters voice topology, node period, or node type; edit-only |
+| :--- | :--- | :--- | :--- |
+| `Sound` | Automatable Rack/Zone/Module/Cable/Out/Send parameters and sound-only Macros | Yes | Heard immediately via the fast sound-only update path |
+| `Score` | `Node`, `Lane`, `Placement`, `Song`, `Section`, and score-bound Macros | Yes | Alters evaluated events or tempo map; recompiles and lands on the edit boundary |
+| `Structural` | `Zone` voice-mode/legato, `Sampler` loop-mode/xfade/one-shot, and structural node fields (`TimeScale` ratio, `Every` interval, `Euclidean` steps, `Concat`/`Stack` inputs) | No | Alters voice topology, node period, or node type; edit-only |
 
 Keeping structural node parameters static guarantees every node's `(NodeType, period)` signature is statically determined.
 
 ### 8.3 Unified Resolution Precedence
 
-Any automatable `ParamAddress` can be supplied by a written constant, a macro binding, a covering section/instance pinned value, a direct `Modulation` curve on the song clock, MIDI learn, or a live value.
-
-`Project::resolve_param_at` (`crates/core/src/material/eval.rs`), `ScoreBuilder::write_sound_automation`, and `crates/app/src/view/live_params.rs` enforce one exact precedence order:
-
-1. **Live value** (`PerformanceState.live_values`)
-2. **Direct modulation** (`Project::driver(address)`, normalized `Values` node on the song clock)
-3. **Section value** (`SectionInstance.values` over `Section.values`, resolved by covering song step)
-4. **Macro fan-out** (`MacroBinding.evaluate` in ascending macro index order; highest macro index wins on collision)
-5. **Written constant** (`Project::read_param_native`)
-
-Because every time-varying parameter is a pure function of `(song_step, live_values)`, evaluation remains stateless and renders are bit-identical.
+Use the [same precedence resolver](material-and-timing.md#exact-5-tier-parameter-precedence) for compilation and inspection. MIDI Learn supplies an input binding. A performance ride can temporarily take over an automated parameter. Releasing that ride reveals the underlying driver. On output gain, direct modulation scales the fader trim, so a gain curve and sidechain duck can both reduce the audible level.
 
 ---
 
 ## 9. Operations
 
-Every authoring and performance move reduces to this core vocabulary, exposed uniformly across keyboard bindings, the Action Palette, and typed JSON actions:
+These operations describe musical intent. Each input surface routes supported commands to the same owner.
 
 | Operation | What it does |
 | --- | --- |
 | Place | Put a pointer to a `Notes` node on a lane for a span (Song, Section, or Instance sheet) |
 | Launch, release, stage | Manage live-sheet overrides and stage multi-lane gestures for one boundary |
-| Keep | Commit the live sheet and live values into the authored arrangement |
+| Keep | Commit a chosen launch, live adjustment or selected take content at its own scope |
 | Group, ungroup | Turn a span of song placements into a reusable `Section`, or dissolve one |
 | Silence | Place `Item::Silence` on a section or instance sheet to cover lower sheets on that lane |
 | Wrap, unwrap | Insert or remove a `TransformOp` stage in a placement's chain |
 | Bypass, reorder | Toggle `Apply.bypassed` without removing a stage, or move stages within a chain |
-| Set | Write a parameter or context slot via `ParamAddress` |
+| Set | Write a parameter or context slot via `ParamRef` |
 | Point | Redirect what a placement, transform input, harmony slot, modulation, or filter envelope points at |
 | Name | Assign or clear a node's optional `name` |
 | Vary, detach | Create a `Variation` following a base node, or materialize an independent copy |
@@ -430,27 +448,26 @@ Every authoring and performance move reduces to this core vocabulary, exposed un
 
 ## 10. Compilation & Engine Contract
 
-- **Stateless memoized evaluation:** Evaluation is pure recursion over the node DAG. Per-query `EvalMemo` (`crates/core/src/material/eval.rs`) memoizes `node_values`, `notes`, and `rhythm_offsets` on `(node_id, time, ctx.song_step)` (plus static `signatures` on `node_id`), preventing exponential work on diamond DAGs while keeping driven score parameters exact and renders bit-identical.
-- **Single-point sheet & context compilation:** `Project::compile_with_live` and `Project::compile_live_steps_with_audition` both resolve content via `Project::sheets()` (§5.3) and events/context via `Project::sounding_events()` (§6.2).
-- **Multi-lane instrument delivery:** An instrument receives events from every lane naming it, ordered by `(step_slot, offset, inst_idx, lane_order)`.
-- **Sound-only vs score dispatch:** `Project::address_class` routes `Sound` changes through the fast sound-only patch path (`Project::sound_patch_compatible` + `Project::patch_score_sound`) without re-evaluating nodes, while `Score` changes (including score-bound macros and dynamic tempo changes) recompile the score window and land on the edit boundary.
-- **Take journal parity:** Live values (`TakeChange::LiveValue`), launches, releases, flags, timeline remaps, and edits record in the take journal (`crates/core/src/take.rs`), folding through the same `PerformanceState::apply` transition during live playback and offline replay.
-- **Per-step tempo map:** `ScoreWindow.step_bpm` carries effective per-step BPM aligned 1:1 with `step_ranges` (empty when uniform `bpm`). `Engine` (`bpm_for_step`) updates `active_bpm` and atomic `active_bpm_bits` at every step boundary, driving `StepScheduler`, offline `render::step_range_seconds`, and tempo-synced DSP (`Delay`, `Lfo`, `RhythmicFilter`).
-- **Workspace bounds:** `MAX_NODES = 4096`, `MAX_LANES = 32`, `MAX_INSTRUMENTS = 16`, `MAX_PLACEMENTS = 4096`, `MAX_SECTIONS = 256`, `MAX_SECTION_INSTANCES = 1024`. The audio engine depends only on `MAX_INSTRUMENTS`, never on lane count.
-- **Schema version:** `Project::VERSION = 2` with `#[serde(deny_unknown_fields)]` and zero legacy converters.
+- **Stateless memoized evaluation:** Evaluation is pure recursion over the node DAG. Per-query memoization prevents exponential work on diamond DAGs while keeping driven score parameters exact and renders bit-identical.
+- **Single-point sheet & context compilation:** Offline rendering and sliding-ring live compilation resolve content through the same sheet stack and context evaluator.
+- **Multi-lane Voice Rack delivery:** A Voice Rack receives events from every lane naming it, ordered by `(step_slot, offset, rack_idx, lane_order)`.
+- **Sound-only vs. score dispatch:** `Sound` changes route through the fast sound-only update path without re-evaluating nodes, while `Score` changes (including score-bound macros and dynamic tempo changes) recompile the score window and land on the edit boundary.
+- **Take journal parity:** Live values, launches, releases, flags, timeline remaps, and edits record in the take journal, folding through the same state transition during live playback and offline replay.
+- **Per-step tempo map:** Compiled scores carry effective per-step BPM when dynamic tempo overrides exist, driving step scheduling, offline rendering, and tempo-synced DSP in lockstep.
+- **Bounded construction.** Enforce the [domain limits](material-and-timing.md#13-authoritative-domain-bounds) at construction and the [document format](protocols.md#format-identity-and-rejection) at the codec boundary.
 
 ---
 
-## 11. Workspace Surfaces
+## 11. Workspace Lenses
 
-The arrangement-space model surfaces across the workspace's core decks:
+Keep Score and Material Rack visible together to inspect the same musical moment in song time and source time. Following an input retains the downstream output and occurrence. Pinning preserves the inspection target while [edit scope](../guide/02-patterns-and-algebra.md#choose-the-scope-before-editing) determines which uses change. See [Lenses & Interaction](lenses-and-interaction.md) for navigation and focus.
 
-- **Lane deck (`LANE`):** Shows the lane's instrument, voice context slots, and `CHAIN` rows (source first through each transform stage). Transforms are wrapped, bypassed, reordered (`J`/`K` in Edit mode), unwrapped, and nudged inline alongside a live evaluated preview.
-- **Pattern deck (`PATTERN`):** Shows literal steps/sub-steps, source chips, and transform headers with focused parameter nudging and explicit edit-scope indicators (definition, variation, or local placement exception).
-- **Bank deck (`BANK`):** Lists named and shared (`>= 2` pointers) nodes with live pointer counts, marking 0-pointer named nodes as unused while keeping unnamed single-consumer nodes inline inside their consumer. Also provides the paged section strip (`1..0`) and lane launchpad.
-- **Arrange deck (`ARRANGE`):** Draws section sheets (`§`) and instance overrides (`‡`) over the song sheet, folds lanes sharing an instrument into a single row when folded, displays mixed-meter `BarMap` bars, and pages section banks cleanly.
-- **Placement deck (`PLACEMENT`):** Displays a live evaluated preview alongside timing, phase, voice slots, exceptions, and `ContextMode` (`Own`, `Follow`, or anchored `Instance`).
-- **Graph deck (`GRAPH`):** Provides both the Signal Graph (audio routing) and Composition Graph (`v`): `SOURCES`, `STAGE` transform columns, `LANES` (counting song, section, and instance items), and `INSTRUMENTS`, collapsing unnamed single-consumer nodes inline while distinguishing `Main`, `Side`, `Control`, `Placed`, and `Sound` edges and lighting sounding nodes live.
+- **Score Lens:** Draws section sheets (`§`), instance overrides (`‡`), and hatched explicit `Silence` spans over the song sheet with a collapsible `§ Form` rail, lane headers with inline `+ Lane`, proportional mixed-meter `BarMap` bars, `Compare` input/output transform overlays, an inline `Placement` drawer (`Start`, `Length`, `Slip`, `Pitch`, `Silence`, `Edit scope`), and direct double-click creation.
+- **Material Rack Lens:** Gathers the upstream node DAG of any material output (optionally anchored at a `(visit, lane, placement, step)`) into a unified `Panel | Patchbay` Rack: horizontal stage strip with live sparklines, `Side Inputs` pills, full-width focused stage editor (Piano Roll / Step Grid / Value Curve / Transform `INPUT → OUTPUT` diff), collapsible `Trace step` provenance ribbon, `Uses N` cross-highlighting across the Score, explicit `Edit scope` (`This visit` / `Shared section` / `Shared source`), and terminal `Placement Out` bar strip.
+- **Sound Rack & Mixer Lenses:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) opens in the matching `Panel` (Macro Circuit + Drill-In) / `Patchbay` / `Zones` Rack shell; the **Mixer Lens** projects every Sound Rack's terminal `Out` strip side by side with selective routing wires.
+- **Map Lens (`Material Map` / `Signal Map`):** Zooms out across shared sources, chains, branches, and Sound Rack audio/send/duck/modulation topology with direct `Open rack ↗` jumps.
+- **[Orbit](lenses-and-interaction.md#orbit-and-musical-phase):** Compares the phase of selected sources and played parts against a common musical reference.
+- **Launchpad (Bank) Lens:** Provides quantized live lane clip launching, Section switching, Staging, and `Keep`.
 
 ---
 
@@ -458,27 +475,23 @@ The arrangement-space model surfaces across the workspace's core decks:
 
 ### 12.1 Sixteen Bars
 
-A song in D minor at 124 BPM (`4/4`) with swing 18%. The Verse covers bars 1 to 8 and sets no overrides. The Chorus covers bars 9 to 16 and sets F major, 128 BPM, its own harmony, and a straight feel (`0%`). The `Arp` lane carries voice dynamics `80%`, and the `Kick` lane carries a local voice feel override of `18%`.
+The [interactive figure](arrangement-space-figure.html) illustrates a 16-bar song in 4/4. The Verse inherits D minor, 124 BPM, Harmony A and 18% swing for bars 1–8. The Chorus supplies F major, 128 BPM, Harmony B and a straight feel for bars 9–16. Both sections use the same six lanes. Kick and Hats send independent events to one 909 kit.
 
-| Lane | Song | Verse | Chorus | Live |
-| --- | --- | --- | --- | --- |
-| Kick (local feel: swing 18%) | Beat, bars 1 to 16 | — | Kick fill, bars 13 to 16 | — |
-| Lead | — | Motif, bars 3 to 8 | Motif with an answer every fourth pass, from half a bar before bar 9 | Motif up an octave, bars 11 to 13 |
-| Arp (dynamics: 80%) | Arp over the chord cell, bars 5 to 12 | — | — | — |
+| Lane | Song | Verse | Chorus | This visit to Chorus | Live |
+| --- | --- | --- | --- | --- | --- |
+| Kick | Beat, bars 1–16 | — | Beat plus a ratcheted turnaround, bars 13–16 | — | — |
+| Hats | — | Hats | Double-speed hats with 52% Chance | Silence, bar 14 | — |
+| Bass | — | Bass cell | Same bass cell | — | — |
+| Pad | — | Chord cell | Same chord cell | — | — |
+| Lead | — | Motif, bars 3–8 | Motif with a reversed alternative every fourth pass, entering half a bar before bar 9 | — | Motif up an octave, bars 11–13 |
+| Arp | Arp over the chord cell, bars 5–12 | — | — | — | — |
 
-What plays, and in what context:
+Trace these positions to distinguish content from context.
 
-| Lane & bar | Plays | Why | Key / Harmony | Feel / Voice |
-| --- | --- | --- | --- | --- |
-| Kick, bar 10 | Beat | Chorus says nothing for Kick before bar 13, so Song shows through | none: absolute MIDI notes | swing 18% (lane voice override beats Chorus conductor) |
-| Kick, bar 14 | Kick fill | Section sheet over Song sheet | none: absolute MIDI notes | swing 18% (lane voice override applies to all items on Kick) |
-| Lead, bar 12 | Motif up an octave | Live sheet over Section sheet | F major, Chorus harmony (Conductor, by time) | straight (Conductor, by time) |
-| Lead, half bar before bar 9 | Chorus lead's pickup | Chorus has the later `instance.start_step` on the Section sheet | F major, Chorus bar-1 chord (`Own`, negative harmony clamped to step `0`) | straight (`Own`, from the Chorus) |
-| Same pickup, set to `Follow` | Chorus lead's pickup | Same sheet precedence | D minor, song harmony (Conductor, by time) | swing 18% (Conductor, by time) |
-| Arp, bar 7 | Arp | Only Song covers Arp | D minor (Conductor, by time) | swing 18% (Conductor), dynamics 80% (Voice) |
-| Arp, bar 10 | Arp | Same Song placement | F major (Conductor, by time) | straight (Conductor, by time), dynamics 80% (Voice) |
-
-`Arp` shifts to F major and straight feel at bar 9 because both come from the Conductor by time while retaining its lane dynamics (`80%`), whereas `Kick` keeps its swung pocket through the straight Chorus because its lane sets a local Voice feel override.
+- **Lead pickup at bar 8, beat 3.** The incoming Chorus covers the end of the Verse lead. With `Own` it plays in F major with the opening chord of Harmony B and straight feel. Switch to `Follow` to hear D minor, Harmony A and swing until the downbeat. In either case the tempo stays at 124 BPM until bar 9.
+- **Arp across bar 9.** One placement follows the change of key, harmony and feel. Its lane dynamics stay at 80%.
+- **Lead at bar 12.** The live octave launch covers the Chorus phrase. Releasing the launch reveals the underlying placement at the current song time.
+- **Kit at bar 14.** The Chorus stacks a ratcheted turnaround with the song beat. The ratchet affects only the turnaround. The lane's 18% swing still applies. The visit silences the hats for one bar, leaving the kick free to trigger the same kit. In another visit without this override the hats remain eligible to play.
 
 ### 12.2 A Loop
 
@@ -504,40 +517,17 @@ Named: Harmony, Motif
 
 ### 12.3 A Song with Form
 
-A 64-bar arrangement built from six distinct sections placed across eight instances, with two instances carrying local overrides:
+[Afterglow](https://github.com/cadencefm/cadence/tree/main/examples/demo) places six sections across eight visits in 64 bars. Follow the [shared chord](#material-rack-and-sound-rack) through the two Builds and Drops. The Chords and Arp lanes both carry song placements. Chords plays Lush Pad through Supersaw. Arp plays Arp Shimmer through Glass Arp with a lane transposition of +12 semitones.
 
-| Instance | Section | What the instance changes |
+| Bars | Section | What the listener hears |
 | --- | --- | --- |
-| Bars 17 to 24 | Build | none |
-| Bars 41 to 48 | Build | Pinned value: Arp rate `2`, accent off |
-| Bars 25 to 32 | Drop | none |
-| Bars 49 to 56 | Drop (Climax) | Lead adds an octave layer on alternate passes; pinned Arp rate `2`; Ride, Bell, and Perc enter |
+| 17–24 | Build | Arp Shimmer reads Sparkle Arp through the accent curve. The last half-bar has explicit Silence on both Chords and Arp. |
+| 25–32 | Drop | Drop Stabs covers the pad. Afterglow Hook plays on Lead. |
+| 41–48 | Build | The visit pins Sparkle Arp’s rate to ×2 and places Arp 32nd Lift, which skips the accent curve. The override ends before the section’s half-bar Silence. |
+| 49–56 | Drop | The visit retains the fast arp and substitutes Hook Climax, adding an octave layer on alternate passes. Ride, Bell and Perc join. |
 
-What runs where:
+The Build rate change targets `NodeParam::ArpRate` in `SectionInstance.values`. The choice of branch lives separately in `SectionInstance.overrides`. Removing the rate pin alone keeps the alternate branch. Replacing that branch alone can still leave the rate pin active.
 
-```text
-On the song, running through sections
-  Chords  [Supersaw]   Chord cell |> velocity 54%                     silent in the last bar of each Build
-  Arp     [Glass Arp]  Chord cell |> arp |> shape(accent) |> transpose +12
+This distinction also applies to shared instruments. Crash, Snare, Clap, Hats, Open Hat, Ride and Rim all play EDM Kit. Changing one lane’s phrase leaves the others intact. Changing the kit’s output affects all seven.
 
-In sections
-  Lead    [Anthem Lead]  Hook                                         Drop
-                         Hook |> mask(Tease mask) |> velocity 60%     Tease, Build, Outro
-  Chords                 Stab voicing |> mask(Stab rhythm)            Drop, covering the pad
-  Bass    [Sub Drive]    Sub pulse |> range fold                      Intro, Build, Breakdown, Outro
-                         Bass groove |> range fold |> shape(bounce)   Tease, Drop
-  Kick    [Club Kick]    Kick 4x4                                     Tease, Drop, Outro
-                         a four-bar build phrase                      second half of Build
-  Hats, Open hat, Rim  [EDM Kit]   one lane each                      Tease, first half of Build, Drop; hats in Outro
-  Clap    [EDM Kit]                                                   second half of Tease, Outro
-  Snare   [EDM Kit]      backbeat, tom turnaround every 4th pass      Drop
-                         a four-bar roll                              second half of Build
-  Crash   [EDM Kit]                                                   Drop, first bar of Breakdown, Outro
-  Ride    [EDM Kit]                                                   Climax instance override only
-  Bell, Perc, FX Sweep   one lane each
-```
-
-- The pad and arp live on the Song sheet so sections do not restate them; Build silences Chords on its last bar via `Item::Silence`.
-- The kit is seven lanes sharing one Rack instrument, folding cleanly into one row in Arrange.
-- The bass is degree `1` on a rhythm node, following the active harmony automatically by context.
-- "Arp rate `2`" in the second Build is a pinned `SectionInstance.values` entry targeting `ParamAddress::Node { node, param: NodeParam::ArpRate }`.
+See [two causes of a missing note](../guide/02-patterns-and-algebra.md#trace-a-missing-note) to compare a material rest with a section silence in this song.

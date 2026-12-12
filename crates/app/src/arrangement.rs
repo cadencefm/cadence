@@ -4,14 +4,7 @@ use cadence_core::arrangement_view::{
     self, ArrangementInspection, ArrangementNote, ArrangementProjection, ArrangementRequest,
 };
 
-pub(super) struct CachedArrangementInspection {
-    revision: u64,
-    key: EventKey,
-    result: std::result::Result<ArrangementInspection, String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArrangeView {
     #[default]
     Placements,
@@ -42,126 +35,45 @@ pub struct EventSourceView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventInspectionView {
     pub event: Option<ArrangementNote>,
+    pub event_note_name: Option<String>,
     pub sources: Vec<EventSourceView>,
     pub selected: usize,
+    pub scroll_offset: Option<usize>,
     pub summary: Vec<String>,
     pub error: Option<String>,
 }
 
-/// A visible row in Arrange after collapsing any folded shared-instrument lane groups.
+/// A visible row in Arrange after collapsing any folded shared-rack lane groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArrangeVisibleGroup {
     pub primary_lane_id: Id,
     pub primary_lane_index: usize,
     pub lane_ids: Vec<Id>,
-    pub folded_instrument: Option<Id>,
+    pub folded_rack: Option<Id>,
 }
 
 impl App {
-    /// Instrument(s) played by `lane` (each lane owns one instrument directly).
-    pub(crate) fn lane_instruments(&self, lane: &Lane) -> Vec<Id> {
-        vec![lane.instrument]
-    }
-
-    /// All lane IDs in `project.lanes` that play `instrument`.
-    pub(crate) fn shared_instrument_lanes(&self, instrument: Id) -> Vec<Id> {
-        self.doc
-            .project()
-            .lanes
-            .iter()
-            .filter(|lane| lane.instrument == instrument)
-            .map(|lane| lane.id)
-            .collect()
-    }
-
-    /// Visible Arrange lane rows after collapsing any folded shared-instrument groups.
     pub(crate) fn arrange_visible_groups(&self) -> Vec<ArrangeVisibleGroup> {
-        let project = self.doc.project();
-        let mut groups: Vec<ArrangeVisibleGroup> = Vec::with_capacity(project.lanes.len());
-        for (index, lane) in project.lanes.iter().enumerate() {
-            let inst_id = lane.instrument;
-            let folded = self.arrange_ui.folded_instruments.contains(&inst_id)
-                && self.shared_instrument_lanes(inst_id).len() >= 2;
-            if folded {
-                if let Some(existing) = groups
-                    .iter_mut()
-                    .find(|g| g.folded_instrument == Some(inst_id))
-                {
-                    existing.lane_ids.push(lane.id);
-                    continue;
-                }
-                groups.push(ArrangeVisibleGroup {
-                    primary_lane_id: lane.id,
-                    primary_lane_index: index,
-                    lane_ids: vec![lane.id],
-                    folded_instrument: Some(inst_id),
-                });
-            } else {
-                groups.push(ArrangeVisibleGroup {
-                    primary_lane_id: lane.id,
-                    primary_lane_index: index,
-                    lane_ids: vec![lane.id],
-                    folded_instrument: None,
-                });
-            }
-        }
-        for group in &mut groups {
-            if group.lane_ids.len() < 2 {
-                group.folded_instrument = None;
-            }
-        }
-        groups
+        self.arrange_ui().visible_groups(self.project())
     }
 
-    /// Toggle folding for the cursor lane's shared instrument when `>= 2` lanes share it.
     pub fn toggle_fold_shared_lanes(&mut self) -> Result<Outcome> {
-        let Some(lane_id) = self.selected_lane else {
-            self.status = "Create a lane first".into();
-            return Ok(Outcome::default());
-        };
-        let Some(lane) = self.lane(lane_id).cloned() else {
-            self.status = "Selected lane missing".into();
-            return Ok(Outcome::default());
-        };
-        let inst_id = lane.instrument;
-        let inst_name = self
-            .instrument(inst_id)
-            .map_or("Instrument", |i| i.name.as_str())
-            .to_string();
-        if self.arrange_ui.folded_instruments.contains(&inst_id) {
-            self.arrange_ui.folded_instruments.remove(&inst_id);
-            let count = self.shared_instrument_lanes(inst_id).len();
-            self.status = format!("Unfolded {inst_name} ({count} lanes)");
-            return Ok(Outcome::default());
+        let (message, changed_lane) = self.workspace.toggle_score_fold(self.doc.project());
+        if changed_lane {
+            self.select_at_cursor();
         }
-        let shared = self.shared_instrument_lanes(inst_id);
-        if shared.len() >= 2 {
-            self.arrange_ui.folded_instruments.insert(inst_id);
-            if let Some(&first_lane) = shared.first() {
-                self.selected_lane = Some(first_lane);
-                self.select_at_cursor();
-            }
-            self.status = format!(
-                "Folded {} lanes sharing {inst_name} · f unfolds",
-                shared.len()
-            );
-            return Ok(Outcome::default());
-        }
-        self.status = format!(
-            "'{inst_name}' is only played by '{}' · fold requires 2+ lanes sharing an instrument",
-            lane.name
-        );
+        self.feedback.show(message);
         Ok(Outcome::default())
     }
 
     /// Silence (or toggle off silence on) the selected Arrange lane over the highlighted block,
     /// covering section, or current bar.
     pub(crate) fn silence_lane_at_cursor(&mut self) -> Result<Outcome> {
-        let Some(lane) = self.selected_lane else {
-            self.status = "Create a lane first".into();
+        let Some(lane) = self.selected_lane() else {
+            self.feedback.show("Create a lane first".into());
             return Ok(Outcome::default());
         };
-        let step = self.arrange_ui.step;
+        let step = self.workspace.arrange().step;
         let project = self.doc.project();
         let sheets = project.sheets();
         let (start_step, length_steps) = if let Some(played) = sheets.at(lane, u64::from(step)) {
@@ -198,62 +110,7 @@ impl App {
             let span = self.doc.project().bar_map().bar_at_step(u64::from(step));
             (span.start_step as u32, span.length_steps)
         };
-        self.apply(Action::SilenceLane {
-            lane,
-            start_step,
-            length_steps,
-            section: None,
-            instance: None,
-        })
-    }
-
-    /// Capture what the song plays under the covering section at the Arrange cursor.
-    pub(crate) fn capture_section_at_cursor(&mut self) -> Result<Outcome> {
-        let Some(sec) = self.section_at_cursor() else {
-            self.status =
-                "No section covers the cursor · press nt to define a section first".into();
-            return Ok(Outcome::default());
-        };
-        self.apply(Action::CaptureSection {
-            section: sec.section,
-            at_step: None,
-        })
-    }
-
-    /// Detach the section instance at the Arrange cursor (or owning the highlighted block)
-    /// back into ordinary Song placements.
-    pub(crate) fn detach_section_at_cursor(&mut self) -> Result<Outcome> {
-        let target = self
-            .section_at_cursor()
-            .map(|sec| (sec.section, Some(self.arrange_ui.step)))
-            .or_else(|| {
-                self.selected_placement
-                    .and_then(|id| self.block(id))
-                    .and_then(|block| self.placed_section_of(block.home))
-                    .map(|sec| (sec.section, Some(sec.start_step)))
-            });
-        let Some((section, at_step)) = target else {
-            self.status = "No section covers the cursor to detach".into();
-            return Ok(Outcome::default());
-        };
-        self.apply(Action::DetachSection { section, at_step })
-    }
-
-    /// Open the transform wrap form for the highlighted Arrange placement directly.
-    pub(crate) fn wrap_focused_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement else {
-            self.status = "No placement under cursor to wrap".into();
-            return Ok(Outcome::default());
-        };
-        let Some(block) = self.block(id) else {
-            self.status = "No placement under cursor to wrap".into();
-            return Ok(Outcome::default());
-        };
-        if block.as_play().is_none() {
-            self.status = "Cannot wrap a silence block with a transform".into();
-            return Ok(Outcome::default());
-        }
-        self.begin_wrap(ChainSite::Placement(id))
+        self.apply_silence_lane(lane, start_step, length_steps, None, None)
     }
 
     /// Resolve the active [`ChainSite`] (if any) from the currently focused deck/selection.
@@ -264,50 +121,31 @@ impl App {
             {
                 return Some(site);
             }
-            match self.detail {
-                Detail::Placement(id) => {
-                    return self.placement(id).map(|_| ChainSite::Placement(id));
-                }
-                Detail::Lane(lane_id) => {
-                    if let Some(pid) = self
-                        .selected_placement
-                        .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == lane_id))
-                    {
-                        return Some(ChainSite::Placement(pid));
-                    }
-                    if self.lane(lane_id).is_some_and(|l| !l.launch.is_empty()) {
-                        return Some(ChainSite::Launch {
-                            lane: lane_id,
-                            slot: 0,
-                        });
-                    }
-                    if let Some(pl) = self.lane(lane_id).and_then(|l| l.placements.first()) {
-                        return Some(ChainSite::Placement(pl.id));
-                    }
-                }
-                _ => {}
-            }
         }
         if self.arrange_canvas_focused() {
-            if let Some(id) = self.selected_placement {
+            if let Some(id) = self.selected_placement() {
                 if self.placement(id).is_some() {
                     return Some(ChainSite::Placement(id));
                 }
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
-            if let Some(lane) = self.doc.project().lanes.get(self.view_state.bank_lane_idx) {
-                if self.view_state.bank_launch_idx < lane.launch.len() {
-                    return Some(ChainSite::Launch {
-                        lane: lane.id,
-                        slot: self.view_state.bank_launch_idx,
-                    });
-                }
+        if self.bank_focused() && !self.bank_target_is_material() {
+            if let Some(crate::workspace::BankSlot {
+                entry: Some(_),
+                lane,
+                slot_index,
+                ..
+            }) = self.bank_slot()
+            {
+                return Some(ChainSite::Launch {
+                    lane,
+                    slot: slot_index,
+                });
             }
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             if let Some(pid) = self
-                .selected_placement
+                .selected_placement()
                 .filter(|&pid| self.placement(pid).is_some_and(|(_, p)| p.node == node_id))
             {
                 return Some(ChainSite::Placement(pid));
@@ -327,13 +165,13 @@ impl App {
         }
         if self.arrange_canvas_focused()
             && self
-                .selected_placement
+                .selected_placement()
                 .and_then(|id| self.block(id))
                 .is_some_and(|b| b.is_silence())
         {
             bail!("Cannot wrap a silence block with a transform");
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             return self.begin_authoring(Draft::derive(Some(node_id)));
         }
         bail!("Select a placement, launch slot, or node to wrap")
@@ -341,67 +179,42 @@ impl App {
 
     /// Resolve the active node targeted by Rhythm/Contour extraction or Vary/Detach from the current deck.
     pub(crate) fn active_node_for_extract(&self) -> Option<Id> {
-        if self.deck_focused() {
-            match self.detail {
-                Detail::Placement(id) => {
-                    return self.placement(id).map(|(_, pl)| pl.node);
-                }
-                Detail::Lane(lane_id) => {
-                    if let Some(ControlTarget::Chain { node, .. } | ControlTarget::Node(node)) =
-                        self.selected_control().map(|c| c.target)
-                    {
-                        return Some(node);
-                    }
-                    if let Some(lane) = self.lane(lane_id) {
-                        if let Some(entry) = lane.launch.first() {
-                            return Some(entry.node);
-                        }
-                        if let Some(pl) = lane.placements.first() {
-                            return Some(pl.node);
-                        }
-                    }
-                }
-                _ => {}
+        if self.bank_focused() && !self.bank_target_is_material() {
+            if let Some(entry) = self.bank_slot().and_then(|slot| slot.entry) {
+                return Some(entry.node);
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
-            if let Some(node_id) = self
-                .doc
-                .project()
-                .lanes
-                .get(self.view_state.bank_lane_idx)
-                .and_then(|l| l.launch.get(self.view_state.bank_launch_idx))
-                .map(|entry| entry.node)
-            {
-                return Some(node_id);
-            }
-        }
-        self.selected_node
+        self.selected_node()
     }
 
     pub fn evaluated_arrange_canvas(&self) -> bool {
-        self.arrange_canvas_focused() && self.arrange_ui.view != ArrangeView::Placements
+        self.arrange_canvas_focused() && self.workspace.arrange().view != ArrangeView::Placements
     }
     pub fn is_arrangement_inspection(&self) -> bool {
-        self.input.mode == Mode::ArrangementInspect
+        matches!(
+            self.overlays.top(),
+            Some(crate::state::ActiveOverlay::ArrangementInspect)
+        )
     }
     pub fn arrange_page_steps(&self) -> usize {
-        if let Some(steps) = self.arrange_ui.page_steps {
+        if let Some(steps) = self.workspace.score_state().page_steps {
             return steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS);
         }
         let project = self.doc.project();
         let visible_bars = self.arrange_visible_bars();
         let bar_map = project.bar_map();
-        let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
-        let start_bar = cur_bar.min(project.bars.saturating_sub(visible_bars));
-        let end_bar = (start_bar + visible_bars).min(project.bars.max(1));
+        let cur_bar = bar_map
+            .bar_at_step(u64::from(self.workspace.arrange().step))
+            .bar;
+        let start_bar = cur_bar.min(project.bars.get().saturating_sub(visible_bars));
+        let end_bar = (start_bar + visible_bars).min(project.bars.get());
         let span = bar_map
             .bar_start(end_bar)
             .saturating_sub(bar_map.bar_start(start_bar)) as usize;
         span.clamp(1, arrangement_view::MAX_VISIBLE_STEPS)
     }
     pub fn set_arrange_page_size(&mut self, steps: usize) {
-        self.arrange_ui.page_steps = Some(steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS));
+        self.workspace.set_score_page_steps(steps);
     }
     pub fn arrangement_projection(
         &self,
@@ -422,64 +235,22 @@ impl App {
     }
     /// Resolve against the current compiled revision, never a cached note payload.
     pub fn selected_arrangement_event(&self) -> Option<ArrangementNote> {
-        let lane = self.selected_lane?;
-        if let Some(note) = self.arrange_ui.event.and_then(|key| {
-            arrangement_view::event_by_key(
-                self.doc.project(),
-                self.doc.compiled(),
-                self.doc.flags(),
-                key,
-            )
-            .ok()
-            .flatten()
-        }) {
-            if note.lane == lane {
-                return Some(note);
-            }
-        }
-        arrangement_view::event_at(
-            self.doc.project(),
-            self.doc.compiled(),
-            self.doc.flags(),
-            lane,
-            self.arrange_ui.step,
-            None,
-        )
-        .ok()
-        .flatten()
+        self.arrange_ui().selected_event(&self.doc)
     }
-    pub(super) fn normalize_arrangement_event(&mut self) {
-        if self.arrange_ui.pitch_lane != self.selected_lane {
-            self.arrange_ui.pitch_lane = self.selected_lane;
-            self.arrange_ui.pitch_anchor = None;
-        }
-        if self.arrange_ui.event.is_some_and(|key| {
-            arrangement_view::event_by_key(
-                self.doc.project(),
-                self.doc.compiled(),
-                self.doc.flags(),
-                key,
-            )
-            .ok()
-            .flatten()
-            .is_none_or(|note| Some(note.lane) != self.selected_lane)
-        }) {
-            self.arrange_ui.event = None;
-            self.arrange_ui.source_cursor = 0;
-        }
-        if let Some(note) = self.selected_arrangement_event() {
-            self.arrange_ui.pitch_anchor = Some(note.midi);
-        }
-    }
+
     pub(super) fn set_arrange_view(&mut self, view: ArrangeView) -> Result<Outcome> {
-        let selected = self.arrange_ui.event;
+        let selected = self.workspace.arrange().event;
         self.show_workspace(Workspace::Arrange);
-        self.input.mode = Mode::Normal;
-        self.arrange_ui.view = view;
-        self.select_at_cursor();
-        self.arrange_ui.event = selected;
-        self.normalize_arrangement_event();
-        self.status = format!("Arrange · {} · v chooses view", view.label());
+        if matches!(
+            self.overlays.top(),
+            Some(crate::state::ActiveOverlay::Radial(_))
+        ) {
+            self.close_radial();
+        }
+        self.input.enter_studio();
+        self.workspace.set_score_view(view, selected);
+        self.workspace.repair_score_event(&self.doc);
+        self.feedback.show(format!("Score · {}", view.label()));
         Ok(Outcome::default())
     }
     pub(super) fn select_arrangement_event(&mut self, key: EventKey) -> Result<Outcome> {
@@ -492,148 +263,43 @@ impl App {
         .context("Scheduled event no longer exists")?;
         self.suspend_follow();
         self.show_workspace(Workspace::Arrange);
-        if self.arrange_ui.view == ArrangeView::Placements {
-            self.arrange_ui.view = ArrangeView::Overview;
-        }
-        self.arrange_ui.step = key.song_step;
-        self.set_arrangement_event_context(&note);
-        self.arrange_ui.source_cursor = 0;
+        self.workspace.jump_to_event(&note);
+        self.sync_mixer_scroll();
+        self.follow_deck();
         let bar_map = self.doc.project().bar_map();
         let span = bar_map.bar_at_step(u64::from(key.song_step));
-        self.status = format!(
-            "{} at bar {} · step {} · Enter provenance",
+        self.feedback.show(format!(
+            "{} at bar {} · step {}",
             cadence_core::music::note_name(note.midi),
             span.bar + 1,
             u64::from(key.song_step) - span.start_step + 1
-        );
+        ));
         Ok(Outcome::default())
     }
     /// An incoming gate may belong to a different placement than the cursor.
     fn set_arrangement_event_context(&mut self, note: &ArrangementNote) {
-        self.arrange_ui.event = Some(note.key);
-        self.arrange_ui.pitch_anchor = Some(note.midi);
-        self.arrange_ui.pitch_lane = Some(note.lane);
-        self.selected_lane = Some(note.lane);
-        self.selected_placement = Some(note.key.placement);
-        self.selected_node = Some(note.node);
-        self.selected_instrument = Some(note.instrument);
+        self.workspace.select_event(note);
+        self.sync_mixer_scroll();
         self.follow_deck();
-    }
-    pub(super) fn move_arrangement_event(
-        &mut self,
-        forward: bool,
-        count: usize,
-    ) -> Result<Outcome> {
-        let lane = self.selected_lane.context("Create a lane first")?;
-        self.suspend_follow();
-        let mut moved = false;
-        for _ in 0..count {
-            let selected = self.selected_arrangement_event();
-            let at_cursor = selected
-                .as_ref()
-                .filter(|note| note.key.song_step == self.arrange_ui.step);
-            let cursor = arrangement_view::EventCursor {
-                lane,
-                song_step: self.arrange_ui.step,
-                sub_step: at_cursor.map(|note| note.key.sub_step),
-                tone: at_cursor.map(|note| note.key.tone),
-            };
-            let Some(note) = arrangement_view::adjacent_event(
-                self.doc.project(),
-                self.doc.compiled(),
-                self.doc.flags(),
-                cursor,
-                forward,
-            )?
-            else {
-                break;
-            };
-            self.arrange_ui.step = note.key.song_step;
-            self.set_arrangement_event_context(&note);
-            self.arrange_ui.source_cursor = 0;
-            moved = true;
-        }
-        if !moved {
-            self.status = if forward {
-                "No later note event in this lane"
-            } else {
-                "No earlier note event in this lane"
-            }
-            .into();
-        }
-        Ok(Outcome::default())
-    }
-    pub(super) fn move_arrangement_page(&mut self, forward: bool, count: usize) -> Result<Outcome> {
-        self.suspend_follow();
-        let stride = self
-            .arrange_page_steps()
-            .saturating_mul(count)
-            .min(u32::MAX as usize) as u32;
-        self.arrange_ui.step = if forward {
-            self.arrange_ui
-                .step
-                .saturating_add(stride)
-                .min(self.doc.project().arrangement_steps().saturating_sub(1) as u32)
-        } else {
-            self.arrange_ui.step.saturating_sub(stride)
-        };
-        self.select_at_cursor();
-        self.normalize_arrangement_event();
-        Ok(Outcome::default())
-    }
-    pub(super) fn handle_arrange_views(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key.kind == KeyEventKind::Repeat {
-            return Ok(Outcome::default());
-        }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return Ok(Outcome::default());
-        }
-        self.input.mode = Mode::Normal;
-        match crate::keymap::resolve_arrange_views_prefix(key.code, self.arrange_ui.view) {
-            Some(view) => self.apply(Action::SetArrangeView { view }),
-            None => Ok(Outcome::default()),
-        }
     }
     pub(super) fn open_arrangement_inspection(&mut self) -> Result<Outcome> {
         let note = self
             .selected_arrangement_event()
-            .context("No scheduled note at this song position · w/b finds note events")?;
-        self.arrange_ui.event = Some(note.key);
-        self.arrange_ui.source_cursor = 0;
-        self.input.mode = Mode::ArrangementInspect;
+            .context("No scheduled note at this song position")?;
+        self.workspace.begin_inspection(note.key);
+        self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         Ok(self.release_held())
     }
     pub(super) fn inspect_arrangement_key(&self, key: EventKey) -> Result<ArrangementInspection> {
-        let mut cached = self.arrange_ui.inspection_cache.borrow_mut();
-        if let Some(entry) = cached
-            .as_ref()
-            .filter(|entry| entry.revision == self.doc.revision() && entry.key == key)
-        {
-            return entry.result.clone().map_err(anyhow::Error::msg);
-        }
-        let result = arrangement_view::inspect_event(
-            self.doc.project(),
-            self.doc.compiled(),
-            self.doc.flags(),
-            key,
-        )
-        .map_err(|error| format!("{error:#}"));
-        *cached = Some(CachedArrangementInspection {
-            revision: self.doc.revision(),
-            key,
-            result: result.clone(),
-        });
-        result.map_err(anyhow::Error::msg)
+        self.workspace.inspect_arrangement_key(&self.doc, key)
     }
     pub fn arrangement_inspection(&self) -> Option<EventInspectionView> {
         if !self.is_arrangement_inspection() {
             return None;
         }
         let inspection = self
-            .arrange_ui
+            .workspace
+            .arrange()
             .event
             .context("Selected event is no longer present in this revision")
             .and_then(|key| self.inspect_arrangement_key(key));
@@ -642,17 +308,19 @@ impl App {
             Err(error) => {
                 return Some(EventInspectionView {
                     event: None,
+                    event_note_name: None,
                     sources: Vec::new(),
                     selected: 0,
+                    scroll_offset: None,
                     summary: Vec::new(),
-                    error: Some(format!("{error:#} · Esc returns to Arrange")),
+                    error: Some(format!("{error:#}")),
                 })
             }
         };
         let note = &inspection.note;
         let lane = self.lane(note.lane)?;
         let node = self.node(note.node)?;
-        let instrument = self.instrument(note.instrument)?;
+        let rack = self.rack(note.rack)?;
         // The placement that made the note, on whichever sheet it lies: the song's own, a
         // section's block or an instance's.
         let sheets = self.doc.project().sheets();
@@ -701,8 +369,8 @@ impl App {
                                         format!("fixed {}", cadence_core::music::note_name(midi))
                                     }
                                 },
-                                ev.velocity * 100.0,
-                                ev.gate,
+                                ev.velocity.as_f32() * 100.0,
+                                ev.gate.as_f32(),
                                 if ev.chord.is_empty() {
                                     String::new()
                                 } else {
@@ -766,8 +434,8 @@ impl App {
             format!(
                 "{} → {} → {} · voice {:+} st / {:.0}%",
                 node.display_name(),
-                instrument.name,
-                self.channel_name(ChannelRef::Channel(note.channel)),
+                rack.name,
+                self.rack_name(rack.out.output),
                 voice_transpose,
                 voice_dynamics * 100.0
             ),
@@ -779,8 +447,8 @@ impl App {
                 } else {
                     "retained source result"
                 },
-                if note.channel_muted {
-                    " · Audio channel muted"
+                if note.rack_muted {
+                    " · Sound Rack muted"
                 } else {
                     ""
                 }
@@ -788,59 +456,58 @@ impl App {
             "Scheduled note/gate; audio envelopes and effect tails can last beyond this range"
                 .into(),
         ];
+        let event_note_name = Some(cadence_core::music::note_name(inspection.note.midi));
         Some(EventInspectionView {
             event: Some(inspection.note),
+            event_note_name,
             selected: self
-                .arrange_ui
+                .workspace
+                .arrange()
                 .source_cursor
                 .min(sources.len().saturating_sub(1)),
+            scroll_offset: self.workspace.arrange().inspect_scroll_offset,
             sources,
             summary,
             error: None,
         })
     }
     pub(super) fn handle_arrangement_inspection(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        use crate::commands::dialog::ProvenanceAction;
+        let Some(action) = ProvenanceAction::resolve(key) else {
             return Ok(Outcome::default());
-        }
-        if key.kind == KeyEventKind::Repeat
-            && matches!(key.code, KeyCode::Enter | KeyCode::Char('s' | 'o' | 'i'))
-        {
-            return Ok(Outcome::default());
-        }
-        match key.code {
-            KeyCode::Esc | KeyCode::Backspace => self.input.mode = Mode::Normal,
-            KeyCode::Char('j') | KeyCode::Down => {
+        };
+        self.run_provenance_action(action)
+    }
+
+    pub(crate) fn run_provenance_action(
+        &mut self,
+        action: crate::commands::dialog::ProvenanceAction,
+    ) -> Result<Outcome> {
+        use crate::commands::dialog::ProvenanceAction::*;
+        match action {
+            Close => {
+                self.overlays.close_inspection();
+            }
+            Previous | Next => {
                 let count = self
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
-                self.arrange_ui.source_cursor = self
-                    .arrange_ui
-                    .source_cursor
-                    .saturating_add(1)
-                    .min(count.saturating_sub(1));
+                let delta = if action == Next { 1 } else { -1 };
+                let next = self.arrange_ui().source_cursor.saturating_add_signed(delta);
+                self.workspace.select_source_row(next, count);
             }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.arrange_ui.source_cursor = self.arrange_ui.source_cursor.saturating_sub(1)
-            }
-            KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),
-            KeyCode::Char('o') => return self.follow_arrangement_local(),
-            KeyCode::Char('i') => return self.follow_arrangement_instrument(),
-            KeyCode::Char(' ') => {
-                return self.apply(Action::Play {
-                    playing: !self.transport.playing,
-                })
-            }
-            _ => {}
+            Source => return self.follow_arrangement_source(),
+            Local => return self.follow_arrangement_local(),
+            Rack => return self.follow_arrangement_rack(),
+            TogglePlay => return self.apply_play(!self.session.performance().playing),
         }
         Ok(Outcome::default())
     }
+
     fn inspected_arrangement_event(&self) -> Result<ArrangementNote> {
         let key = self
-            .arrange_ui
+            .workspace
+            .arrange()
             .event
             .context("Selected event is no longer present")?;
         arrangement_view::event_by_key(
@@ -863,41 +530,248 @@ impl App {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
         self.suspend_follow();
-        self.input.mode = Mode::Normal;
+        self.overlays.close_inspection();
         self.set_arrangement_event_context(&note);
-        self.selected_node = Some(source.node);
+        self.workspace.select_node(Some(source.node));
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Definition;
-        self.cursor = source.step;
-        self.query.clear();
-        self.status = format!(
-            "{} · source offset {} / step {} · Esc returns to event",
+        self.workspace.set_pattern_scope(EditScope::Definition);
+        self.set_cursor(source.step);
+        self.workspace.clear_material_query();
+        self.feedback.show(format!(
+            "{} · source offset {} / step {}",
             source.name,
             source.step,
             source.step + 1
-        );
+        ));
         Ok(Outcome::default())
     }
     fn follow_arrangement_local(&mut self) -> Result<Outcome> {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
         self.suspend_follow();
-        self.input.mode = Mode::Normal;
+        self.overlays.close_inspection();
         self.set_arrangement_event_context(&note);
         self.show_workspace(Workspace::Pattern);
-        self.scope = EditScope::Placement(note.key.placement);
-        self.cursor = note.local_step as usize;
-        self.status =
-            "Placement-local occurrence · underlying node stays unchanged · Esc returns to event"
-                .into();
+        self.workspace
+            .set_pattern_scope(EditScope::Placement(note.key.placement));
+        self.set_cursor(note.local_step as usize);
+        self.feedback
+            .show("Placement-local occurrence · underlying node stays unchanged".into());
         Ok(Outcome::default())
     }
-    fn follow_arrangement_instrument(&mut self) -> Result<Outcome> {
+    fn follow_arrangement_rack(&mut self) -> Result<Outcome> {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
-        self.input.mode = Mode::Normal;
+        self.overlays.close_inspection();
         self.set_arrangement_event_context(&note);
-        self.show_detail(Detail::Instrument(note.instrument));
+        self.show_detail(Detail::Rack(RackRef::Rack(note.rack)));
         Ok(Outcome::default())
+    }
+
+    /// Resolve a bar-aligned `(start_step, length_steps)` span for zero-modal placement creation
+    /// at `step` on the arrangement timeline.
+    fn resolve_quick_placement_span(&self, step: u32) -> (u32, u32) {
+        let project = self.doc.project();
+        let span = project.bar_map().bar_at_step(u64::from(step));
+        let bar_start = span.start_step as u32;
+        let bar_len = span.length_steps.max(1);
+        if let Some((inst, sec)) = project.instance_at(u64::from(bar_start)) {
+            let sec_end = inst.start_step.saturating_add(sec.length_steps);
+            let remaining = sec_end.saturating_sub(bar_start);
+            let clamped = remaining.min(bar_len.saturating_mul(4)).max(bar_len);
+            (bar_start, clamped)
+        } else {
+            (bar_start, bar_len)
+        }
+    }
+
+    /// Directly create a fresh bar-length `Notes` material and place it on `lane_id` at the bar
+    /// containing `step` in one atomic undo commit, focusing it in the Pattern Lens.
+    pub(crate) fn create_and_place_pattern_on_lane(
+        &mut self,
+        lane_id: Id,
+        step: u32,
+    ) -> Result<Outcome> {
+        let lane_name = self.lane(lane_id).context("Lane missing")?.name.clone();
+        let (start_step, length_steps) = self.resolve_quick_placement_span(step);
+        let length_steps_node = self
+            .doc
+            .project()
+            .time_signature_at(u64::from(start_step))
+            .steps_per_bar()
+            .max(1) as u32;
+        let name = crate::unique_name_in(
+            &format!("{lane_name} clip"),
+            self.doc.project().nodes.iter().filter_map(Node::name_str),
+        );
+        let ids = self.doc.fresh_ids(2)?;
+        let (node_id, placement_id) = (ids[0], ids[1]);
+        let placement = Placement {
+            id: placement_id,
+            node: node_id,
+            start_step: start_step as i32,
+            length_steps,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        };
+        let mut out = self.commit(
+            vec![
+                Edit::PutNode {
+                    node: Node::named(
+                        node_id,
+                        name.clone(),
+                        NodeBody::Notes {
+                            length_steps: length_steps_node,
+                            events: Vec::new(),
+                        },
+                    ),
+                },
+                Edit::PutPlacement {
+                    lane: lane_id,
+                    placement,
+                },
+            ],
+            format!("Created and placed '{name}' on '{lane_name}'"),
+        )?;
+        if let Some(pat_tile) = self.find_follow_tile(layout::DeckKind::Pattern) {
+            self.focus_tile(pat_tile);
+        } else {
+            self.show_workspace(Workspace::Pattern);
+        }
+        self.workspace
+            .focus_score_block(self.doc.project(), placement_id, start_step)?;
+        self.workspace.sync_unpinned_focused_pattern_target(node_id);
+        self.workspace.begin_material(EditScope::Definition);
+        // Align the transport playhead to the snapped start of the newly created clip
+        // instead of leaving it stranded at the first click's sub-bar step.
+        if let Ok(cue_out) = self.cue_song(start_step as usize, self.session.performance().playing)
+        {
+            out.transport.extend(cue_out.transport);
+        }
+        self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);
+        self.sync_view();
+        self.feedback
+            .show(format!("Created '{name}' on '{lane_name}'"));
+        Ok(out)
+    }
+
+    /// Directly place an existing `Notes` material `node_id` onto `lane_id` at the bar containing
+    /// `step` in one atomic undo commit.
+    pub(crate) fn place_existing_node_on_lane(
+        &mut self,
+        lane_id: Id,
+        node_id: Id,
+        step: u32,
+    ) -> Result<Outcome> {
+        let lane_name = self.lane(lane_id).context("Lane missing")?.name.clone();
+        let node_name = self
+            .node(node_id)
+            .context("Material node missing")?
+            .display_name();
+        let (start_step, length_steps) = self.resolve_quick_placement_span(step);
+        let ids = self.doc.fresh_ids(1)?;
+        let placement_id = ids[0];
+        let placement = Placement {
+            id: placement_id,
+            node: node_id,
+            start_step: start_step as i32,
+            length_steps,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        };
+        let out = self.commit(
+            vec![Edit::PutPlacement {
+                lane: lane_id,
+                placement,
+            }],
+            format!("Placed '{node_name}' on '{lane_name}'"),
+        )?;
+        self.workspace
+            .focus_score_block(self.doc.project(), placement_id, start_step)?;
+        self.sync_view();
+        self.feedback
+            .show(format!("Placed '{node_name}' on '{lane_name}'"));
+        Ok(out)
+    }
+
+    /// Directly add a new starter Synth Voice Rack + Arrangement Lane in one atomic
+    /// undo commit (zero-modal `+ Lane` action).
+    pub(crate) fn quick_add_lane(&mut self) -> Result<Outcome> {
+        let project = self.doc.project();
+        ensure!(
+            project.lanes.len() < cadence_core::material::MAX_LANES,
+            "Lane limit reached ({})",
+            cadence_core::material::MAX_LANES
+        );
+        ensure!(
+            project.voice_rack_count() < cadence_core::mixer::MAX_VOICE_RACKS,
+            "Voice Rack limit reached ({})",
+            cadence_core::mixer::MAX_VOICE_RACKS
+        );
+        let base_idx = project.lanes.len() + 1;
+        let lane_name = crate::unique_name_in(
+            &format!("Track {base_idx}"),
+            project.lanes.iter().map(|l| l.name.as_str()),
+        );
+        let rack_name = crate::unique_name_in(
+            &format!("{lane_name} Synth"),
+            project.racks.iter().map(|r| r.name.as_str()),
+        );
+        let ids = self.doc.fresh_ids(2)?;
+        let (rack_id, lane_id) = (ids[0], ids[1]);
+        let voice =
+            cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
+        let had_no_voice_racks = self.doc.project().voice_rack_count() == 0;
+        let out = self.commit(
+            vec![
+                Edit::CreateRack {
+                    rack: cadence_core::mixer::Rack::voice(rack_id, rack_name, voice),
+                },
+                Edit::PutLane {
+                    lane: Lane {
+                        id: lane_id,
+                        name: lane_name.clone(),
+                        rack: rack_id,
+                        voice: VoiceSlots::default(),
+                        launch: Vec::new(),
+                        placements: Vec::new(),
+                    },
+                },
+            ],
+            format!("Added lane '{lane_name}'"),
+        )?;
+        self.workspace.select_lane(Some(lane_id));
+        self.set_selected_rack(RackRef::Rack(rack_id));
+        self.workspace.select_placement(None);
+        if had_no_voice_racks {
+            self.workspace.promote_created_rack(RackRef::Rack(rack_id));
+        }
+        self.sync_view();
+        self.feedback.show(format!(
+            "Added '{lane_name}' · Double-click lane to create a pattern"
+        ));
+        Ok(out)
+    }
+
+    fn find_follow_tile(&self, kind: layout::DeckKind) -> Option<layout::TileId> {
+        self.layout()
+            .visible()
+            .into_iter()
+            .find(|&id| {
+                self.layout().deck(id).is_some_and(|d| d.kind == kind)
+                    && !self.layout().is_pinned(id)
+            })
+            .or_else(|| {
+                self.layout()
+                    .visible()
+                    .into_iter()
+                    .find(|&id| self.layout().deck(id).is_some_and(|d| d.kind == kind))
+            })
     }
 }

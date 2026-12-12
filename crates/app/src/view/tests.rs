@@ -1,9 +1,11 @@
 use super::*;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use crate::layout::DeckKind;
+use crate::Detail;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::Project;
-use cadence_core::mixer::ChannelRef;
-use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
+use cadence_core::mixer::RackRef;
+use cadence_core::runtime::{AudioSnapshot, RackMeter};
 
 fn demo_app() -> App {
     App::new_in_memory(Project::demo(), "demo.json".into()).unwrap()
@@ -20,14 +22,15 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
         peak_left: 0.5,
         peak_right: 0.25,
         waveform: vec![0.1, -0.2, 0.3],
-        channel_meters: vec![ChannelMeter {
-            channel: ChannelRef::Master,
+        rack_meters: vec![RackMeter {
+            rack: RackRef::Master,
             input_peak: [0.55, 0.28],
             input_peak_hold: [0.65, 0.35],
             output_peak: [0.5, 0.25],
             output_peak_hold: [0.6, 0.3],
             hot: false,
             clipped: false,
+            ..RackMeter::default()
         }],
         ..AudioSnapshot::default()
     };
@@ -40,8 +43,8 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
     assert_eq!(fv.chrome.substep, 1);
     assert!(fv.chrome.output_observed);
     assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Arrange));
-    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Bank));
-    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Output));
+    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Pattern));
+    assert_eq!(fv.decks.len(), 2);
 
     let arrange = fv
         .decks
@@ -58,45 +61,41 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
 #[test]
 fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     let mut app = demo_app();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 
-    // z= zooms in Arrange, z- zooms out, z0 resets.
+    // Z -> R -> W zooms in Arrange, Ctrl+- zooms out, Ctrl+0 resets.
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     let fv_menu = app.frame_view(&AudioSnapshot::default(), "silent");
-    assert!(matches!(
-        fv_menu.overlay,
-        Some(OverlayView::PrefixMenu { .. })
-    ));
+    assert!(matches!(fv_menu.overlay, Some(OverlayView::Radial(_))));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
-        .unwrap();
-    assert!(app.arrange_ui.zoom > 1.2);
+    app.press_keys(["r", "w"]).unwrap();
+    assert!(app.workspace.score_state().zoom > 1.2);
 
     // Ctrl+- zooms back down, Ctrl+0 resets cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-4);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
 
     for _ in 0..20 {
         app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
     }
-    assert!((app.arrange_ui.zoom - 16.0).abs() < 1e-4);
+    assert!((app.workspace.score_state().zoom - 16.0).abs() < 1e-4);
     assert_eq!(app.arrange_visible_bars(), 1);
 
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 
-    // Direct = and - in Arrange Overview & Lane Roll visibly change page_steps on every press!
+    // Ctrl+= in Arrange Overview & Lane Roll visibly changes page_steps on every press!
     app.apply(crate::Action::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
     let snap = AudioSnapshot::default();
     let bars_before = app.arrange_visible_bars();
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_after = app.arrange_visible_bars();
     assert!(bars_after < bars_before);
@@ -115,7 +114,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         view: crate::ArrangeView::Roll,
     })
     .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_roll = app.arrange_visible_bars();
     assert!(bars_roll < bars_after);
@@ -136,12 +135,12 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     app.open_deck(DeckKind::Pattern).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.view_state.pattern_zoom > 1.2);
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!(app.workspace.pattern_state().pattern_zoom() > 1.2);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
-fn palette_quit_tutorial_resume_and_window_state_persistence() {
+fn palette_quit_overlay_resume_and_window_state_persistence() {
     let mut app = demo_app();
 
     // 1. Quit is directly searchable and executable in Action Palette (dirty-checked).
@@ -174,67 +173,19 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
     assert!(!out.quit, "dirty project must confirm before quitting");
     assert!(dirty_app.confirm_prompt().is_some());
 
-    // 2. Tutorial returns cleanly to Mode::Tutorial and advances step after running a lesson.
-    let mut tut = App::new_in_memory(Project::empty(), "tutorial_test.json".into()).unwrap();
-    tut.open_palette_view("tutorial");
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 0);
-    // Enter pre-fills Palette with step 1's command; Esc returns to Tutorial on same step.
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.palette_view().is_some());
-    tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 0);
-    // Running step 1 advances cleanly to step 2 while keeping Tutorial open!
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 1);
-    // Esc with no prior resume_mode returns cleanly to Mode::Normal.
-    tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(tut.input.mode, crate::Mode::Normal);
-
-    // Opening Tutorial from Mode::Edit or Mode::Jam via Palette restores that mode on Esc!
+    // 2. Opening Help from Jam restores JAM workspace mode on Esc.
     let mut resume_app = demo_app();
-    resume_app.press_keys(["e"]).unwrap();
-    assert_eq!(resume_app.input.mode, crate::Mode::Edit);
-    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
-    resume_app.type_text("tutorial").unwrap();
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(resume_app.input.mode, crate::Mode::Tutorial);
+    resume_app.press_keys(["Ctrl+j"]).unwrap();
+    assert_eq!(resume_app.mode_name(), "JAM");
+    resume_app.press_keys(["?"]).unwrap();
+    assert_eq!(resume_app.mode_name(), "HELP");
     resume_app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(
-        resume_app.input.mode,
-        crate::Mode::Edit,
-        "Esc in Tutorial must resume Mode::Edit when opened from Edit"
-    );
-
-    resume_app.press_keys(["Esc", "g", "j"]).unwrap();
-    assert_eq!(resume_app.input.mode, crate::Mode::Jam);
-    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
-    resume_app.type_text("tutorial").unwrap();
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(resume_app.input.mode, crate::Mode::Tutorial);
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(
-        resume_app.input.mode,
-        crate::Mode::Jam,
-        "Esc in Tutorial must resume Mode::Jam when opened from Jam"
+        resume_app.mode_name(),
+        "JAM",
+        "Esc in Help must resume JAM when opened from Jam"
     );
 
     // 3. Derived node chips always indicate active source chip without Tabbing.
@@ -258,7 +209,7 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         })
         .expect("focused derived pattern");
     assert!(chips0[0].selected && !chips0[1].selected);
-    app.press_keys(["L"]).unwrap();
+    app.step_pattern_source(1);
     let fv1 = app.frame_view(&snap, "silent");
     let chips1 = fv1
         .decks
@@ -278,7 +229,9 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         std::sync::Arc::clone(&mem_io) as std::sync::Arc<dyn crate::HostIo>,
     )
     .unwrap();
-    win_app.apply_config(cadence_core::config::UserConfig::default());
+    win_app
+        .apply_config(cadence_core::config::UserConfig::default())
+        .unwrap();
     win_app.persist_window_state(1680, 1050, true, false);
     let saved = mem_io.saved_config().expect("config saved to MemoryHostIo");
     assert_eq!(saved.window_width, Some(1680));
@@ -315,7 +268,7 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
     assert!(save_quit_out.quit, "`s` in dirty quit prompt saves & quits");
     assert!(!win_app.dirty());
     assert!(
-        mem_io.read_file("win_test.json").is_some(),
+        mem_io.saved_document("win_test.json").is_some(),
         "saved project must exist on disk/io after save & quit"
     );
 }
@@ -371,29 +324,30 @@ fn frame_view_builds_every_deck_family_and_overlays() {
             _ => None,
         })
         .unwrap();
-    assert!(!mix.channels.is_empty());
+    assert!(!mix.racks.is_empty());
 
-    // Instrument Rack deck (panel curves + ADSR + controls)
-    let inst_id = app.selected_instrument.expect("selected instrument");
-    app.open_instrument(inst_id).unwrap();
-    let fv_inst = app.frame_view(&snap, "silent");
-    let inst = fv_inst
+    // Sound Rack lens (active-tab payload for Panel, Patchbay, and Zones)
+    let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    let fv_rack = app.frame_view(&snap, "silent");
+    let rack_view = fv_rack
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(i) => Some(i),
+            DeckView::Rack(r) => Some(r.as_ref()),
             _ => None,
         })
         .unwrap();
-    assert!(!inst.controls.is_empty());
-    match &inst.visual {
-        InstrumentVisualView::Rack(rack) => {
-            assert_eq!(rack.tabs.len(), 3);
-            assert!(!rack.modules.is_empty());
-            assert!(!rack.zones.is_empty());
-            assert_eq!(rack.patchbay.columns.len(), 4);
-            assert_eq!(rack.patchbay.feedback_badge, "z-1");
-            match &rack.visual {
+    assert!(!rack_view.controls.is_empty());
+    match &rack_view.visual {
+        RackLensVisualView::Voice(voice) => {
+            assert_eq!(voice.active_tab, RackTab::Panel);
+            assert_eq!(voice.tabs.len(), 3);
+            assert!(!voice.modules.is_empty());
+            assert!(voice.zones.is_empty());
+            assert!(voice.patchbay.nodes.is_empty());
+            assert_eq!(voice.patchbay.feedback_badge, "z-1");
+            match &voice.visual {
                 ModuleVisualView::PinnedOverview {
                     osc_curve,
                     filter_curve,
@@ -408,7 +362,47 @@ fn frame_view_builds_every_deck_family_and_overlays() {
                 _ => {}
             }
         }
-        InstrumentVisualView::Missing => panic!("expected instrument visual"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
+    }
+    app.set_rack_tab(RackTab::Patchbay);
+    let fv_pb = app.frame_view(&snap, "silent");
+    match &fv_pb
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(r) => Some(r.as_ref()),
+            _ => None,
+        })
+        .unwrap()
+        .visual
+    {
+        RackLensVisualView::Voice(voice) => {
+            assert_eq!(voice.active_tab, RackTab::Patchbay);
+            assert_eq!(voice.patchbay.columns.len(), 4);
+            assert!(!voice.patchbay.nodes.is_empty());
+            assert_eq!(voice.patchbay.feedback_badge, "z-1");
+            assert!(voice.zones.is_empty());
+        }
+        other => panic!("expected Voice Rack visual, got {other:?}"),
+    }
+    app.set_rack_tab(RackTab::Zones);
+    let fv_zones = app.frame_view(&snap, "silent");
+    match &fv_zones
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(r) => Some(r.as_ref()),
+            _ => None,
+        })
+        .unwrap()
+        .visual
+    {
+        RackLensVisualView::Voice(voice) => {
+            assert_eq!(voice.active_tab, RackTab::Zones);
+            assert!(!voice.zones.is_empty());
+            assert!(voice.patchbay.nodes.is_empty());
+        }
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     }
 
     // Help overlay
@@ -436,13 +430,13 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     chord_ev.chord = vec![
         ChordTone {
             pitch: Pitch::Midi(64),
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(0.75).unwrap(),
         },
         ChordTone {
             pitch: Pitch::Midi(67),
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(0.75).unwrap(),
         },
     ];
     app.apply(crate::Action::CreateNode {
@@ -580,7 +574,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     })
     .unwrap();
 
-    // Signal Graph deck: 5 columns, hjkl walks columns/nodes, Enter jumps directly into deck!
+    // Signal Graph deck: 5 columns; pointer selection + Enter jumps directly into the selected deck!
     app.open_deck(DeckKind::Graph).unwrap();
     assert!(app.graph_focused());
     let fv_g = app.frame_view(&snap, "silent");
@@ -596,12 +590,19 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     assert!(!graph.edges.is_empty());
     assert!(graph.edges.iter().any(|e| e.highlighted));
 
-    // Walk to Instruments column (col 3) and press Enter -> opens Instrument deck!
-    app.press_keys(["l", "l", "l", "Enter"]).unwrap();
+    // Select Voice Racks column (col 3) via PointerOp and open -> opens Sound Rack lens!
+    app.apply_pointer_op(crate::pointer::focused_test_source(&app).graph(
+        crate::pointer::GraphOp::SelectNode {
+            col: 3,
+            row: 0,
+            open: true,
+        },
+    ))
+    .unwrap();
     assert!(app
         .layout()
         .focused()
-        .is_some_and(|d| d.kind == DeckKind::Instrument));
+        .is_some_and(|d| d.kind == DeckKind::Rack));
 }
 
 #[test]
@@ -609,14 +610,14 @@ fn loop_clear_tabbed_help_and_settings_modal() {
     let mut app = demo_app();
     let snap = AudioSnapshot::default();
 
-    // 1. Set loop brackets with [ and ], then clear them completely via tx and Action::ClearLoop.
+    // 1. Loop Section via `T -> E`, then clear via `T -> X` and `Action::ClearLoop`.
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.press_keys(["[", "]"]).unwrap();
+    app.press_keys(["t", "e"]).unwrap();
     assert!(app.loop_region().is_some());
     app.press_keys(["t", "x"]).unwrap();
     assert_eq!(app.loop_region(), None);
 
-    app.press_keys(["[", "]"]).unwrap();
+    app.press_keys(["t", "e"]).unwrap();
     assert!(app.loop_region().is_some());
     app.apply(crate::Action::ClearLoop).unwrap();
     assert_eq!(app.loop_region(), None);
@@ -629,7 +630,7 @@ fn loop_clear_tabbed_help_and_settings_modal() {
         other => panic!("expected Help overlay, got {other:?}"),
     };
     assert!(total >= 20);
-    app.press_keys(["l"]).unwrap(); // Navigate tab
+    app.press_keys(["Right"]).unwrap(); // Navigate tab
     let fv_tab = app.frame_view(&snap, "silent");
     let tab_count = match &fv_tab.overlay {
         Some(OverlayView::Help(h)) => {
@@ -655,21 +656,21 @@ fn loop_clear_tabbed_help_and_settings_modal() {
     }
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    // 3. Settings modal (`g,`) switches live theme & updates chrome.theme!
-    app.press_keys(["g", ","]).unwrap();
+    // 3. Settings modal (`Ctrl+,`) switches live theme via `Right` & updates chrome.theme!
+    app.press_keys(["Ctrl+,"]).unwrap();
     let fv_set = app.frame_view(&snap, "silent");
     assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
     assert_eq!(
         fv_set.chrome.theme,
         cadence_core::config::ThemeId::CadenceDark
     );
-    app.press_keys(["e", "l"]).unwrap();
+    app.press_keys(["Right"]).unwrap();
     let fv_neon = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_neon.chrome.theme,
         cadence_core::config::ThemeId::MidnightNeon
     );
-    app.press_keys(["l", "Esc", "Esc"]).unwrap();
+    app.press_keys(["Right", "Esc"]).unwrap();
     let fv_light = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_light.chrome.theme,
@@ -762,33 +763,33 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
     ];
 
     let mut proj = Project::demo();
-    let inst_id = proj.instruments[0].id;
-    proj.apply(Edit::UpdateRackPatch {
-        id: inst_id,
-        rack: rack.clone(),
+    let rack_id = proj.voice_racks().next().unwrap().id;
+    proj.apply(Edit::UpdateRackVoice {
+        id: rack_id,
+        voice: rack.clone(),
     })
     .unwrap();
     let mut app = App::new_in_memory(proj, "rack-vis.json".into()).unwrap();
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     let snap = AudioSnapshot {
         sample_rate: 48_000,
         ..AudioSnapshot::default()
     };
 
     let get_visual = |app: &mut App, mod_id: u16| {
-        app.focus_rack_module_panel(inst_id, mod_id);
+        app.focus_rack_module_panel(rack_id, mod_id);
         match app
             .frame_view(&snap, "silent")
             .decks
             .into_iter()
             .find_map(|d| match d.view {
-                DeckView::Instrument(i) => Some(i.visual),
+                DeckView::Rack(r) => Some(r.visual),
                 _ => None,
             })
             .unwrap()
         {
-            InstrumentVisualView::Rack(r) => r.visual,
-            other => panic!("expected Rack visual, got {other:?}"),
+            RackLensVisualView::Voice(v) => v.visual,
+            other => panic!("expected Voice Rack visual, got {other:?}"),
         }
     };
 
@@ -908,25 +909,25 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
             .cables
             .push(PatchCable::new(9, 2, 1, InPort::FmIn, 0.65));
         let mut p = Project::demo();
-        p.apply(Edit::UpdateRackPatch {
-            id: inst_id,
-            rack: r,
+        p.apply(Edit::UpdateRackVoice {
+            id: rack_id,
+            voice: r,
         })
         .unwrap();
         let mut a = App::new_in_memory(p, "fm.json".into()).unwrap();
-        a.open_instrument(inst_id).unwrap();
-        a.focus_rack_module_panel(inst_id, 1);
+        a.open_rack(RackRef::Rack(rack_id)).unwrap();
+        a.focus_rack_module_panel(rack_id, 1);
         match a
             .frame_view(&snap, "silent")
             .decks
             .into_iter()
             .find_map(|d| match d.view {
-                DeckView::Instrument(i) => Some(i.visual),
+                DeckView::Rack(rv) => Some(rv.visual),
                 _ => None,
             })
             .unwrap()
         {
-            InstrumentVisualView::Rack(rv) => match rv.visual {
+            RackLensVisualView::Voice(rv) => match rv.visual {
                 ModuleVisualView::Vco {
                     curve, fm_active, ..
                 } => {
@@ -935,7 +936,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
                 }
                 other => panic!("expected Vco, got {other:?}"),
             },
-            other => panic!("expected Rack, got {other:?}"),
+            other => panic!("expected Voice Rack, got {other:?}"),
         }
     };
     let fm_hi_8x = sample_fm(36.0);
@@ -963,13 +964,13 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
         v.phase_deg = 90.0;
     }
     let mut p_ph = Project::demo();
-    p_ph.apply(Edit::UpdateRackPatch {
-        id: inst_id,
-        rack: r_ph,
+    p_ph.apply(Edit::UpdateRackVoice {
+        id: rack_id,
+        voice: r_ph,
     })
     .unwrap();
     let mut a_ph = App::new_in_memory(p_ph, "ph.json".into()).unwrap();
-    a_ph.open_instrument(inst_id).unwrap();
+    a_ph.open_rack(RackRef::Rack(rack_id)).unwrap();
     match get_visual(&mut a_ph, 1) {
         ModuleVisualView::Vco { curve, .. } => {
             assert!(
@@ -997,16 +998,16 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, LimiterPatch};
 
     let mut project = Project::demo();
-    let ch0_id = project.mixer.channels[0].id;
+    let r0_id = project.racks[0].id;
     let comp_id = project.max_id() + 1;
     let lim_id = project.max_id() + 2;
-    project.mixer.channels[0].inserts.push(EffectDevice {
+    project.racks[0].chain.push(EffectDevice {
         id: comp_id,
         name: "Strip Comp".into(),
         bypassed: false,
         kind: EffectKind::Compressor(CompressorPatch::default()),
     });
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: lim_id,
         name: "Master Lim".into(),
         bypassed: false,
@@ -1021,24 +1022,26 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
         sample_rate: 48_000,
         peak_left: 0.92,
         peak_right: 0.89,
-        channel_meters: vec![
-            ChannelMeter {
-                channel: ChannelRef::Master,
+        rack_meters: vec![
+            RackMeter {
+                rack: RackRef::Master,
                 input_peak: [1.35, 1.28],
                 input_peak_hold: [1.50, 1.42],
                 output_peak: [0.92, 0.89],
                 output_peak_hold: [0.96, 0.94],
                 hot: true,
                 clipped: false,
+                ..RackMeter::default()
             },
-            ChannelMeter {
-                channel: ChannelRef::Channel(ch0_id),
+            RackMeter {
+                rack: RackRef::Rack(r0_id),
                 input_peak: [1.48, 1.40],
                 input_peak_hold: [1.62, 1.54],
                 output_peak: [0.74, 0.70],
                 output_peak_hold: [0.81, 0.77],
                 hot: true,
                 clipped: false,
+                ..RackMeter::default()
             },
         ],
         ..AudioSnapshot::default()
@@ -1046,6 +1049,8 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     snap.set_effect_meter(comp_id, 4.3, 6.8);
     snap.set_effect_meter(lim_id, 2.9, 5.1);
 
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
     let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
     assert!(fv.chrome.master_hot && !fv.chrome.master_clipped);
 
@@ -1058,19 +1063,19 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
         })
         .expect("MixerDeckView");
     let strip0 = mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == ChannelRef::Channel(ch0_id))
-        .expect("ch0 strip");
+        .find(|c| c.rack == RackRef::Rack(r0_id))
+        .expect("r0 strip");
     assert_eq!(strip0.gr_tag, Some("CMP"));
     assert!((strip0.gr_db - 4.3).abs() < 1e-4);
     assert!((strip0.gr_hold_db - 6.8).abs() < 1e-4);
     assert!(strip0.meter.is_some_and(|m| m.hot && !m.clipped));
 
     let master_strip = mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == ChannelRef::Master)
+        .find(|c| c.rack == RackRef::Master)
         .expect("master strip");
     assert_eq!(master_strip.gr_tag, Some("LIM"));
     assert!((master_strip.gr_db - 2.9).abs() < 1e-4);
@@ -1097,32 +1102,31 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
 fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     use cadence_core::macros::{MacroBinding, MacroControl};
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{ChannelParam, EffectDevice, EffectKind, EffectParam, FilterPatch};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::mixer::{EffectDevice, EffectKind, EffectParam, FilterPatch, OutParam};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{FilterMode, ModuleKind, ModuleParam};
 
     let mut project = Project::demo();
-    // Pick the first Rack instrument that contains a Filter module.
+    // Pick the first Voice Rack that contains a Filter module.
     let (synth_id, zone_id, filter_mod_id) = project
-        .instruments
-        .iter()
-        .find_map(|i| {
-            let z = i.rack.zones.first()?;
+        .voice_racks()
+        .find_map(|r| {
+            let z = r.voice_patch()?.zones.first()?;
             let fm = z
                 .modules
                 .iter()
                 .find(|m| matches!(m.kind, ModuleKind::Filter(_)))?;
-            Some((i.id, z.id, fm.id))
+            Some((r.id, z.id, fm.id))
         })
-        .expect("demo instrument with Filter module");
-    let ch_id = project.mixer.channels[0].id;
-    let ch_ref = ChannelRef::Channel(ch_id);
-    project.mixer.channels[0].strip.gain = 0.8;
-    project.mixer.channels[0].strip.pan = 0.0;
+        .expect("demo voice rack with Filter module");
+    let r0_id = project.racks[0].id;
+    let r0_ref = RackRef::Rack(r0_id);
+    project.racks[0].out.gain = 0.8;
+    project.racks[0].out.pan = 0.0;
 
-    // Add an insert Filter effect on ch0.
+    // Add a Filter effect on r0.
     let filt_id = project.max_id() + 1;
-    project.mixer.channels[0].inserts.push(EffectDevice {
+    project.racks[0].chain.push(EffectDevice {
         id: filt_id,
         name: "Macro Filter".into(),
         bypassed: false,
@@ -1137,7 +1141,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
 
     // Baseline static Rack Filter view before any Macro bindings.
     let mut base_app = App::new_in_memory(project.clone(), "demo.json".into()).unwrap();
-    base_app.open_instrument(synth_id).unwrap();
+    base_app.open_rack(RackRef::Rack(synth_id)).unwrap();
     base_app.focus_rack_module_panel(synth_id, filter_mod_id);
     let base_snap = AudioSnapshot {
         playing: true,
@@ -1151,12 +1155,12 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         .decks
         .into_iter()
         .find_map(|d| match d.view {
-            DeckView::Instrument(i) => Some(i.visual),
+            DeckView::Rack(r) => Some(r.visual),
             _ => None,
         })
         .unwrap()
     {
-        InstrumentVisualView::Rack(r) => match r.visual {
+        RackLensVisualView::Voice(r) => match r.visual {
             ModuleVisualView::Filter {
                 curve,
                 mod_cutoff_norm,
@@ -1167,7 +1171,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
             }
             other => panic!("expected Filter module visual, got {other:?}"),
         },
-        other => panic!("expected Rack visual, got {other:?}"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     };
 
     // Static Macro M1 drives Rack Filter Mode -> HighPass, Cutoff -> high, Resonance -> 0.85,
@@ -1179,8 +1183,8 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         value: 1.0,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::Cutoff,
@@ -1189,8 +1193,8 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 0.9,
             },
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::Resonance,
@@ -1199,8 +1203,8 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 0.85,
             },
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::FilterMode,
@@ -1209,23 +1213,23 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: hp_norm,
             },
             MacroBinding {
-                target: ParamAddress::Channel {
-                    channel: ch_ref,
-                    param: ChannelParam::Gain,
+                target: ParamRef::Out {
+                    rack: r0_ref,
+                    param: OutParam::Gain,
                 },
                 min: 0.0,
                 max: 0.5,
             },
             MacroBinding {
-                target: ParamAddress::Channel {
-                    channel: ch_ref,
-                    param: ChannelParam::Pan,
+                target: ParamRef::Out {
+                    rack: r0_ref,
+                    param: OutParam::Pan,
                 },
                 min: 0.5,
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Cutoff,
                 },
@@ -1236,19 +1240,19 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     });
 
     let mut app = App::new_in_memory(project.clone(), "demo.json".into()).unwrap();
-    app.open_instrument(synth_id).unwrap();
+    app.open_rack(RackRef::Rack(synth_id)).unwrap();
     app.focus_rack_module_panel(synth_id, filter_mod_id);
-    let fv_inst = app.frame_view(&base_snap, "silent");
-    match fv_inst
+    let fv_rack = app.frame_view(&base_snap, "silent");
+    match fv_rack
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(i) => Some(&i.visual),
+            DeckView::Rack(r) => Some(&r.visual),
             _ => None,
         })
         .unwrap()
     {
-        InstrumentVisualView::Rack(r) => match &r.visual {
+        RackLensVisualView::Voice(r) => match &r.visual {
             ModuleVisualView::Filter {
                 label,
                 curve,
@@ -1270,7 +1274,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
             }
             other => panic!("expected Filter module visual, got {other:?}"),
         },
-        other => panic!("expected Rack visual, got {other:?}"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     }
 
     // Mixer view reflects Macro Gain & Pan!
@@ -1284,13 +1288,17 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
             _ => None,
         })
         .unwrap();
-    let ch0 = mix.channels.iter().find(|c| c.channel == ch_ref).unwrap();
+    let r0_strip = mix.racks.iter().find(|c| c.rack == r0_ref).unwrap();
     assert!(
-        (ch0.effective_gain.unwrap() - cadence_core::dsp::norm_to_channel_gain(0.5)).abs() < 1e-3
+        (r0_strip.effective_gain.unwrap() - cadence_core::dsp::norm_to_channel_gain(0.5)).abs()
+            < 1e-3
     );
-    assert!(ch0.effective_gain_db.is_some());
-    assert!(ch0.effective_pan.unwrap() > 0.95);
-    assert!(ch0.pan_modulators.iter().any(|m| m.contains("M1 Tone")));
+    assert!(r0_strip.effective_gain_db.is_some());
+    assert!(r0_strip.effective_pan.unwrap() > 0.95);
+    assert!(r0_strip
+        .pan_modulators
+        .iter()
+        .any(|m| m.contains("M1 Tone")));
 
     // Effect view reflects Macro Cutoff!
     app.open_effect(filt_id).unwrap();
@@ -1349,7 +1357,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         id: m_id,
         name: "M1 Ramp".into(),
         node: ramp_pat,
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
     });
 
     let mut loop_app = App::new_in_memory(project, "demo.json".into()).unwrap();
@@ -1363,7 +1371,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         .apply(crate::Action::Play { playing: true })
         .unwrap();
     assert_eq!(loop_app.playing_loop(), Some((0, 16)));
-    loop_app.open_instrument(synth_id).unwrap();
+    loop_app.open_rack(RackRef::Rack(synth_id)).unwrap();
     loop_app.focus_rack_module_panel(synth_id, filter_mod_id);
     let snap_looped = AudioSnapshot {
         playing: true,
@@ -1384,18 +1392,18 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         .decks
         .into_iter()
         .find_map(|d| match d.view {
-            DeckView::Instrument(i) => Some(i.visual),
+            DeckView::Rack(r) => Some(r.visual),
             _ => None,
         })
         .unwrap()
     {
-        InstrumentVisualView::Rack(r) => match r.visual {
+        RackLensVisualView::Voice(r) => match r.visual {
             ModuleVisualView::Filter {
                 mod_cutoff_norm, ..
             } => mod_cutoff_norm.expect("modulated cutoff"),
             other => panic!("expected Filter module visual, got {other:?}"),
         },
-        other => panic!("expected Rack visual, got {other:?}"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     };
     assert!(
         (cutoff_at(&snap_looped) - cutoff_at(&snap_first_pass)).abs() < 1e-4,
@@ -1407,29 +1415,28 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
 fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     use cadence_core::macros::{MacroBinding, MacroControl};
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{ChannelParam, EffectDevice, EffectKind, EffectParam, FilterPatch};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::mixer::{EffectDevice, EffectKind, EffectParam, FilterPatch, OutParam};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
     let mut project = Project::demo();
     let (synth_id, zone_id, filter_mod_id) = project
-        .instruments
-        .iter()
-        .find_map(|i| {
-            let z = i.rack.zones.first()?;
+        .voice_racks()
+        .find_map(|r| {
+            let z = r.voice_patch()?.zones.first()?;
             let fm = z
                 .modules
                 .iter()
                 .find(|m| matches!(m.kind, ModuleKind::Filter(_)))?;
-            Some((i.id, z.id, fm.id))
+            Some((r.id, z.id, fm.id))
         })
-        .expect("demo instrument with Filter module");
-    let ch_id = project.mixer.channels[0].id;
-    let ch_ref = ChannelRef::Channel(ch_id);
-    project.mixer.channels[0].strip.gain = 0.8;
+        .expect("demo voice rack with Filter module");
+    let r0_id = project.racks[0].id;
+    let r0_ref = RackRef::Rack(r0_id);
+    project.racks[0].out.gain = 0.8;
 
     let filt_id = project.max_id() + 1;
-    project.mixer.channels[0].inserts.push(EffectDevice {
+    project.racks[0].chain.push(EffectDevice {
         id: filt_id,
         name: "Prec Filter".into(),
         bypassed: false,
@@ -1461,7 +1468,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let pat_hi = add_const_pat("Hi 0.9", 0.9);
     let pat_scale = add_const_pat("Scale 0.5", 0.5);
 
-    let mut push_mod = |name: &str, node: cadence_core::material::Id, target: ParamAddress| {
+    let mut push_mod = |name: &str, node: cadence_core::material::Id, target: ParamRef| {
         let id = next_id;
         next_id += 1;
         project.modulations.push(Modulation {
@@ -1476,8 +1483,8 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Cutoff",
         pat_mid,
-        ParamAddress::Module {
-            instrument: synth_id,
+        ParamRef::Module {
+            rack: synth_id,
             zone: zone_id,
             module: filter_mod_id,
             param: ModuleParam::Cutoff,
@@ -1487,25 +1494,25 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Pan",
         pat_lo,
-        ParamAddress::Channel {
-            channel: ch_ref,
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: r0_ref,
+            param: OutParam::Pan,
         },
     );
-    // Direct ChannelGain (0.5 scale) MULTIPLIES Macro's ChannelParam::Gain (0.9 * 0.8 = 0.72 -> 0.36)!
+    // Direct OutGainScale (0.5 scale) MULTIPLIES Macro's OutParam::Gain (0.9 * 0.8 = 0.72 -> 0.36)!
     push_mod(
         "Direct Gain Scale",
         pat_scale,
-        ParamAddress::Channel {
-            channel: ch_ref,
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: r0_ref,
+            param: OutParam::Gain,
         },
     );
     // Direct Effect Cutoff (0.5) must beat automated Macro Cutoff (0.9)!
     push_mod(
         "Direct Fx",
         pat_mid,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: filt_id,
             param: EffectParam::Cutoff,
         },
@@ -1517,7 +1524,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         name: "Low Macro".into(),
         value: 0.2,
         bindings: vec![MacroBinding {
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Resonance,
             },
@@ -1531,7 +1538,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         value: 0.7,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Resonance,
                 },
@@ -1539,8 +1546,8 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::Resonance,
@@ -1558,8 +1565,8 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         value: 0.0,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::Cutoff,
@@ -1568,8 +1575,8 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Module {
-                    instrument: synth_id,
+                target: ParamRef::Module {
+                    rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
                     param: ModuleParam::Resonance,
@@ -1578,23 +1585,23 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Channel {
-                    channel: ch_ref,
-                    param: ChannelParam::Pan,
+                target: ParamRef::Out {
+                    rack: r0_ref,
+                    param: OutParam::Pan,
                 },
                 min: 0.0,
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Channel {
-                    channel: ch_ref,
-                    param: ChannelParam::Gain,
+                target: ParamRef::Out {
+                    rack: r0_ref,
+                    param: OutParam::Gain,
                 },
                 min: 0.0,
                 max: 0.8,
             },
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Cutoff,
                 },
@@ -1603,7 +1610,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
             },
         ],
     });
-    push_mod("M3 Auto", pat_hi, ParamAddress::Macro { index: 2 });
+    push_mod("M3 Auto", pat_hi, ParamRef::Macro { index: 2 });
 
     let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
     let snap = AudioSnapshot {
@@ -1631,37 +1638,41 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     //    Automated M3 Filter Resonance (0.9) beats static M2 (0.7);
     //    Higher-index static M2 Effect Resonance (0.7) beats lower-index static M1 (0.2)!
     let qt = app.live_query_time(&snap);
+    let mut cache = super::live_params::LiveParamCache::for_snapshot(&snap);
     let synth_cutoff = app
-        .evaluate_live_param_at(
-            ParamAddress::Module {
-                instrument: synth_id,
+        .evaluate_live_param_cached(
+            ParamRef::Module {
+                rack: synth_id,
                 zone: zone_id,
                 module: filter_mod_id,
                 param: ModuleParam::Cutoff,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((synth_cutoff - 0.5).abs() < 1e-4);
     let synth_res = app
-        .evaluate_live_param_at(
-            ParamAddress::Module {
-                instrument: synth_id,
+        .evaluate_live_param_cached(
+            ParamRef::Module {
+                rack: synth_id,
                 zone: zone_id,
                 module: filter_mod_id,
                 param: ModuleParam::Resonance,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((synth_res - 0.9).abs() < 1e-4);
     let fx_res = app
-        .evaluate_live_param_at(
-            ParamAddress::Effect {
+        .evaluate_live_param_cached(
+            ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Resonance,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((fx_res - 0.7).abs() < 1e-4);
@@ -1678,22 +1689,24 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
             _ => None,
         })
         .unwrap();
-    let ch0 = mix.channels.iter().find(|c| c.channel == ch_ref).unwrap();
-    assert!((ch0.effective_pan.unwrap() - (-0.8)).abs() < 1e-3);
-    assert!((ch0.automated_gain_scale.unwrap() - 0.5).abs() < 1e-3);
+    let r0_strip = mix.racks.iter().find(|c| c.rack == r0_ref).unwrap();
+    assert!((r0_strip.effective_pan.unwrap() - (-0.8)).abs() < 1e-3);
+    assert!((r0_strip.automated_gain_scale.unwrap() - 0.5).abs() < 1e-3);
     assert!(
-        (ch0.effective_gain.unwrap() - cadence_core::dsp::norm_to_channel_gain(0.72) * 0.5).abs()
+        (r0_strip.effective_gain.unwrap() - cadence_core::dsp::norm_to_channel_gain(0.72) * 0.5)
+            .abs()
             < 1e-3
     );
 
     // 4. Effect view: Direct Filter Cutoff (0.5) beats automated M3 Cutoff (0.9)!
     let fx_cutoff = app
-        .evaluate_live_param_at(
-            ParamAddress::Effect {
+        .evaluate_live_param_cached(
+            ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Cutoff,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((fx_cutoff - 0.5).abs() < 1e-4);
@@ -1704,19 +1717,19 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     use cadence_core::material::{Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::midi_map::MidiTarget;
     use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice, EffectKind, EffectParam};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
 
     let mut project = Project::demo();
     let delay_id = project.max_id() + 1;
     let drive_id = delay_id + 1;
     let pat_id = drive_id + 1;
-    project.mixer.master.inserts.clear();
+    project.master.chain.clear();
     let mut delay_dev = EffectDevice::delay(delay_id);
     delay_dev.name = "ModeDelay".into();
     let mut drive_dev = EffectDevice::drive(drive_id);
     drive_dev.name = "ModeDrive".into();
-    project.mixer.master.inserts.push(delay_dev);
-    project.mixer.master.inserts.push(drive_dev);
+    project.master.chain.push(delay_dev);
+    project.master.chain.push(drive_dev);
     project.nodes.push(Node::named(
         pat_id,
         "ModeAuto",
@@ -1735,8 +1748,8 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let mut app = App::new_in_memory(project, "modes-sym.json".into()).unwrap();
     let snap = AudioSnapshot::default();
 
-    // 1. Delay Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
-    let delay_mode_addr = ParamAddress::Effect {
+    // 1. Delay Effect deck: interactive Mode row, ParamRef parsing/setting, MIDI Learn.
+    let delay_mode_addr = ParamRef::Effect {
         device: delay_id,
         param: EffectParam::DelayMode,
     };
@@ -1744,7 +1757,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let ctrls = app.control_descriptors_for(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
-    app.control_cursor = 0;
+    app.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1774,8 +1787,8 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         EffectKind::Delay(p) if p.mode == DelayMode::PingPong
     ));
 
-    // 2. Drive Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
-    let drive_mode_addr = ParamAddress::Effect {
+    // 2. Drive Effect deck: interactive Mode row, ParamRef parsing/setting, MIDI Learn.
+    let drive_mode_addr = ParamRef::Effect {
         device: drive_id,
         param: EffectParam::DriveMode,
     };
@@ -1783,7 +1796,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let dctrls = app.control_descriptors_for(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
-    app.control_cursor = 0;
+    app.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1849,7 +1862,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     // 4. Modulation targeting DelayMode drives live DelayVisual mode!
     app.apply(crate::Action::AddModulation {
         name: "DelayModeMod".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: delay_id,
             param: EffectParam::DelayMode,
         },
@@ -1882,35 +1895,35 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     // 1. Short 4-bar and 12-bar songs: `-` at full song stays 100%, `=` zooms in monotonically, `-` returns to 100%.
     for song_bars in [4usize, 12] {
         let mut proj = Project::empty();
-        proj.bars = song_bars;
+        proj.bars = song_bars.try_into().unwrap();
         let mut app = App::new_in_memory(proj, "short-zoom.json".into()).unwrap();
         assert_eq!(app.arrange_visible_bars(), song_bars);
         assert!((app.arrange_effective_zoom() - 1.0).abs() < 1e-6);
 
         app.zoom_view(-1);
         assert_eq!(app.arrange_visible_bars(), song_bars);
-        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
         assert!(
-            app.status.contains("100%")
+            app.status().contains("100%")
                 && app
-                    .status
+                    .status()
                     .contains(&format!("full song ({song_bars} bars)")),
             "unexpected full-song zoom status on {song_bars} bars: {}",
-            app.status
+            app.status()
         );
 
         let mut prev_bars = song_bars;
-        let mut prev_zoom = app.arrange_ui.zoom;
+        let mut prev_zoom = app.workspace.score_state().zoom;
         while prev_bars > 1 {
             app.zoom_view(1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars < prev_bars, "zoom in must reduce visible bars");
             assert!(
-                app.arrange_ui.zoom > prev_zoom,
+                app.workspace.score_state().zoom > prev_zoom,
                 "zoom in must increase zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
         }
         assert_eq!(prev_bars, 1);
 
@@ -1919,15 +1932,15 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars > prev_bars, "zoom out must increase visible bars");
             assert!(
-                app.arrange_ui.zoom < prev_zoom,
+                app.workspace.score_state().zoom < prev_zoom,
                 "zoom out must decrease zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
         }
         assert_eq!(prev_bars, song_bars);
-        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-4);
-        assert!(app.status.contains("100%") && app.status.contains("full song"));
+        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
+        assert!(app.status().contains("100%") && app.status().contains("full song"));
     }
 
     // 2. Long 80-bar and 128-bar songs: zoom out past 64 bars cleanly with accurate status and page_steps.
@@ -1937,7 +1950,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         (160, 128, false),
     ] {
         let mut proj = Project::empty();
-        proj.bars = song_bars;
+        proj.bars = song_bars.try_into().unwrap();
         let mut app = App::new_in_memory(proj, "long-zoom.json".into()).unwrap();
         assert_eq!(app.arrange_visible_bars(), 16);
         assert_eq!(app.arrange_page_steps(), 16 * 16);
@@ -1948,10 +1961,10 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             app.zoom_view(-1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars >= prev_bars);
-            assert!(app.arrange_ui.zoom <= prev_zoom + 1e-6);
+            assert!(app.workspace.score_state().zoom <= prev_zoom + 1e-6);
             assert_eq!(app.arrange_page_steps(), cur_bars * 16);
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
             if cur_bars == expect_max {
                 break;
             }
@@ -1971,14 +1984,14 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             .expect("arrange deck");
         assert_eq!(arrange.page_steps, expect_max * 16);
         assert_eq!(
-            app.status.contains("full song"),
+            app.status().contains("full song"),
             expect_full,
             "status={}",
-            app.status
+            app.status()
         );
     }
 
-    // 3. Short 8-step Pattern: `-` at full pattern stays 100%, `=` zooms in monotonically to 4 steps, `-` returns to 100%.
+    // 3. Short 8-step Pattern: `-` at full pattern stays 100%, `=` zooms in monotonically to one step, `-` returns to 100%.
     let mut pat_proj = Project::demo();
     let short_id = pat_proj.max_id() + 1;
     pat_proj.nodes.push(Node::named(
@@ -1995,48 +2008,49 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert_eq!(app.pattern_visible_steps(8), 8);
     app.zoom_view(-1);
     assert_eq!(app.pattern_visible_steps(8), 8);
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!(
-        app.status.contains("100%") && app.status.contains("full pattern (8 steps)"),
+        app.status().contains("100%") && app.status().contains("full pattern (8 steps)"),
         "unexpected 8-step full pattern status: {}",
-        app.status
+        app.status()
     );
 
     let mut prev_steps = 8;
-    let mut prev_zoom = app.view_state.pattern_zoom;
-    while prev_steps > 4 {
+    let mut prev_zoom = app.workspace.pattern_state().pattern_zoom();
+    while prev_steps > 1 {
         app.zoom_view(1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur < prev_steps);
-        assert!(app.view_state.pattern_zoom > prev_zoom);
+        assert!(app.workspace.pattern_state().pattern_zoom() > prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.view_state.pattern_zoom;
+        prev_zoom = app.workspace.pattern_state().pattern_zoom();
     }
-    assert_eq!(prev_steps, 4);
+    assert_eq!(prev_steps, 1);
     while prev_steps < 8 {
         app.zoom_view(-1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur > prev_steps);
-        assert!(app.view_state.pattern_zoom < prev_zoom);
+        assert!(app.workspace.pattern_state().pattern_zoom() < prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.view_state.pattern_zoom;
+        prev_zoom = app.workspace.pattern_state().pattern_zoom();
     }
-    assert!((app.view_state.pattern_zoom - 1.0).abs() < 1e-4);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-4);
 
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
-    let inst_id = app.selected_instrument.expect("selected instrument");
-    app.arrange_ui.zoom = 2.0;
-    app.view_state.pattern_zoom = 2.0;
+    let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.toggle_tile_pin(tile).unwrap();
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
+    app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
     for deck in [
         DeckKind::Mixer,
         DeckKind::Bank,
-        DeckKind::Instrument,
+        DeckKind::Rack,
         DeckKind::Macros,
-        DeckKind::Graph,
     ] {
-        if deck == DeckKind::Instrument {
-            app.open_instrument(inst_id).unwrap();
+        if deck == DeckKind::Rack {
+            app.open_rack(RackRef::Rack(rack_id)).unwrap();
         } else {
             app.open_deck(deck).unwrap();
         }
@@ -2047,25 +2061,53 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
             .unwrap();
         assert!(
-            (app.arrange_ui.zoom - 2.0).abs() < 1e-6,
+            (app.workspace.score_state().zoom - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate arrange zoom"
         );
         assert!(
-            (app.view_state.pattern_zoom - 2.0).abs() < 1e-6,
+            (app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
-            app.status.contains("Arrange, Pattern, or Sample"),
+            if matches!(deck, DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros) {
+                app.status().contains("horizontal zoom 100%")
+            } else {
+                app.status().contains("Zoom applies to")
+            },
             "focus {deck:?} must report zoom hint, got {}",
-            app.status
+            app.status()
         );
     }
+
+    // Graph and Rack Patchbay zoom independently on Ctrl+=/−/0 without mutating Arrange/Pattern.
+    app.open_deck(DeckKind::Graph).unwrap();
+    app.zoom_deck_vertical(DeckKind::Graph, 1.4);
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.workspace.graph().current().viewport().horizontal > 1.0);
+    app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!((app.workspace.graph().current().viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace.graph().current().viewport().vertical - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 2.0).abs() < 1e-6);
+    assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
+
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.set_rack_tab(crate::RackTab::Patchbay);
+    app.zoom_deck_vertical(DeckKind::Rack, 1.4);
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.workspace.rack_ui().patchbay_viewport().horizontal > 1.0);
+    app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!((app.workspace.rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace.rack_ui().patchbay_viewport().vertical - 1.0).abs() < 1e-6);
 }
 
 #[test]
 fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     let mut proj = Project::empty();
-    proj.bars = 12;
+    proj.bars = cadence_core::domain::BarCount::new(12).unwrap();
     let mut app = App::new_in_memory(proj, "tail-clamp.json".into()).unwrap();
     // Zoom in once from 12 bars -> 10 bars.
     app.zoom_view(1);
@@ -2073,7 +2115,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(app.arrange_page_steps(), 160);
 
     // Cursor on bar 11 (step 160): viewport clamps back to bar 3 (step 32), showing bars 3..=12 full width.
-    app.arrange_ui.step = 160;
+    app.set_arrange_cursor(None, 160);
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     let arrange = fv
         .decks
@@ -2086,35 +2128,45 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(arrange.page_start_step, 32);
     assert_eq!(arrange.page_steps, 160);
 
-    // PageDown/PageUp in Overview uses arrange_visible_bars() * 16 (no stale 64-step default).
+    // ScrollDeck horizontal panning in Overview pans `viewport_start_step` while keeping `arrange_ui.step` stationary.
     app.apply(crate::Action::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
-    app.arrange_ui.step = 0;
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(app.arrange_ui.step, 160);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(app.arrange_ui.step, 0);
+    app.set_arrange_cursor(None, 0);
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 100.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
+    assert_eq!(app.workspace.arrange().step, 0);
+    assert_eq!(app.workspace.score_state().viewport_start_step, 32);
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -100.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
+    assert_eq!(app.workspace.arrange().step, 0);
+    assert_eq!(app.workspace.score_state().viewport_start_step, 0);
 }
 
 #[test]
 fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut proj = Project::empty();
-    proj.bars = 32;
+    proj.bars = cadence_core::domain::BarCount::new(32).unwrap();
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
     app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
-    app.arrange_ui.zoom = 2.0;
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
     assert_eq!(app.arrange_visible_bars(), 8);
 
-    // 1. Walk forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
+    // 1. Walk cursor forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
     //    then glides +1 bar per bar keeping 2 bars of trailing lookahead.
     for bar in 0..10usize {
         if bar > 0 {
-            app.press_keys(["l"]).unwrap();
+            app.set_arrange_cursor(None, (bar * 16) as u32);
         }
         let fv = app.frame_view(&AudioSnapshot::default(), "silent");
         let arr = fv
@@ -2134,8 +2186,8 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         );
     }
 
-    // 2. Reverse 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
-    app.press_keys(["h"]).unwrap();
+    // 2. Reverse cursor 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
+    app.set_arrange_cursor(None, 8 * 16);
     let fv_back1 = app.frame_view(&AudioSnapshot::default(), "silent");
     let arr_back1 = fv_back1
         .decks
@@ -2147,7 +2199,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         .expect("arrange deck");
     assert_eq!(arr_back1.page_start_step, 4 * 16);
 
-    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when `h` suspends Follow.
+    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when scrolling suspends Follow.
     app.set_arrange_cursor(None, 0);
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
@@ -2172,8 +2224,13 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         assert_eq!(arr.page_start_step, bar.saturating_sub(5) * 16);
         last_start = arr.page_start_step;
     }
-    // Pressing `h` suspends Follow at playhead bar 12 (step 176 -> 160), staying inside dead-zone!
-    app.press_keys(["h"]).unwrap();
+    // Scrolling left 1 bar suspends Follow and pans viewport `-1` bar from `last_start` without moving `cursor_step`.
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(
         app.follow_mode(),
         cadence_core::follow::FollowMode::Suspended
@@ -2187,16 +2244,18 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
             _ => None,
         })
         .expect("arrange deck");
+    assert_eq!(arr_handoff.cursor_step, 0);
     assert_eq!(
-        arr_handoff.page_start_step, last_start,
-        "suspending Follow with h must hand off without snapping viewport"
+        arr_handoff.page_start_step,
+        last_start.saturating_sub(16),
+        "suspending Follow via scroll must hand off smoothly from live Follow viewport"
     );
 }
 
 #[test]
-fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
+fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     let mut app = demo_app();
-    let ch0 = app.project().instruments[0].channel;
+    let r0 = app.project().voice_racks().next().unwrap().id;
     let snap = AudioSnapshot {
         sample_rate: 48_000,
         playing: true,
@@ -2210,23 +2269,23 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             xrun_count: 0,
             ..Default::default()
         },
-        channel_meters: vec![cadence_core::runtime::ChannelMeter {
-            channel: ChannelRef::Channel(ch0),
+        rack_meters: vec![cadence_core::runtime::RackMeter {
+            rack: RackRef::Rack(r0),
             input_peak: [0.5, 0.4],
             input_peak_hold: [0.6, 0.5],
             output_peak: [0.78, 0.62],
             output_peak_hold: [0.82, 0.68],
             hot: false,
             clipped: false,
+            ..RackMeter::default()
         }],
         ..AudioSnapshot::default()
     };
 
-    // Default: Output Scope visible -> Auto compact top-bar meter is hidden; DSP CPU pill is visible;
+    // Default Compose preset (no Output Scope): Auto compact top-bar meter is visible,
     // Arrange lane meters are hidden.
     let fv_default = app.frame_view(&snap, "Metal · 48 kHz");
-    assert!(fv_default.chrome.show_dsp_cpu);
-    assert!(!fv_default.chrome.show_compact_meter);
+    assert!(fv_default.chrome.show_compact_meter);
     let arr0 = fv_default
         .decks
         .iter()
@@ -2238,7 +2297,26 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
     assert!(!arr0.show_lane_meters);
     assert!(arr0.lanes.iter().all(|l| l.meter_peak.is_none()));
 
-    // Hiding Output Scope automatically reveals the compact top-bar stereo meter under Auto!
+    // Opening Output Scope automatically hides the compact top-bar stereo meter under Auto!
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
+    let fv_with_out = app.frame_view(&snap, "Metal · 48 kHz");
+    assert!(!fv_with_out.chrome.show_compact_meter);
+
+    // Maximizing a sibling hides Output without removing it from the workspace.
+    app.set_zoomed(true);
+    assert!(app.monitor_visible());
+    let maximized = app.frame_view(&snap, "Metal · 48 kHz");
+    assert!(maximized.zoomed);
+    assert!(maximized.chrome.show_compact_meter);
+    app.set_zoomed(false);
+    assert!(
+        !app.frame_view(&snap, "Metal · 48 kHz")
+            .chrome
+            .show_compact_meter
+    );
+
+    // Hiding Output Scope reveals the compact top-bar stereo meter again under Auto!
     app.apply(crate::Action::SetMonitor { visible: false })
         .unwrap();
     let fv_hidden_out = app.frame_view(&snap, "Metal · 48 kHz");
@@ -2253,10 +2331,10 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             .show_compact_meter
     );
 
-    // Palette / helpers toggle Always/Off meter, DSP CPU, and Arrange lane meters cleanly.
+    // Palette / helpers toggle Always/Off meter and Arrange lane meters cleanly.
     app.cycle_top_bar_meter(1);
     assert_eq!(
-        app.config.top_bar_meter,
+        app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Always
     );
     assert!(
@@ -2266,7 +2344,7 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
     );
     app.cycle_top_bar_meter(1);
     assert_eq!(
-        app.config.top_bar_meter,
+        app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Off
     );
     app.apply(crate::Action::SetMonitor { visible: false })
@@ -2276,9 +2354,6 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
             .chrome
             .show_compact_meter
     );
-
-    app.set_top_bar_cpu_visible(false);
-    assert!(!app.frame_view(&snap, "Metal · 48 kHz").chrome.show_dsp_cpu);
 
     app.set_arrange_lane_meters_visible(true);
     let fv_lane_meters = app.frame_view(&snap, "Metal · 48 kHz");
@@ -2304,14 +2379,18 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
     // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
     app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
-    app.cursor = 0;
+    app.set_cursor(0);
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
 
-    // Zoom in with bare `=` to 8 steps — Follow must remain active!
-    while app.pattern_visible_steps(320) > 8 {
-        app.press_keys(["="]).unwrap();
+    // Zoom in with `Ctrl+=` to 8 steps — Follow must remain active!
+    app.open_deck(DeckKind::Pattern).unwrap();
+    for _ in 0..32 {
+        if app.pattern_visible_steps(320) <= 8 {
+            break;
+        }
+        app.press_keys(["Ctrl+="]).unwrap();
     }
     assert_eq!(app.pattern_visible_steps(320), 8);
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
@@ -2335,9 +2414,12 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     assert_eq!(pat_in.page_steps, 8);
     assert_eq!(pat_in.page_start, 80);
 
-    // Zoom out past 32 steps — Follow tracks playhead 83 onto its zoomed-out page cleanly.
-    while app.pattern_visible_steps(320) < 32 {
-        app.press_keys(["-"]).unwrap();
+    // Zoom out past 32 steps with `Ctrl+-` — Follow tracks playhead 83 onto its zoomed-out page cleanly.
+    for _ in 0..32 {
+        if app.pattern_visible_steps(320) >= 32 {
+            break;
+        }
+        app.press_keys(["Ctrl+-"]).unwrap();
     }
     let vis_out = app.pattern_visible_steps(320);
     assert!(vis_out >= 32);
@@ -2361,7 +2443,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     use cadence_core::material::{Edit, MacroControl, Modulation, Node, NodeBody, Placement};
     use cadence_core::mixer::{EffectDevice, EffectKind};
     use cadence_core::music::EndRule;
-    use cadence_core::params::ParamAddress;
+    use cadence_core::params::ParamRef;
     use cadence_core::playback::PlaybackUse;
 
     let pattern_view_of = |app: &App, snap: &AudioSnapshot| -> PatternDeckView {
@@ -2478,7 +2560,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     if let EffectKind::Filter(ref mut fp) = flt.kind {
         fp.env_node_id = Some(env_pat_id);
     }
-    fx_proj.mixer.channels[0].inserts.push(flt);
+    fx_proj.racks[0].chain.push(flt);
 
     let macro_pat_id = flt_id + 1;
     fx_proj.nodes.push(Node::named(
@@ -2498,7 +2580,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     fx_proj.modulations.push(Modulation {
         id: macro_pat_id + 1,
         name: "DriveM1".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: macro_pat_id,
     });
     let mut fx_app = App::new_in_memory(fx_proj, "fx-status.json".into()).unwrap();
@@ -2526,4 +2608,1215 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         pattern_view_of(&fx_app, &past_end_snap).playback_status,
         "At song end · drives M1"
     );
+}
+
+#[test]
+fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
+    use cadence_core::material::{
+        ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, TransformOp, ValuePoint,
+        ValueUnit, VoiceSlots,
+    };
+    use cadence_core::params::{ModuleParam, ParamRef, ValueMode};
+    use cadence_core::rack::ModuleKind;
+
+    let mut project = Project::demo();
+    let rack = project
+        .voice_racks()
+        .find(|r| {
+            r.voice_patch()
+                .and_then(|v| v.zones.first())
+                .is_some_and(|z| {
+                    z.modules
+                        .iter()
+                        .any(|m| matches!(m.kind, ModuleKind::Filter(_)))
+                })
+        })
+        .expect("demo voice rack with Filter")
+        .clone();
+    let rack_id = rack.id;
+    let zone = &rack.voice_patch().unwrap().zones[0];
+    let zone_id = zone.id;
+    let filter_mod = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Filter module");
+    let filter_id = filter_mod.id;
+
+    // Replace existing lanes for this rack with a single bounded placement [16, 32)
+    // carrying nested TransformOp::Control stages targeting cutoff (outer=0.85, inner=0.20).
+    project.lanes.retain(|l| l.rack != rack_id);
+    for sec in &mut project.sections {
+        sec.items
+            .retain(|item| project.lanes.iter().any(|l| l.id == item.lane()));
+    }
+    let inner_curve_id = project.max_id() + 1;
+    let outer_curve_id = project.max_id() + 2;
+    let base_notes_id = project.max_id() + 3;
+    let inner_ctrl_id = project.max_id() + 4;
+    let outer_ctrl_id = project.max_id() + 5;
+    let lane_id = project.max_id() + 6;
+    let place_id = project.max_id() + 7;
+
+    project.nodes.push(Node::named(
+        inner_curve_id,
+        "InnerCutoff",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.20,
+            }],
+        },
+    ));
+    project.nodes.push(Node::named(
+        outer_curve_id,
+        "OuterCutoff",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.85,
+            }],
+        },
+    ));
+    project.nodes.push(Node::named(
+        base_notes_id,
+        "CtrlNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![cadence_core::material::NoteEvent::degree(0, 0)],
+        },
+    ));
+    project.nodes.push(Node::named(
+        inner_ctrl_id,
+        "InnerCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            bypassed: false,
+            main: base_notes_id,
+            side: vec![inner_curve_id],
+        },
+    ));
+    project.nodes.push(Node::named(
+        outer_ctrl_id,
+        "OuterCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            bypassed: false,
+            main: inner_ctrl_id,
+            side: vec![outer_curve_id],
+        },
+    ));
+    project.lanes.push(Lane {
+        id: lane_id,
+        name: "CtrlLane".into(),
+        rack: rack_id,
+        voice: VoiceSlots::default(),
+        placements: vec![Placement {
+            id: place_id,
+            node: outer_ctrl_id,
+            start_step: 16,
+            length_steps: 16,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        }],
+        launch: Vec::new(),
+    });
+
+    let mut app = App::new_in_memory(project, "ctrl-bounds.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.set_rack_tab(RackTab::Panel);
+    app.focus_rack_module_panel(rack_id, filter_id);
+
+    let cutoff_addr = ParamRef::Module {
+        rack: rack_id,
+        zone: zone_id,
+        module: filter_id,
+        param: ModuleParam::Cutoff,
+    };
+    // Outside placement span [0..16): must remain static (None).
+    let mut cache = super::live_params::LiveParamCache::default();
+    assert_eq!(
+        app.evaluate_live_param_cached(cutoff_addr, 4.0, &mut cache),
+        None
+    );
+    // Inside placement span [16..32): outermost TransformOp::Control (0.85) wins over inner (0.20).
+    let live_inside = app
+        .evaluate_live_param_cached(cutoff_addr, 20.0, &mut cache)
+        .expect("Control curve inside placement must evaluate live");
+    assert!((live_inside - 0.85).abs() < 1e-4);
+
+    // ControlView and ModuleVisualView::Filter must stay synchronized inside the placement.
+    let snap_inside = AudioSnapshot {
+        playing: true,
+        absolute_step: 20,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_in = app.frame_view(&snap_inside, "silent");
+    let rv_in = fv_in
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(rv) => Some(rv.as_ref()),
+            _ => None,
+        })
+        .expect("RackLensView");
+    let cutoff_ctrl = rv_in
+        .controls
+        .iter()
+        .find(|c| c.label == "Cutoff")
+        .expect("Cutoff control");
+    assert!(cutoff_ctrl.controlled);
+    assert!((cutoff_ctrl.normalized.unwrap() - 0.85).abs() < 1e-3);
+    let expected_hz = ModuleParam::Cutoff.denormalize(0.85, 0);
+    let expected_norm = cadence_core::dsp::log_to_norm(expected_hz, 20.0, 20_000.0);
+    match &rv_in.visual {
+        RackLensVisualView::Voice(r) => match &r.visual {
+            ModuleVisualView::Filter {
+                mod_cutoff_norm: Some(norm),
+                ..
+            } => assert!(
+                (norm - expected_norm).abs() < 0.02,
+                "Filter visual cutoff norm ({norm}) must match live_params ({expected_norm})"
+            ),
+            other => panic!("expected modulated Filter visual, got {other:?}"),
+        },
+        other => panic!("expected Voice Rack visual, got {other:?}"),
+    }
+
+    // Outside placement span [32..): Filter visual is unmodulated again.
+    let snap_outside = AudioSnapshot {
+        playing: true,
+        absolute_step: 40,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_out = app.frame_view(&snap_outside, "silent");
+    let rv_out = fv_out
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(rv) => Some(rv.as_ref()),
+            _ => None,
+        })
+        .expect("RackLensView");
+    match &rv_out.visual {
+        RackLensVisualView::Voice(r) => match &r.visual {
+            ModuleVisualView::Filter {
+                mod_cutoff_norm: None,
+                ..
+            } => {}
+            other => panic!("expected static Filter visual outside placement, got {other:?}"),
+        },
+        other => panic!("expected Voice Rack visual, got {other:?}"),
+    }
+}
+
+#[test]
+fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
+    use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
+    use cadence_core::params::ValueMode;
+
+    let mut project = Project::demo();
+    // Ensure slot 0 resolves a focused parameter rather than a project macro.
+    project.macros.clear();
+
+    let mut app = App::new_in_memory(project, "midi-live.json".into()).unwrap();
+    app.open_devices_tab(DevicesTab::Midi);
+    let (_, macro_target) = app
+        .focused_macro_targets()
+        .into_iter()
+        .next()
+        .expect("at least one focused Smart Macro target");
+    // Drive the focused Smart Macro target with a live Modulation curve.
+    let curve_id = app.project().max_id() + 1;
+    app.apply(crate::Action::CreateNode {
+        name: Some("LiveMacroMod".into()),
+        body: NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.40,
+            }],
+        },
+    })
+    .unwrap();
+    let _ = curve_id;
+    let mod_node_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("LiveMacroMod"))
+        .expect("LiveMacroMod")
+        .id;
+    app.apply(crate::Action::AddModulation {
+        name: "MacroMod".into(),
+        target: macro_target,
+        node: mod_node_id,
+    })
+    .unwrap();
+    app.open_devices_tab(DevicesTab::Midi);
+
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    let fv_midi = app.frame_view(&snap, "silent");
+    let mv_midi = fv_midi
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(m),
+            _ => None,
+        })
+        .expect("MidiDeckView");
+    assert_eq!(mv_midi.active_tab, DevicesTab::Midi);
+    assert!(
+        mv_midi.audio.rows.is_empty(),
+        "MIDI tab must skip building AudioDeckView rows"
+    );
+    assert!(
+        mv_midi.macros.iter().any(|tile| tile.automated),
+        "Modulated focused channel gain must mark Smart Macro tile as automated"
+    );
+
+    app.open_devices_tab(DevicesTab::Audio);
+    let fv_audio = app.frame_view(&snap, "silent");
+    let mv_audio = fv_audio
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(m),
+            _ => None,
+        })
+        .expect("MidiDeckView on Audio tab");
+    assert_eq!(mv_audio.active_tab, DevicesTab::Audio);
+    assert!(!mv_audio.audio.rows.is_empty());
+    assert!(
+        mv_audio.pads.is_empty() && mv_audio.macros.is_empty() && mv_audio.mappings.is_empty(),
+        "Audio tab must skip building MIDI pads/macros/mappings"
+    );
+}
+
+#[test]
+fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
+    use cadence_core::material::{
+        Modulation, Node, NodeBody, Section, SectionInstance, ValuePoint, ValueUnit,
+    };
+    use cadence_core::mixer::OutParam;
+    use cadence_core::params::{ParamRef, ValueMode};
+
+    let mut project = Project::demo();
+    let r0 = project.racks[0].id;
+    let r1 = project.racks[1].id;
+    project.racks[0].out.gain = 1.0;
+
+    // Add a direct OutGainScale modulation (0.5 => ~-6.0 dB) on r0.
+    let duck_id = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        duck_id,
+        "DuckCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.50,
+            }],
+        },
+    ));
+    project.modulations.push(Modulation {
+        id: duck_id + 1,
+        name: "Duck".into(),
+        node: duck_id,
+        target: ParamRef::Out {
+            rack: RackRef::Rack(r0),
+            param: OutParam::Gain,
+        },
+    });
+
+    // Add a covering Section default on r0 pan (`§Chorus`) and instance override on r1 pan (`‡Chorus`).
+    let sec_id = duck_id + 2;
+    let inst_id = duck_id + 3;
+    project.sections.clear();
+    project.instances.clear();
+    let mut section = Section::new(sec_id, "Chorus", 32);
+    section.values.push((
+        ParamRef::Out {
+            rack: RackRef::Rack(r0),
+            param: OutParam::Pan,
+        },
+        0.35,
+    ));
+    project.sections.push(section);
+    let mut instance = SectionInstance::new(inst_id, sec_id, 0);
+    instance.values.push((
+        ParamRef::Out {
+            rack: RackRef::Rack(r1),
+            param: OutParam::Pan,
+        },
+        -0.5,
+    ));
+    project.instances.push(instance);
+
+    let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
+    // Set a LIVE override on Master Gain.
+    app.set_live_value(
+        ParamRef::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
+        },
+        Some(OutParam::Gain.normalize(0.5)),
+        "Master Gain".into(),
+    )
+    .unwrap();
+
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+
+    // Graph deck must format live effective gain (~-6.0 dB) rather than static 0.0 dB.
+    app.open_deck(DeckKind::Graph).unwrap();
+    let fv_graph = app.frame_view(&snap, "silent");
+    let graph = fv_graph
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Graph(g) => Some(g),
+            _ => None,
+        })
+        .expect("GraphDeckView");
+    let r0_node = graph
+        .columns
+        .iter()
+        .flat_map(|c| &c.nodes)
+        .find(|n| n.target == GraphTarget::Rack(RackRef::Rack(r0)))
+        .expect("r0 graph node");
+    assert!(
+        r0_node.detail.contains("-6.0 dB"),
+        "Graph rack detail must format live modulated gain (-6.0 dB), got {:?}",
+        r0_node.detail
+    );
+    let master_node = graph
+        .columns
+        .iter()
+        .flat_map(|c| &c.nodes)
+        .find(|n| n.target == GraphTarget::Rack(RackRef::Master))
+        .expect("Master graph node");
+    assert!(
+        master_node.detail.contains("-6.0 dB"),
+        "Graph Master detail must format live gain override (-6.0 dB), got {:?}",
+        master_node.detail
+    );
+
+    // Mixer deck must surface §Section, ‡Instance, and LIVE driver pills via driven_value_at.
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let fv_mix = app.frame_view(&snap, "silent");
+    let mixer = fv_mix
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Mixer(m) => Some(m),
+            _ => None,
+        })
+        .expect("MixerDeckView");
+    let s0 = mixer
+        .racks
+        .iter()
+        .find(|s| s.rack == RackRef::Rack(r0))
+        .expect("r0 strip");
+    assert!(
+        s0.pan_modulators.iter().any(|l| l == "§Chorus"),
+        "expected §Chorus pill on r0 pan, got {:?}",
+        s0.pan_modulators
+    );
+    let s1 = mixer
+        .racks
+        .iter()
+        .find(|s| s.rack == RackRef::Rack(r1))
+        .expect("r1 strip");
+    assert!(
+        s1.pan_modulators.iter().any(|l| l == "‡Chorus"),
+        "expected ‡Chorus pill on r1 pan, got {:?}",
+        s1.pan_modulators
+    );
+    let master_strip = mixer
+        .racks
+        .iter()
+        .find(|s| s.rack == RackRef::Master)
+        .expect("Master strip");
+    assert!(
+        master_strip.level_modulators.iter().any(|l| l == "LIVE"),
+        "expected LIVE pill on Master gain, got {:?}",
+        master_strip.level_modulators
+    );
+}
+
+#[test]
+fn output_deck_projects_master_rms_and_stereo_correlation() {
+    let mut app = demo_app();
+    let snap = AudioSnapshot {
+        playing: true,
+        sample_rate: 48_000,
+        peak_left: 0.72,
+        peak_right: 0.68,
+        rack_meters: vec![RackMeter {
+            rack: RackRef::Master,
+            output_peak: [0.72, 0.68],
+            output_rms: [0.41, 0.37],
+            stereo_correlation: 0.84,
+            ..RackMeter::default()
+        }],
+        ..AudioSnapshot::default()
+    };
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
+    let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
+    let out = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Output(o) => Some(o),
+            _ => None,
+        })
+        .expect("OutputDeckView");
+    assert!((out.rms_left - 0.41).abs() < 1e-5);
+    assert!((out.rms_right - 0.37).abs() < 1e-5);
+    assert!((out.stereo_correlation - 0.84).abs() < 1e-5);
+}
+
+fn sample_window_app() -> (App, cadence_core::rack::ModuleSampleKey) {
+    use cadence_core::rack::{module_sample_key, ModuleKindTag, RackPatch};
+    use cadence_core::sampler::{SampleData, SampleMetadata};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    let mut project = Project::demo();
+    let rack_id = project.voice_racks().next().unwrap().id;
+    let voice = RackPatch::default_sampler();
+    let zone_id = voice.zones[0].id;
+    let sampler_mod_id = voice.zones[0]
+        .modules
+        .iter()
+        .find(|m| m.kind.tag() == ModuleKindTag::Sampler)
+        .expect("Sampler module")
+        .id;
+    project
+        .apply(cadence_core::material::Edit::UpdateRackVoice { id: rack_id, voice })
+        .unwrap();
+
+    let mut app = App::new_in_memory(project, "sample-cache.json".into()).unwrap();
+    let sr = 48_000u32;
+    let frames = 48_000usize;
+    let left: Box<[f32]> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.8)
+        .collect();
+    let sample_v1 = Arc::new(SampleData {
+        path_label: "sine.wav".into(),
+        resolved_path: PathBuf::from("sine.wav"),
+        name: "sine".into(),
+        sample_rate: sr,
+        channels: 1,
+        frames,
+        left,
+        right: None,
+        peaks: vec![(-0.8, 0.8); 64].into_boxed_slice(),
+        meta: SampleMetadata::default(),
+    });
+    let key = module_sample_key(rack_id, zone_id, sampler_mod_id);
+    app.assets.install_decoded(key, Arc::clone(&sample_v1));
+    app.open_sample_deck_for(rack_id, zone_id, sampler_mod_id)
+        .unwrap();
+
+    (app, key)
+}
+
+#[test]
+fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
+    use cadence_core::material::{Section, SectionInstance};
+    use cadence_core::params::ParamRef;
+    use cadence_core::rack::{ModuleKind, ModuleParam};
+
+    let (fixture, key) = sample_window_app();
+    let mut project = fixture.project().clone();
+    project.sections.clear();
+    project.instances.clear();
+    let sampler = project
+        .racks
+        .iter_mut()
+        .find(|rack| rack.id == key.rack_id)
+        .unwrap()
+        .voice_patch_mut()
+        .unwrap()
+        .zone_mut(key.zone_id)
+        .unwrap()
+        .module_mut(key.module_id)
+        .unwrap();
+    let ModuleKind::Sampler(source) = &mut sampler.kind else {
+        unreachable!()
+    };
+    source.sample_start = 120;
+    source.sample_end = 800;
+    let target = |param| ParamRef::Module {
+        rack: key.rack_id,
+        zone: key.zone_id,
+        module: key.module_id,
+        param,
+    };
+    let mut section = Section::new(1, "Verse", 4);
+    section
+        .values
+        .push((target(ModuleParam::SampleStart), 1_271.0));
+    section
+        .values
+        .push((target(ModuleParam::SampleEnd), 2_371.0));
+    project.sections.push(section);
+    project.instances.push(SectionInstance::new(1, 1, 4));
+    let mut app = App::new_in_memory(project, "frame-controls.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(key.rack_id)).unwrap();
+    app.focus_rack_module_panel(key.rack_id, key.module_id);
+    let rack_at = |app: &App, step| {
+        let snapshot = AudioSnapshot {
+            playing: true,
+            absolute_step: step,
+            ..Default::default()
+        };
+        app.frame_view(&snapshot, "silent")
+            .decks
+            .into_iter()
+            .find_map(|deck| match deck.view {
+                DeckView::Rack(rack) => Some(rack),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let unloaded = rack_at(&app, 4);
+    assert!(unloaded
+        .controls
+        .iter()
+        .filter(|c| c.address.is_some_and(ParamRef::is_frame_based))
+        .all(|c| c.normalized.is_none()));
+    app.assets
+        .install_decoded(key, fixture.rack_sample(key).unwrap().clone());
+    let revision = app.revision();
+    for (step, first, last) in [(3, 120, 800), (4, 1_271, 2_371), (8, 120, 800)] {
+        let rack = rack_at(&app, step);
+        let RackLensVisualView::Voice(voice) = rack.visual else {
+            panic!("Voice")
+        };
+        let ModuleVisualView::Sampler {
+            sample_start,
+            sample_end,
+            frames,
+            ..
+        } = voice.visual
+        else {
+            panic!("Sampler")
+        };
+        assert_eq!(sample_start, first as f32 / frames as f32);
+        assert_eq!(sample_end, last as f32 / frames as f32);
+        for (param, position) in [
+            (ModuleParam::SampleStart, first),
+            (ModuleParam::SampleEnd, last),
+        ] {
+            let control = rack
+                .controls
+                .iter()
+                .find(|c| c.address == Some(target(param)))
+                .unwrap();
+            assert_eq!(control.normalized, Some(position as f32 / frames as f32));
+            assert!(
+                control.display.ends_with(&position.to_string()),
+                "{}",
+                control.display
+            );
+            assert_eq!(
+                control.compact_dial,
+                app.format_param_compact_dial(target(param), position as f32)
+            );
+        }
+    }
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn sample_cursor_exact_entry_rejects_the_exclusive_end_and_seeks_without_editing() {
+    let (mut app, key) = sample_window_app();
+    let revision = app.revision();
+    let frames = app.rack_sample(key).unwrap().frames;
+    app.press_keys(["e"]).unwrap();
+    app.press_keys([
+        crate::KeyStep::text(frames.to_string()),
+        crate::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert!(app.value_input_view().unwrap().error.is_some());
+    app.press_keys(["Esc", "e", "1", "2", "3", "Enter"])
+        .unwrap();
+    assert_eq!(app.sample_ui().cursor_frame(), 123);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
+    let (mut app, key) = sample_window_app();
+    let (other, _) = sample_window_app();
+    let replacement = std::sync::Arc::clone(other.rack_sample(key).unwrap());
+    let revision = app.revision();
+    let before = app.sample_ui().grid_divisions();
+    app.begin_sample_toolbar_value_input(crate::SampleToolbarField::GridDivisions)
+        .unwrap();
+    app.press_keys([crate::KeyStep::text("12")]).unwrap();
+    assert!(app.value_input_view().unwrap().live_preview.is_some());
+    app.assets.install_decoded(key, replacement);
+    let prompt = app.value_input_view().unwrap();
+    assert!(prompt.error.is_some());
+    assert!(prompt.live_preview.is_none());
+    app.press_keys(["Enter"]).unwrap();
+    assert!(app.is_value_input());
+    assert_eq!(app.sample_ui().grid_divisions(), before);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
+    use crate::layout::{DeckKind, SplitAxis};
+    use crate::pointer::{SampleOp, ViewportOp, WorkspaceOp};
+    let (mut app, _) = sample_window_app();
+    let first = app.layout().focus();
+    let configure = |app: &mut App, frame, horizontal, vertical, pan| {
+        app.apply_pointer_op(
+            crate::pointer::focused_test_source(app).sample(SampleOp::SetSampleCursor { frame }),
+        )
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            anchor: None,
+            deck: DeckKind::Sample,
+            factor: horizontal,
+        })
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            deck: DeckKind::Sample,
+            factor: vertical,
+        })
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ScrollDeck {
+            deck: DeckKind::Sample,
+            delta_x: pan,
+            delta_y: 0.0,
+        })
+        .unwrap();
+    };
+    let window = |app: &App, tile| {
+        let frame = app.frame_view(&AudioSnapshot::default(), "");
+        let DeckView::Sample(s) = &frame
+            .decks
+            .iter()
+            .find(|slot| slot.id == tile)
+            .unwrap()
+            .view
+        else {
+            panic!("expected sample lens")
+        };
+        (
+            s.cursor_frame,
+            s.zoom,
+            s.v_zoom,
+            s.view_start_frame,
+            s.view_end_frame,
+            std::sync::Arc::clone(&s.rms_peaks),
+        )
+    };
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
+        .unwrap();
+    configure(&mut app, 200, 4.0, 2.0, 2.0);
+    let left = window(&app, first);
+    assert_eq!((left.0, left.1, left.2), (200, 4.0, 2.0));
+    assert!(
+        left.3 > left.0,
+        "the cursor should be outside the free-panned window"
+    );
+    app.apply_pointer_op(WorkspaceOp::SplitTile {
+        tile: first,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Sample),
+    })
+    .unwrap();
+    let second = app.layout().focus();
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
+        .unwrap();
+    configure(&mut app, 700, 2.0, 0.75, 1.0);
+    let right = window(&app, second);
+    assert_eq!((right.0, right.1, right.2), (700, 2.0, 0.75));
+    assert_ne!(left.4, right.4);
+    for tile in [first, second, first] {
+        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
+        assert!(!app.sample_ui().view_follow_cursor());
+        for (id, expected) in [(first, &left), (second, &right)] {
+            let current = window(&app, id);
+            assert_eq!(&current, expected);
+            assert!(std::sync::Arc::ptr_eq(&current.5, &expected.5));
+        }
+    }
+    app.apply_pointer_op(ViewportOp::ResetDeckZoom {
+        deck: DeckKind::Sample,
+    })
+    .unwrap();
+    let reset = window(&app, first);
+    assert_eq!((reset.1, reset.2), (1.0, 1.0));
+    assert_eq!(window(&app, second), right);
+}
+
+#[test]
+fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
+    use cadence_core::sampler::{SampleData, SampleMetadata};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    let (mut app, key) = sample_window_app();
+    let sample = app.rack_sample(key).unwrap();
+    let frames = sample.frames;
+    let sr = sample.sample_rate;
+    let snap = AudioSnapshot::default();
+    let fv1 = app.frame_view(&snap, "silent");
+    let sv1 = fv1
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .expect("SampleDeckView");
+    {
+        use crate::SampleToolbarField;
+        let mut controls = sv1.clone();
+        controls.bpm = 120.0;
+        controls.steps_per_bar = 16;
+        assert_eq!(controls.crop_bars(), 0.5);
+        controls.sample_rate = 0;
+        assert_eq!(controls.crop_bars(), 0.0);
+        controls.min_gap_ms = cadence_core::dsp::MIN_TRANSIENT_GAP_MS;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::MinGap), Some(0.0));
+        controls.min_gap_ms = cadence_core::dsp::MAX_TRANSIENT_GAP_MS;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::MinGap), Some(1.0));
+        controls.loop_xfade_ms = 75.0;
+        assert_eq!(
+            controls.toolbar_norm(SampleToolbarField::LoopXfade),
+            Some(0.75)
+        );
+        controls.cursor_frame = frames - 1;
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::Cursor), Some(1.0));
+        assert_eq!(controls.toolbar_norm(SampleToolbarField::SnapZero), None);
+    }
+    assert_eq!(sv1.peaks.len(), sv1.rms_peaks.len());
+    assert!(!sv1.rms_peaks.is_empty());
+    for (&(mn, mx), &rms) in sv1.peaks.iter().zip(sv1.rms_peaks.iter()) {
+        let peak = mn.abs().max(mx.abs());
+        assert!(
+            rms >= 0.0 && rms <= peak + 1e-4,
+            "RMS ({rms}) must lie in [0, peak={peak}]"
+        );
+    }
+    assert!(!sv1.duration_label.is_empty());
+    assert!(!sv1.cursor_time_label.is_empty());
+    assert!(!sv1.root_note_label.is_empty());
+    assert!(!sv1.crop_range_label.is_empty());
+
+    let repeat = app.frame_view(&snap, "silent");
+    let repeated = repeat
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert!(Arc::ptr_eq(&sv1.peaks, &repeated.peaks));
+    assert!(Arc::ptr_eq(&sv1.rms_peaks, &repeated.rms_peaks));
+    assert!(Arc::ptr_eq(&sv1.overview_peaks, &repeated.overview_peaks));
+
+    let quiet_left: Box<[f32]> = vec![0.1; frames].into_boxed_slice();
+    let sample_v2 = Arc::new(SampleData {
+        path_label: "quiet.wav".into(),
+        resolved_path: PathBuf::from("quiet.wav"),
+        name: "quiet".into(),
+        sample_rate: sr,
+        channels: 1,
+        frames,
+        left: quiet_left,
+        right: None,
+        peaks: vec![(-0.1, 0.1); 64].into_boxed_slice(),
+        meta: SampleMetadata::default(),
+    });
+    let source = fv1.lens_source(fv1.focused).unwrap();
+    app.assets.install_decoded(key, sample_v2);
+    let cursor = app.sample_ui().cursor_frame();
+    app.apply_pointer_op(
+        source.sample(crate::pointer::SampleOp::SetSampleCursor { frame: frames / 2 }),
+    )
+    .unwrap();
+    assert_eq!(
+        app.sample_ui().cursor_frame(),
+        cursor,
+        "a pending seek cannot scrub replacement audio"
+    );
+    let fv2 = app.frame_view(&snap, "silent");
+    let sv2 = fv2
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Sample(s) => Some(s),
+            _ => None,
+        })
+        .expect("SampleDeckView after reload");
+    assert!(
+        sv2.rms_peaks.iter().all(|&r| (r - 0.1).abs() < 1e-3),
+        "replacing the decoded audio must invalidate the waveform even at the same frame count"
+    );
+}
+
+#[test]
+fn take_deck_caches_summary_replay_across_frames() {
+    use cadence_core::take::{Take, TakeHeader};
+
+    let mut app = demo_app();
+    app.session.load_take(
+        Take {
+            header: TakeHeader {
+                take: 1,
+                title: "Cache Take".into(),
+                start_step: 0,
+                active: Vec::new(),
+                project: Box::new(app.project().clone()),
+                flags: Default::default(),
+                segment: None,
+            },
+            events: Vec::new(),
+            end_step: 32,
+        },
+        None,
+    );
+    app.open_deck(DeckKind::Take).unwrap();
+
+    let snap = AudioSnapshot::default();
+    let fv1 = app.frame_view(&snap, "silent");
+    let tv1 = fv1
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("TakeDeckView");
+    assert_eq!(tv1.total_bars, 2);
+    assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
+    let bars_ptr_before = app
+        .session
+        .takes()
+        .summary_cache
+        .borrow()
+        .as_ref()
+        .expect("take summary cache populated")
+        .bars
+        .as_ptr();
+
+    // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
+    app.session.move_take_cursor(1);
+    let fv2 = app.frame_view(&snap, "silent");
+    let tv2 = fv2
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("TakeDeckView frame 2");
+    assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
+    let bars_ptr_after = app
+        .session
+        .takes()
+        .summary_cache
+        .borrow()
+        .as_ref()
+        .expect("take summary cache preserved")
+        .bars
+        .as_ptr();
+    assert_eq!(
+        bars_ptr_before, bars_ptr_after,
+        "cursor navigation must reuse cached TakeSummaryCache replay without re-running Take::states()"
+    );
+}
+
+#[test]
+fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
+    use cadence_core::material::{Edit, Section, SectionInstance};
+    use cadence_core::rack::{InPort, LfoModule, ModuleKind, PatchCable, RackModule, RackPatch};
+
+    let mut project = Project::demo();
+    project.bpm = cadence_core::domain::Bpm::DEFAULT;
+    let rack_id = project.voice_racks().next().unwrap().id;
+    let mut voice = RackPatch::default_synth();
+    // Add an LFO and patch it solely into Filter cutoff with negative attenuverter (-0.5),
+    // plus scale the Env -> VCA CV cable amount to 0.5.
+    let zone = &mut voice.zones[0];
+    let vca_id = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Vca(_)))
+        .expect("VCA")
+        .id;
+    let flt_id = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Filter")
+        .id;
+    let lfo_id = zone.modules.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+    zone.modules.push(RackModule::new(
+        lfo_id,
+        "LFO",
+        ModuleKind::Lfo(LfoModule {
+            sync: true,
+            division_steps: 4.0,
+            bipolar: true,
+            ..LfoModule::default()
+        }),
+    ));
+    let cab_id = zone.cables.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    // Filter::Cv spans ±6 octaves; -3.0 octaves maps to -0.5 normalized attenuverter depth.
+    zone.cables
+        .push(PatchCable::new(cab_id, lfo_id, flt_id, InPort::Cv, -3.0));
+    for c in &mut zone.cables {
+        if c.to_module == vca_id && c.to_port == InPort::Cv {
+            c.amount = 0.5;
+        }
+    }
+    project
+        .apply(Edit::UpdateRackVoice { id: rack_id, voice })
+        .unwrap();
+
+    // Add a covering section with tempo override 160 BPM so LFO sync reports 160 BPM rate (2.67 Hz).
+    let sec_id = project.max_id() + 1;
+    let inst_sec_id = project.max_id() + 2;
+    project.sections.clear();
+    project.instances.clear();
+    let mut section = Section::new(sec_id, "Fast", 32);
+    section.conductor.tempo = Some(160.0);
+    project.sections.push(section);
+    project
+        .instances
+        .push(SectionInstance::new(inst_sec_id, sec_id, 0));
+
+    let mut app = App::new_in_memory(project, "rack-atten.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.set_rack_tab(RackTab::Panel);
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 4,
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+
+    // LFO visual must invert polarity and scale amplitude by -0.5, and report 160 BPM (2.67 Hz).
+    app.focus_rack_module_panel(rack_id, lfo_id);
+    let fv_lfo = app.frame_view(&snap, "silent");
+    let lfo_vis = fv_lfo
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(rv) => match &rv.visual {
+                RackLensVisualView::Voice(r) => Some(r.visual.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("LFO visual");
+    match lfo_vis {
+        ModuleVisualView::Lfo {
+            curve, rate_label, ..
+        } => {
+            assert!(
+                rate_label.contains("2.67 Hz"),
+                "Quarter-note LFO at 160 BPM must show 2.67 Hz, got {rate_label:?}"
+            );
+            let peak = curve.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            assert!(
+                (peak - 0.5).abs() < 0.06,
+                "LFO curve with -0.5 cable attenuverter must scale peak to ~0.5, got {peak}"
+            );
+            assert!(
+                curve[1] < 0.0,
+                "Negative cable attenuverter must invert rising sine phase: {:?}",
+                &curve[..4]
+            );
+        }
+        other => panic!("expected Lfo visual, got {other:?}"),
+    }
+
+    // VCA visual must scale effective transfer curve by incoming CV cable amount (0.5).
+    app.focus_rack_module_panel(rack_id, vca_id);
+    let fv_vca = app.frame_view(&snap, "silent");
+    let vca_vis = fv_vca
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(rv) => match &rv.visual {
+                RackLensVisualView::Voice(r) => Some(r.visual.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("VCA visual");
+    match vca_vis {
+        ModuleVisualView::Vca { transfer_curve, .. } => {
+            let max_y = transfer_curve.last().copied().unwrap_or(0.0);
+            assert!(
+                max_y <= 0.60,
+                "VCA transfer max with 0.5 CV cable attenuverter must scale below 0.60, got {max_y}"
+            );
+        }
+        other => panic!("expected Vca visual, got {other:?}"),
+    }
+}
+
+#[test]
+fn placement_density_bins_and_host_viewport_setters() {
+    use cadence_core::material::{Node, NodeBody, ValuePoint, ValueUnit};
+    use cadence_core::params::ValueMode;
+
+    let mut project = Project::demo();
+    let rhy_id = project.max_id() + 1;
+    let val_id = project.max_id() + 2;
+    let mut steps = vec![false; 16];
+    steps[0] = true;
+    steps[8] = true;
+    project
+        .nodes
+        .push(Node::named(rhy_id, "HalfBeat", NodeBody::Rhythm { steps }));
+    project.nodes.push(Node::named(
+        val_id,
+        "RampVal",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 15,
+                    value: 1.0,
+                },
+            ],
+        },
+    ));
+
+    let rhy_bins = compute_placement_density_bins(&project, rhy_id, 16);
+    assert_eq!(rhy_bins.len(), PLACEMENT_DENSITY_BINS);
+    assert_eq!(rhy_bins[0], 255);
+    assert_eq!(rhy_bins[8], 255);
+    assert_eq!(rhy_bins[4], 0);
+
+    let val_bins = compute_placement_density_bins(&project, val_id, 16);
+    assert_eq!(val_bins.len(), PLACEMENT_DENSITY_BINS);
+    assert!(
+        val_bins[15] > val_bins[0],
+        "Ramp Values node density bins must rise across the placement: {val_bins:?}"
+    );
+
+    let mut app = App::new_in_memory(project, "host-setters.json".into()).unwrap();
+    app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
+    app.set_mixer_viewport(app.layout().focus(), MixerCapacity::new(8, 5, true));
+    app.sync_viewport_metrics();
+    assert_eq!(app.mixer_ui().page_size(), 8);
+    assert_eq!(app.mixer_ui().detail_rows(), 5);
+    app.set_status("Audio ready");
+    assert_eq!(app.status(), "Audio ready");
+}
+
+#[test]
+fn header_device_readout_uses_only_observed_output_metadata() {
+    let mut app = demo_app();
+    app.apply_config(cadence_core::config::UserConfig {
+        audio_sample_rate: Some(96_000),
+        audio_buffer_size: Some(512),
+        audio_output_device: Some("Preferred".into()),
+        ..app.config().clone()
+    })
+    .unwrap();
+
+    let diagnostics = "wgpu · ctl /tmp/cadence.sock · not device information";
+    let mut snapshot = AudioSnapshot::default();
+    let chrome = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(chrome.audio_status, diagnostics);
+    assert_eq!(chrome.audio_device.name, "Silent");
+    assert!(chrome.audio_device.details.is_empty());
+    assert!(chrome.audio_device.compact.is_empty());
+    assert_eq!(chrome.master_peak_db, "-- dB");
+    app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+        active_output: Some("Actual interface".into()),
+        active_sample_rate: 48_000,
+        active_buffer_frames: 256,
+        ..Default::default()
+    });
+    let chrome = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(chrome.audio_device.name, "Actual interface");
+    assert_eq!(chrome.audio_device.compact, "48 kHz · 256 fr");
+    assert_eq!(chrome.audio_device.details, "48 kHz · 256 fr · 5.3 ms");
+    snapshot.sample_rate = 44_056;
+    snapshot.health.status = AudioStreamStatus::Running;
+    let changed = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(changed.audio_device.compact, "44.056 kHz");
+    assert_eq!(changed.audio_device.details, "44.056 kHz");
+    snapshot.health.buffer_frames = 128;
+    let current = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(current.audio_device.details, "44.056 kHz · 128 fr · 2.9 ms");
+}
+
+#[test]
+fn header_uses_the_transport_clock_and_the_louder_output_channel() {
+    let mut app = demo_app();
+    app.set_arrange_cursor(None, 64);
+    let mut snapshot = AudioSnapshot {
+        sample_rate: 48_000,
+        absolute_step: 1,
+        ..Default::default()
+    };
+    let chrome = app.frame_view(&snapshot, "").chrome;
+    assert_eq!(chrome.section_name.as_deref(), Some("Seed"));
+    assert_eq!(app.arrange_ui().step, 64);
+    assert_eq!(chrome.master_peak_db, "-- dB");
+    snapshot.playing = true;
+    for (left, right) in [(1.2, 0.2), (0.2, 1.2)] {
+        snapshot.peak_left = left;
+        snapshot.peak_right = right;
+        let chrome = app.frame_view(&snapshot, "").chrome;
+        assert_eq!(chrome.section_name.as_deref(), Some("Seed"));
+        assert_eq!(
+            chrome.master_peak_db,
+            cadence_core::dsp::format_gain_db(1.2)
+        );
+    }
 }

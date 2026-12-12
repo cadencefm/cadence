@@ -2,10 +2,11 @@
 //! Help overlay formatting/scroll/search behavior, and live hints accuracy.
 use crate::common::{self, demo_app, hermetic_app_with_roots, snap_view};
 
-use cadence_app::view::{OverlayView, HELP_ENTRIES};
+use cadence_app::view::{HelpEntry, OverlayView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::material::Project;
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
 use std::path::Path;
 
@@ -31,13 +32,13 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
 
     // Seed two project JSON files in `dir` for FileHub filtering.
     let mut p_alpha = Project::demo();
-    p_alpha.title = "Alpha Project".into();
+    p_alpha.title = cadence_core::domain::SongName::parse("Alpha Project").unwrap();
     let app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
         .save_project(&dir.path().join("alpha-song.json"))
         .unwrap();
     let mut p_beta = Project::demo();
-    p_beta.title = "Beta Project".into();
+    p_beta.title = cadence_core::domain::SongName::parse("Beta Project").unwrap();
     let app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
         .save_project(&dir.path().join("beta-song.json"))
@@ -50,14 +51,14 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     );
 
     // --- (a) Sample Browser ---
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "DrumBox".into(),
-        sound: SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_instrument.unwrap();
-    app.press_keys(["B"]).unwrap();
+    let samp_id = app.selected_voice_rack_id().unwrap();
+    app.press_keys(["Ctrl+b"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
 
     // `/` enters search; typing filters; `Enter` exits search keeping filter active.
@@ -80,8 +81,8 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         }
         other => panic!("expected Browser overlay, got {other:?}"),
     }
-    // `j`/`k` navigate the filtered list without altering query.
-    app.press_keys(["j", "k"]).unwrap();
+    // `Down`/`Up` navigate the filtered list without altering query.
+    app.press_keys(["Down", "Up"]).unwrap();
     let fv2 = snap_view(&app);
     match &fv2.overlay {
         Some(OverlayView::Browser(bv)) => assert_eq!(bv.query, "beta"),
@@ -112,21 +113,21 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     }
     // Second `Esc` with empty query closes Browser.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     // Reopen, search `/beta<Enter>` (commits filter) then `<Enter>` (accepts & assigns).
     app.press_keys([
-        cadence_app::KeyStep::text("B/beta"),
+        cadence_app::KeyStep::stroke("Ctrl+b"),
+        cadence_app::KeyStep::text("/beta"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     wait_browser_close(&mut app);
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     let (_, _, _, smp) = app
-        .instrument(samp_id)
+        .voice_patch(samp_id)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .expect("expected Sampler module");
@@ -137,7 +138,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     );
 
     // --- (b) File Hub ---
-    app.press_keys(["g", "f"]).unwrap();
+    app.press_keys(["Ctrl+f"]).unwrap();
     assert_eq!(app.mode_name(), "FILES");
     app.press_keys([
         cadence_app::KeyStep::text("/beta-song"),
@@ -156,7 +157,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         }
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
-    app.press_keys(["j", "k"]).unwrap();
+    app.press_keys(["Down", "Up"]).unwrap();
     match &snap_view(&app).overlay {
         Some(OverlayView::FileHub(hv)) => assert_eq!(hv.query, "beta-song"),
         other => panic!("expected FileHub overlay, got {other:?}"),
@@ -181,10 +182,10 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // --- (c) Picker (`tQ` Launch Cycle) ---
-    app.press_keys(["t", "Q"]).unwrap();
+    // --- (c) Picker (`T → s → q` Launch Cycle Boundary) ---
+    app.press_keys(["t", "s", "q"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert!(!app.picker_searching());
     let first_node_name = app.project().nodes[0].display_name();
@@ -213,18 +214,19 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     assert_eq!(app.picker_query(), "");
     // Second `Esc` closes Picker cleanly.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     // Reopen Picker, `/needle<Enter>` (commits filter) then `<Enter>` (chooses item).
     app.press_keys([
         "t".into(),
-        "Q".into(),
+        "s".into(),
+        "q".into(),
         cadence_app::KeyStep::text(format!("/{needle}")),
         "Enter".into(),
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     // --- (d) Help (`?`) ---
     app.press_keys(["?"]).unwrap();
@@ -243,7 +245,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         }
         other => panic!("expected Help overlay, got {other:?}"),
     }
-    app.press_keys(["j", "k"]).unwrap();
+    app.press_keys(["Down", "Up"]).unwrap();
     match &snap_view(&app).overlay {
         Some(OverlayView::Help(hv)) => assert_eq!(hv.query, "take"),
         other => panic!("expected Help overlay, got {other:?}"),
@@ -268,16 +270,26 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected Help overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
+}
+
+fn help_entries() -> Vec<HelpEntry> {
+    let mut app = demo_app();
+    app.press_keys(["?"]).unwrap();
+    let Some(OverlayView::Help(help)) = snap_view(&app).overlay else {
+        panic!("Expected Help");
+    };
+    help.entries
 }
 
 #[test]
 fn help_entries_use_consistent_separators_and_cover_core_ux() {
-    for entry in HELP_ENTRIES {
+    let entries = help_entries();
+    for entry in &entries {
         for part in entry.keys.split(" · ") {
             assert!(
                 !part.contains(" / "),
-                "HELP_ENTRIES[{}] keys contain spaced slash ` / ` inside token {:?}: {:?}",
+                "entries[{}] keys contain spaced slash ` / ` inside token {:?}: {:?}",
                 entry.category,
                 part,
                 entry.keys
@@ -285,40 +297,51 @@ fn help_entries_use_consistent_separators_and_cover_core_ux() {
         }
         assert!(
             !entry.keys.contains("  "),
-            "HELP_ENTRIES[{}] keys contain double space: {:?}",
+            "entries[{}] keys contain double space: {:?}",
             entry.category,
             entry.keys
         );
         assert!(
             !entry.summary.contains("  "),
-            "HELP_ENTRIES[{}] summary contains double space: {:?}",
+            "entries[{}] summary contains double space: {:?}",
             entry.category,
             entry.summary
         );
     }
 
     let find = |cat: &str| {
-        HELP_ENTRIES
+        entries
             .iter()
             .find(|e| e.category == cat)
-            .unwrap_or_else(|| panic!("missing HELP_ENTRIES category {cat}"))
+            .unwrap_or_else(|| panic!("missing entries category {cat}"))
     };
     let search = find("SEARCH");
     assert!(
         search.keys.contains('/') && search.keys.contains("Enter") && search.keys.contains("Esc")
     );
     let take = find("TAKE DECK");
-    assert!(take.keys.contains("tr") && take.keys.contains('v') && take.keys.contains('X'));
-    let transport = find("TRANSPORT");
-    assert!(transport.keys.contains("tr/tR"));
-    let samples = find("SAMPLES");
-    assert!(samples.keys.contains("Sample row"));
+    assert!(
+        take.keys.contains("T → R → T")
+            && take.keys.contains("Alt+c")
+            && take.keys.contains("Shift+X")
+    );
+    let transport = find("TRANSPORT PIE");
+    assert!(transport.keys.contains("Space") && transport.keys.contains("T pie"));
+    let browse = if cfg!(target_os = "macos") {
+        "Cmd+b"
+    } else {
+        "Ctrl+b"
+    };
+    let samples = find("SAMPLE / SLICE");
+    assert!(samples.keys.contains(browse) && samples.keys.contains("Q Sample Pie"));
     let panel = find("RACK PANEL");
-    assert!(panel.keys.contains("H/L tab") && panel.keys.contains("h/l"));
-    let pb = find("PATCHBAY");
-    assert!(pb.keys.contains("c patch") && pb.keys.contains("x cut"));
-    let zones = find("RACK ZONES");
-    assert!(zones.keys.contains("h/l zone") && zones.keys.contains("B sample"));
+    assert!(panel.keys.contains("Rotary knob grid") && panel.keys.contains("DRY SCOPE"));
+    let pb = find("PATCHBAY & ZONES");
+    assert!(
+        pb.keys.contains("Drag port to patch") && pb.keys.contains(&format!("{browse} sample"))
+    );
+    let knobs = find("ROTARY KNOB GRID");
+    assert!(knobs.keys.contains("(dx - dy)") && knobs.keys.contains("Right-Click/Q Bind Pie"));
 }
 
 #[test]
@@ -328,7 +351,7 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
 
     app.press_keys(["?"]).unwrap();
     for _ in 0..200 {
-        app.press_keys(["j"]).unwrap();
+        app.press_keys(["Down"]).unwrap();
     }
     let (scroll_browse, count_browse) = match snap_view(&app).overlay {
         Some(OverlayView::Help(h)) => (h.scroll, h.entries.len()),
@@ -358,96 +381,95 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
         "Help search scroll must clamp to filtered entries.len() - 1"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
 fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
-    let all_help: String = HELP_ENTRIES
+    let entries = help_entries();
+    let all_help: String = entries
         .iter()
         .map(|e| format!("{} | {} | {}\n", e.category, e.keys, e.summary))
         .collect();
 
     for required in [
-        "zx",
-        "gk",
-        "gf",
-        "S ",
-        "tb",
-        "tc",
-        "tp",
-        "te",
-        "tr",
-        "ts",
-        "tC",
+        "CURSOR PIES",
+        "MOUSE & GESTURES",
+        "LEFT-HAND CLUSTER",
+        "CUA SHORTCUTS",
+        "PHRASE BLOOM",
+        "CONDUCTOR ORBIT",
+        "ROTARY KNOB GRID",
+        "DRY SCOPE",
+        if cfg!(target_os = "macos") {
+            "Cmd+f"
+        } else {
+            "Ctrl+f"
+        },
+        if cfg!(target_os = "macos") {
+            "Cmd+z"
+        } else {
+            "Ctrl+z"
+        },
+        "Shift+Wheel",
+        "(dx - dy)",
         "Limiter",
         "DEVICE & PROFILE",
         "M1–M8",
-        "MODAL EDIT",
-        "&/gl links",
-        "e EDIT",
-        "H/L",
-        "w/b",
-        "EDIT",
         "NOTE+CC REC",
-        "5/6-column",
         "8 zero-alloc",
     ] {
         assert!(
             all_help.contains(required),
-            "HELP_ENTRIES missing documentation for `{required}`"
+            "entries missing documentation for `{required}`"
         );
     }
     assert!(
-        !all_help.contains("Alt+hjkl") && !all_help.contains("Alt+Backspace"),
-        "HELP_ENTRIES must document only active Alt live-performance chords (not Alt+hjkl / Alt+Backspace)"
+        !all_help.contains("Alt+hjkl")
+            && !all_help.contains("Alt+Backspace")
+            && !all_help.contains("e EDIT"),
+        "entries must document only active Studio & Alt live-performance chords"
     );
 
     // Help overlay entries advertise only valid keyboard shortcuts.
-    for entry in HELP_ENTRIES {
-        for field in [entry.keys, entry.summary] {
+    for entry in &entries {
+        for field in [entry.keys.as_str(), entry.summary] {
             for token in field.split_whitespace() {
                 assert!(
                     !(token.starts_with(':')
                         && token.len() > 1
                         && token.as_bytes()[1].is_ascii_alphabetic()),
-                    "HELP_ENTRIES[{}] must not advertise colon-prefixed token `{token}`: {field:?}",
+                    "entries[{}] must not advertise colon-prefixed token `{token}`: {field:?}",
                     entry.category
                 );
             }
         }
     }
 
-    let gg_entry = HELP_ENTRIES
-        .iter()
-        .find(|e| e.keys.contains("gg/ge"))
-        .expect("gg/ge help entry");
-    assert!(gg_entry.summary.contains("song start/end"));
-
     let mut app = demo_app();
-    app.press_keys(["g", "k"]).unwrap();
+    app.press_keys(["g", "e", "1"]).unwrap();
     let mac_hints = app.hints();
     assert!(
-        mac_hints.iter().any(|(k, _)| k.contains("1–8")),
+        mac_hints.iter().any(|(_, v)| v.contains("macro dial")),
         "hints() must have a dedicated macros_focused() branch, got {mac_hints:?}"
     );
 
-    app.press_keys(["g"]).unwrap();
+    app.press_keys(["g", "e"]).unwrap();
     let go_hints = app.hints();
-    assert!(go_hints.iter().any(|(k, v)| k == "k" && v == "Macros"));
-    app.press_keys(["Esc"]).unwrap();
+    assert!(
+        go_hints.iter().any(|(k, _)| k.contains("tag")),
+        "radial cursor pie hints must advertise tag/flick selection, got {go_hints:?}"
+    );
+    app.press_keys(["Esc", "Esc"]).unwrap();
 
     app.press_keys(["t"]).unwrap();
-    let t_hints = app.hints();
-    assert!(t_hints
-        .iter()
-        .any(|(k, v)| k == "b" && v.contains("bounce")));
+    assert_eq!(app.mode_name(), "TRANSPORT");
     app.press_keys(["Esc"]).unwrap();
 
     // Invalid effect kind error lists all 8 effects from the authoritative EffectDevice catalog.
     let err = app
         .apply(Action::AddEffect {
-            channel: cadence_core::mixer::ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "unknown-fx".into(),
         })
         .unwrap_err()
@@ -468,32 +490,27 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
 
     let synth_id = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| !i.rack.has_samplers())
+        .voice_racks()
+        .find(|r| r.voice_patch().is_some_and(|p| !p.has_samplers()))
         .unwrap()
         .id;
-    app.open_instrument(synth_id).unwrap();
-    app.control_cursor = 5;
-    app.press_keys([
-        cadence_app::KeyStep::text("?jjj"),
-        cadence_app::KeyStep::stroke("Esc"),
-    ])
-    .unwrap();
+    app.open_rack(RackRef::Rack(synth_id)).unwrap();
+    app.set_control_cursor(5);
+    app.press_keys(["?", "Down", "Down", "Down", "Esc"])
+        .unwrap();
     assert_eq!(
-        app.control_cursor, 5,
+        app.control_cursor(),
+        5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
     app.open_palette_view("Inspect Pattern Dependencies");
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
-    app.press_keys([
-        cadence_app::KeyStep::text("jjjj"),
-        cadence_app::KeyStep::stroke("Esc"),
-    ])
-    .unwrap();
+    app.press_keys(["Down", "Down", "Down", "Down", "Esc"])
+        .unwrap();
     assert_eq!(
-        app.control_cursor, 5,
+        app.control_cursor(),
+        5,
         "Scrolling Inspect overlay must not clobber control_cursor"
     );
 
@@ -501,7 +518,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     app.press_keys([cadence_app::KeyStep::text("?/graph")])
         .unwrap();
     assert_eq!(app.mode_name(), "HELP");
-    assert_eq!(app.help_ui.query, "graph");
+    assert_eq!(app.help_ui().query(), "graph");
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
@@ -510,9 +527,10 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         "Ctrl-u in Help search must not close Help"
     );
     assert_eq!(
-        app.help_ui.query, "",
+        app.help_ui().query(),
+        "",
         "Ctrl-u in Help search must clear query"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 }

@@ -22,28 +22,31 @@ cargo run --release -- --project examples/demo/project.json --render afterglow.w
 cargo run --release --example build-demo -- --analyze
 ```
 
-Once open:
-- Press **`Space`** to play from Bar 1, or press **`⌥4`** (`Drop`) / **`⌥7`** (`Drop` / Climax) to jump straight into the drops on the next bar boundary!
-- Press **`gk`** to open the **Macros Deck** and ride **`M3 Kit Crisp`**, **`M4 Bass Grit`**, **`M5 Space Air`**, or crank **`M6 Gate Pump`** in real time while `M1 Filter Lift` and `M2 Drop Wash` sweep the arrangement!
-- Press **`gm`** to inspect the 32-bit float **Mixer Console** (`0 dB` hairline, `+6 dB` headroom, sidechain ducks, and GR meters), or **`gG`** then **`zz`** for the entire 6-column **Signal Graph**!
-- Press **`gb`** then **`zz`** for the full-screen **Launchpad Matrix** — launch `Drop Stabs`, `Arp 32nd Lift`, `EDM Snare Build`, `Drop Kit Backbeat`, `Hook Climax`, `Build Riser`, or `Drop Impact` over the song!
-- Press **`gj`** (or **`Ctrl+Shift+j`**) to enter **Jam Mode**, press **`q`** to pop open the Lead lane layer, or play melodies on `z–,`!
-- Press **`:`** (Fuzzy Action Palette), type **`Bell Shimmer`**, and press **`Enter`** to inspect the sub-step and retrigger bell counter-melody!
+In Studio, try the following.
+
+- Press **Space** to play. **Alt+4** jumps to Drop. To hear the second Drop with its own overrides, cue bar 49 with **`t g 4 9 Enter`**.
+- Open Macros with **`g e 1`**. Ride **Kit Crisp**, **Bass Grit**, **Space Air** or **Gate Pump** while **Filter Lift** and **Drop Wash** follow their curves.
+- Press **`4`** to inspect Mixer levels, sidechain ducks and gain reduction. Use **`g e 2`** then **`v w`** for Signal Graph.
+- Press **`g w`** for Bank and **`z z`** to maximize the tile. Try launching `Drop Stabs`, `Arp 32nd Lift` or `Hook Climax` over the song.
+- Enter Jam with **`g e w`**. Press **`q`** for the Lead lane, then **Esc** to close that layer and **Esc** again to return to Studio.
+- Press **Ctrl+K**, type **Bell Shimmer** and press **Enter** to inspect the bell counter-melody in Material Rack.
 
 ## Musical Structure (6 Reusable Sections · 8 Instances × 8 Bars)
 
 `Chords` (`Lush Pad`) and `Arp` (`Arp Shimmer`) run across the Song sheet underneath the sections; `Build` silences both for the final half-bar pre-drop breath, and `Drop` covers `Chords` with `Drop Stabs`. `Build` and `Drop` are each defined once and placed twice, with instance-level pinned values and overrides shaping `Build #2` and the `Climax`.
 
-| Instance | Section | Bars | Key | Musical Arc |
+The number keys with Alt select the six reusable sections. Use bar cues for a specific repeat. On macOS, ⌥ means Option (Alt).
+
+| Instance | Section | Bars | Jump or cue | Musical Arc |
 | --- | --- | --- | --- | --- |
 | **1** | **Intro** | 1–8 | `⌥1` | Warm chorused Fm7–Dbmaj7–Abmaj7–Eb pad + crystalline dotted-8th Arp + breathing Warm Sub |
 | **2** | **Hook Tease** | 9–16 | `⌥2` | Masked vocal-anthem hook enters + sculpted F1 Analog Kick + restrained Rolling Bass + swung `EDM Kit` hats, rimshot & backbeat clap |
 | **3** | **Build** (#1) | 17–24 | `⌥3` | Sub drops out, `FX Sweep` riser + `M1 Filter Lift` & `M2 Drop Wash` surge, driving 8th-note kick + 4-bar festival snare build (quarters → 8ths → 16ths → 32nd ratchet, `0 → +12 st` pitch sweep) → 1-beat vacuum breath & tom/snare drop fill |
 | **4** | **Drop** (#1) | 25–32 | `⌥4` | `FX Sweep` downlifter + Crash impact into pumping 5-voice wide supersaws, octave-stacked 5-voice anthem hook, F1 Analog Kick (`Kick Sculpt` EQ), rolling sub-locked bass, layered snare/clap, choked hats & stereo tom fills |
 | **5** | **Breakdown** | 33–40 | `⌥5` | Release crash & `FX Sweep` downlifter into hushed Sky Hall pad + shimmering sub-step `Bell Shimmer` counter-melody, with Warm Sub swelling in bars 37–40 |
-| **6** | **Build** (#2) | 41–48 | `⌥6` | Same `Build` section + instance value `Sparkle Arp.ArpRate = ×2` and unshaped `Arp 32nd Lift` override + `M6 Gate Pump` rhythmic `Music Filter` trance-gate + `FX Sweep` riser + 4-bar festival snare build |
-| **7** | **Drop** (Climax) | 49–56 | `⌥7` | Same `Drop` section + instance overrides adding velocity-halo octave-stacked `Hook Climax`, `Sparkle Arp.ArpRate = ×2`, silvery 8th-note `Climax Ride`, `Bell Shimmer`, full 8-bar `Euclidean(5,16)` Tech Perc, and 100% kit lane dynamics |
-| **8** | **Outro** | 57–64 | `⌥8` | Graceful groove wind-down into dotted-8th ping-pong stereo delay & Sky Hall reverb trails dissolving cleanly to silence |
+| **6** | **Build** (#2) | 41–48 | `t g 4 1 Enter` | Same `Build` section + instance value `Sparkle Arp.ArpRate = ×2` and unshaped `Arp 32nd Lift` override + `M6 Gate Pump` rhythmic `Music Filter` trance-gate + `FX Sweep` riser + 4-bar festival snare build |
+| **7** | **Drop** (Climax) | 49–56 | `t g 4 9 Enter` | Same `Drop` section + instance overrides adding velocity-halo octave-stacked `Hook Climax`, `Sparkle Arp.ArpRate = ×2`, silvery 8th-note `Climax Ride`, `Bell Shimmer`, full 8-bar `Euclidean(5,16)` Tech Perc, and 100% kit lane dynamics |
+| **8** | **Outro** | 57–64 | `⌥6` | Graceful groove wind-down into dotted-8th ping-pong stereo delay & Sky Hall reverb trails dissolving cleanly to silence |
 
 ## 6 Project Macros (`M1–M6`)
 

@@ -49,7 +49,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.44,
-              "phase_deg": 29.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 5420.0,
@@ -67,7 +67,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 113.0,
+              "phase_deg": 0.0,
               "level": 0.7,
               "pitch_tracking": "fixed",
               "fixed_hz": 6180.0,
@@ -85,7 +85,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.41,
-              "phase_deg": 211.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 8910.0,
@@ -161,36 +161,10 @@
           },
           {
             "id": 10,
-            "name": "Tick Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 5.5,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 11,
-            "name": "Tick VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 12,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 5.8757567,
+              "gain_db": 6.275757,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -251,7 +225,7 @@
             "from_port": "out",
             "to_module": 9,
             "to_port": "in",
-            "amount": 0.65
+            "amount": 0.72
           },
           {
             "id": 8,
@@ -259,7 +233,7 @@
             "from_port": "out",
             "to_module": 9,
             "to_port": "in",
-            "amount": 0.6
+            "amount": 0.64
           },
           {
             "id": 9,
@@ -271,35 +245,11 @@
           },
           {
             "id": 10,
-            "from_module": 6,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "in",
-            "amount": 0.85
-          },
-          {
-            "id": 11,
-            "from_module": 10,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 12,
             "from_module": 9,
             "from_port": "out",
-            "to_module": 12,
+            "to_module": 10,
             "to_port": "in",
-            "amount": 0.9
-          },
-          {
-            "id": 13,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 12,
-            "to_port": "in",
-            "amount": 0.4
+            "amount": 0.92
           }
         ]
       }
@@ -317,7 +267,7 @@
           "module": 8,
           "param": "decay"
         },
-        "label": "Decay"
+        "label": "CH Decay"
       },
       {
         "target": {
@@ -326,16 +276,7 @@
           "module": 6,
           "param": "cutoff"
         },
-        "label": "HPF Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 1,
-          "param": "fixed_hz"
-        },
-        "label": "Tone A"
+        "label": "CH HPF"
       }
     ]
   }

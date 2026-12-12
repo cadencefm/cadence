@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "title": "Glass Cathedral",
   "bpm": 108.0,
   "time_signature": {
@@ -19,7 +19,7 @@
   "bars": 32,
   "nodes": [
     {
-      "id": 27,
+      "id": 23,
       "name": "Dorian Drift",
       "body": {
         "type": "values",
@@ -47,7 +47,7 @@
       }
     },
     {
-      "id": 28,
+      "id": 24,
       "body": {
         "type": "notes",
         "length_steps": 32,
@@ -55,31 +55,26 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.78,
             "gate": 15.8,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.78,
                 "gate": 15.8
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.78,
                 "gate": 15.8
               },
               {
                 "degree": 7,
-                "accidental": 0,
                 "velocity": 0.78,
                 "gate": 15.8
               },
               {
                 "degree": 9,
-                "accidental": 0,
                 "velocity": 0.78,
                 "gate": 15.8
               }
@@ -88,31 +83,26 @@
           {
             "step": 16,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.68,
             "gate": 15.8,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.68,
                 "gate": 15.8
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.68,
                 "gate": 15.8
               },
               {
                 "degree": 7,
-                "accidental": 0,
                 "velocity": 0.68,
                 "gate": 15.8
               },
               {
                 "degree": 9,
-                "accidental": 0,
                 "velocity": 0.68,
                 "gate": 15.8
               }
@@ -122,21 +112,21 @@
       }
     },
     {
-      "id": 29,
+      "id": 25,
       "name": "Cathedral Chords",
       "body": {
         "type": "apply",
         "op": {
           "op": "follow"
         },
-        "main": 28,
+        "main": 24,
         "side": [
-          27
+          23
         ]
       }
     },
     {
-      "id": 30,
+      "id": 26,
       "body": {
         "type": "seeded_values",
         "unit": "degrees",
@@ -147,7 +137,7 @@
       }
     },
     {
-      "id": 31,
+      "id": 27,
       "body": {
         "type": "euclidean",
         "pulses": 5,
@@ -156,7 +146,7 @@
       }
     },
     {
-      "id": 32,
+      "id": 28,
       "name": "Glass Stream",
       "body": {
         "type": "apply",
@@ -166,10 +156,58 @@
           "velocity": 0.74,
           "gate": 2.2
         },
-        "main": 30,
+        "main": 26,
         "side": [
-          31
+          27
         ]
+      }
+    },
+    {
+      "id": 29,
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "reverse"
+        },
+        "main": 28
+      }
+    },
+    {
+      "id": 30,
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "every",
+          "interval": 3
+        },
+        "main": 28,
+        "side": [
+          29
+        ]
+      }
+    },
+    {
+      "id": 31,
+      "name": "Glass Phasing",
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "velocity",
+          "scale": 0.8
+        },
+        "main": 30
+      }
+    },
+    {
+      "id": 32,
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "arp",
+          "mode": "random",
+          "rate": 1
+        },
+        "main": 25
       }
     },
     {
@@ -177,7 +215,9 @@
       "body": {
         "type": "apply",
         "op": {
-          "op": "reverse"
+          "op": "time_scale",
+          "num": 3,
+          "den": 2
         },
         "main": 32
       }
@@ -187,64 +227,14 @@
       "body": {
         "type": "apply",
         "op": {
-          "op": "every",
-          "interval": 3
+          "op": "transpose",
+          "semitones": 12
         },
-        "main": 32,
-        "side": [
-          33
-        ]
+        "main": 33
       }
     },
     {
       "id": 35,
-      "name": "Glass Phasing",
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "velocity",
-          "scale": 0.8
-        },
-        "main": 34
-      }
-    },
-    {
-      "id": 36,
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "arp",
-          "mode": "random",
-          "rate": 1
-        },
-        "main": 29
-      }
-    },
-    {
-      "id": 37,
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "time_scale",
-          "num": 3,
-          "den": 2
-        },
-        "main": 36
-      }
-    },
-    {
-      "id": 38,
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "transpose",
-          "semitones": 12
-        },
-        "main": 37
-      }
-    },
-    {
-      "id": 39,
       "name": "Triplet Rain",
       "body": {
         "type": "apply",
@@ -252,11 +242,11 @@
           "op": "velocity",
           "scale": 0.52
         },
-        "main": 38
+        "main": 34
       }
     },
     {
-      "id": 40,
+      "id": 36,
       "name": "Cathedral Bells",
       "body": {
         "type": "notes",
@@ -265,14 +255,12 @@
           {
             "step": 0,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 2,
             "degree": 19,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -280,21 +268,18 @@
             "step": 2,
             "offset": 0.5,
             "degree": 21,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
           {
             "step": 5,
             "degree": 17,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 6,
             "degree": 16,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -302,21 +287,18 @@
             "step": 6,
             "offset": 0.5,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
           {
             "step": 8,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 10,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.28333333
           },
@@ -324,7 +306,6 @@
             "step": 10,
             "offset": 0.33333334,
             "degree": 16,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.28333333
           },
@@ -332,14 +313,12 @@
             "step": 10,
             "offset": 0.6666667,
             "degree": 18,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.28333333
           },
           {
             "step": 13,
             "degree": 17,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -347,7 +326,6 @@
             "step": 13,
             "offset": 0.5,
             "degree": 19,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           }
@@ -355,7 +333,7 @@
       }
     },
     {
-      "id": 41,
+      "id": 37,
       "body": {
         "type": "rhythm",
         "steps": [
@@ -395,7 +373,7 @@
       }
     },
     {
-      "id": 42,
+      "id": 38,
       "body": {
         "type": "apply",
         "op": {
@@ -404,14 +382,14 @@
           "velocity": 0.78,
           "gate": 15.5
         },
-        "main": 27,
+        "main": 23,
         "side": [
-          41
+          37
         ]
       }
     },
     {
-      "id": 43,
+      "id": 39,
       "name": "Cello Drone",
       "body": {
         "type": "apply",
@@ -420,11 +398,11 @@
           "low_midi": 36,
           "high_midi": 48
         },
-        "main": 42
+        "main": 38
       }
     },
     {
-      "id": 44,
+      "id": 40,
       "body": {
         "type": "euclidean",
         "pulses": 5,
@@ -433,7 +411,7 @@
       }
     },
     {
-      "id": 45,
+      "id": 41,
       "body": {
         "type": "values",
         "unit": "degrees",
@@ -448,7 +426,7 @@
       }
     },
     {
-      "id": 46,
+      "id": 42,
       "name": "IDM Pulse",
       "body": {
         "type": "apply",
@@ -458,14 +436,14 @@
           "velocity": 0.72,
           "gate": 0.8
         },
-        "main": 45,
+        "main": 41,
         "side": [
-          44
+          40
         ]
       }
     },
     {
-      "id": 47,
+      "id": 43,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -473,112 +451,96 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 1,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 3,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 5,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 6,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 7,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 9,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 11,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 13,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 14,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           },
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.56,
             "gate": 0.4
           }
@@ -586,18 +548,18 @@
       }
     },
     {
-      "id": 48,
+      "id": 44,
       "body": {
         "type": "apply",
         "op": {
           "op": "swing",
           "amount": 0.22
         },
-        "main": 47
+        "main": 43
       }
     },
     {
-      "id": 49,
+      "id": 45,
       "name": "Micro Dust",
       "body": {
         "type": "apply",
@@ -606,11 +568,11 @@
           "probability": 0.36,
           "seed": 909
         },
-        "main": 48
+        "main": 44
       }
     },
     {
-      "id": 50,
+      "id": 46,
       "name": "Vault Bloom Arc",
       "body": {
         "type": "values",
@@ -662,7 +624,7 @@
       }
     },
     {
-      "id": 51,
+      "id": 47,
       "name": "Tap Phrasing Swell",
       "body": {
         "type": "values",
@@ -694,7 +656,7 @@
       }
     },
     {
-      "id": 52,
+      "id": 48,
       "name": "Cathedral Halo Swell",
       "body": {
         "type": "values",
@@ -730,11 +692,12 @@
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
-      "id": 21,
+      "id": 1,
       "name": "Cathedral Pad",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1029,12 +992,54 @@
           }
         ]
       },
-      "channel": 1
+      "chain": [
+        {
+          "id": 14,
+          "name": "Pad Chorus",
+          "bypassed": false,
+          "kind": {
+            "type": "chorus",
+            "patch": {
+              "rate_hz": 0.3,
+              "depth": 0.56,
+              "width": 0.95,
+              "mix": 0.46
+            }
+          }
+        },
+        {
+          "id": 15,
+          "name": "Pad Air",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 130.0,
+              "low_db": -0.8,
+              "mid_db": -1.0,
+              "mid_hz": 2800.0,
+              "mid_q": 0.9,
+              "high_db": 1.2
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.94,
+        "pan": 0.0,
+        "sends": [
+          {
+            "target": 9,
+            "amount": 0.54
+          }
+        ]
+      }
     },
     {
-      "id": 22,
+      "id": 2,
       "name": "Glass Marimba",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1341,12 +1346,44 @@
           }
         ]
       },
-      "channel": 2
+      "chain": [
+        {
+          "id": 16,
+          "name": "Glass Silk",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 180.0,
+              "low_db": 0.0,
+              "mid_db": -2.8,
+              "mid_hz": 3200.0,
+              "mid_q": 1.1,
+              "high_db": -1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.8,
+        "pan": -0.2,
+        "sends": [
+          {
+            "target": 8,
+            "amount": 0.44
+          },
+          {
+            "target": 9,
+            "amount": 0.48
+          }
+        ]
+      }
     },
     {
-      "id": 23,
+      "id": 3,
       "name": "Crystal Chime",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1644,12 +1681,44 @@
           }
         ]
       },
-      "channel": 3
+      "chain": [
+        {
+          "id": 17,
+          "name": "Chime Silk",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 240.0,
+              "low_db": -1.0,
+              "mid_db": -3.2,
+              "mid_hz": 3800.0,
+              "mid_q": 1.2,
+              "high_db": -1.2
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.72,
+        "pan": 0.38,
+        "sends": [
+          {
+            "target": 8,
+            "amount": 0.5
+          },
+          {
+            "target": 9,
+            "amount": 0.56
+          }
+        ]
+      }
     },
     {
-      "id": 24,
+      "id": 4,
       "name": "Warm Cello",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1920,12 +1989,34 @@
           }
         ]
       },
-      "channel": 4
+      "chain": [
+        {
+          "id": 18,
+          "name": "Cello Warm",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 30.0,
+              "low_db": 1.5,
+              "mid_db": -1.5,
+              "mid_hz": 650.0,
+              "mid_q": 0.8,
+              "high_db": 0.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.84,
+        "pan": 0.0
+      }
     },
     {
-      "id": 25,
+      "id": 6,
       "name": "Soft Pulse",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2187,12 +2278,20 @@
           }
         ]
       },
-      "channel": 5
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 5
+        }
+      }
     },
     {
-      "id": 26,
+      "id": 7,
       "name": "Micro Click",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2363,27 +2462,210 @@
           }
         ]
       },
-      "channel": 5
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 5
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Micro",
+      "role": "bus",
+      "out": {
+        "gain": 0.64,
+        "pan": 0.0,
+        "sends": [
+          {
+            "target": 8,
+            "amount": 0.25
+          },
+          {
+            "target": 9,
+            "amount": 0.14
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "Tap",
+      "role": "return",
+      "chain": [
+        {
+          "id": 10,
+          "name": "Tap 5/16",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 5.0,
+              "feedback": 0.47,
+              "mix": 1.0
+            }
+          }
+        },
+        {
+          "id": 11,
+          "name": "Tap HPF",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 260.0,
+              "low_db": -2.0,
+              "mid_db": -1.5,
+              "mid_hz": 3200.0,
+              "mid_q": 1.0,
+              "high_db": -2.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.64,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Cathedral",
+      "role": "return",
+      "chain": [
+        {
+          "id": 12,
+          "name": "Vault Verb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.92,
+              "decay_seconds": 5.8,
+              "damping_hz": 3200.0,
+              "predelay_ms": 28.0,
+              "mix": 1.0,
+              "width": 0.96
+            }
+          }
+        },
+        {
+          "id": 13,
+          "name": "Vault HPF",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 190.0,
+              "low_db": -3.0,
+              "mid_db": -1.5,
+              "mid_hz": 3000.0,
+              "mid_q": 0.9,
+              "high_db": -0.5
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.76,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "chain": [
+      {
+        "id": 19,
+        "name": "Tape Warmth",
+        "bypassed": false,
+        "kind": {
+          "type": "drive",
+          "patch": {
+            "mode": "tape",
+            "drive": 0.14,
+            "asymmetry": 0.0,
+            "tone_hz": 12000.0,
+            "output_db": 0.0,
+            "mix": 0.55
+          }
+        }
+      },
+      {
+        "id": 20,
+        "name": "Cathedral Glue",
+        "bypassed": false,
+        "kind": {
+          "type": "compressor",
+          "patch": {
+            "threshold_db": -15.5,
+            "ratio": 1.75,
+            "attack_ms": 30.0,
+            "release_ms": 240.0,
+            "makeup_db": 1.4,
+            "mix": 0.8
+          }
+        }
+      },
+      {
+        "id": 21,
+        "name": "Master Tone",
+        "bypassed": false,
+        "kind": {
+          "type": "eq",
+          "patch": {
+            "hpf_hz": 26.0,
+            "low_db": 0.8,
+            "mid_db": -0.8,
+            "mid_hz": 3200.0,
+            "mid_q": 0.75,
+            "high_db": 0.5
+          }
+        }
+      },
+      {
+        "id": 22,
+        "name": "Master Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -1.5,
+            "input_drive_db": 1.6,
+            "release_ms": 150.0,
+            "mix": 1.0
+          }
+        }
+      }
+    ],
+    "out": {
+      "gain": 1.0,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
-      "id": 53,
+      "id": 49,
       "name": "Pad",
-      "instrument": 21,
+      "rack": 1,
       "voice": {
         "dynamics": 0.72
       },
       "launch": [
         {
-          "node": 29,
+          "node": 25,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 54,
-          "node": 29,
+          "id": 50,
+          "node": 25,
           "start_step": 0,
           "length_steps": 496,
           "phase": "song"
@@ -2391,30 +2673,30 @@
       ]
     },
     {
-      "id": 55,
+      "id": 51,
       "name": "Glass",
-      "instrument": 22,
+      "rack": 2,
       "launch": [
         {
-          "node": 35,
+          "node": 31,
           "phase": "song"
         },
         {
-          "node": 39,
+          "node": 35,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 56,
-          "node": 35,
+          "id": 52,
+          "node": 31,
           "start_step": 64,
           "length_steps": 192,
           "phase": "song"
         },
         {
-          "id": 57,
-          "node": 39,
+          "id": 53,
+          "node": 35,
           "start_step": 256,
           "length_steps": 192,
           "phase": "song"
@@ -2422,22 +2704,22 @@
       ]
     },
     {
-      "id": 58,
+      "id": 54,
       "name": "Chimes",
-      "instrument": 23,
+      "rack": 3,
       "voice": {
         "dynamics": 0.72
       },
       "launch": [
         {
-          "node": 40,
+          "node": 36,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 59,
-          "node": 40,
+          "id": 55,
+          "node": 36,
           "start_step": 128,
           "length_steps": 320,
           "phase": "song"
@@ -2445,22 +2727,22 @@
       ]
     },
     {
-      "id": 60,
+      "id": 56,
       "name": "Cello",
-      "instrument": 24,
+      "rack": 4,
       "voice": {
         "dynamics": 0.84
       },
       "launch": [
         {
-          "node": 43,
+          "node": 39,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 61,
-          "node": 43,
+          "id": 57,
+          "node": 39,
           "start_step": 64,
           "length_steps": 416,
           "phase": "song"
@@ -2468,22 +2750,22 @@
       ]
     },
     {
-      "id": 62,
+      "id": 58,
       "name": "Pulse",
-      "instrument": 25,
+      "rack": 6,
       "voice": {
         "dynamics": 0.82
       },
       "launch": [
         {
-          "node": 46,
+          "node": 42,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 63,
-          "node": 46,
+          "id": 59,
+          "node": 42,
           "start_step": 192,
           "length_steps": 256,
           "phase": "song"
@@ -2491,22 +2773,22 @@
       ]
     },
     {
-      "id": 64,
+      "id": 60,
       "name": "Dust",
-      "instrument": 26,
+      "rack": 7,
       "voice": {
         "dynamics": 0.72
       },
       "launch": [
         {
-          "node": 49,
+          "node": 45,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 65,
-          "node": 49,
+          "id": 61,
+          "node": 45,
           "start_step": 192,
           "length_steps": 256,
           "phase": "song"
@@ -2516,22 +2798,22 @@
   ],
   "sections": [
     {
-      "id": 66,
+      "id": 62,
       "name": "Nave",
       "length_steps": 128
     },
     {
-      "id": 67,
+      "id": 63,
       "name": "Refraction",
       "length_steps": 128
     },
     {
-      "id": 68,
+      "id": 64,
       "name": "Resonance",
       "length_steps": 128
     },
     {
-      "id": 69,
+      "id": 65,
       "name": "Stillness",
       "length_steps": 128
     }
@@ -2539,411 +2821,61 @@
   "instances": [
     {
       "id": 1,
-      "section": 66,
+      "section": 62,
       "start_step": 0
     },
     {
       "id": 2,
-      "section": 67,
+      "section": 63,
       "start_step": 128
     },
     {
       "id": 3,
-      "section": 68,
+      "section": 64,
       "start_step": 256
     },
     {
       "id": 4,
-      "section": 69,
+      "section": 65,
       "start_step": 384
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 1.0,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 17,
-          "name": "Tape Warmth",
-          "bypassed": false,
-          "kind": {
-            "type": "drive",
-            "patch": {
-              "mode": "tape",
-              "drive": 0.14,
-              "asymmetry": 0.0,
-              "tone_hz": 12000.0,
-              "output_db": 0.0,
-              "mix": 0.55
-            }
-          }
-        },
-        {
-          "id": 18,
-          "name": "Cathedral Glue",
-          "bypassed": false,
-          "kind": {
-            "type": "compressor",
-            "patch": {
-              "threshold_db": -15.5,
-              "ratio": 1.75,
-              "attack_ms": 30.0,
-              "release_ms": 240.0,
-              "makeup_db": 1.4,
-              "mix": 0.8
-            }
-          }
-        },
-        {
-          "id": 19,
-          "name": "Master Tone",
-          "bypassed": false,
-          "kind": {
-            "type": "eq",
-            "patch": {
-              "hpf_hz": 26.0,
-              "low_db": 0.8,
-              "mid_db": -0.8,
-              "mid_hz": 3200.0,
-              "mid_q": 0.75,
-              "high_db": 0.5
-            }
-          }
-        },
-        {
-          "id": 20,
-          "name": "Master Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -1.5,
-              "input_drive_db": 1.6,
-              "release_ms": 150.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 1,
-        "name": "Pad",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.94,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 12,
-            "name": "Pad Chorus",
-            "bypassed": false,
-            "kind": {
-              "type": "chorus",
-              "patch": {
-                "rate_hz": 0.3,
-                "depth": 0.56,
-                "width": 0.95,
-                "mix": 0.46
-              }
-            }
-          },
-          {
-            "id": 13,
-            "name": "Pad Air",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 130.0,
-                "low_db": -0.8,
-                "mid_db": -1.0,
-                "mid_hz": 2800.0,
-                "mid_q": 0.9,
-                "high_db": 1.2
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 7,
-            "amount": 0.54
-          }
-        ]
-      },
-      {
-        "id": 2,
-        "name": "Glass",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.8,
-          "pan": -0.2
-        },
-        "inserts": [
-          {
-            "id": 14,
-            "name": "Glass Silk",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 180.0,
-                "low_db": 0.0,
-                "mid_db": -2.8,
-                "mid_hz": 3200.0,
-                "mid_q": 1.1,
-                "high_db": -1.0
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 6,
-            "amount": 0.44
-          },
-          {
-            "target": 7,
-            "amount": 0.48
-          }
-        ]
-      },
-      {
-        "id": 3,
-        "name": "Chimes",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.38
-        },
-        "inserts": [
-          {
-            "id": 15,
-            "name": "Chime Silk",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 240.0,
-                "low_db": -1.0,
-                "mid_db": -3.2,
-                "mid_hz": 3800.0,
-                "mid_q": 1.2,
-                "high_db": -1.2
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 6,
-            "amount": 0.5
-          },
-          {
-            "target": 7,
-            "amount": 0.56
-          }
-        ]
-      },
-      {
-        "id": 4,
-        "name": "Cello",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 16,
-            "name": "Cello Warm",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 30.0,
-                "low_db": 1.5,
-                "mid_db": -1.5,
-                "mid_hz": 650.0,
-                "mid_q": 0.8,
-                "high_db": 0.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 5,
-        "name": "Micro",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.64,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 6,
-            "amount": 0.25
-          },
-          {
-            "target": 7,
-            "amount": 0.14
-          }
-        ]
-      },
-      {
-        "id": 6,
-        "name": "Tap",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.64,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 8,
-            "name": "Tap 5/16",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 5.0,
-                "feedback": 0.47,
-                "mix": 1.0
-              }
-            }
-          },
-          {
-            "id": 9,
-            "name": "Tap HPF",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 260.0,
-                "low_db": -2.0,
-                "mid_db": -1.5,
-                "mid_hz": 3200.0,
-                "mid_q": 1.0,
-                "high_db": -2.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 7,
-        "name": "Cathedral",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.76,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 10,
-            "name": "Vault Verb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.92,
-                "decay_seconds": 5.8,
-                "damping_hz": 3200.0,
-                "predelay_ms": 28.0,
-                "mix": 1.0,
-                "width": 0.96
-              }
-            }
-          },
-          {
-            "id": 11,
-            "name": "Vault HPF",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 190.0,
-                "low_db": -3.0,
-                "mid_db": -1.5,
-                "mid_hz": 3000.0,
-                "mid_q": 0.9,
-                "high_db": -0.5
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [],
   "modulations": [
     {
-      "id": 70,
+      "id": 66,
       "name": "Vault Bloom",
       "target": {
         "kind": "macro",
         "index": 0
       },
-      "node": 50
+      "node": 46
     },
     {
-      "id": 71,
+      "id": 67,
       "name": "Glass Tap Swell",
       "target": {
         "kind": "send",
-        "channel": {
-          "kind": "channel",
+        "rack": {
+          "kind": "rack",
           "id": 2
         },
-        "target": 6
+        "target": 8
       },
-      "node": 51
+      "node": 47
     },
     {
-      "id": 72,
+      "id": 68,
       "name": "Pad Vault Swell",
       "target": {
         "kind": "send",
-        "channel": {
-          "kind": "channel",
+        "rack": {
+          "kind": "rack",
           "id": 1
         },
-        "target": 7
+        "target": 9
       },
-      "node": 52
+      "node": 48
     }
   ],
   "macros": [
@@ -2955,7 +2887,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 21,
+            "rack": 1,
             "zone": 1,
             "module": 4,
             "param": "cutoff"
@@ -2966,11 +2898,11 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 3
             },
-            "target": 7
+            "target": 9
           },
           "min": 0.36,
           "max": 0.78
@@ -2978,11 +2910,11 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 2
             },
-            "target": 7
+            "target": 9
           },
           "min": 0.32,
           "max": 0.68
@@ -2990,7 +2922,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 10,
+            "device": 12,
             "param": "damping"
           },
           "min": 0.4004679,
@@ -3006,7 +2938,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 22,
+            "rack": 2,
             "zone": 1,
             "module": 3,
             "param": "cutoff"
@@ -3017,7 +2949,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 23,
+            "rack": 3,
             "zone": 1,
             "module": 3,
             "param": "cutoff"
@@ -3028,7 +2960,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 14,
+            "device": 16,
             "param": "high"
           },
           "min": 0.35416666,
@@ -3037,7 +2969,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 15,
+            "device": 17,
             "param": "high"
           },
           "min": 0.33333334,
@@ -3053,7 +2985,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 8,
+            "device": 10,
             "param": "feedback"
           },
           "min": 0.25,
@@ -3061,10 +2993,10 @@
         },
         {
           "target": {
-            "kind": "channel",
-            "channel": {
-              "kind": "channel",
-              "id": 6
+            "kind": "out",
+            "rack": {
+              "kind": "rack",
+              "id": 8
             },
             "param": "gain"
           },
@@ -3074,7 +3006,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 9,
+            "device": 11,
             "param": "high"
           },
           "min": 0.33333334,
@@ -3090,7 +3022,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 24,
+            "rack": 4,
             "zone": 1,
             "module": 4,
             "param": "cutoff"
@@ -3101,7 +3033,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 24,
+            "rack": 4,
             "zone": 1,
             "module": 3,
             "param": "level"
@@ -3112,7 +3044,7 @@
         {
           "target": {
             "kind": "effect",
-            "device": 16,
+            "device": 18,
             "param": "low"
           },
           "min": 0.45833334,

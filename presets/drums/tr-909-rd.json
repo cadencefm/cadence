@@ -28,8 +28,8 @@
             "kind": {
               "type": "noise",
               "color": "white",
-              "highpass_hz": 3000.0,
-              "lowpass_hz": 18500.0,
+              "highpass_hz": 2600.0,
+              "lowpass_hz": 17800.0,
               "level": 1.0
             }
           },
@@ -41,9 +41,9 @@
               "mode": "adsr",
               "attack_ms": 0.1,
               "hold_ms": 0.0,
-              "decay_ms": 19.0,
+              "decay_ms": 18.0,
               "sustain": 0.0,
-              "release_ms": 6.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 0.0,
               "bursts": 1,
@@ -61,149 +61,96 @@
           },
           {
             "id": 4,
-            "name": "Ping 4.27k",
+            "name": "Bell Bar",
+            "kind": {
+              "type": "resonator",
+              "mode": "bar",
+              "pitch_tracking": "fixed",
+              "tune_semitones": 0.0,
+              "fine_cents": 0.0,
+              "fixed_hz": 890.0,
+              "structure": 0.56,
+              "decay_ms": 680.0,
+              "brightness": 0.8,
+              "position": 0.3,
+              "mix": 1.0
+            }
+          },
+          {
+            "id": 5,
+            "name": "Bow Plate",
+            "kind": {
+              "type": "resonator",
+              "mode": "plate",
+              "pitch_tracking": "fixed",
+              "tune_semitones": 0.0,
+              "fine_cents": 0.0,
+              "fixed_hz": 535.0,
+              "structure": 0.62,
+              "decay_ms": 2200.0,
+              "brightness": 0.84,
+              "position": 0.48,
+              "mix": 1.0
+            }
+          },
+          {
+            "id": 6,
+            "name": "Metallic Ping",
             "kind": {
               "type": "vco",
               "waveform": "sine",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 90.0,
-              "level": 0.85,
+              "phase_deg": 0.0,
+              "level": 0.52,
               "pitch_tracking": "fixed",
               "fixed_hz": 4270.0,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
+              "unison_voices": 4,
+              "unison_detune_cents": 34.0,
               "unison_width": 0.0
             }
           },
           {
-            "id": 5,
-            "name": "Ping Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 32.0,
-              "sustain": 0.0,
-              "release_ms": 8.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 6,
-            "name": "Ping VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
             "id": 7,
-            "name": "Ride Bow A",
+            "name": "Ping Mod",
             "kind": {
-              "type": "resonator",
-              "mode": "plate",
-              "pitch_tracking": "fixed",
+              "type": "vco",
+              "waveform": "triangle",
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
-              "fixed_hz": 620.0,
-              "structure": 0.5,
-              "decay_ms": 1950.0,
-              "brightness": 0.74,
-              "position": 0.56,
-              "mix": 1.0
+              "pulse_width": 0.5,
+              "phase_deg": 0.0,
+              "level": 1.0,
+              "pitch_tracking": "fixed",
+              "fixed_hz": 6540.0,
+              "unison_voices": 3,
+              "unison_detune_cents": 28.0,
+              "unison_width": 0.0
             }
           },
           {
             "id": 8,
-            "name": "Ride Mid B",
+            "name": "Bronze Air",
             "kind": {
-              "type": "resonator",
-              "mode": "plate",
-              "pitch_tracking": "fixed",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "fixed_hz": 762.0,
-              "structure": 0.5,
-              "decay_ms": 1850.0,
-              "brightness": 0.77,
-              "position": 0.63,
-              "mix": 1.0
+              "type": "noise",
+              "color": "white",
+              "highpass_hz": 6200.0,
+              "lowpass_hz": 17200.0,
+              "level": 0.86
             }
           },
           {
             "id": 9,
-            "name": "Ride Bell C",
-            "kind": {
-              "type": "resonator",
-              "mode": "plate",
-              "pitch_tracking": "fixed",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "fixed_hz": 1022.0,
-              "structure": 0.49,
-              "decay_ms": 1750.0,
-              "brightness": 0.8,
-              "position": 0.66,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 10,
-            "name": "Ride Silver D",
-            "kind": {
-              "type": "resonator",
-              "mode": "plate",
-              "pitch_tracking": "fixed",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "fixed_hz": 1340.0,
-              "structure": 0.48,
-              "decay_ms": 1600.0,
-              "brightness": 0.82,
-              "position": 0.68,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 11,
-            "name": "Ride Shimmer",
-            "kind": {
-              "type": "noise",
-              "color": "pink",
-              "highpass_hz": 20.0,
-              "lowpass_hz": 110.0,
-              "level": 1.0
-            }
-          },
-          {
-            "id": 12,
-            "name": "Glass Air",
-            "kind": {
-              "type": "noise",
-              "color": "white",
-              "highpass_hz": 7600.0,
-              "lowpass_hz": 19000.0,
-              "level": 1.0
-            }
-          },
-          {
-            "id": 13,
-            "name": "Air Env",
+            "name": "Wash Env",
             "kind": {
               "type": "env",
               "mode": "adsr",
-              "attack_ms": 0.2,
+              "attack_ms": 0.4,
               "hold_ms": 0.0,
-              "decay_ms": 1550.0,
+              "decay_ms": 1900.0,
               "sustain": 0.0,
-              "release_ms": 45.0,
+              "release_ms": 20.0,
               "trigger_mode": "one_shot",
               "delay_ms": 0.0,
               "bursts": 1,
@@ -211,8 +158,8 @@
             }
           },
           {
-            "id": 14,
-            "name": "Air VCA",
+            "id": 10,
+            "name": "Wash VCA",
             "kind": {
               "type": "vca",
               "gain": 1.0,
@@ -220,36 +167,23 @@
             }
           },
           {
-            "id": 15,
-            "name": "EPROM Tape",
-            "kind": {
-              "type": "drive",
-              "mode": "tape",
-              "drive": 0.45,
-              "asymmetry": 0.0,
-              "tone_hz": 18000.0,
-              "output_db": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 16,
-            "name": "6-Bit EPROM",
+            "id": 11,
+            "name": "6-Bit ROM",
             "kind": {
               "type": "lofi",
               "bits": 6.3,
-              "rate_hz": 35500.0,
-              "mix": 0.84
+              "rate_hz": 32000.0,
+              "mix": 0.72
             }
           },
           {
-            "id": 17,
+            "id": 12,
             "name": "Ride HPF",
             "kind": {
               "type": "filter",
               "mode": "high_pass",
-              "cutoff_hz": 920.0,
-              "resonance": 0.05,
+              "cutoff_hz": 1650.0,
+              "resonance": 0.08,
               "drive": 0.0,
               "key_tracking": 0.0,
               "vel_amount": 0.0,
@@ -257,37 +191,11 @@
             }
           },
           {
-            "id": 18,
-            "name": "Ride Env",
-            "kind": {
-              "type": "env",
-              "mode": "hold_decay",
-              "attack_ms": 0.1,
-              "hold_ms": 495.0,
-              "decay_ms": 760.0,
-              "sustain": 0.0,
-              "release_ms": 90.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 19,
-            "name": "Ride VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 20,
+            "id": 13,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 4.305757,
+              "gain_db": 7.3957567,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -314,193 +222,97 @@
             "id": 3,
             "from_module": 3,
             "from_port": "out",
-            "to_module": 7,
+            "to_module": 4,
             "to_port": "in",
-            "amount": 0.78
+            "amount": 1.1
           },
           {
             "id": 4,
             "from_module": 3,
             "from_port": "out",
-            "to_module": 8,
+            "to_module": 5,
             "to_port": "in",
-            "amount": 1.25
+            "amount": 1.15
           },
           {
             "id": 5,
-            "from_module": 3,
+            "from_module": 7,
             "from_port": "out",
-            "to_module": 9,
-            "to_port": "in",
-            "amount": 1.4
+            "to_module": 6,
+            "to_port": "fm_in",
+            "amount": 0.48
           },
           {
             "id": 6,
-            "from_module": 3,
+            "from_module": 6,
             "from_port": "out",
             "to_module": 10,
             "to_port": "in",
-            "amount": 1.45
-          },
-          {
-            "id": 7,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 7,
-            "to_port": "pitch_cv",
-            "amount": 0.36
-          },
-          {
-            "id": 8,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 8,
-            "to_port": "pitch_cv",
-            "amount": -0.34
-          },
-          {
-            "id": 9,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 9,
-            "to_port": "pitch_cv",
             "amount": 0.38
           },
           {
-            "id": 10,
-            "from_module": 11,
+            "id": 7,
+            "from_module": 8,
             "from_port": "out",
             "to_module": 10,
-            "to_port": "pitch_cv",
-            "amount": -0.35
-          },
-          {
-            "id": 11,
-            "from_module": 4,
-            "from_port": "out",
-            "to_module": 6,
             "to_port": "in",
-            "amount": 0.45
+            "amount": 0.74
           },
           {
-            "id": 12,
-            "from_module": 5,
+            "id": 8,
+            "from_module": 9,
             "from_port": "out",
-            "to_module": 6,
+            "to_module": 10,
             "to_port": "cv",
             "amount": 1.0
           },
           {
-            "id": 13,
-            "from_module": 12,
+            "id": 9,
+            "from_module": 3,
             "from_port": "out",
-            "to_module": 14,
+            "to_module": 11,
+            "to_port": "in",
+            "amount": 0.44
+          },
+          {
+            "id": 10,
+            "from_module": 4,
+            "from_port": "out",
+            "to_module": 11,
+            "to_port": "in",
+            "amount": 0.48
+          },
+          {
+            "id": 11,
+            "from_module": 5,
+            "from_port": "out",
+            "to_module": 11,
+            "to_port": "in",
+            "amount": 0.68
+          },
+          {
+            "id": 12,
+            "from_module": 10,
+            "from_port": "out",
+            "to_module": 11,
+            "to_port": "in",
+            "amount": 0.64
+          },
+          {
+            "id": 13,
+            "from_module": 11,
+            "from_port": "out",
+            "to_module": 12,
             "to_port": "in",
             "amount": 1.0
           },
           {
             "id": 14,
-            "from_module": 13,
+            "from_module": 12,
             "from_port": "out",
-            "to_module": 14,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 15,
-            "from_module": 7,
-            "from_port": "out",
-            "to_module": 15,
+            "to_module": 13,
             "to_port": "in",
-            "amount": 0.22
-          },
-          {
-            "id": 16,
-            "from_module": 8,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 0.8
-          },
-          {
-            "id": 17,
-            "from_module": 9,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 1.18
-          },
-          {
-            "id": 18,
-            "from_module": 10,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 1.28
-          },
-          {
-            "id": 19,
-            "from_module": 3,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 0.3
-          },
-          {
-            "id": 20,
-            "from_module": 6,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 0.22
-          },
-          {
-            "id": 21,
-            "from_module": 14,
-            "from_port": "out",
-            "to_module": 15,
-            "to_port": "in",
-            "amount": 0.32
-          },
-          {
-            "id": 22,
-            "from_module": 15,
-            "from_port": "out",
-            "to_module": 16,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 23,
-            "from_module": 16,
-            "from_port": "out",
-            "to_module": 17,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 24,
-            "from_module": 17,
-            "from_port": "out",
-            "to_module": 19,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 25,
-            "from_module": 18,
-            "from_port": "out",
-            "to_module": 19,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 26,
-            "from_module": 19,
-            "from_port": "out",
-            "to_module": 20,
-            "to_port": "in",
-            "amount": 0.84
+            "amount": 0.9
           }
         ]
       }
@@ -515,78 +327,10 @@
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 18,
-          "param": "decay"
+          "module": 5,
+          "param": "resonator_decay"
         },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 8,
-          "param": "fixed_hz"
-        },
-        "label": "Bow Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 9,
-          "param": "fixed_hz"
-        },
-        "label": "Shimmer Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 9,
-          "param": "brightness"
-        },
-        "label": "Bright"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 16,
-          "param": "sample_rate_hz"
-        },
-        "label": "Tune Clk"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 15
-        },
-        "label": "Bow"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 17
-        },
-        "label": "Shimmer"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 19
-        },
-        "label": "Stick Tip"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 21
-        },
-        "label": "Air"
+        "label": "RD Ring"
       }
     ]
   }

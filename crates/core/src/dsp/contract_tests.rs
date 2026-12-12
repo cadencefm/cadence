@@ -140,12 +140,11 @@ struct EffectCase {
 
 impl EffectCase {
     fn build(&self, sr: f64) -> ContractEffect {
-        let sr_u32 = sr as u32;
         match self.tag {
             EffectKindTag::Delay => {
-                ContractEffect::Delay(Box::new(Delay::with_max_seconds(sr_u32, 1.5)))
+                ContractEffect::Delay(Box::new(Delay::with_max_seconds(sr, 1.5)))
             }
-            EffectKindTag::Reverb => ContractEffect::Reverb(Box::new(Reverb::new(sr_u32))),
+            EffectKindTag::Reverb => ContractEffect::Reverb(Box::new(Reverb::new(sr))),
             EffectKindTag::Eq => ContractEffect::Eq(Box::new(Eq::new(sr))),
             EffectKindTag::Chorus => ContractEffect::Chorus(Box::new(Chorus::new(sr))),
             EffectKindTag::Drive => ContractEffect::Drive(Box::new(Drive::new(sr))),

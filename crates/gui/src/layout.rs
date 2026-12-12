@@ -1,261 +1,248 @@
-//! HiDPI pixel layout for Cadence's deck workspace.
+//! HiDPI pixel layout for Cadence's Binary Split Tree (BSP) tiled workspace.
 //!
-//! Mirrors `App::layout()` cleanly:
-//! - Top transport header bar
-//! - Main column: pinned wide decks stacked above the working deck (with breadcrumb trail)
-//! - Right tall dock: Bank / Mixer pinned decks
-//! - Bottom wide strip inside main column: Output oscilloscope deck
-//! - Bottom status/command/hints footer bar
-use crate::chrome::{DECK_FRAME_INSET_X, DECK_FRAME_INSET_Y};
+//! Computes exact tile `Rect`s and mutual-edge `SplitGutterRect`s directly from
+//! `FrameView::tile_tree`, plus pure auto-snap drop-zone classification (`drop_zone_for_point`)
+//! shared by both pointer drag-drop and the translucent snap preview overlay.
+use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
-use cadence_app::layout::{DeckKind, Layout, Shape, Spot};
-use cadence_app::view::{DeckView, FrameView};
+use crate::metrics::{effective_ui_scale, scaled_chrome_heights, LAYOUT_GAP};
+use crate::widgets::layout_stack::Dock;
+use cadence_app::layout::{
+    sanitize_ratio, DeckKind, DropZone, Layout, SplitAxis, SplitId, TileId, TileNode,
+};
+use cadence_app::view::FrameView;
 
-const GAP: f32 = 6.0;
-const HEADER_H: f32 = 54.0;
-const FOOTER_H: f32 = 56.0;
-const TRAIL_H: f32 = 22.0;
-const OUTPUT_H: f32 = 104.0;
-const DOCK_MIN_W: f32 = 760.0;
+const GAP: f32 = LAYOUT_GAP;
+/// Extra hit padding on each side of a visible split gutter for forgiving pointer grabs.
+const GUTTER_HIT_EXPAND_PX: f32 = 2.0;
+
+/// Logical geometry for one interactive mutual-edge split divider.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitGutterRect {
+    pub split_id: SplitId,
+    pub axis: SplitAxis,
+    /// Full parent split rect used to map pointer coordinates cleanly into `[0.0, 1.0]`.
+    pub split_bounds: Rect,
+    /// Interactive grab hitbox centered on the gap between the two split children.
+    pub hit_rect: Rect,
+    /// Visual divider strip inside the gap between the two split children.
+    pub visual_rect: Rect,
+}
 
 pub struct FrameLayoutRects {
     pub header: Rect,
     pub body: Rect,
     pub footer: Rect,
-    pub trail: Option<Rect>,
     pub decks: Vec<(usize, Rect)>,
+    pub gutters: Vec<SplitGutterRect>,
 }
 
-/// Actual logical inner pane dimensions derived from the live deck `Layout`,
-/// used to keep keyboard paging (`mixer_page_size`) and vertical detail scroll
-/// (`mixer_detail_rows`) aligned with rendered GPU deck geometry across resizes,
-/// zoom toggles, and DPI changes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewportPaneMetrics {
-    pub mixer_inner_w: f32,
-    pub mixer_inner_h: f32,
-}
-
-fn dock_width_for_kinds(body_w: f32, tall_kinds: impl IntoIterator<Item = DeckKind>) -> f32 {
-    if body_w < DOCK_MIN_W {
-        return 0.0;
-    }
-    let mut width = 0.0_f32;
-    for kind in tall_kinds {
-        let w = match kind {
-            DeckKind::Mixer => (body_w * 0.36).clamp(320.0, 540.0),
-            _ => (body_w * 0.24).clamp(240.0, 320.0),
-        };
-        width = width.max(w);
-    }
-    width.min(body_w * 0.48)
-}
-
-/// Compute actual logical inner width and height of the Mixer pane from `Layout`.
-pub fn compute_pane_metrics(layout: &Layout, viewport: Rect) -> ViewportPaneMetrics {
-    let (_, rest) = viewport.split_top(HEADER_H);
-    let (body_outer, _) = rest.split_bottom(FOOTER_H);
-    let body = body_outer.inset(GAP, GAP);
-
-    if layout.zoomed() {
-        return ViewportPaneMetrics {
-            mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0),
-            mixer_inner_h: (body.h - DECK_FRAME_INSET_Y).max(0.0),
-        };
-    }
-
-    let tall_kinds: Vec<DeckKind> = layout
-        .pinned()
-        .iter()
-        .filter(|d| d.kind.shape() == Shape::Tall)
-        .map(|d| d.kind)
-        .collect();
-    let dock_w = dock_width_for_kinds(body.w, tall_kinds.iter().copied());
-    let main_w = if dock_w > 0.0 {
-        (body.w - dock_w - GAP).max(0.0)
-    } else {
-        body.w
-    };
-    let mixer_docked = dock_w > 0.0 && tall_kinds.contains(&DeckKind::Mixer);
-    let mixer_outer_w = if mixer_docked { dock_w } else { main_w };
-
-    let mixer_outer_h = if mixer_docked {
-        let count = tall_kinds.len().max(1) as f32;
-        ((body.h - GAP * (count - 1.0).max(0.0)) / count).max(0.0)
-    } else {
-        let mut main_h = body.h;
-        let has_output = layout.pinned().iter().any(|d| d.kind == DeckKind::Output);
-        if has_output && main_w >= 460.0 && main_h >= 260.0 {
-            main_h = (main_h - OUTPUT_H - GAP).max(0.0);
+fn solve_tree(
+    node: &TileNode,
+    area: Rect,
+    tiles_out: &mut Vec<(TileId, Rect)>,
+    gutters_out: &mut Vec<SplitGutterRect>,
+) {
+    match node {
+        TileNode::Leaf(tile) => {
+            tiles_out.push((tile.id, area));
         }
-        let stacked_count = layout
-            .pinned()
-            .iter()
-            .filter(|d| d.kind.shape() != Shape::Tall && d.kind != DeckKind::Output)
-            .count();
-        if stacked_count > 0 {
-            let stack_est = (main_h * 0.44).max(120.0).min(main_h * 0.52);
-            (main_h - stack_est - TRAIL_H - GAP).max(0.0)
-        } else {
-            (main_h - TRAIL_H - 2.0).max(0.0)
+        TileNode::Split {
+            id,
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let r = sanitize_ratio(*ratio);
+            match axis {
+                SplitAxis::Horizontal => {
+                    let usable = (area.w - GAP).max(0.0);
+                    let w1 = (usable * r).round();
+                    let w2 = (usable - w1).max(0.0);
+                    let r1 = Rect::new(area.x, area.y, w1, area.h);
+                    let r2 = Rect::new(area.x + w1 + GAP, area.y, w2, area.h);
+                    let visual_rect = Rect::new(area.x + w1, area.y, GAP, area.h);
+                    let hit_rect = Rect::new(
+                        area.x + w1 - GUTTER_HIT_EXPAND_PX,
+                        area.y,
+                        GAP + GUTTER_HIT_EXPAND_PX * 2.0,
+                        area.h,
+                    );
+                    gutters_out.push(SplitGutterRect {
+                        split_id: *id,
+                        axis: *axis,
+                        split_bounds: area,
+                        hit_rect,
+                        visual_rect,
+                    });
+                    solve_tree(first, r1, tiles_out, gutters_out);
+                    solve_tree(second, r2, tiles_out, gutters_out);
+                }
+                SplitAxis::Vertical => {
+                    let usable = (area.h - GAP).max(0.0);
+                    let h1 = (usable * r).round();
+                    let h2 = (usable - h1).max(0.0);
+                    let r1 = Rect::new(area.x, area.y, area.w, h1);
+                    let r2 = Rect::new(area.x, area.y + h1 + GAP, area.w, h2);
+                    let visual_rect = Rect::new(area.x, area.y + h1, area.w, GAP);
+                    let hit_rect = Rect::new(
+                        area.x,
+                        area.y + h1 - GUTTER_HIT_EXPAND_PX,
+                        area.w,
+                        GAP + GUTTER_HIT_EXPAND_PX * 2.0,
+                    );
+                    gutters_out.push(SplitGutterRect {
+                        split_id: *id,
+                        axis: *axis,
+                        split_bounds: area,
+                        hit_rect,
+                        visual_rect,
+                    });
+                    solve_tree(first, r1, tiles_out, gutters_out);
+                    solve_tree(second, r2, tiles_out, gutters_out);
+                }
+            }
         }
-    };
-
-    ViewportPaneMetrics {
-        mixer_inner_w: (mixer_outer_w - DECK_FRAME_INSET_X).max(0.0),
-        mixer_inner_h: (mixer_outer_h - DECK_FRAME_INSET_Y).max(0.0),
     }
+}
+
+/// Look up the parent split's full logical bounding `Rect` for live gutter resize dragging.
+pub fn split_bounds_in_viewport(
+    frame: &FrameView,
+    viewport: Rect,
+    split_id: SplitId,
+) -> Option<(SplitAxis, Rect)> {
+    let layout = compute_layout(frame, viewport);
+    layout
+        .gutters
+        .into_iter()
+        .find(|g| g.split_id == split_id)
+        .map(|g| (g.axis, g.split_bounds))
+}
+
+/// Classify a pointer position inside `tile_rect` into an auto-snap [`DropZone`]
+/// (outer 28% edges snap `Left/Right/Top/Bottom`, inner center performs `Swap`).
+pub fn drop_zone_for_point(tile_rect: Rect, x: f32, y: f32) -> DropZone {
+    if tile_rect.w <= 1.0 || tile_rect.h <= 1.0 {
+        return DropZone::Swap;
+    }
+    let rx = ((x - tile_rect.x) / tile_rect.w).clamp(0.0, 1.0);
+    let ry = ((y - tile_rect.y) / tile_rect.h).clamp(0.0, 1.0);
+    let edge = 0.28_f32;
+    let dl = rx;
+    let dr = 1.0 - rx;
+    let dt = ry;
+    let db = 1.0 - ry;
+    let min_edge = dl.min(dr).min(dt).min(db);
+    if min_edge > edge {
+        DropZone::Swap
+    } else if dl == min_edge {
+        DropZone::Left
+    } else if dr == min_edge {
+        DropZone::Right
+    } else if dt == min_edge {
+        DropZone::Top
+    } else {
+        DropZone::Bottom
+    }
+}
+
+/// Compute the translucent snap preview `Rect` inside `tile_rect` for a given [`DropZone`].
+pub fn drop_zone_preview_rect(tile_rect: Rect, zone: DropZone) -> Rect {
+    match zone {
+        DropZone::Left => Rect::new(tile_rect.x, tile_rect.y, tile_rect.w * 0.5, tile_rect.h),
+        DropZone::Right => Rect::new(
+            tile_rect.x + tile_rect.w * 0.5,
+            tile_rect.y,
+            tile_rect.w * 0.5,
+            tile_rect.h,
+        ),
+        DropZone::Top => Rect::new(tile_rect.x, tile_rect.y, tile_rect.w, tile_rect.h * 0.5),
+        DropZone::Bottom => Rect::new(
+            tile_rect.x,
+            tile_rect.y + tile_rect.h * 0.5,
+            tile_rect.w,
+            tile_rect.h * 0.5,
+        ),
+        DropZone::Swap => tile_rect.inset(4.0, 4.0),
+    }
+}
+
+/// Project only displayed tiles. A maximized lens must never replace its
+/// hidden siblings' dimensions with those of the whole window.
+fn visible_tiles(
+    tree: &TileNode,
+    maximized: Option<TileId>,
+    body: Rect,
+    gutters: &mut Vec<SplitGutterRect>,
+) -> Vec<(TileId, Rect)> {
+    if let Some(id) = maximized {
+        return vec![(id, body)];
+    }
+    let mut tiles = Vec::new();
+    solve_tree(tree, body, &mut tiles, gutters);
+    tiles
+}
+
+fn pane_metrics(
+    layout: &Layout,
+    viewport: Rect,
+    ui_scale: f32,
+) -> impl Iterator<Item = (TileId, f32, f32)> {
+    let (_, body, _) = split_chrome(viewport, ui_scale);
+    let inset_y = deck_frame_inset_y_scaled(ui_scale);
+    let scale = effective_ui_scale(viewport, ui_scale);
+    let maximized = layout.zoomed().then_some(layout.focus());
+    visible_tiles(layout.root(), maximized, body, &mut Vec::new())
+        .into_iter()
+        .map(move |(id, rect)| {
+            let width = (rect.w - DECK_FRAME_INSET_X).max(0.0) / scale;
+            let height = (rect.h - inset_y).max(0.0) / scale;
+            (id, width, height)
+        })
+}
+
+/// Native redraws and control-socket pointer frames use the same tile geometry.
+pub fn apply_pane_metrics(app: &mut cadence_app::App, viewport: Rect) {
+    crate::overlays::update_inspection_viewport(app, viewport);
+    for (tile, width, height) in pane_metrics(app.layout(), viewport, app.config().ui_scale) {
+        match app.layout().deck(tile).map(|d| d.kind) {
+            Some(DeckKind::Mixer) => {
+                crate::decks::mixer::update_mixer_viewport(app, tile, width, height)
+            }
+            Some(DeckKind::Bank) => {
+                crate::decks::bank::update_bank_viewport(app, tile, width, height)
+            }
+            Some(DeckKind::Macros) => {
+                crate::decks::macros::update_macros_viewport(app, tile, width, height)
+            }
+            _ => {}
+        }
+    }
+    app.sync_viewport_metrics();
+}
+
+/// Use identical workspace bounds when measuring visible rows and painting tiles.
+fn split_chrome(viewport: Rect, ui_scale: f32) -> (Rect, Rect, Rect) {
+    let (header_h, footer_h) = scaled_chrome_heights(ui_scale, viewport.h);
+    let mut root = Dock::new(viewport);
+    let header = root.top(header_h);
+    let footer = root.bottom(footer_h);
+    (header, root.center().inset(GAP, GAP), footer)
 }
 
 pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
-    let (header, rest) = viewport.split_top(HEADER_H);
-    let (body_outer, footer) = rest.split_bottom(FOOTER_H);
-    let body = body_outer.inset(GAP, GAP);
+    let (header, body, footer) = split_chrome(viewport, frame.chrome.ui_scale);
 
-    if frame.zoomed {
-        let decks = frame
-            .decks
-            .iter()
-            .enumerate()
-            .find(|(_, d)| d.spot == frame.focused)
-            .map(|(i, _)| vec![(i, body)])
-            .unwrap_or_default();
-        return FrameLayoutRects {
-            header,
-            body,
-            footer,
-            trail: None,
-            decks,
-        };
-    }
+    let mut gutters = Vec::new();
+    let maximized = frame.zoomed.then_some(frame.focused);
+    let raw_tiles = visible_tiles(&frame.tile_tree, maximized, body, &mut gutters);
 
-    let tall: Vec<usize> = frame
-        .decks
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.pinned && d.shape == Shape::Tall)
-        .map(|(i, _)| i)
-        .collect();
-    let dock_w = dock_width_for_kinds(body.w, tall.iter().map(|&i| frame.decks[i].kind));
-    let docking = dock_w > 0.0;
-
-    let (mut main, dock_rect) = if dock_w > 0.0 {
-        let (l, r) = body.split_right(dock_w);
-        (Rect::new(l.x, l.y, (l.w - GAP).max(0.0), l.h), Some(r))
-    } else {
-        (body, None)
-    };
-
-    let mut decks = Vec::new();
-
-    // Bottom Output deck inside the main column.
-    if let Some((idx, _)) = frame
-        .decks
-        .iter()
-        .enumerate()
-        .find(|(_, d)| d.pinned && d.kind == DeckKind::Output)
-    {
-        if main.w >= 460.0 && main.h >= 260.0 {
-            let (top, out_rect) = main.split_bottom(OUTPUT_H);
-            main = Rect::new(top.x, top.y, top.w, (top.h - GAP).max(0.0));
-            decks.push((idx, out_rect));
-        }
-    }
-
-    // Docked right tall decks.
-    if let Some(dock) = dock_rect {
-        let count = tall.len() as f32;
-        let total_gaps = GAP * (count - 1.0).max(0.0);
-        let share = ((dock.h - total_gaps) / count.max(1.0)).max(0.0);
-        let mut y = dock.y;
-        for (n, &idx) in tall.iter().enumerate() {
-            let h = if n + 1 == tall.len() {
-                (dock.bottom() - y).max(0.0)
-            } else {
-                share
-            };
-            decks.push((idx, Rect::new(dock.x, y, dock.w, h)));
-            y += h + GAP;
-        }
-    }
-
-    // Stacked pinned wide decks + optional working deck in main column.
-    let stacked: Vec<usize> = frame
-        .decks
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.pinned && d.shape != Shape::Tall && d.kind != DeckKind::Output)
-        .map(|(i, _)| i)
-        .collect();
-
-    let working_idx = frame
-        .decks
-        .iter()
-        .enumerate()
-        .find(|(_, d)| !d.pinned && d.spot == Spot::Working)
-        .map(|(i, _)| i)
-        .or_else(|| {
-            if !docking {
-                tall.iter()
-                    .copied()
-                    .find(|&i| frame.decks[i].spot == frame.focused)
-            } else {
-                None
-            }
-        });
-
-    let mut trail = None;
-    if let Some(w_idx) = working_idx {
-        let mut y = main.y;
-        if !stacked.is_empty() {
-            let max_stack = (main.h * 0.48).max(120.0);
-            let per_deck: Vec<f32> = stacked
-                .iter()
-                .map(|&i| match &frame.decks[i].view {
-                    DeckView::Arrange(a) if a.evaluated.is_none() => {
-                        let lane_rows = a.lanes.len() as f32
-                            + a.lanes.iter().filter(|l| l.override_info.is_some()).count() as f32;
-                        (62.0 + lane_rows * 28.0).clamp(130.0_f32.min(max_stack), max_stack)
-                    }
-                    _ => max_stack / stacked.len() as f32,
-                })
-                .collect();
-            let total_wanted: f32 = per_deck.iter().sum::<f32>() + GAP * (stacked.len() as f32);
-            let scale = if total_wanted > max_stack {
-                max_stack / total_wanted
-            } else {
-                1.0
-            };
-            for (&idx, &wanted) in stacked.iter().zip(&per_deck) {
-                let h = (wanted * scale).max(72.0);
-                decks.push((idx, Rect::new(main.x, y, main.w, h)));
-                y += h + GAP;
-            }
-        }
-        let remaining = (main.bottom() - y).max(0.0);
-        if remaining > TRAIL_H + 40.0 {
-            trail = Some(Rect::new(main.x, y, main.w, TRAIL_H));
-            y += TRAIL_H + 2.0;
-            decks.push((
-                w_idx,
-                Rect::new(main.x, y, main.w, (main.bottom() - y).max(0.0)),
-            ));
-        } else {
-            decks.push((w_idx, Rect::new(main.x, y, main.w, remaining)));
-        }
-    } else if !stacked.is_empty() {
-        let count = stacked.len() as f32;
-        let total_gaps = GAP * (count - 1.0).max(0.0);
-        let share = ((main.h - total_gaps) / count.max(1.0)).max(0.0);
-        let mut y = main.y;
-        for (n, &idx) in stacked.iter().enumerate() {
-            let h = if n + 1 == stacked.len() {
-                (main.bottom() - y).max(0.0)
-            } else {
-                share
-            };
-            decks.push((idx, Rect::new(main.x, y, main.w, h)));
-            y += h + GAP;
+    let mut decks = Vec::with_capacity(raw_tiles.len());
+    for (tile_id, rect) in raw_tiles {
+        if let Some(idx) = frame.decks.iter().position(|d| d.id == tile_id) {
+            decks.push((idx, rect));
         }
     }
 
@@ -263,41 +250,156 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
         header,
         body,
         footer,
-        trail,
         decks,
+        gutters,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decks::mixer::{mixer_bank_capacity, mixer_detail_visible_rows};
-    use cadence_app::layout::Deck;
+    use cadence_app::layout::{Deck, Target, WorkspacePreset};
 
     #[test]
-    fn pane_metrics_reflect_docked_and_zoomed_mixer_widths() {
-        let viewport = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        let mut layout = Layout::new(
-            vec![
-                Deck::song(DeckKind::Arrange),
-                Deck::song(DeckKind::Mixer),
-                Deck::song(DeckKind::Output),
-            ],
+    fn drop_zone_classification_matches_edges_and_center_swap() {
+        let r = Rect::new(100.0, 100.0, 400.0, 300.0);
+        assert_eq!(drop_zone_for_point(r, 120.0, 250.0), DropZone::Left);
+        assert_eq!(drop_zone_for_point(r, 480.0, 250.0), DropZone::Right);
+        assert_eq!(drop_zone_for_point(r, 300.0, 120.0), DropZone::Top);
+        assert_eq!(drop_zone_for_point(r, 300.0, 385.0), DropZone::Bottom);
+        assert_eq!(drop_zone_for_point(r, 300.0, 250.0), DropZone::Swap);
+    }
+
+    #[test]
+    fn compute_pane_metrics_uses_actual_bsp_mixer_tile_dimensions() {
+        let layout = Layout::from_preset(
+            WorkspacePreset::Mix,
+            Deck::new(DeckKind::Pattern, Target::Song),
             None,
         );
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let mixer = layout.find_kind(DeckKind::Mixer).unwrap();
+        let (_, width, height) = pane_metrics(&layout, vp, crate::metrics::UI_SCALE_DEFAULT)
+            .find(|&(tile, _, _)| tile == mixer)
+            .unwrap();
+        assert!(width > 1000.0);
+        assert!(height > 300.0 && height < 600.0);
+    }
 
-        let docked = compute_pane_metrics(&layout, viewport);
-        // Body is 1440 - 12 = 1428; docked Mixer is 36% = 514.08 -> inner 499.08 -> 3 bank + pinned Master + rails for 14ch.
-        let docked_slots = mixer_bank_capacity(docked.mixer_inner_w, 14, true);
-        assert_eq!(docked_slots, 3);
-        assert!(mixer_detail_visible_rows(docked.mixer_inner_h) >= 4);
+    #[test]
+    fn mixer_metrics_match_each_visible_split_and_preserve_hidden_tiles() {
+        use cadence_app::pointer::WorkspaceOp;
+        let mut app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            "mixer-panes.json".into(),
+        )
+        .unwrap();
+        app.apply_pointer_op(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+            .unwrap();
+        let first = app.layout().focus();
+        app.apply_pointer_op(WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Mixer),
+        })
+        .unwrap();
+        let second = app.layout().focus();
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
+        let split = compute_layout(&frame, viewport)
+            .gutters
+            .into_iter()
+            .find(|g| g.axis == SplitAxis::Horizontal)
+            .unwrap()
+            .split_id;
+        app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
+            .unwrap();
+        apply_pane_metrics(&mut app, viewport);
+        let wide_rows = app.mixer_ui().detail_rows();
+        assert!(app.mixer_ui().page_size() > 1);
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.mixer_ui().page_size(), 1);
+        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
+        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
+            .unwrap();
+        apply_pane_metrics(&mut app, viewport);
+        assert!(app.mixer_ui().detail_rows() > wide_rows);
+        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.mixer_ui().page_size(), 1);
+        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
+    }
 
-        layout.toggle_zoom();
-        let zoomed = compute_pane_metrics(&layout, viewport);
-        // Zoomed Mixer gets full body width 1428 - 15 = 1413 -> fits all 13 bank + pinned Master!
-        let zoomed_slots = mixer_bank_capacity(zoomed.mixer_inner_w, 14, true);
-        assert_eq!(zoomed_slots, 13);
-        assert!(zoomed.mixer_inner_w > docked.mixer_inner_w);
-        assert!(mixer_detail_visible_rows(zoomed.mixer_inner_h) >= 5);
+    #[test]
+    fn navigation_breadcrumbs_never_shift_workspace_tile_geometry() {
+        let app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            std::path::PathBuf::from("trail_reflow.json"),
+        )
+        .unwrap();
+        let snap = cadence_core::runtime::AudioSnapshot::default();
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+
+        let mut f_empty = app.frame_view(&snap, "");
+        f_empty.chrome.trail.clear();
+
+        let mut f_deep = f_empty.clone();
+        f_deep.chrome.trail = vec![
+            "SCORE".into(),
+            "MATERIAL RACK Motif".into(),
+            "SOUND RACK Saw".into(),
+        ];
+
+        let l_empty = compute_layout(&f_empty, vp);
+        let l_deep = compute_layout(&f_deep, vp);
+        assert_eq!(l_empty.body, l_deep.body);
+        assert_eq!(l_empty.decks, l_deep.decks);
+    }
+
+    #[test]
+    fn output_tile_defaults_compact_and_resizes_below_100px() {
+        let mut app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            std::path::PathBuf::from("output_resize.json"),
+        )
+        .unwrap();
+        app.apply(cadence_app::Action::SetMonitor { visible: true })
+            .unwrap();
+        let snap = cadence_core::runtime::AudioSnapshot::default();
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+
+        let frame = app.frame_view(&snap, "");
+        let rects = compute_layout(&frame, vp);
+        let output_rect = rects
+            .decks
+            .iter()
+            .find_map(|(i, r)| (frame.decks[*i].kind == DeckKind::Output).then_some(*r))
+            .expect("Output tile rect");
+        assert!(
+            output_rect.h <= 120.0,
+            "default Output tile height should be compact (<=120px), got {}",
+            output_rect.h
+        );
+
+        // Resize the root split gutter right up to MAX_SPLIT_RATIO (0.92) -> compact ~66px strip.
+        let root_split = rects.gutters[0].split_id;
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ResizeSplit {
+            split: root_split,
+            ratio: 0.95,
+        })
+        .unwrap();
+        let frame_min = app.frame_view(&snap, "");
+        let rects_min = compute_layout(&frame_min, vp);
+        let min_out = rects_min
+            .decks
+            .iter()
+            .find_map(|(i, r)| (frame_min.decks[*i].kind == DeckKind::Output).then_some(*r))
+            .expect("resized Output tile rect");
+        assert!(
+            min_out.h < 90.0 && min_out.h >= 55.0,
+            "minimum Output strip height should shrink cleanly under 90px, got {}",
+            min_out.h
+        );
     }
 }

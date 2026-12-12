@@ -1,0 +1,4 @@
+{"label":"Verse and Chorus pickup","actions":[{"op":"set_take_armed","armed":true},{"op":"play","playing":true}],"advance":"160 steps"}
+{"label":"Lead up an octave for bars 11–13","action":{"op":"launch","lane":35,"entry":{"node":13,"phase":"section"},"at":{"at":"now"}},"advance":"48 steps"}
+{"label":"Return to the written lead","action":{"op":"release","lane":35,"at":{"at":"now"}},"advance":"48 steps"}
+{"label":"Keep the performance journal","actions":[{"op":"set_take_armed","armed":false},{"op":"stop"},{"op":"save_take","path":"examples/meridian/takes/lead.take.jsonl"}]}

@@ -1,14 +1,13 @@
 //! Instrument `Patchbay` tab: Eurorack multi-column node-and-cable graph delegated
-//! strictly to [`crate::decks::cable_graph`] (SPOT) plus footer summary & compact live scope.
-use super::{draw_compact_scope_strip, module_tag_accent};
+//! strictly to [`crate::decks::cable_graph`] (SPOT) plus bottom selection inspector bar.
+use super::module_tag_accent;
 use crate::decks::cable_graph::{
-    audio_activity_norm, draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph,
-    CableNode,
+    draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use cadence_app::view::{PatchbayCableKind, PatchbayDeckView};
-use cadence_core::rack::ModuleKindTag;
+use cadence_app::view::{patchbay_input_port_y, PatchbayCableKind, PatchbayDeckView};
 
 pub(super) fn draw_patchbay_tab(
     dl: &mut DisplayList,
@@ -50,29 +49,66 @@ pub(super) fn draw_patchbay_tab(
     };
     draw_cable_legend(dl, legend_row, &legend, Some(&right_pill), theme);
 
+    // Precompute per-node color-coded left-edge input jacks and right-edge output jack sockets.
+    let node_input_jacks: Vec<Vec<Vec<(f32, Color)>>> = pb
+        .columns
+        .iter()
+        .map(|col| {
+            col.nodes
+                .iter()
+                .map(|node| {
+                    let count = node.incoming_ports.len();
+                    node.incoming_ports
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, &port)| {
+                            (
+                                patchbay_input_port_y(idx, count),
+                                cable_kind_color(PatchbayCableKind::from_port(port), theme),
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+
     // Map `PatchbayDeckView` cleanly onto `cable_graph.rs` SPOT types.
     let columns: Vec<CableColumn<'_>> = pb
         .columns
         .iter()
-        .map(|col| {
+        .enumerate()
+        .map(|(col_idx, col)| {
             let nodes = col
                 .nodes
                 .iter()
-                .map(|node| {
-                    let activity = match node.kind {
-                        ModuleKindTag::Env | ModuleKindTag::Lfo => node.activity.clamp(0.0, 1.0),
-                        _ => audio_activity_norm(node.activity),
-                    };
+                .enumerate()
+                .map(|(row_idx, node)| {
                     let mut cn = CableNode::new(
                         &node.name,
                         node.badge,
                         &node.detail,
                         module_tag_accent(node.kind, theme),
                     );
-                    cn.activity = activity;
+                    cn.activity = node.activity_norm;
                     cn.hot = node.hot;
                     cn.selected = node.selected;
+                    cn.bypassed = node.bypassed;
                     cn.in_path = node.in_path;
+                    cn.hit = Some(HitTarget::Rack(RackHit::PatchbayNode {
+                        col: node.col,
+                        row: node.row,
+                        module_id: node.module_id,
+                    }));
+                    cn.port_hits = Some((
+                        node.module_id,
+                        !node.incoming_ports.is_empty(),
+                        node.has_output,
+                    ));
+                    cn.input_jacks = node_input_jacks[col_idx][row_idx].as_slice();
+                    cn.output_jack = node
+                        .output_cable_kind
+                        .map(|out_kind| cable_kind_color(out_kind, theme));
                     cn
                 })
                 .collect();
@@ -84,10 +120,6 @@ pub(super) fn draw_patchbay_tab(
         .cables
         .iter()
         .map(|cable| {
-            let activity = match cable.kind {
-                PatchbayCableKind::Audio => audio_activity_norm(cable.activity),
-                _ => cable.activity.clamp(0.0, 1.0),
-            };
             CableEdge::new(
                 cable.from_col,
                 cable.from_row,
@@ -99,12 +131,17 @@ pub(super) fn draw_patchbay_tab(
             .with_label(Some(&cable.label))
             .with_dashed(cable.feedback)
             .with_selected(cable.selected)
-            .with_activity(activity)
+            .with_activity(cable.activity_norm)
             .with_ports(0.5, cable.to_port_y)
+            .with_hit(Some(HitTarget::Rack(RackHit::PatchbayCable {
+                cable_id: cable.cable_id,
+            })))
         })
         .collect();
 
-    let cable_graph = CableGraph::new(&columns, &edges, Some(pb.selected_col), pb.selected_row);
+    let cable_graph = CableGraph::new(&columns, &edges, Some(pb.selected_col), pb.selected_row)
+        .with_zoom(pb.viewport.horizontal, pb.viewport.vertical)
+        .with_scroll(pb.viewport.column, pb.viewport.row);
     draw_cable_graph(dl, graph_canvas, &cable_graph, theme);
 
     // Bottom footer strip: selected module/cable summary + compact live oscilloscope strip.
@@ -115,13 +152,7 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
     if area.is_empty() {
         return;
     }
-    let (info_rect, scope_rect) = if area.w >= 460.0 {
-        let sw = (area.w * 0.28).clamp(130.0, 240.0);
-        let (l, r) = area.split_right(sw);
-        (Rect::new(l.x, l.y, (l.w - 6.0).max(0.0), l.h), Some(r))
-    } else {
-        (area, None)
-    };
+    let info_rect = area;
 
     let cable_focused = pb.selected_cable.is_some();
     let accent = if cable_focused {
@@ -132,14 +163,18 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
     dl.panel(
         info_rect,
         if cable_focused {
-            accent.with_alpha(0.14)
+            theme.tint_surface(accent, 0.48)
         } else {
             theme.surface.recessed
         },
-        accent.with_alpha(if cable_focused { 0.85 } else { 0.45 }),
+        if cable_focused {
+            theme.focus_ring(accent)
+        } else {
+            theme.dimmed(accent, theme.opacity.muted)
+        },
         theme.radii.pill,
-        1.0,
-        0.0,
+        theme.stroke.hairline,
+        theme.glow.none,
     );
     dl.rounded(
         Rect::new(
@@ -158,57 +193,47 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
         (info_rect.w - 17.0).max(0.0),
         (info_rect.h - 6.0).max(0.0),
     );
-    dl.push_clip(inner);
-    let mut right_reserve = 0.0;
-    if pb.has_feedback && inner.w >= 160.0 {
-        let fb_text = format!("{} FEEDBACK", pb.feedback_badge);
-        let ffont = theme.font.small - 1.5;
-        let fw = (fb_text.chars().count() as f32 * theme.char_width(ffont) + 12.0).min(110.0);
-        let fr = Rect::new(
-            inner.right() - fw,
-            inner.y + ((inner.h - 16.0) * 0.5).max(0.0),
-            fw,
-            16.0_f32.min(inner.h),
-        );
-        dl.panel(
-            fr,
-            theme.accent.alert.with_alpha(0.18),
-            theme.accent.alert.with_alpha(0.85),
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
+    dl.with_clip(inner, |dl| {
+        let mut right_reserve = 0.0;
+        if pb.has_feedback && inner.w >= 160.0 {
+            let fb_text = format!("{} FEEDBACK", pb.feedback_badge);
+            let ffont = theme.font.micro;
+            let fw = (fb_text.chars().count() as f32 * theme.char_width(ffont) + 12.0).min(110.0);
+            let fr = Rect::new(
+                inner.right() - fw,
+                inner.y + ((inner.h - 16.0) * 0.5).max(0.0),
+                fw,
+                16.0_f32.min(inner.h),
+            );
+            let (fb_bg, fb_border, fb_fg) = theme.pill_colors(theme.accent.alert, false);
+            dl.panel(
+                fr,
+                fb_bg,
+                fb_border,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(fr, fb_text, ffont, true, fb_fg, TextAlign::Center);
+            right_reserve = fw + 8.0;
+        }
+
+        let text_w = (inner.w - right_reserve).max(0.0);
+        let cw = theme.char_width(theme.font.small);
+        let max_c = (text_w / cw).floor().max(4.0) as usize;
         dl.text(
-            fr,
-            fb_text,
-            ffont,
+            Rect::new(inner.x, inner.y, text_w, inner.h),
+            trim_label(&pb.selected_summary, max_c),
+            theme.font.small,
             true,
-            theme.accent.alert,
-            TextAlign::Center,
+            if cable_focused {
+                accent
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Left,
         );
-        right_reserve = fw + 8.0;
-    }
-
-    let text_w = (inner.w - right_reserve).max(0.0);
-    let cw = theme.char_width(theme.font.small);
-    let max_c = (text_w / cw).floor().max(4.0) as usize;
-    dl.text(
-        Rect::new(inner.x, inner.y, text_w, inner.h),
-        trim_label(&pb.selected_summary, max_c),
-        theme.font.small,
-        true,
-        if cable_focused {
-            accent
-        } else {
-            theme.text.primary
-        },
-        TextAlign::Left,
-    );
-    dl.pop_clip();
-
-    if let Some(sr) = scope_rect {
-        draw_compact_scope_strip(dl, sr, &pb.live_waveform, theme);
-    }
+    });
 }
 
 fn cable_kind_color(kind: PatchbayCableKind, theme: &Theme) -> Color {

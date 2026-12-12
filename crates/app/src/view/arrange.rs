@@ -2,12 +2,12 @@
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
 use cadence_core::material::{
-    ConductorSlots, ContextMode, Id, Node, PhaseMode, PlayedKind, Project, Section,
-    SectionInstance, Sheet, VoiceSlots,
+    ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
+    SectionInstance, Sheet, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::ChannelRef;
-use cadence_core::music::note_name;
-use cadence_core::params::ParamAddress;
+use cadence_core::mixer::RackRef;
+use cadence_core::music::{key_prefers_flats, note_name_in_key};
+use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
@@ -27,15 +27,22 @@ pub struct ArrangeBarView {
 
 #[derive(Clone, Debug)]
 pub struct ArrangeDeckView {
+    pub vertical_zoom: f32,
+    pub lane_scroll: Option<usize>,
     pub mode: ArrangeView,
     pub zoom: f32,
     pub song_bars: usize,
     pub page_start_step: usize,
     pub page_steps: usize,
+    pub default_steps_per_bar: u8,
+    pub default_steps_per_beat: u8,
     pub bars: Vec<ArrangeBarView>,
     pub cursor_step: u32,
     pub selected_lane: Option<Id>,
     pub playhead_step: Option<f64>,
+    /// Authoritative song playhead `(bar_1based, beat_1based, step_in_beat_1based)` resolved from
+    /// `project.bar_map()` independently of the currently paged `bars` viewport.
+    pub playhead_clock: Option<(usize, u32, u32)>,
     pub solo_audition: bool,
     pub playing: bool,
     pub focused: bool,
@@ -46,9 +53,126 @@ pub struct ArrangeDeckView {
     pub staging_active: bool,
     pub staged_boundary_step: Option<u64>,
     pub sections: Vec<SectionBand>,
+    /// Ordered unique section definitions for the collapsible `§ FORM` rail above the bar ruler.
+    pub form_cards: Vec<FormSectionCardView>,
+    /// Return/repeat arcs `(from_card_idx, to_card_idx)` where an earlier section returns later in form.
+    pub form_return_arcs: Vec<(usize, usize)>,
     pub pending_edit_bars: Vec<u64>,
     pub lanes: Vec<ArrangeLaneRow>,
+    pub selected_box: Option<((usize, usize), (u32, u32))>,
+    /// Group drag origins, one per authored block in this tile's selected visits.
+    pub selected_placements: Vec<(Id, usize, u32)>,
     pub evaluated: Option<ArrangeEvaluatedView>,
+    /// True when the active/hovered Material stage is a Transform/Variation that Score can compare.
+    pub compare_available: bool,
+    /// True when `Compare` transform input-vs-output overlay is actively enabled on Score.
+    pub compare_active: bool,
+    /// Human-readable transform comparison label (e.g. `"Compare: Chord Cell → Sparkle Arp"`).
+    pub compare_label: Option<String>,
+    /// Active input-vs-output comparison overlay rendered directly over the selected placement span.
+    pub compare_overlay: Option<Box<ScoreCompareOverlay>>,
+    /// Inline contextual bar (`Placement` | `Section` | `Lane`) anchored along Score's bottom edge.
+    pub inline_bar: Option<Box<ScoreInlineBarView>>,
+}
+
+impl ArrangeDeckView {
+    pub fn drag_group(&self, placement: Id, start: u32) -> Option<&[(Id, usize, u32)]> {
+        let items = &self.selected_placements;
+        let group = items.len() > 1
+            && items
+                .binary_search_by_key(&placement, |item| item.0)
+                .is_ok();
+        (group
+            && self
+                .lanes
+                .iter()
+                .flat_map(|l| &l.placements)
+                .any(|block| block.id == placement && block.start_step == start && block.selected))
+        .then_some(items.as_slice())
+    }
+}
+
+/// Transform input-vs-output comparison overlay rendered directly on the Score timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreCompareOverlay {
+    pub lane_id: Id,
+    pub placement_id: Id,
+    pub start_step: u32,
+    pub length_steps: u32,
+    pub input_name: String,
+    pub output_name: String,
+    /// `(relative_step, normalized_0_1)` markers evaluated on the transform's upstream input.
+    pub input_steps: Vec<(u32, f32)>,
+    /// `(relative_step, normalized_0_1)` markers evaluated on the transform's output.
+    pub output_steps: Vec<(u32, f32)>,
+}
+
+/// Active entity projected into Score's sleek bottom inline contextual bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScoreInlineBarKind {
+    Placement {
+        placement_id: Id,
+        lane_id: Id,
+        node_id: Id,
+        node_name: String,
+        start_step: u32,
+        is_silence: bool,
+        start_label: String,
+        length_label: String,
+        phase_label: &'static str,
+        offset_label: String,
+        scope_label: &'static str,
+        can_make_own: bool,
+        is_own_override: bool,
+        has_exceptions: bool,
+    },
+    Section {
+        section_id: Id,
+        instance_id: Id,
+        name: String,
+        bars_label: String,
+        tempo_label: String,
+        meter_label: String,
+        key_label: String,
+        feel_label: String,
+        pass_count: usize,
+    },
+    Lane {
+        lane_id: Id,
+        name: String,
+        transpose_label: String,
+        dynamics_label: String,
+        feel_label: String,
+        muted: bool,
+        solo: bool,
+    },
+}
+
+/// Inline contextual bar anchored along Score's bottom edge (`Placement` | `Section` | `Lane`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreInlineBarView {
+    pub destination: Option<super::SoundDestination>,
+    pub active_tab: crate::layout::ScoreInlineFocus,
+    pub has_placement: bool,
+    pub has_section: bool,
+    pub has_lane: bool,
+    pub kind: ScoreInlineBarKind,
+}
+
+/// Semantic category for a section band's conductor override badge pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionConductorBadgeKind {
+    Conductor,
+    Follows,
+    Tempo,
+    Feel,
+    Values,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionConductorBadge {
+    pub kind: SectionConductorBadgeKind,
+    pub label: String,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +185,8 @@ pub struct SectionBand {
     /// Conductor overrides and pinned values for this band, such as
     /// `F4 Major · follows Chorus chords · 128 BPM · straight · 2 values`.
     pub context: Option<String>,
+    /// Pre-classified conductor badges corresponding 1:1 with `context`.
+    pub conductor_badges: Vec<SectionConductorBadge>,
     pub start_step: u32,
     pub length_steps: u32,
     pub key_char: Option<char>,
@@ -68,6 +194,22 @@ pub struct SectionBand {
     pub queued: bool,
     pub staged: bool,
     /// True for the instance the Arrange cursor is in: the one the section keys act on.
+    pub under_cursor: bool,
+    /// True for sibling instances of the same `Section` definition as the band under cursor.
+    pub sibling_pass: bool,
+}
+
+/// Aggregated nonlinear section card shown in the collapsible Arrange `§ FORM` rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormSectionCardView {
+    pub section_id: Id,
+    pub first_instance_id: Id,
+    pub name: String,
+    pub bars_label: String,
+    pub pass_count: usize,
+    pub has_overrides: bool,
+    pub conductor_summary: Option<String>,
+    pub active: bool,
     pub under_cursor: bool,
 }
 
@@ -79,11 +221,11 @@ pub struct ArrangeLaneRow {
     /// Compact non-default VoiceSlots summary for this lane (e.g., `+12st · 80% · swing 18%`).
     pub voice_hint: Option<String>,
     pub key_char: Option<char>,
-    /// True when this lane and the lane above it name the same instrument.
-    pub shares_instrument_above: bool,
-    /// True when this lane and the lane below it name the same instrument.
-    pub shares_instrument_below: bool,
-    /// When folded, the number of shared-instrument lanes collapsed into this row (`>= 2`).
+    /// True when this lane and the lane above it target the same Voice Rack.
+    pub shares_rack_above: bool,
+    /// True when this lane and the lane below it target the same Voice Rack.
+    pub shares_rack_below: bool,
+    /// When folded, the number of shared-Rack lanes collapsed into this row (`>= 2`).
     pub folded_count: Option<usize>,
     pub selected: bool,
     pub muted: bool,
@@ -91,6 +233,7 @@ pub struct ArrangeLaneRow {
     pub staged_mute: Option<bool>,
     pub staged_solo: Option<bool>,
     pub meter_peak: Option<[f32; 2]>,
+    pub meter_norms: Option<super::StereoMeterNorms>,
     pub meter_hot: bool,
     pub meter_clipped: bool,
     pub placements: Vec<ArrangePlacementBlock>,
@@ -123,6 +266,10 @@ pub struct ArrangePlacementBlock {
     /// True for the same section block in the section's other instances, which change
     /// with the selected one.
     pub linked: bool,
+    /// Absolute times where the active material actually contributes to this placement.
+    pub material_ranges: Vec<std::ops::Range<u32>>,
+    /// Compact normalized `0..=255` micro-density preview bins across the placement's period.
+    pub density_bins: PlacementDensityBins,
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +292,7 @@ pub struct ArrangeEvaluatedView {
     pub notes: Vec<ArrangeEvalNote>,
     pub pitch_range: (u8, u8),
     pub root_pc: u8,
+    pub prefers_flats: bool,
     pub scale_pcs: [bool; 12],
     pub provenance: Option<EventInspectionView>,
 }
@@ -165,25 +313,27 @@ pub struct ArrangeEvalNote {
     /// the underlying static arrangement placement.
     pub live_override: bool,
     pub selected: bool,
-    pub channel_muted: bool,
+    pub rack_muted: bool,
 }
 
 impl App {
     pub(super) fn build_arrange_view(
         &self,
+        score: &crate::layout::ScoreLensState,
         focused: bool,
         snapshot: &AudioSnapshot,
     ) -> ArrangeDeckView {
+        let position = &score.position;
         let project = self.project();
-        let song_bars = project.bars.max(1);
+        let song_bars = project.bars.get();
         let bar_map = project.bar_map();
         let song_steps = project.arrangement_steps().max(1);
         let playhead_step = self.song_position_smooth(snapshot);
         // Base viewport is `song_bars.min(16)` bars at zoom=1.0, scaled cleanly via
         // `arrange_visible_bars()` (1 bar ..= song horizon / MAX_VISIBLE_STEPS).
-        let visible_bars = self.arrange_visible_bars();
+        let visible_bars = score.visible_bars(song_bars, self.arrange_max_visible_bars());
         let observed_step = self.observed_transport_step(snapshot);
-        let page = self.arrange_view_page(observed_step, visible_bars);
+        let page = self.score_page(score, observed_step, visible_bars);
         let page_steps = page.count.min(song_steps).clamp(1, MAX_VISIBLE_STEPS);
         let max_start = song_steps.saturating_sub(page_steps);
         let page_start_step = page.start.min(max_start);
@@ -216,8 +366,12 @@ impl App {
         }
 
         let heard_step = self.song_step_heard() as u32;
-        let queued_section_start: Option<u64> =
-            self.live.pending.iter().find_map(|p| match p.change {
+        let queued_section_start: Option<u64> = self
+            .session
+            .performance()
+            .pending()
+            .iter()
+            .find_map(|p| match p.change {
                 cadence_core::live::Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             });
@@ -228,8 +382,20 @@ impl App {
             .staged_section()
             .and_then(|id| self.next_instance_of(id))
             .map(|placed| placed.instance);
-        let sections: Vec<SectionBand> = project
-            .form()
+        let form_entries = project.form();
+        let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
+            (instance.start_step..instance.start_step + s.length_steps)
+                .contains(&position.step)
+                .then_some(s.id)
+        });
+        let sp_bar_default = project.time_signature.steps_per_bar().max(1);
+        let mut form_cards: Vec<FormSectionCardView> = Vec::new();
+        let mut form_card_index: std::collections::HashMap<Id, usize> =
+            std::collections::HashMap::new();
+        let mut form_return_arcs: Vec<(usize, usize)> = Vec::new();
+        let mut prev_card_idx: Option<usize> = None;
+
+        let sections: Vec<SectionBand> = form_entries
             .into_iter()
             .map(|(instance, s)| {
                 let start = instance.start_step;
@@ -238,37 +404,88 @@ impl App {
                     .iter()
                     .position(|&id| id == s.id)
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
+                let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
+                let active = (start..start + len).contains(&heard_step);
+                let under_cursor = (start..start + s.length_steps).contains(&position.step);
+                let has_inst_override = !instance.overrides.is_empty()
+                    || !instance.values.is_empty()
+                    || instance.conductor != ConductorSlots::default();
+
+                let card_idx = if let Some(&idx) = form_card_index.get(&s.id) {
+                    let card = &mut form_cards[idx];
+                    card.pass_count += 1;
+                    card.has_overrides |= has_inst_override;
+                    card.active |= active;
+                    card.under_cursor |= under_cursor;
+                    if let Some(prev) = prev_card_idx {
+                        if prev != idx && !form_return_arcs.contains(&(prev, idx)) {
+                            form_return_arcs.push((prev, idx));
+                        }
+                    }
+                    idx
+                } else {
+                    let idx = form_cards.len();
+                    let bars_f = len as f32 / sp_bar_default as f32;
+                    let bars_label = if (bars_f - bars_f.round()).abs() < 0.01 {
+                        format!("{}b", bars_f.round() as u32)
+                    } else {
+                        format!("{bars_f:.1}b")
+                    };
+                    let conductor_summary = conductor_badges.first().map(|b| b.label.clone());
+                    form_cards.push(FormSectionCardView {
+                        section_id: s.id,
+                        first_instance_id: instance.id,
+                        name: s.name.clone(),
+                        bars_label,
+                        pass_count: 1,
+                        has_overrides: has_inst_override,
+                        conductor_summary,
+                        active,
+                        under_cursor,
+                    });
+                    form_card_index.insert(s.id, idx);
+                    idx
+                };
+                prev_card_idx = Some(card_idx);
+
                 SectionBand {
                     id: s.id,
                     instance: instance.id,
                     name: s.name.clone(),
-                    context: instance_context_label(project, instance, s),
+                    context,
+                    conductor_badges,
                     start_step: start,
                     length_steps: len,
                     key_char,
-                    active: (start..start + len).contains(&heard_step),
+                    active,
                     queued: queued_section_start == Some(u64::from(start)),
                     staged: staged_instance == Some(instance.id),
-                    under_cursor: (start..start + s.length_steps).contains(&self.arrange_ui.step),
+                    under_cursor,
+                    sibling_pass: cursor_section_id == Some(s.id) && !under_cursor,
                 }
             })
             .collect();
+        form_return_arcs.truncate(4);
 
         let override_end = self
-            .live
+            .session
+            .performance()
             .heard_segment()
             .region
             .map_or(song_steps as u64, |(start, len)| start + len);
 
         let sheets = project.sheets();
+        let mut uses = self
+            .active_material_highlight_node()
+            .map(|node| crate::workspace::MaterialUses::new(self.project(), node));
         // The section block under the cursor: its other instances are drawn as linked.
-        let item_under_cursor = self.selected_lane.and_then(|lane| {
+        let item_under_cursor = position.lane().and_then(|lane| {
             sheets
-                .at(lane, u64::from(self.arrange_ui.step))
+                .at(lane, u64::from(position.step))
                 .filter(|played| played.instance.is_some())
                 .map(cadence_core::material::Played::id)
         });
-        let groups = self.arrange_visible_groups();
+        let groups = position.visible_groups(project);
         let mut lane_to_row: std::collections::HashMap<Id, (Id, usize)> =
             std::collections::HashMap::with_capacity(project.lanes.len());
         for group in &groups {
@@ -284,7 +501,7 @@ impl App {
                         b.lane_ids.iter().any(|&lb| {
                             project
                                 .lane(lb)
-                                .is_some_and(|lane_b| lane_a.instrument == lane_b.instrument)
+                                .is_some_and(|lane_b| lane_a.rack == lane_b.rack)
                         })
                     })
                 })
@@ -300,11 +517,11 @@ impl App {
                         .iter()
                         .position(|&id| id == primary_lane.id)
                         .and_then(|pos| LANE_KEYS.get(pos).copied());
-                    let folded_count = group.folded_instrument.map(|_| group.lane_ids.len());
-                    let name = match group.folded_instrument {
-                        Some(inst_id) => project
-                            .instrument(inst_id)
-                            .map_or_else(|| primary_lane.name.clone(), |i| i.name.clone()),
+                    let folded_count = group.folded_rack.map(|_| group.lane_ids.len());
+                    let name = match group.folded_rack {
+                        Some(rack_id) => project
+                            .rack(rack_id)
+                            .map_or_else(|| primary_lane.name.clone(), |r| r.name.clone()),
                         None => primary_lane.name.clone(),
                     };
                     let voice_hint = if folded_count.is_some() {
@@ -326,9 +543,12 @@ impl App {
                             continue;
                         };
                         for played in sheets.lane(lane.id) {
-                            let under_cursor = Some(lane.id) == self.selected_lane
-                                && played.covers(u64::from(self.arrange_ui.step));
+                            let under_cursor = Some(lane.id) == position.lane()
+                                && played.covers(u64::from(position.step));
                             let played_id = played.id();
+                            let in_multi = position
+                                .selection()
+                                .contains(played_id, played.instance.map(|i| i.id));
                             let cursor_item = item_under_cursor == Some(played_id);
                             let section = played
                                 .instance
@@ -352,13 +572,22 @@ impl App {
                                     },
                                     has_exceptions: !p.exceptions.is_empty(),
                                     is_silence: false,
-                                    selected: match played.instance {
-                                        None => Some(p.id) == self.selected_placement,
-                                        Some(_) => under_cursor,
-                                    },
+                                    selected: in_multi
+                                        || match played.instance {
+                                            None => Some(p.id) == position.placement(),
+                                            Some(_) => under_cursor,
+                                        },
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    material_ranges: uses
+                                        .as_mut()
+                                        .map_or_else(Vec::new, |index| index.ranges(played)),
+                                    density_bins: self.workspace.cached_placement_density_bins(
+                                        &self.doc,
+                                        p.node,
+                                        played.until - played.from,
+                                    ),
                                 },
                                 PlayedKind::Silence { id, .. } => ArrangePlacementBlock {
                                     id: *id,
@@ -371,16 +600,18 @@ impl App {
                                     phase_restart: false,
                                     has_exceptions: false,
                                     is_silence: true,
-                                    selected: under_cursor,
+                                    selected: in_multi || under_cursor,
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
+                                    material_ranges: Vec::new(),
+                                    density_bins: PlacementDensityBins::empty(),
                                 },
                             };
                             placements.push(block);
                         }
                         let lane_ov = self.override_from(lane.id).and_then(|from| {
-                            let state = self.live.lane_state(lane.id)?;
+                            let state = self.session.performance().lane_state(lane.id)?;
                             Some(ArrangeOverrideRow {
                                 node_id: state.entry.node,
                                 node_name: self
@@ -390,7 +621,7 @@ impl App {
                                 end_step: override_end,
                             })
                         });
-                        if self.config.show_arrange_lane_meters {
+                        if self.config().show_arrange_lane_meters {
                             let (pk, hot, clipped) = self.lane_meter_state(lane, snapshot);
                             if let Some(p) = pk {
                                 meter_observed = true;
@@ -440,22 +671,23 @@ impl App {
                         placements.sort_by_key(|b| (b.start_step, b.length_steps, b.id));
                     }
                     let meter_peak = meter_observed.then_some(meter_peak_acc);
+                    let meter_norms = meter_peak.map(super::StereoMeterNorms::from_peaks);
                     Some(ArrangeLaneRow {
                         id: group.primary_lane_id,
                         index: group.primary_lane_index,
                         name,
                         voice_hint,
                         key_char,
-                        shares_instrument_above: g_idx
+                        shares_rack_above: g_idx
                             .checked_sub(1)
                             .and_then(|i| groups.get(i))
                             .is_some_and(|prev| group_shares(group, prev)),
-                        shares_instrument_below: groups
+                        shares_rack_below: groups
                             .get(g_idx + 1)
                             .is_some_and(|next| group_shares(group, next)),
                         folded_count,
-                        selected: self
-                            .selected_lane
+                        selected: position
+                            .lane()
                             .is_some_and(|sel| group.lane_ids.contains(&sel)),
                         muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
                         solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
@@ -468,6 +700,7 @@ impl App {
                             .iter()
                             .find_map(|&id| self.staged_lane_solo(id)),
                         meter_peak,
+                        meter_norms,
                         meter_hot,
                         meter_clipped,
                         placements,
@@ -478,19 +711,20 @@ impl App {
                 })
                 .collect();
 
-        let evaluated = if self.arrange_ui.view != ArrangeView::Placements {
-            let lane_filter = (self.arrange_ui.view == ArrangeView::Roll)
-                .then_some(self.selected_lane)
+        let evaluated = if position.view != ArrangeView::Placements {
+            let lane_filter = (position.view == ArrangeView::Roll)
+                .then_some(position.lane())
                 .flatten();
-            let selected_event = self.selected_arrangement_event().map(|n| n.key);
-            let mut root_pc = project.root_midi % 12;
+            let selected_event = position.selected_event(&self.doc).map(|n| n.key);
+            let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+            let (key_root, key_scale) = project.key_at(key_step);
+            let prefers_flats = key_prefers_flats(key_root, key_scale);
+            let root_pc = key_root % 12;
             let mut scale_pcs = [false; 12];
-            for &interval in &project.scale {
-                let pc =
-                    (i16::from(project.root_midi) + i16::from(interval)).rem_euclid(12) as usize;
+            for &interval in key_scale {
+                let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
                 scale_pcs[pc] = true;
             }
-            root_pc %= 12;
 
             let mut notes = Vec::new();
             let mut min_midi = 127u8;
@@ -500,7 +734,7 @@ impl App {
                 self.arrangement_projection(page_start_step as u32, page_steps, lane_filter)
             {
                 for n in proj.notes {
-                    let (lane_id, lane_index) = if self.arrange_ui.view == ArrangeView::Overview {
+                    let (lane_id, lane_index) = if position.view == ArrangeView::Overview {
                         lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
                             let idx = project
                                 .lanes
@@ -528,14 +762,14 @@ impl App {
                         offset: n.offset,
                         gate: n.gate,
                         midi: n.midi,
-                        note_name: note_name(n.midi),
+                        note_name: note_name_in_key(n.midi, prefers_flats),
                         velocity: n.velocity,
                         lane_id,
                         lane_index,
                         local_exception: n.local_exception,
                         live_override: false,
                         selected: is_selected,
-                        channel_muted: n.channel_muted,
+                        rack_muted: n.rack_muted,
                     });
                 }
             }
@@ -544,7 +778,7 @@ impl App {
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
-            let live_values = self.live.live_values();
+            let live_values = self.session.performance().live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
                     || !self.flags().lane_enabled(orig_lane.id)
@@ -554,14 +788,13 @@ impl App {
                 let Some(from_step) = self.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.live.lane_state(orig_lane.id) else {
+                let Some(state) = self.session.performance().lane_state(orig_lane.id) else {
                     continue;
                 };
-                let Some(inst) = project.instrument(orig_lane.instrument) else {
+                if project.rack(orig_lane.rack).is_none() {
                     continue;
-                };
-                let (row_lane_id, row_lane_index) = if self.arrange_ui.view == ArrangeView::Overview
-                {
+                }
+                let (row_lane_id, row_lane_index) = if position.view == ArrangeView::Overview {
                     lane_to_row
                         .get(&orig_lane.id)
                         .copied()
@@ -569,9 +802,7 @@ impl App {
                 } else {
                     (orig_lane.id, orig_idx)
                 };
-                let ch_muted = self
-                    .flags()
-                    .channel_muted(ChannelRef::Channel(inst.channel));
+                let rack_muted = self.flags().rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
                 let pattern_time = |song_step: u64| match state.entry.phase {
@@ -613,14 +844,14 @@ impl App {
                             offset: note.offset.clamp(0.0, 0.9999),
                             gate: note.gate,
                             midi: note.midi,
-                            note_name: note_name(note.midi),
+                            note_name: note_name_in_key(note.midi, prefers_flats),
                             velocity: note.velocity,
                             lane_id: row_lane_id,
                             lane_index: row_lane_index,
                             local_exception: false,
                             live_override: true,
                             selected: false,
-                            channel_muted: ch_muted,
+                            rack_muted,
                         });
                     }
                 }
@@ -631,20 +862,25 @@ impl App {
                     max_midi.saturating_add(2).min(127),
                 )
             } else {
-                let center = self.arrange_ui.pitch_anchor.unwrap_or(project.root_midi);
+                let kit_center = position
+                    .lane()
+                    .and_then(|id| project.lane(id))
+                    .and_then(|l| crate::navigation::kit_zone_layout(project, l.rack))
+                    .map(|k| k.center_midi);
+                let center = position.pitch_anchor.or(kit_center).unwrap_or(key_root);
                 (
                     center.saturating_sub(12),
                     center.saturating_add(12).min(127),
                 )
             };
-            let provenance = self
-                .is_arrangement_inspection()
+            let provenance = (focused && self.is_arrangement_inspection())
                 .then(|| self.arrangement_inspection())
                 .flatten();
             Some(ArrangeEvaluatedView {
                 notes,
                 pitch_range,
                 root_pc,
+                prefers_flats,
                 scale_pcs,
                 provenance,
             })
@@ -652,46 +888,633 @@ impl App {
             None
         };
 
+        let selected_box = position.selection().bounds();
+        let selected_placements = position
+            .selection()
+            .blocks(project)
+            .filter_map(|b| {
+                let row = project.lanes.iter().position(|l| l.id == b.lane)?;
+                Some((b.id(), row, b.start_step().max(0) as u32))
+            })
+            .collect();
+
+        let playhead_clock = playhead_step.map(|pos| {
+            let s = pos.floor().max(0.0) as u64;
+            let span = bar_map.bar_at_step(s);
+            let rel = s.saturating_sub(span.start_step) as u32;
+            let sp_beat = span.meter.steps_per_beat().max(1) as u32;
+            (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
+        });
+
+        let (compare_available, compare_active, compare_label, compare_overlay) = self
+            .build_score_compare(
+                position,
+                score.compare_transform,
+                &lanes,
+                &sheets,
+                page_start_step as u32..(page_start_step + page_steps) as u32,
+            );
+        let inline_bar = self.build_score_inline_bar(position, &bar_map, score.inline_focus);
+
         ArrangeDeckView {
-            mode: self.arrange_ui.view,
-            zoom: self.arrange_effective_zoom(),
+            mode: position.view,
+            zoom: crate::layout::ScoreLensState::effective_zoom(song_bars, visible_bars),
+            vertical_zoom: crate::state::sanitize_zoom(
+                score.v_zoom,
+                crate::state::ARRANGE_V_ZOOM_MIN,
+                crate::state::ARRANGE_V_ZOOM_MAX,
+            ),
+            lane_scroll: (!score.lane_follow_cursor).then_some(score.lane_scroll),
             song_bars,
             page_start_step,
             page_steps,
+            default_steps_per_bar: project.time_signature.steps_per_bar() as u8,
+            default_steps_per_beat: project.time_signature.steps_per_beat() as u8,
             bars,
-            cursor_step: self.arrange_ui.step,
-            selected_lane: self.selected_lane,
+            cursor_step: position.step,
+            selected_lane: position.lane(),
             playhead_step,
+            playhead_clock,
             solo_audition: self.is_solo_auditioning(),
             playing: snapshot.playing,
             focused,
             jam_active: self.is_jam(),
-            show_lane_meters: self.config.show_arrange_lane_meters,
+            show_lane_meters: self.config().show_arrange_lane_meters,
             playing_loop: self.playing_loop(),
             loop_region: self.loop_region(),
             staging_active: self.staging().is_some(),
             staged_boundary_step: self.staged_boundary_step(),
             sections,
+            form_cards,
+            form_return_arcs,
             pending_edit_bars: self.pending_edit_bars(),
             lanes,
+            selected_box,
+            selected_placements,
             evaluated,
+            compare_available,
+            compare_active,
+            compare_label,
+            compare_overlay: compare_overlay.map(Box::new),
+            inline_bar: inline_bar.map(Box::new),
         }
     }
 
-    /// Resolve stereo peak / headroom state for an Arrange lane from its instrument's mixer channel.
+    fn build_score_compare(
+        &self,
+        position: &crate::ArrangeUiState,
+        compare_active: bool,
+        lanes: &[ArrangeLaneRow],
+        sheets: &cadence_core::material::Sheets<'_>,
+        visible: std::ops::Range<u32>,
+    ) -> (bool, bool, Option<String>, Option<ScoreCompareOverlay>) {
+        use cadence_core::material::{NodeBody, NodeValue};
+
+        let project = self.project();
+        let hi_id = self.active_material_highlight_node();
+        let transform_pair = hi_id.and_then(|id| {
+            let n = self.node(id)?;
+            let src_id = match &n.body {
+                NodeBody::Apply { main, .. } => *main,
+                NodeBody::Variation { base, .. } => *base,
+                _ => return None,
+            };
+            Some((id, src_id, n.display_name()))
+        });
+        let Some((xform_id, src_id, out_name)) = transform_pair else {
+            return (false, false, None, None);
+        };
+        let in_name = self
+            .node(src_id)
+            .map_or_else(|| "Source".into(), Node::display_name);
+        let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
+        if !compare_active {
+            return (true, false, compare_label, None);
+        }
+
+        // Find the selected (or first matching) placement whose DAG reaches `xform_id`.
+        let matched = lanes
+            .iter()
+            .flat_map(|lane| lane.placements.iter().map(move |pl| (lane.id, pl)))
+            .filter(|(_, pl)| {
+                pl.material_ranges
+                    .iter()
+                    .any(|span| span.start < visible.end && visible.start < span.end)
+            })
+            .filter(|(_, pl)| {
+                pl.start_step < visible.end
+                    && pl.start_step.saturating_add(pl.length_steps) > visible.start
+            })
+            .max_by_key(|(lane, pl)| {
+                let cursor_here = Some(*lane) == position.lane()
+                    && pl
+                        .material_ranges
+                        .iter()
+                        .any(|span| span.contains(&position.step));
+                (cursor_here, pl.selected, std::cmp::Reverse(pl.start_step))
+            });
+
+        let Some((lane_id, pl)) = matched else {
+            return (true, true, compare_label, None);
+        };
+
+        let mut input_steps = Vec::new();
+        let mut output_steps = Vec::new();
+        let from = pl.start_step.max(visible.start);
+        let until = (pl.start_step + pl.length_steps).min(visible.end);
+        for song_step in from..until {
+            if !pl
+                .material_ranges
+                .iter()
+                .any(|range| range.contains(&song_step))
+            {
+                continue;
+            }
+            let Ok(trace) = project.trace_step_with_sheets(
+                sheets,
+                lane_id,
+                song_step,
+                self.session.performance().live_values(),
+            ) else {
+                continue;
+            };
+            let Some(stage) = trace
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.effective_node == xform_id || s.authored_node == xform_id)
+            else {
+                continue;
+            };
+            let anchor = project.conductor_owner(
+                u64::from(song_step),
+                sheets
+                    .at(lane_id, u64::from(song_step))
+                    .and_then(|p| p.as_play())
+                    .map_or(ContextMode::Follow, |p| p.context),
+                trace.sheet_instance,
+            );
+            let (root, scale) = project.key_for(u64::from(song_step), anchor);
+            let rel = song_step - pl.start_step;
+            let append = |value: &NodeValue, markers: &mut Vec<(u32, f32)>| match value {
+                NodeValue::Notes(notes) => {
+                    for note in notes {
+                        for pitch in std::iter::once(note.pitch)
+                            .chain(note.chord.iter().map(|tone| tone.pitch))
+                        {
+                            let midi = pitch.midi(root, scale);
+                            markers
+                                .push((rel, ((f32::from(midi) - 36.0) / 48.0).clamp(0.08, 0.95)));
+                        }
+                    }
+                }
+                NodeValue::Rhythm(true) => markers.push((rel, 0.62)),
+                NodeValue::Value(v) if v.is_finite() => {
+                    markers.push((rel, (v.abs() / (1.0 + v.abs())).clamp(0.1, 0.95)))
+                }
+                _ => {}
+            };
+            if let Some(input) = stage.input.as_ref() {
+                append(input, &mut input_steps);
+            }
+            append(&stage.output, &mut output_steps);
+        }
+
+        let overlay = ScoreCompareOverlay {
+            lane_id,
+            placement_id: pl.id,
+            start_step: pl.start_step,
+            length_steps: pl.length_steps,
+            input_name: in_name,
+            output_name: out_name,
+            input_steps,
+            output_steps,
+        };
+        (true, true, compare_label, Some(overlay))
+    }
+
+    fn build_score_inline_bar(
+        &self,
+        position: &crate::ArrangeUiState,
+        bar_map: &cadence_core::material::BarMap,
+        requested: crate::layout::ScoreInlineFocus,
+    ) -> Option<ScoreInlineBarView> {
+        use crate::layout::ScoreInlineFocus;
+        use cadence_core::material::{BlockKind, Home};
+
+        let project = self.project();
+        if project.lanes.is_empty() {
+            return None;
+        }
+        let cursor_step = position.step;
+        let sel_lane = position
+            .lane()
+            .and_then(|id| project.lane(id))
+            .or_else(|| project.lanes.first());
+        let sel_block = position
+            .placement()
+            .and_then(|pid| position.block(project, pid))
+            .or_else(|| {
+                let lid = sel_lane?.id;
+                let sheets = project.sheets();
+                let played = sheets.at(lid, u64::from(cursor_step))?;
+                let id = played.id();
+                position.block(project, id)
+            });
+        let sel_section = self
+            .placed_section_at(cursor_step)
+            .and_then(|ps| {
+                let sec = project.section(ps.section)?;
+                Some((sec, ps.instance))
+            })
+            .or_else(|| {
+                let inst = project.instances.first()?;
+                let sec = project.section(inst.section)?;
+                Some((sec, inst.id))
+            });
+
+        let has_placement = sel_block.is_some();
+        let has_section = sel_section.is_some();
+        let has_lane = sel_lane.is_some();
+
+        let resolved = match requested {
+            ScoreInlineFocus::Placement(_) if has_placement => {
+                ScoreInlineFocus::Placement(sel_block.as_ref()?.id())
+            }
+            ScoreInlineFocus::Section(_) if has_section => {
+                ScoreInlineFocus::Section(sel_section?.0.id)
+            }
+            ScoreInlineFocus::Lane(_) if has_lane => ScoreInlineFocus::Lane(sel_lane?.id),
+            _ => {
+                if let Some(ref blk) = sel_block {
+                    ScoreInlineFocus::Placement(blk.id())
+                } else {
+                    let lane = sel_lane?;
+                    ScoreInlineFocus::Lane(lane.id)
+                }
+            }
+        };
+
+        let kind = match resolved {
+            ScoreInlineFocus::Placement(_) => {
+                let blk = sel_block?;
+                let start_u32 = blk.start_step().max(0) as u32;
+                let (bar, beat, sub) = bar_map.step_to_bar_beat_step(u64::from(start_u32));
+                let start_label = if sub == 1 {
+                    format!("{bar}.{beat}")
+                } else {
+                    format!("{bar}.{beat}.{sub}")
+                };
+                let spb = project.time_signature.steps_per_bar().max(1) as u32;
+                let len = blk.length_steps();
+                let length_label = if len % spb == 0 {
+                    format!("{}b", len / spb)
+                } else {
+                    format!("{len} stp")
+                };
+                let (scope_label, can_make_own, is_own_override) = match blk.home {
+                    Home::Song => ("Song", false, false),
+                    Home::Section(_) => ("Section", true, false),
+                    Home::Instance(_) => ("This visit", false, true),
+                };
+                match &blk.kind {
+                    BlockKind::Play {
+                        placement,
+                        phase,
+                        offset_steps,
+                    } => {
+                        let displayed_offset = if *phase == PhaseMode::Section {
+                            project
+                                .strictly_periodic_period(placement.node)
+                                .filter(|&period| i64::from(*offset_steps).abs() >= period as i64)
+                                .map_or(*offset_steps, |period| {
+                                    i64::from(*offset_steps).rem_euclid(period as i64) as i32
+                                })
+                        } else {
+                            *offset_steps
+                        };
+                        ScoreInlineBarKind::Placement {
+                            placement_id: placement.id,
+                            lane_id: blk.lane,
+                            node_id: placement.node,
+                            node_name: self
+                                .node(placement.node)
+                                .map_or_else(|| "Material".into(), Node::display_name),
+                            start_step: start_u32,
+                            is_silence: false,
+                            start_label,
+                            length_label,
+                            phase_label: phase.label(),
+                            offset_label: if displayed_offset == 0 {
+                                "0".into()
+                            } else {
+                                format!("{displayed_offset:+} stp")
+                            },
+                            scope_label,
+                            can_make_own,
+                            is_own_override,
+                            has_exceptions: !placement.exceptions.is_empty(),
+                        }
+                    }
+                    BlockKind::Silence { id, .. } => ScoreInlineBarKind::Placement {
+                        placement_id: *id,
+                        lane_id: blk.lane,
+                        node_id: 0,
+                        node_name: "Silence".into(),
+                        start_step: start_u32,
+                        is_silence: true,
+                        start_label,
+                        length_label,
+                        phase_label: "—",
+                        offset_label: "—".into(),
+                        scope_label,
+                        can_make_own,
+                        is_own_override,
+                        has_exceptions: false,
+                    },
+                }
+            }
+            ScoreInlineFocus::Section(_) => {
+                let (sec, inst_id) = sel_section?;
+                let spb = sec
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature)
+                    .steps_per_bar()
+                    .max(1) as u32;
+                let bars_label = if sec.length_steps % spb == 0 {
+                    format!("{}b", sec.length_steps / spb)
+                } else {
+                    format!("{} stp", sec.length_steps)
+                };
+                let tempo_label = sec.conductor.tempo.map_or_else(
+                    || format!("{:.0} BPM", project.bpm.as_f64()),
+                    |t| format!("{t:.0} BPM"),
+                );
+                let meter = sec
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature);
+                let meter_label = format!("{}/{}", meter.numerator(), meter.denominator());
+                let (key_root, key_scale) = sec
+                    .conductor
+                    .key
+                    .as_ref()
+                    .map_or((project.root_midi, project.scale.as_slice()), |k| {
+                        (k.root_midi, k.scale.as_slice())
+                    });
+                let key_label = format!(
+                    "{} {}",
+                    note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
+                    cadence_core::music::scale_short_label(key_scale)
+                );
+                let feel_label = sec.conductor.feel.map_or_else(
+                    || "Inherit".into(),
+                    |f| cadence_core::params::VoiceSlotParam::Feel.format_native(f),
+                );
+                let pass_count = project
+                    .instances
+                    .iter()
+                    .filter(|i| i.section == sec.id)
+                    .count();
+                ScoreInlineBarKind::Section {
+                    section_id: sec.id,
+                    instance_id: inst_id,
+                    name: sec.name.clone(),
+                    bars_label,
+                    tempo_label,
+                    meter_label,
+                    key_label,
+                    feel_label,
+                    pass_count,
+                }
+            }
+            ScoreInlineFocus::Lane(_) | ScoreInlineFocus::Auto => {
+                let lane = sel_lane?;
+                let transpose_label = lane
+                    .voice
+                    .transpose
+                    .map_or_else(|| "+0 st".into(), |t| format!("{t:+} st"));
+                let dynamics_label = lane
+                    .voice
+                    .dynamics
+                    .map_or_else(|| "100%".into(), |d| format!("{:.0}%", d * 100.0));
+                let feel_label = lane.voice.feel.map_or_else(
+                    || "Inherit".into(),
+                    |f| cadence_core::params::VoiceSlotParam::Feel.format_native(f),
+                );
+                ScoreInlineBarKind::Lane {
+                    lane_id: lane.id,
+                    name: lane.name.clone(),
+                    transpose_label,
+                    dynamics_label,
+                    feel_label,
+                    muted: self.flags().lane_muted(lane.id),
+                    solo: self.flags().lane_solo(lane.id),
+                }
+            }
+        };
+
+        let destination = match &kind {
+            ScoreInlineBarKind::Placement { lane_id, .. }
+            | ScoreInlineBarKind::Lane { lane_id, .. } => {
+                super::SoundDestination::for_lane(project, *lane_id)
+            }
+            ScoreInlineBarKind::Section { .. } => None,
+        };
+        Some(ScoreInlineBarView {
+            destination,
+            active_tab: resolved,
+            has_placement,
+            has_section,
+            has_lane,
+            kind,
+        })
+    }
+
+    /// Resolve stereo peak / headroom state for an Arrange lane from its Voice Rack meter.
     fn lane_meter_state(
         &self,
         lane: &cadence_core::material::Lane,
         snapshot: &AudioSnapshot,
     ) -> (Option<[f32; 2]>, bool, bool) {
-        let Some(inst) = self.instrument(lane.instrument) else {
-            return (None, false, false);
-        };
-        let Some(m) = snapshot.channel_meter(ChannelRef::Channel(inst.channel)) else {
+        let Some(m) = snapshot.rack_meter(RackRef::Rack(lane.rack)) else {
             return (None, false, false);
         };
         (Some(m.output_peak), m.hot, m.clipped)
     }
+}
+
+/// Compact 16-bin micro-density resolution for Arrange placement blocks.
+pub const PLACEMENT_DENSITY_BINS: usize = 16;
+
+/// Zero-heap-allocation 16-bin (`0..=255`) micro-density envelope for an Arrange placement block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementDensityBins {
+    bins: [u8; PLACEMENT_DENSITY_BINS],
+    len: u8,
+}
+
+impl PlacementDensityBins {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self {
+            bins: [0; PLACEMENT_DENSITY_BINS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn from_array(bins: [u8; PLACEMENT_DENSITY_BINS]) -> Self {
+        Self {
+            bins,
+            len: PLACEMENT_DENSITY_BINS as u8,
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bins[..usize::from(self.len)]
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl std::ops::Deref for PlacementDensityBins {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<[u8; PLACEMENT_DENSITY_BINS]> for PlacementDensityBins {
+    #[inline]
+    fn from(bins: [u8; PLACEMENT_DENSITY_BINS]) -> Self {
+        Self::from_array(bins)
+    }
+}
+
+impl FromIterator<u8> for PlacementDensityBins {
+    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+        let mut bins = [0u8; PLACEMENT_DENSITY_BINS];
+        let mut len = 0usize;
+        for byte in iter.into_iter().take(PLACEMENT_DENSITY_BINS) {
+            bins[len] = byte;
+            len += 1;
+        }
+        Self {
+            bins,
+            len: len as u8,
+        }
+    }
+}
+
+/// Compute a fast, zero-heap-allocation 16-bin normalized `0..=255` micro-density preview of
+/// notes, rhythm, or value activity across one placement period for Arrange rendering.
+pub fn compute_placement_density_bins(
+    project: &Project,
+    node_id: Id,
+    length_steps: u32,
+) -> PlacementDensityBins {
+    let mut bins = [0u8; PLACEMENT_DENSITY_BINS];
+    if length_steps == 0 || project.node(node_id).is_none() {
+        return PlacementDensityBins::from_array(bins);
+    }
+    let Ok(ntype) = project.node_type(node_id) else {
+        return PlacementDensityBins::from_array(bins);
+    };
+    let period = project
+        .node_period(node_id)
+        .ok()
+        .unwrap_or(u64::from(length_steps))
+        .clamp(1, 256) as u32;
+    let span = length_steps.min(period).max(1);
+
+    match ntype {
+        NodeType::Notes => {
+            let mut ev_buf = Vec::with_capacity(4);
+            for (b, slot) in bins.iter_mut().enumerate() {
+                let s0 = (b as u32 * span) / PLACEMENT_DENSITY_BINS as u32;
+                let s1 = (((b + 1) as u32 * span) / PLACEMENT_DENSITY_BINS as u32)
+                    .max(s0 + 1)
+                    .min(span);
+                let count = (s1 - s0).clamp(1, 4);
+                let mut peak = 0.0_f32;
+                for k in 0..count {
+                    let step = s0 + (k * (s1 - s0)) / count;
+                    ev_buf.clear();
+                    if cadence_core::evaluate::evaluate_notes_into(
+                        project,
+                        node_id,
+                        i64::from(step),
+                        &mut ev_buf,
+                    )
+                    .is_ok()
+                        && !ev_buf.is_empty()
+                    {
+                        let mut step_vel = 0.0_f32;
+                        let mut voices = 0usize;
+                        for ev in &ev_buf {
+                            step_vel = step_vel.max(ev.event.velocity.as_f32());
+                            voices += 1 + ev.event.chord.len();
+                        }
+                        let density =
+                            (step_vel * (0.72 + 0.07 * voices.min(4) as f32)).clamp(0.0, 1.0);
+                        peak = peak.max(density);
+                    }
+                }
+                *slot = (peak * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        NodeType::Rhythm => {
+            for (b, slot) in bins.iter_mut().enumerate() {
+                let s0 = (b as u32 * span) / PLACEMENT_DENSITY_BINS as u32;
+                let s1 = (((b + 1) as u32 * span) / PLACEMENT_DENSITY_BINS as u32)
+                    .max(s0 + 1)
+                    .min(span);
+                let count = (s1 - s0).clamp(1, 4);
+                let mut hits = 0u32;
+                for k in 0..count {
+                    let step = s0 + (k * (s1 - s0)) / count;
+                    if project
+                        .evaluate_node(node_id, i64::from(step))
+                        .is_ok_and(|v| v.active())
+                    {
+                        hits += 1;
+                    }
+                }
+                let ratio = hits as f32 / count as f32;
+                *slot = (ratio * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        NodeType::Values(unit) => {
+            let mut raw = [0.0_f32; PLACEMENT_DENSITY_BINS];
+            for (b, slot) in raw.iter_mut().enumerate() {
+                let t = (b as f64 + 0.5) / PLACEMENT_DENSITY_BINS as f64 * f64::from(span);
+                let v = project.value_at(node_id, t).unwrap_or(0.0);
+                *slot = if v.is_finite() { v } else { 0.0 };
+            }
+            if unit == ValueUnit::Degrees {
+                let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
+                let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let range = (hi - lo).max(1.0);
+                for (dst, &v) in bins.iter_mut().zip(&raw) {
+                    let norm = ((v - lo) / range).clamp(0.0, 1.0);
+                    *dst = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                for (dst, &v) in bins.iter_mut().zip(&raw) {
+                    *dst = (v.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    PlacementDensityBins::from_array(bins)
 }
 
 /// Compact non-default summary of VoiceSlots (`+12st · 80% · swing 18%`).
@@ -713,56 +1536,75 @@ pub(crate) fn voice_slots_hint(voice: &VoiceSlots) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn format_conductor_context(
+fn build_conductor_badges(
     project: &Project,
     conductor: &ConductorSlots,
     pinned_values: usize,
-) -> Option<String> {
-    let mut parts = Vec::new();
+) -> Vec<SectionConductorBadge> {
+    let mut badges = Vec::new();
     if let Some(key) = &conductor.key {
-        parts.push(format!(
-            "{} {}",
-            cadence_core::music::note_name(key.root_midi),
-            cadence_core::music::scale_label(&key.scale)
-        ));
-    }
-    if let Some(harmony) = conductor.harmony.and_then(|id| project.node(id)) {
-        parts.push(format!("follows {}", harmony.display_name()));
-    }
-    if let Some(bpm) = conductor.tempo {
-        if (bpm - bpm.round()).abs() < 0.05 {
-            parts.push(format!("{bpm:.0} BPM"));
-        } else {
-            parts.push(format!("{bpm:.1} BPM"));
-        }
-    }
-    if let Some(feel) = conductor.feel {
-        if feel <= 0.001 {
-            parts.push("straight".into());
-        } else {
-            parts.push(format!("swing {:.0}%", feel * 100.0));
-        }
-    }
-    if let Some(ts) = conductor.time_signature {
-        parts.push(ts.label());
-    }
-    if pinned_values > 0 {
-        parts.push(if pinned_values == 1 {
-            "1 value".into()
-        } else {
-            format!("{pinned_values} values")
+        let flats = cadence_core::music::key_prefers_flats(key.root_midi, &key.scale);
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Conductor,
+            label: format!(
+                "{} {}",
+                cadence_core::music::note_name_in_key(key.root_midi, flats),
+                cadence_core::music::scale_label(&key.scale)
+            ),
         });
     }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    if let Some(harmony) = conductor.harmony.and_then(|id| project.node(id)) {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Follows,
+            label: format!("follows {}", harmony.display_name()),
+        });
+    }
+    if let Some(bpm) = conductor.tempo {
+        let label = if (bpm - bpm.round()).abs() < 0.05 {
+            format!("{bpm:.0} BPM")
+        } else {
+            format!("{bpm:.1} BPM")
+        };
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Tempo,
+            label,
+        });
+    }
+    if let Some(feel) = conductor.feel {
+        let label = if feel <= 0.001 {
+            "straight".into()
+        } else {
+            format!("swing {:.0}%", feel * 100.0)
+        };
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Feel,
+            label,
+        });
+    }
+    if let Some(ts) = conductor.time_signature {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Conductor,
+            label: ts.label(),
+        });
+    }
+    if pinned_values > 0 {
+        badges.push(SectionConductorBadge {
+            kind: SectionConductorBadgeKind::Values,
+            label: if pinned_values == 1 {
+                "1 value".into()
+            } else {
+                format!("{pinned_values} values")
+            },
+        });
+    }
+    badges
 }
 
-/// Effective conductor overrides and pinned values on one placed section instance
-/// (`Instance` overrides win over `Section` defaults).
-pub(crate) fn instance_context_label(
+fn instance_context_and_badges(
     project: &Project,
     instance: &SectionInstance,
     section: &Section,
-) -> Option<String> {
+) -> (Option<String>, Vec<SectionConductorBadge>) {
     let effective = ConductorSlots {
         key: instance
             .conductor
@@ -777,51 +1619,48 @@ pub(crate) fn instance_context_label(
             .time_signature
             .or(section.conductor.time_signature),
     };
-    let unique: HashSet<ParamAddress> = section
+    let unique: HashSet<ParamRef> = section
         .values
         .iter()
         .chain(instance.values.iter())
         .map(|&(a, _)| a)
         .collect();
-    format_conductor_context(project, &effective, unique.len())
+    let badges = build_conductor_badges(project, &effective, unique.len());
+    let context = (!badges.is_empty()).then(|| {
+        badges
+            .iter()
+            .map(|b| b.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    (context, badges)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Action, App, ArrangeView};
+    use cadence_core::domain::NoteGate;
     use cadence_core::material::{
         Key, Lane, Launchable, Node, NodeBody, Placement, Project, Section, SectionInstance,
         ValuePoint, ValueUnit, VoiceSlots,
     };
     use cadence_core::music::{NoteEvent, Pitch};
-    use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode};
+    use cadence_core::params::{ConductorSlotParam, ParamRef, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn zoomed_out_overview_and_roll_project_all_notes_and_sub_step_offsets() {
         let mut project = Project::demo();
-        project.bars = 64;
-        let bell_ch_id = project.max_id() + 1;
-        let bell_inst_id = bell_ch_id + 1;
-        let bell_node_id = bell_ch_id + 2;
-        let bell_place_id = bell_ch_id + 3;
-        let bell_lane_id = bell_ch_id + 4;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                bell_ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Bell",
-            ));
-        project
-            .instruments
-            .push(cadence_core::material::InstrumentInstance {
-                id: bell_inst_id,
-                name: "Bell".into(),
-                rack: cadence_core::rack::RackPatch::default_synth(),
-                channel: bell_ch_id,
-            });
+        project.bars = cadence_core::domain::BarCount::new(64).unwrap();
+        let bell_rack_id = project.max_id() + 1;
+        let bell_node_id = bell_rack_id + 1;
+        let bell_place_id = bell_rack_id + 2;
+        let bell_lane_id = bell_rack_id + 3;
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            bell_rack_id,
+            "Bell",
+            cadence_core::rack::RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             bell_node_id,
             "Bell Subdiv",
@@ -830,24 +1669,24 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                     NoteEvent::note(3, Pitch::Midi(74))
                         .with_offset(0.0)
-                        .with_gate(0.5),
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::note(3, Pitch::Midi(77))
                         .with_offset(0.5)
-                        .with_gate(0.5),
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                 ],
             },
         ));
-        let mut bell_lane = Lane::new(bell_lane_id, "Bell", bell_inst_id);
+        let mut bell_lane = Lane::new(bell_lane_id, "Bell", bell_rack_id);
         bell_lane
             .placements
             .push(Placement::new(bell_place_id, bell_node_id, 0, 64 * 16));
@@ -862,9 +1701,10 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.arrange_ui.view = mode;
-            app.arrange_ui.zoom = zoom;
-            let view = app.build_arrange_view(true, &snap);
+            app.workspace.set_score_view(mode, None);
+            app.reset_deck_zoom(crate::DeckKind::Arrange);
+            app.zoom_deck_horizontal(crate::DeckKind::Arrange, zoom);
+            let view = app.build_arrange_view(app.score_viewport(), true, &snap);
             let eval = view.evaluated.expect("evaluated view");
             assert!(
                 !eval.notes.is_empty(),
@@ -894,13 +1734,13 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                 ],
             },
@@ -917,13 +1757,13 @@ mod tests {
         })
         .unwrap();
         app.observe_transport(4, 5, true, false);
-        app.arrange_ui.view = ArrangeView::Roll;
+        app.workspace.set_score_view(ArrangeView::Roll, None);
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 4,
             ..AudioSnapshot::default()
         };
-        let view = app.build_arrange_view(true, &snap);
+        let view = app.build_arrange_view(app.score_viewport(), true, &snap);
         let eval = view.evaluated.expect("evaluated roll");
         let live_notes: Vec<_> = eval.notes.iter().filter(|n| n.live_override).collect();
         assert!(
@@ -964,7 +1804,7 @@ mod tests {
         sec.conductor.tempo = Some(128.0);
         sec.conductor.feel = Some(0.0);
         sec.values.push((
-            ParamAddress::Song {
+            ParamRef::Song {
                 slot: ConductorSlotParam::Feel,
             },
             0.0,
@@ -982,7 +1822,7 @@ mod tests {
         };
 
         let app = App::new_in_memory(project, "conductor-badges.json".into()).unwrap();
-        let view = app.build_arrange_view(true, &AudioSnapshot::default());
+        let view = app.build_arrange_view(app.score_viewport(), true, &AudioSnapshot::default());
         let ctx = view.sections[0]
             .context
             .as_deref()

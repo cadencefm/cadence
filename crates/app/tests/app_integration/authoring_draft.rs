@@ -3,6 +3,7 @@ use cadence_app::{
     authoring::{Draft, DraftField, DraftInput, DraftOutcome, DraftSubmission},
     KeySequence, KeyStep,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{Edit, Node, NodeBody, Project, TransformOp, ValuePoint, ValueUnit},
     music::NoteEvent,
@@ -22,8 +23,8 @@ fn fixture() -> Project {
                     .enumerate()
                     .map(|(step, n)| {
                         NoteEvent::degree(step as u32, n + 1)
-                            .with_velocity(0.8)
-                            .with_gate(0.75)
+                            .with_velocity(Velocity::new(0.8).unwrap())
+                            .with_gate(NoteGate::new(0.75).unwrap())
                     })
                     .collect(),
             },
@@ -535,8 +536,8 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: -14,
-                velocity: 0.85,
-                gate: 1.25,
+                velocity: Velocity::new(0.85).unwrap(),
+                gate: NoteGate::new(1.25).unwrap(),
             },
             bypassed: false,
             main: 2,

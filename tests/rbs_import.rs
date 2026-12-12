@@ -2,13 +2,15 @@ mod common;
 
 use cadence_core::assets::load_project_samples;
 use cadence_core::material::{Edit, LiveFlags, NodeBody, Project, TransformOp, MAX_BARS};
-use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectParam};
-use cadence_core::params::{ParamAddress, RackParam, ZoneParam};
+use cadence_core::mixer::{EffectParam, OutParam, RackRef, RackRole};
+use cadence_core::params::{ParamRef, RackParam, ZoneParam};
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
 use cadence_core::score::ScoreWindow;
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
-use cadence_formats::rbs::{import_rbs_bytes, import_rbs_file, peek_rbs_header};
+use cadence_formats::rbs::{
+    import_rbs_bytes, import_rbs_bytes_with_presets, import_rbs_file, peek_rbs_header,
+};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -309,7 +311,7 @@ fn tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas()
         (0, 21, 0),
     ];
     let (proj_static, _) = import_rbs_bytes(&static_rbs.build("808AltStatic"), "808Alt").unwrap();
-    let kit = &proj_static.instruments[2].rack;
+    let kit = proj_static.racks[2].voice_patch().expect("TR-808 voice");
     let names: Vec<&str> = kit.zones.iter().map(|z| z.name.as_str()).collect();
     for expected in ["LC", "MC", "HC", "CL", "MA"] {
         assert!(
@@ -336,7 +338,7 @@ fn tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas()
         (32, 21, 0),
     ];
     let (proj_dyn, _) = import_rbs_bytes(&dyn_rbs.build("808AltDyn"), "808AltDyn").unwrap();
-    let kit_dyn = &proj_dyn.instruments[2].rack;
+    let kit_dyn = proj_dyn.racks[2].voice_patch().expect("TR-808 voice");
     assert!(
         kit_dyn.zones.iter().any(|z| z.low_midi == drum_midi::CL)
             && kit_dyn.zones.iter().any(|z| z.low_midi == drum_midi::MA),
@@ -387,14 +389,9 @@ fn delay_track_5_and_compressor_track_8_automate_mid_song() {
     ];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("DelayComp"), "DelayComp").unwrap();
-    // Echo return must have unity strip.gain when Echo On (ChannelGain) is automated!
-    let echo = proj
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.name == "Echo")
-        .unwrap();
-    assert!((echo.strip.gain - 1.0).abs() < 1e-6);
+    // Echo return must have unity out.gain when Echo On (Out Gain) is automated!
+    let echo = proj.racks.iter().find(|r| r.name == "Echo").unwrap();
+    assert!((echo.out.gain - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| m.name == "Echo On"));
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Time"));
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Feedback"));
@@ -402,12 +399,12 @@ fn delay_track_5_and_compressor_track_8_automate_mid_song() {
         proj.modulations.iter().any(|m| {
             m.name == "Echo Pan"
                 && m.target
-                    == ParamAddress::Channel {
-                        channel: ChannelRef::Channel(echo.id),
-                        param: ChannelParam::Pan,
+                    == ParamRef::Out {
+                        rack: RackRef::Rack(echo.id),
+                        param: OutParam::Pan,
                     }
         }),
-        "varying Delay Track 5 Pan must emit native ChannelPan automation on Echo return"
+        "varying Delay Track 5 Pan must emit native Out Pan automation on Echo return"
     );
     // Both TR-808 and Master compressors should be instantiated and automated!
     assert!(proj.modulations.iter().any(|m| m.name == "808 Comp On"));
@@ -447,37 +444,35 @@ fn delay_track_5_echo_pan_automates_stereo_return_bus_across_bars() {
     rbs.tracks[6] = vec![(0, 0, 1), (0, 1, 110), (0, 2, 96)];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("EchoPanSweep"), "EchoPanSweep").unwrap();
-    let ch_808 = proj
-        .mixer
-        .channels
+    let rack_808 = proj
+        .racks
         .iter()
-        .find(|c| c.name == "TR-808")
-        .expect("TR-808 channel");
-    assert!(ch_808.inserts.iter().any(|d| matches!(
+        .find(|r| r.name == "TR-808")
+        .expect("TR-808 rack");
+    assert!(rack_808.chain.iter().any(|d| matches!(
         d.kind,
         cadence_core::mixer::EffectKind::Drive(p)
             if p.mode == cadence_core::mixer::DriveMode::HardClip && p.drive > 0.7
     )));
     let echo = proj
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Echo")
-        .expect("Echo return bus");
+        .find(|r| r.name == "Echo")
+        .expect("Echo return rack");
     assert!(proj.modulations.iter().any(|m| {
         m.name == "Echo Pan"
             && m.target
-                == ParamAddress::Channel {
-                    channel: ChannelRef::Channel(echo.id),
-                    param: ChannelParam::Pan,
+                == ParamRef::Out {
+                    rack: RackRef::Rack(echo.id),
+                    param: OutParam::Pan,
                 }
     }));
 
     // Dry TR-808 is centered (pan = 64 -> L == R), and ReBirth Echo imports as native
-    // DelayMode::Stereo so every echo tap stays balanced L == R before the Return strip pan.
+    // DelayMode::Stereo so every echo tap stays balanced L == R before the Return out pan.
     // Panning Echo hard L in bars 1-2 shifts stereo RMS energy Left, and hard R in bars 3-4 shifts it Right.
     assert!(matches!(
-        echo.inserts[0].kind,
+        echo.chain[0].kind,
         cadence_core::mixer::EffectKind::Delay(p) if p.mode == cadence_core::mixer::DelayMode::Stereo
     ));
     let score = proj.compile().unwrap();
@@ -525,8 +520,8 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
     let long_dec = build_pcf(120);
 
     // Native FilterPatch must carry pattern, env_amount, and scaled env_decay_ms directly!
-    let get_pcf = |p: &Project| match p.mixer.channels[0]
-        .inserts
+    let get_pcf = |p: &Project| match p.racks[0]
+        .chain
         .iter()
         .find(|d| d.name == "PCF")
         .expect("PCF insert")
@@ -553,7 +548,7 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
         .find(|m| {
             matches!(
                 m.target,
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     param: EffectParam::FilterMode,
                     ..
                 }
@@ -571,7 +566,7 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
     assert!(
         short_dec.modulations.iter().any(|m| matches!(
             m.target,
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 param: EffectParam::EnvPattern,
                 ..
             }
@@ -618,7 +613,7 @@ fn tb303_tune_uses_exact_rebirth_semitone_table_with_center_deadzone() {
         rbs.set_303_step(0, 0, 0, 0x00);
         rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 0), (0, 2, raw_tune)];
         let (proj, _) = import_rbs_bytes(&rbs.build("TuneTest"), "TuneTest").unwrap();
-        let tune_st = proj.instruments[0].rack.zones[0]
+        let tune_st = proj.racks[0].voice_patch().expect("TB-303 voice").zones[0]
             .modules
             .iter()
             .find_map(|m| match &m.kind {
@@ -675,10 +670,10 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
         (64, 9, 120),
     ];
     let (proj, _) = import_rbs_bytes(&rbs.build("DrumAuto"), "DrumAuto").unwrap();
-    for (inst_idx, tag) in [(2usize, "808"), (3usize, "909")] {
-        let inst = &proj.instruments[inst_idx];
-        let inst_id = inst.id;
-        let kit = &inst.rack;
+    for (rack_idx, tag) in [(2usize, "808"), (3usize, "909")] {
+        let rack = &proj.racks[rack_idx];
+        let rack_id = rack.id;
+        let kit = rack.voice_patch().expect("drum kit voice");
         let z_for = |midi: u8| -> u16 {
             kit.zones
                 .iter()
@@ -693,8 +688,8 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
         let has_zone_param = |zone: u16, param: ZoneParam| {
             proj.modulations.iter().any(|m| {
                 m.target
-                    == ParamAddress::Zone {
-                        instrument: inst_id,
+                    == ParamRef::Zone {
+                        rack: rack_id,
                         zone,
                         param,
                     }
@@ -704,12 +699,12 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             proj.modulations.iter().any(|m| {
                 matches!(
                     m.target,
-                    ParamAddress::Module {
-                        instrument,
+                    ParamRef::Module {
+                        rack,
                         zone: z,
                         param: p,
                         ..
-                    } if instrument == inst_id && z == zone && p == param
+                    } if rack == rack_id && z == zone && p == param
                 )
             })
         };
@@ -722,7 +717,7 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             has_module_param(bd_z, ModuleParam::Decay),
             "{tag} BD decay must emit per-zone Decay modulation"
         );
-        if inst_idx == 2 {
+        if rack_idx == 2 {
             assert!(
                 has_module_param(bd_z, ModuleParam::Cutoff),
                 "808 BD tone must emit per-zone BD Cutoff"
@@ -752,8 +747,8 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             assert!(
                 !proj.modulations.iter().any(|m| {
                     m.target
-                        == ParamAddress::Rack {
-                            instrument: inst_id,
+                        == ParamRef::Rack {
+                            rack: rack_id,
                             param: forbidden,
                         }
                 }),
@@ -798,12 +793,12 @@ fn tb303_slide_legato_glides_under_max_shuffle_and_accent_barks_cleanly() {
     let ev0 = events.iter().find(|e| e.step == 0).expect("step 0 note");
     let ev1 = events.iter().find(|e| e.step == 1).expect("step 1 note");
     assert!(
-        ev0.gate > 1.45,
+        ev0.gate.as_f32() > 1.45,
         "slid 303 step gate must exceed 1.0 + max_swing, got {}",
         ev0.gate
     );
     assert!(
-        ev1.gate < 0.55,
+        ev1.gate.as_f32() < 0.55,
         "non-slid 303 step gate must stay < 0.55 to avoid accidental legato, got {}",
         ev1.gate
     );
@@ -926,7 +921,7 @@ fn build_synthetic_1x_smf(title: &str, bars: u32, loop_on: bool) -> Vec<u8> {
 #[test]
 fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     // 32-bar self-contained Song Mode fixture exercising:
-    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ParamAddress::Send
+    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ParamRef::Send
     // - 303A & 303B GainScale fade-in from silent bar 0 to audible bars 4..32
     // - Transposed 303 nodes (TransformOp::Transpose) and >16 launch slots on 303A
     // - Musical form sections (Intro -> Build/Drop -> Breakdown -> Outro, never mechanical "Part N")
@@ -1001,15 +996,13 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         "RBS import must leave macros empty so direct knob edits are never shadowed"
     );
     assert!(proj
-        .mixer
-        .channels
+        .racks
         .iter()
-        .any(|c| c.kind == ChannelKind::Group && c.name == "Synths"));
+        .any(|r| r.role() == RackRole::Bus && r.name == "Synths"));
     assert!(proj
-        .mixer
-        .channels
+        .racks
         .iter()
-        .any(|c| c.kind == ChannelKind::Group && c.name == "Drums"));
+        .any(|r| r.role() == RackRole::Bus && r.name == "Drums"));
     assert!(
         proj.nodes.iter().any(|n| matches!(
             n.body,
@@ -1033,34 +1026,33 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         proj.sections.iter().map(|s| &s.name).collect::<Vec<_>>()
     );
     assert!(
-        (proj.mixer.channels[0].strip.gain - 1.0).abs() < 1e-6
-            && (proj.mixer.channels[1].strip.gain - 1.0).abs() < 1e-6,
-        "Both 303A & 303B must use unity strip.gain = 1.0 for GainScale fade-in"
+        (proj.racks[0].out.gain - 1.0).abs() < 1e-6 && (proj.racks[1].out.gain - 1.0).abs() < 1e-6,
+        "Both 303A & 303B must use unity out.gain = 1.0 for GainScale fade-in"
     );
 
-    // Echo Send must use standard Channel.sends + ParamAddress::Send!
-    let echo_ch = proj
-        .mixer
-        .channels
+    // Echo Send must use standard Rack.out.sends + ParamRef::Send!
+    let echo_rack = proj
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Return && c.name == "Echo")
-        .expect("Echo Return channel");
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
+        .expect("Echo Return rack");
     assert!(
-        proj.mixer.channels[0]
+        proj.racks[0]
+            .out
             .sends
             .iter()
-            .any(|s| s.target == echo_ch.id),
-        "303A channel must declare standard ChannelSend to Echo Return"
+            .any(|s| s.target == echo_rack.id),
+        "303A rack must declare standard RackSend to Echo Return"
     );
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Send {
-                    channel: ChannelRef::Channel(proj.mixer.channels[0].id),
-                    target: echo_ch.id,
+                == ParamRef::Send {
+                    rack: RackRef::Rack(proj.racks[0].id),
+                    target: echo_rack.id,
                 }
         }),
-        "303A Echo Send automation must target ParamAddress::Send"
+        "303A Echo Send automation must target ParamRef::Send"
     );
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Time"));
     assert!(proj.modulations.iter().any(|m| m.name == "808 Comp On"));
@@ -1072,16 +1064,16 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         )),
         "TR-909 flam should materialize a sub-step NoteEvent inside flat Notes"
     );
-    let kit808 = &proj.instruments[2].rack;
+    let kit808 = proj.racks[2].voice_patch().expect("TR-808 voice");
     assert!(
         kit808.zones.iter().any(|z| z.name == "CL") && kit808.zones.iter().any(|z| z.name == "LC"),
         "TR-808 default selector=0 should use CL/LC zones"
     );
 
     // Solo TB-303 A & TB-303 B individually across bars 0..8 -> start near 0, fade in audibly by bar 4, 0 clips!
-    for (ch_idx, label) in [(0usize, "TB-303 A"), (1usize, "TB-303 B")] {
+    for (rack_idx, label) in [(0usize, "TB-303 A"), (1usize, "TB-303 B")] {
         let mut flags = LiveFlags::default();
-        flags.solo_channels.insert(proj.mixer.channels[ch_idx].id);
+        flags.solo_racks.insert(proj.racks[rack_idx].id);
         let score = proj.compile_with_flags(&flags).unwrap();
         let (rep, pcm) =
             render_schedule_pcm(&[(0, &score)], 0, 8 * 16, load_rbs_samples(&score), 16_000)
@@ -1120,7 +1112,7 @@ fn master_level_zero_renders_true_digital_silence() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("SilentMaster"), "SilentMaster").unwrap();
     assert_eq!(
-        proj.mixer.master.strip.gain, 0.0,
+        proj.master.out.gain, 0.0,
         "Master level=0 must map to exact 0.0 gain (no 0.20 floor)"
     );
     let score = proj.compile().unwrap();
@@ -1147,11 +1139,11 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&looped_path, looped.build("Looped IFF")).unwrap();
     let p_looped = peek_rbs_header(&looped_path).unwrap();
     let (proj_looped, sum_looped) = import_rbs_file(&looped_path).unwrap();
-    assert_eq!(p_looped.title, proj_looped.title);
+    assert_eq!(p_looped.title, proj_looped.title.as_str());
     assert_eq!(p_looped.bars, sum_looped.bars);
     assert_eq!(p_looped.bars, 12);
     assert_eq!(p_looped.version, sum_looped.version);
-    assert!((p_looped.bpm - proj_looped.bpm).abs() < 1e-6);
+    assert!((p_looped.bpm - proj_looped.bpm.as_f64()).abs() < 1e-6);
 
     // 2. IFF unlooped Song Mode (bars inferred from last track event)
     let mut unlooped = SyntheticRbs::new(4);
@@ -1162,7 +1154,7 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&unlooped_path, unlooped.build("Unlooped IFF")).unwrap();
     let p_unlooped = peek_rbs_header(&unlooped_path).unwrap();
     let (proj_unlooped, sum_unlooped) = import_rbs_file(&unlooped_path).unwrap();
-    assert_eq!(p_unlooped.title, proj_unlooped.title);
+    assert_eq!(p_unlooped.title, proj_unlooped.title.as_str());
     assert_eq!(p_unlooped.bars, sum_unlooped.bars);
     assert_eq!(p_unlooped.bars, 6);
 
@@ -1172,14 +1164,18 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&smf_path, &smf_bytes).unwrap();
     let p_smf = peek_rbs_header(&smf_path).unwrap();
     let (proj_smf, sum_smf) = import_rbs_file(&smf_path).unwrap();
-    assert_eq!(p_smf.title, proj_smf.title);
+    assert_eq!(p_smf.title, proj_smf.title.as_str());
     assert_eq!(p_smf.bars, sum_smf.bars);
     assert_eq!(p_smf.version, sum_smf.version);
-    assert!((p_smf.bpm - proj_smf.bpm).abs() < 1e-6);
-    assert_eq!(proj_smf.instruments.len(), 3, "v1.x must omit ghost TR-909");
-    assert!(!proj_smf.instruments.iter().any(|i| i.name == "TR-909"));
+    assert!((p_smf.bpm - proj_smf.bpm.as_f64()).abs() < 1e-6);
+    assert_eq!(
+        proj_smf.voice_rack_count(),
+        3,
+        "v1.x must omit ghost TR-909"
+    );
+    assert!(!proj_smf.voice_racks().any(|r| r.name == "TR-909"));
     assert_eq!(proj_smf.lanes.len(), 3);
-    assert_eq!(proj_smf.mixer.channels.len(), 6);
+    assert_eq!(proj_smf.racks.len(), 6);
     let smf_score = proj_smf.compile().unwrap();
     let (rep, pcm) = render_schedule_pcm(
         &[(0, &smf_score)],
@@ -1212,16 +1208,15 @@ fn echo_send_via_channel_sends_and_param_address_send_renders_wet_tail() {
     let (wet_proj, _) = import_rbs_bytes(&rbs.build("EchoWet"), "EchoWet").unwrap();
 
     let echo_id = wet_proj
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Return && c.name == "Echo")
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .unwrap()
         .id;
     assert!(wet_proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Send {
-                channel: ChannelRef::Channel(wet_proj.mixer.channels[0].id),
+            == ParamRef::Send {
+                rack: RackRef::Rack(wet_proj.racks[0].id),
                 target: echo_id,
             }
     }));
@@ -1402,11 +1397,11 @@ fn tb303_deduplicates_exact_duplicates_and_derives_transposed_parts_with_identic
 
     // Verify compiled MIDI pitches, gates, velocities, and swing offsets are 100% exact!
     let score = proj.compile().unwrap();
-    let midis_at = |inst_idx: u8, bar: usize| -> Vec<(usize, u8, f32, f32)> {
+    let midis_at = |rack_idx: u8, bar: usize| -> Vec<(usize, u8, f32, f32)> {
         let mut out = Vec::new();
         for s in 0..16 {
             for ev in score.step_events((bar * 16 + s) as u64) {
-                if ev.inst_idx == inst_idx {
+                if ev.rack_idx == rack_idx {
                     out.push((s, ev.midi, ev.velocity, ev.offset));
                 }
             }
@@ -1596,51 +1591,51 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("ChannelPans"), "ChannelPans").unwrap();
 
-    // Automated pan channels target ParamAddress::Channel(Pan) and center strip.pan = 0.0.
+    // Automated pan racks target ParamRef::Out(Pan) and center out.pan = 0.0.
     for c in [0usize, 2] {
-        let ch = &proj.mixer.channels[c];
-        assert!(ch.strip.pan.abs() < 1e-6);
+        let rack = &proj.racks[c];
+        assert!(rack.out.pan.abs() < 1e-6);
         assert!(proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch.id),
-                    param: ChannelParam::Pan,
+                == ParamRef::Out {
+                    rack: RackRef::Rack(rack.id),
+                    param: OutParam::Pan,
                 }
         }));
     }
-    // Static pan channels keep initial strip.pan and emit no ChannelPan modulation.
-    assert!(proj.mixer.channels[1].strip.pan < -0.7);
-    assert!(proj.mixer.channels[3].strip.pan > 0.7);
+    // Static pan racks keep initial out.pan and emit no Out Pan modulation.
+    assert!(proj.racks[1].out.pan < -0.7);
+    assert!(proj.racks[3].out.pan > 0.7);
     for c in [1usize, 3] {
-        let ch_id = proj.mixer.channels[c].id;
+        let rack_id = proj.racks[c].id;
         assert!(!proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Pan,
+                == ParamRef::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Pan,
                 }
         }));
     }
-    // Zero instrument-level pan modulations, and all 4 instrument Racks keep pan = 0.0!
+    // Zero voice-level pan modulations, and all 4 Voice Racks keep patch pan = 0.0!
     assert!(!proj.modulations.iter().any(|m| matches!(
         m.target,
-        ParamAddress::Rack {
+        ParamRef::Rack {
             param: RackParam::Pan,
             ..
         }
     )));
-    for inst in &proj.instruments {
-        let pan = inst.rack.pan;
+    for rack in proj.voice_racks() {
+        let pan = rack.voice_patch().expect("voice patch").pan;
         assert!(
             pan.abs() < 1e-6,
-            "{} Rack pan must be 0.0, got {pan}",
-            inst.name
+            "{} Voice Rack pan must be 0.0, got {pan}",
+            rack.name
         );
     }
 
     // Audio verification: soloing pan-automated TR-808 sweeps energy cleanly from R (bar 0) to L (bar 2).
     let mut flags = LiveFlags::default();
-    flags.solo_channels.insert(proj.mixer.channels[2].id);
+    flags.solo_racks.insert(proj.racks[2].id);
     let score = proj.compile_with_flags(&flags).unwrap();
     let (rep, pcm) =
         render_schedule_pcm(&[(0, &score)], 0, 64, load_rbs_samples(&score), 24_000).unwrap();
@@ -1726,47 +1721,41 @@ fn mixer_routes_synths_and_drums_through_unity_group_busses() {
     rbs.tracks[5] = vec![(0, 0, 0), (32, 0, 1)];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("GroupBusses"), "GroupBusses").unwrap();
-    assert_eq!(proj.mixer.channels.len(), 7);
+    assert_eq!(proj.racks.len(), 7);
 
-    let synths = &proj.mixer.channels[4];
-    let drums = &proj.mixer.channels[5];
-    let echo = &proj.mixer.channels[6];
+    let synths = &proj.racks[4];
+    let drums = &proj.racks[5];
+    let echo = &proj.racks[6];
     assert_eq!(synths.name, "Synths");
-    assert_eq!(synths.kind, ChannelKind::Group);
-    assert_eq!(synths.output, ChannelRef::Master);
-    assert!((synths.strip.gain - 1.0).abs() < 1e-6 && synths.strip.pan.abs() < 1e-6);
-    assert!(synths.inserts.is_empty());
+    assert_eq!(synths.role(), RackRole::Bus);
+    assert_eq!(synths.out.output, RackRef::Master);
+    assert!((synths.out.gain - 1.0).abs() < 1e-6 && synths.out.pan.abs() < 1e-6);
+    assert!(synths.chain.is_empty());
 
     assert_eq!(drums.name, "Drums");
-    assert_eq!(drums.kind, ChannelKind::Group);
-    assert_eq!(drums.output, ChannelRef::Master);
-    assert!((drums.strip.gain - 1.0).abs() < 1e-6 && drums.strip.pan.abs() < 1e-6);
-    assert!(drums.inserts.is_empty());
+    assert_eq!(drums.role(), RackRole::Bus);
+    assert_eq!(drums.out.output, RackRef::Master);
+    assert!((drums.out.gain - 1.0).abs() < 1e-6 && drums.out.pan.abs() < 1e-6);
+    assert!(drums.chain.is_empty());
 
     assert_eq!(echo.name, "Echo");
-    assert_eq!(echo.kind, ChannelKind::Return);
-    assert_eq!(echo.output, ChannelRef::Master);
+    assert_eq!(echo.role(), RackRole::Return);
+    assert_eq!(echo.out.output, RackRef::Master);
     assert!(
-        (echo.strip.gain - 1.0).abs() < 1e-6,
-        "Echo On automation must set unity strip.gain on Echo return (not on Synths group!)"
+        (echo.out.gain - 1.0).abs() < 1e-6,
+        "Echo On automation must set unity out.gain on Echo return (not on Synths bus!)"
     );
 
     // 303A/303B -> Synths; 808/909 -> Drums.
-    assert_eq!(
-        proj.mixer.channels[0].output,
-        ChannelRef::Channel(synths.id)
-    );
-    assert_eq!(
-        proj.mixer.channels[1].output,
-        ChannelRef::Channel(synths.id)
-    );
-    assert_eq!(proj.mixer.channels[2].output, ChannelRef::Channel(drums.id));
-    assert_eq!(proj.mixer.channels[3].output, ChannelRef::Channel(drums.id));
+    assert_eq!(proj.racks[0].out.output, RackRef::Rack(synths.id));
+    assert_eq!(proj.racks[1].out.output, RackRef::Rack(synths.id));
+    assert_eq!(proj.racks[2].out.output, RackRef::Rack(drums.id));
+    assert_eq!(proj.racks[3].out.output, RackRef::Rack(drums.id));
 
-    // Functional audio check: muting both Group busses silences all dry instruments!
+    // Functional audio check: muting both Bus racks silences all dry voices!
     let mut flags = LiveFlags::default();
-    flags.muted_channels.insert(synths.id);
-    flags.muted_channels.insert(drums.id);
+    flags.muted_racks.insert(synths.id);
+    flags.muted_racks.insert(drums.id);
     let score_muted = proj.compile_with_flags(&flags).unwrap();
     let (_, pcm_muted) = render_schedule_pcm(
         &[(0, &score_muted)],
@@ -1816,36 +1805,36 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
     .unwrap()
     .1;
 
-    let tb1_id = pat_proj.instruments[0].id;
-    let kit808_id = pat_proj.instruments[2].id;
-    let pcf_id = pat_proj.mixer.channels[0]
-        .inserts
+    let tb1_id = pat_proj.racks[0].id;
+    let kit808_id = pat_proj.racks[2].id;
+    let pcf_id = pat_proj.racks[0]
+        .chain
         .iter()
         .find(|d| d.name == "PCF")
         .unwrap()
         .id;
     let echo_delay_id = pat_proj
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Return && c.name == "Echo")
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .unwrap()
-        .inserts[0]
+        .chain[0]
         .id;
 
-    let tb1_filter_id = pat_proj.instruments[0].rack.zones[0]
+    let tb1_voice = pat_proj.racks[0].voice_patch().expect("303A voice");
+    let tb1_filter_id = tb1_voice.zones[0]
         .modules
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("303A Filter module")
         .id;
-    let tb1_zone_id = pat_proj.instruments[0].rack.zones[0].id;
+    let tb1_zone_id = tb1_voice.zones[0].id;
 
-    let direct_edits: [(&str, ParamAddress, f32); 2] = [
+    let direct_edits: [(&str, ParamRef, f32); 2] = [
         (
             "303A Cutoff",
-            ParamAddress::Module {
-                instrument: tb1_id,
+            ParamRef::Module {
+                rack: tb1_id,
                 zone: tb1_zone_id,
                 module: tb1_filter_id,
                 param: ModuleParam::Cutoff,
@@ -1854,7 +1843,7 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
         ),
         (
             "PCF Freq",
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: pcf_id,
                 param: EffectParam::Cutoff,
             },
@@ -1965,9 +1954,9 @@ fn tb303_down_octave_notes_exact_midi_and_cross_c2_transposition_sharing() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("DownOctave303"), "DownOctave303").unwrap();
     let score = proj.compile().unwrap();
-    let inst0 = score.instrument_index(proj.instruments[0].id).unwrap();
+    let rack0 = score.rack_index(proj.racks[0].id).unwrap();
     let bar0_midis: Vec<u8> = (0..5)
-        .map(|s| score.event_for(inst0, s).unwrap().midi)
+        .map(|s| score.event_for(rack0, s).unwrap().midi)
         .collect();
     assert_eq!(
         bar0_midis,
@@ -1975,7 +1964,7 @@ fn tb303_down_octave_notes_exact_midi_and_cross_c2_transposition_sharing() {
         "down-octave TB-303 notes must be exact (C1=24, F#1=30, B1=35), not 1 semitone flat"
     );
     let bar1_midis: Vec<u8> = (16..21)
-        .map(|s| score.event_for(inst0, s).unwrap().midi)
+        .map(|s| score.event_for(rack0, s).unwrap().midi)
         .collect();
     assert_eq!(bar1_midis, vec![27, 33, 38, 39, 41]);
 
@@ -2065,39 +2054,39 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("MasterAndMutes"), "MasterAndMutes").unwrap();
 
-    // 1. Master Gain automation targets ChannelGain { channel: Master } and sets unity master strip.gain.
+    // 1. Master Gain automation targets Out Gain { rack: Master } and sets unity master out.gain.
     assert!(
-        (proj.mixer.master.strip.gain - 1.0).abs() < 1e-6,
-        "automated Master strip.gain must be unity 1.0, got {}",
-        proj.mixer.master.strip.gain
+        (proj.master.out.gain - 1.0).abs() < 1e-6,
+        "automated Master out.gain must be unity 1.0, got {}",
+        proj.master.out.gain
     );
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                == ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 }
         }),
-        "Master Level automation must target Channel Gain on Master"
+        "Master Level automation must target Out Gain on Master"
     );
 
-    // 2. Dynamically unmuted 303B emits Channel Gain automation with unity strip.gain; permanently
-    //    muted 808 stays at strip.gain = 0.0 with NO Channel Gain automation.
-    assert!((proj.mixer.channels[1].strip.gain - 1.0).abs() < 1e-6);
+    // 2. Dynamically unmuted 303B emits Out Gain automation with unity out.gain; permanently
+    //    muted 808 stays at out.gain = 0.0 with NO Out Gain automation.
+    assert!((proj.racks[1].out.gain - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Channel {
-                channel: ChannelRef::Channel(proj.mixer.channels[1].id),
-                param: ChannelParam::Gain,
+            == ParamRef::Out {
+                rack: RackRef::Rack(proj.racks[1].id),
+                param: OutParam::Gain,
             }
     }));
-    assert_eq!(proj.mixer.channels[2].strip.gain, 0.0);
+    assert_eq!(proj.racks[2].out.gain, 0.0);
     assert!(!proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Channel {
-                channel: ChannelRef::Channel(proj.mixer.channels[2].id),
-                param: ChannelParam::Gain,
+            == ParamRef::Out {
+                rack: RackRef::Rack(proj.racks[2].id),
+                param: OutParam::Gain,
             }
     }));
 
@@ -2118,7 +2107,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
     rbs_b.tracks[0].retain(|&(_, ctrl, _)| ctrl != 0); // hold Master steady
     let (proj_b, _) = import_rbs_bytes(&rbs_b.build("ChanMute303B"), "ChanMute303B").unwrap();
     let mut flags_b = LiveFlags::default();
-    flags_b.solo_channels.insert(proj_b.mixer.channels[1].id);
+    flags_b.solo_racks.insert(proj_b.racks[1].id);
     let score_b = proj_b.compile_with_flags(&flags_b).unwrap();
     let (rep_b, pcm_b) =
         render_schedule_pcm(&[(0, &score_b)], 0, 64, load_rbs_samples(&score_b), 24_000).unwrap();
@@ -2152,12 +2141,12 @@ fn tr808_and_tr909_global_accent_knob_scales_velocities_across_sections() {
     let (proj, _) = import_rbs_bytes(&rbs.build("DrumAccent"), "DrumAccent").unwrap();
     let score = proj.compile().unwrap();
 
-    for (inst_idx, label) in [(2u8, "TR-808"), (3u8, "TR-909")] {
+    for (rack_idx, label) in [(2u8, "TR-808"), (3u8, "TR-909")] {
         let vel_at = |step: u64| {
             score
                 .step_events(step)
                 .iter()
-                .find(|e| e.inst_idx == inst_idx && e.midi == drum_midi::BD)
+                .find(|e| e.rack_idx == rack_idx && e.midi == drum_midi::BD)
                 .unwrap_or_else(|| panic!("{label} missing BD at step {step}"))
                 .velocity
         };
@@ -2331,13 +2320,13 @@ fn event_driven_sub_bar_segment_coalescing_preserves_phase_and_bar_compactness()
     let s4_midis: Vec<u8> = score
         .step_events(4)
         .iter()
-        .filter(|e| e.inst_idx == 2)
+        .filter(|e| e.rack_idx == 2)
         .map(|e| e.midi)
         .collect();
     let s12_midis: Vec<u8> = score
         .step_events(12)
         .iter()
-        .filter(|e| e.inst_idx == 2)
+        .filter(|e| e.rack_idx == 2)
         .map(|e| e.midi)
         .collect();
     assert!(s4_midis.contains(&drum_midi::RS), "step 4={s4_midis:?}");
@@ -2345,7 +2334,7 @@ fn event_driven_sub_bar_segment_coalescing_preserves_phase_and_bar_compactness()
 }
 
 #[test]
-fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scales_909_flam() {
+fn dense_drum_steps_over_six_voices_stay_flat_without_dropping_any_hits_and_bpm_scales_909_flam() {
     let mut rbs = SyntheticRbs::new(2);
     // 808 Pat 0: ALL 9 simultaneous voices on step 0 (BD, SD, LT, MT, HT, RS, CP, CB, CY)!
     // Trim drum faders so 17 simultaneous in-phase hits stay within 0 dBFS headroom.
@@ -2358,7 +2347,7 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
     for col in 1..=9 {
         rbs.set_808_pat_step(0, 0, col, 1);
     }
-    // 808 Pat 1: normal 3-voice hit (<= 6 -> must stay flat Notes, NOT Stack!).
+    // 808 Pat 1: normal 3-voice hit stays flat inside NodeBody::Notes.
     rbs.set_808_pat_step(1, 0, 1, 1);
     rbs.set_808_pat_step(1, 0, 2, 1);
     rbs.set_808_pat_step(1, 0, 11, 1);
@@ -2377,7 +2366,7 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
     rbs.bpm_millis = 180_000;
     let (proj_180, _) = import_rbs_bytes(&rbs.build("DenseDrums180"), "DenseDrums180").unwrap();
 
-    // Both dense 9-voice 808 A1 and 3-voice 808 A2 stay flat NodeBody::Notes (no Stack overflow needed!).
+    // Both dense 9-voice 808 A1 and 3-voice 808 A2 stay flat NodeBody::Notes with all hits intact.
     let n808_a1 = proj_90
         .nodes
         .iter()
@@ -2397,10 +2386,10 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
         NodeBody::Notes { events, .. } if events.iter().filter(|e| e.step == 0).count() == 3
     ));
 
-    let collect_midis = |score: &ScoreWindow, inst_idx: u8, step: u64| -> HashSet<u8> {
+    let collect_midis = |score: &ScoreWindow, rack_idx: u8, step: u64| -> HashSet<u8> {
         let mut out = HashSet::new();
         for ev in score.step_events(step) {
-            if ev.inst_idx == inst_idx {
+            if ev.rack_idx == rack_idx {
                 out.insert(ev.midi);
                 for tone in &ev.chord[..usize::from(ev.chord_len)] {
                     out.insert(tone.midi);
@@ -2453,7 +2442,7 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
         score
             .step_events(0)
             .iter()
-            .filter(|e| e.inst_idx == 3 && e.midi == drum_midi::SD && e.offset > 0.01)
+            .filter(|e| e.rack_idx == 3 && e.midi == drum_midi::SD && e.offset > 0.01)
             .map(|e| e.offset)
             .next()
             .expect("delayed 909 SD flam hit")
@@ -2572,13 +2561,13 @@ fn dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclippe
     ];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("DenseHeadroom"), "DenseHeadroom").unwrap();
-    // Source headroom sits cleanly on each Rack so automated channel faders stay unity-scaled.
-    assert!((proj.instruments[0].rack.gain_db - (-6.0)).abs() < 1e-5);
-    assert!((proj.instruments[1].rack.gain_db - (-6.0)).abs() < 1e-5);
-    assert!((proj.instruments[2].rack.gain_db - (-8.0)).abs() < 1e-5);
-    assert!((proj.instruments[3].rack.gain_db - (-8.0)).abs() < 1e-5);
-    for ch in proj.mixer.channels.iter().take(4) {
-        assert!((ch.strip.gain - 1.0).abs() < 1e-6);
+    // Source headroom sits cleanly on each Voice Rack so automated out faders stay unity-scaled.
+    assert!((proj.racks[0].voice_patch().unwrap().gain_db - (-6.0)).abs() < 1e-5);
+    assert!((proj.racks[1].voice_patch().unwrap().gain_db - (-6.0)).abs() < 1e-5);
+    assert!((proj.racks[2].voice_patch().unwrap().gain_db - (-8.0)).abs() < 1e-5);
+    assert!((proj.racks[3].voice_patch().unwrap().gain_db - (-8.0)).abs() < 1e-5);
+    for rack in proj.racks.iter().take(4) {
+        assert!((rack.out.gain - 1.0).abs() < 1e-6);
     }
 
     let score = proj.compile().unwrap();
@@ -2589,14 +2578,116 @@ fn dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclippe
         "Dense 4-device mix with high-Q PCF and Echo must stay punchy and unclipped: peak={master_peak:.4}, clips={}",
         rep.output.full_scale_samples
     );
-    let master_ch = rep
-        .channels
+    let master_rack = rep
+        .racks
         .iter()
-        .find(|c| c.name == "Master")
+        .find(|r| r.name == "Master")
         .expect("Master meter");
     assert!(
-        !master_ch.clipped,
-        "Master bus must not clip: peak_hold={:?}",
-        master_ch.output_peak_hold
+        !master_rack.clipped,
+        "Master rack must not clip: peak_hold={:?}",
+        master_rack.output_peak_hold
     );
+}
+
+#[test]
+fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan() {
+    let mut rbs = SyntheticRbs::new(4);
+    rbs.t808[11] = 1; // LT primary selector
+    for s in (0..16).step_by(4) {
+        rbs.set_808_step(s, 3, 1); // LT (1 VCO in tr-808-synth)
+        rbs.set_909_step(s, 2, 1); // SD (2 VCOs in tr-909-synth)
+        rbs.set_909_step(s, 3, 1); // LT (2 VCOs in tr-909-synth)
+    }
+    rbs.dely = [1, 3, 1, 70, 120, 0, 0, 0]; // non-center static echo pan
+    rbs.tracks[3] = vec![
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 10, 10),   // 808 LT tune low
+        (64, 10, 120), // 808 LT tune high
+    ];
+    rbs.tracks[4] = vec![
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 8, 10),    // 909 SD tune low
+        (64, 8, 120),  // 909 SD tune high
+        (0, 12, 10),   // 909 LT tune low
+        (64, 12, 120), // 909 LT tune high
+    ];
+    rbs.tracks[5] = vec![
+        (0, 0, 1),
+        (0, 4, 10),   // Echo pan hard L
+        (64, 4, 120), // Echo pan hard R
+    ];
+
+    // Load a temporary preset root aliasing the shipped multi-VCO synth drum kits
+    // (`tr-808-synth.json`, `tr-909-synth.json`) as `tr-808` / `tr-909`.
+    let tmp = tempfile::tempdir().unwrap();
+    let kits_dir = tmp.path().join("kits");
+    std::fs::create_dir_all(&kits_dir).unwrap();
+    std::fs::copy(
+        "presets/kits/tr-808-synth.json",
+        kits_dir.join("tr-808.json"),
+    )
+    .unwrap();
+    std::fs::copy(
+        "presets/kits/tr-909-synth.json",
+        kits_dir.join("tr-909.json"),
+    )
+    .unwrap();
+    let catalog = cadence_formats::presets::discover_from_roots(&[
+        tmp.path().to_path_buf(),
+        "presets".into(),
+    ]);
+
+    let (proj, _) =
+        import_rbs_bytes_with_presets(&rbs.build("MultiVcoDrums"), "MultiVcoDrums", &catalog)
+            .unwrap();
+    proj.validate().unwrap();
+
+    // Echo Pan automation clears stale static out.pan to 0.0 (matching voice racks).
+    let echo = proj
+        .racks
+        .iter()
+        .find(|r| r.name == "Echo")
+        .expect("Echo rack");
+    assert_eq!(echo.out.pan, 0.0);
+
+    // Every VCO in 808 LT (1), 909 SD (2), and 909 LT (2) must receive a Tune modulation lane.
+    for (rack_idx, midi, min_vcos, tag) in [
+        (2usize, drum_midi::LT, 1usize, "808 LT"),
+        (3usize, drum_midi::SD, 2usize, "909 SD"),
+        (3usize, drum_midi::LT, 2usize, "909 LT"),
+    ] {
+        let rack = &proj.racks[rack_idx];
+        let zone = rack
+            .voice_patch()
+            .expect("drum voice patch")
+            .zones
+            .iter()
+            .find(|z| z.low_midi <= midi && midi <= z.high_midi)
+            .unwrap_or_else(|| panic!("missing {tag} zone"));
+        let vco_ids: Vec<u16> = zone
+            .modules
+            .iter()
+            .filter(|m| matches!(m.kind, ModuleKind::Vco(_)))
+            .map(|m| m.id)
+            .collect();
+        assert!(
+            vco_ids.len() >= min_vcos,
+            "{tag}: expected >= {min_vcos} VCOs in shipped synth kit, got {vco_ids:?}"
+        );
+        for vco_id in vco_ids {
+            let target = ParamRef::Module {
+                rack: rack.id,
+                zone: zone.id,
+                module: vco_id,
+                param: ModuleParam::Tune,
+            };
+            assert!(
+                proj.modulations.iter().any(|m| m.target == target),
+                "{tag}: VCO {vco_id} missing Song-Mode Tune automation lane"
+            );
+        }
+    }
 }

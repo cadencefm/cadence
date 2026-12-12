@@ -255,25 +255,7 @@
           "module": 4,
           "param": "fixed_hz"
         },
-        "label": "Rim Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 4,
-          "param": "resonator_decay"
-        },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 9,
-          "param": "drive"
-        },
-        "label": "Crack"
+        "label": "RS Rim Hz"
       }
     ]
   }

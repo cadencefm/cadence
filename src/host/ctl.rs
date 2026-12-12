@@ -27,6 +27,7 @@ pub struct CtlPollSummary {
     pub handled: usize,
     pub mutated: bool,
     pub quit: bool,
+    pub audio_reconfigured: bool,
 }
 
 /// Parse a CLI bar range for `cadence ctl listen --bars`:
@@ -78,7 +79,7 @@ mod unix_impl {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Mutex,
     };
@@ -86,11 +87,46 @@ mod unix_impl {
     use std::time::{Duration, SystemTime};
 
     const CTL_QUEUE_CAPACITY: usize = 32;
+    const MAX_CTL_CONNECTIONS: usize = 16;
     const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(40);
     const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(15);
     /// Upper bound on a single `--ctl` JSON response line (16 MiB — accommodates full
     /// non-compact `ctl state` project snapshots up to `MAX_DOCUMENT_BYTES` without OOM).
     const MAX_CTL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    struct ConnectionPermit {
+        active: Arc<AtomicUsize>,
+    }
+
+    impl ConnectionPermit {
+        fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+            let mut cur = active.load(Ordering::Acquire);
+            loop {
+                if cur >= MAX_CTL_CONNECTIONS {
+                    return None;
+                }
+                match active.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        return Some(Self {
+                            active: Arc::clone(active),
+                        });
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+    }
+
+    impl Drop for ConnectionPermit {
+        fn drop(&mut self) {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 
     struct PendingCtlRequest {
         bytes: Vec<u8>,
@@ -108,6 +144,7 @@ mod unix_impl {
         shutdown: Arc<AtomicBool>,
         wake: WakeSlot,
         live_tap_busy: Arc<AtomicBool>,
+        live_listen_thread: Mutex<Option<JoinHandle<()>>>,
         accept_thread: Option<JoinHandle<()>>,
     }
 
@@ -152,27 +189,7 @@ mod unix_impl {
                 }
             }
 
-            let listener = UnixListener::bind(&sock_path).with_context(|| {
-                use std::os::unix::ffi::OsStrExt;
-                let byte_len = sock_path.as_os_str().as_bytes().len();
-                if byte_len > cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES {
-                    format!(
-                        "Binding control socket {} ({byte_len} bytes exceeds the Unix ~104-byte SUN_LEN limit; pass a shorter path such as /tmp/cadence.sock or omit the path to let --ctl pick a short socket automatically)",
-                        sock_path.display()
-                    )
-                } else {
-                    format!("Binding control socket {}", sock_path.display())
-                }
-            })?;
-            if let Err(err) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)) {
-                let _ = fs::remove_file(&sock_path);
-                return Err(err).with_context(|| {
-                    format!(
-                        "Setting 0600 permissions on control socket {}",
-                        sock_path.display()
-                    )
-                });
-            }
+            let listener = bind_unix_socket_0600(&sock_path)?;
             listener
                 .set_nonblocking(true)
                 .context("Configuring nonblocking control socket listener")?;
@@ -181,15 +198,28 @@ mod unix_impl {
             let shutdown = Arc::new(AtomicBool::new(false));
             let wake: WakeSlot = Arc::new(Mutex::new(None));
             let live_tap_busy = Arc::new(AtomicBool::new(false));
+            let active_connections = Arc::new(AtomicUsize::new(0));
 
             let accept_shutdown = Arc::clone(&shutdown);
             let accept_wake = Arc::clone(&wake);
+            let accept_active = Arc::clone(&active_connections);
             let accept_thread = thread::Builder::new()
                 .name("cadence-ctl-accept".into())
                 .spawn(move || {
                     while !accept_shutdown.load(Ordering::Acquire) {
                         match listener.accept() {
-                            Ok((stream, _)) => {
+                            Ok((mut stream, _)) => {
+                                let Some(permit) = ConnectionPermit::try_acquire(&accept_active)
+                                else {
+                                    let resp = serde_json::json!({
+                                        "ok": false,
+                                        "error": format!(
+                                            "Control socket connection limit ({MAX_CTL_CONNECTIONS}) reached; retry shortly"
+                                        ),
+                                    });
+                                    let _ = write_json_line(&mut stream, &resp);
+                                    continue;
+                                };
                                 let conn_tx = tx.clone();
                                 let conn_wake = Arc::clone(&accept_wake);
                                 let conn_shutdown = Arc::clone(&accept_shutdown);
@@ -197,6 +227,7 @@ mod unix_impl {
                                 if let Err(err) = thread::Builder::new()
                                     .name("cadence-ctl-conn".into())
                                     .spawn(move || {
+                                        let _permit = permit;
                                         handle_client_stream(
                                             stream,
                                             conn_tx,
@@ -241,6 +272,7 @@ mod unix_impl {
                 shutdown,
                 wake,
                 live_tap_busy,
+                live_listen_thread: Mutex::new(None),
                 accept_thread: Some(accept_thread),
             })
         }
@@ -279,31 +311,43 @@ mod unix_impl {
                         response,
                         mutated,
                         quit,
+                        audio_reconfigured,
                         ..
                     } => {
                         summary.mutated |= mutated;
                         summary.quit |= quit;
+                        summary.audio_reconfigured |= audio_reconfigured;
                         let _ = pending.reply_tx.send(response);
                     }
                     HostRequestOutcome::DeferredLiveListen(job) => {
                         let req_id = job.request_id().cloned();
                         let worker_tx = pending.reply_tx.clone();
+                        let worker_cancel = Arc::clone(&self.shutdown);
                         let spawned = thread::Builder::new()
                             .name("cadence-live-listen".into())
                             .spawn(move || {
-                                let (response, _) = job.execute();
+                                let (response, _) = job.execute_with_cancel(Some(&worker_cancel));
                                 let _ = worker_tx.send(response);
                             });
-                        if let Err(err) = spawned {
-                            let mut payload = serde_json::json!({
-                                "ok": false,
-                                "revision": app.revision(),
-                                "error": format!("Failed to spawn live listen worker: {err}"),
-                            });
-                            if let Some(id) = req_id {
-                                payload["id"] = id;
+                        match spawned {
+                            Ok(handle) => {
+                                if let Ok(mut slot) = self.live_listen_thread.lock() {
+                                    if let Some(prev) = slot.replace(handle) {
+                                        let _ = prev.join();
+                                    }
+                                }
                             }
-                            let _ = pending.reply_tx.send(payload);
+                            Err(err) => {
+                                let mut payload = serde_json::json!({
+                                    "ok": false,
+                                    "revision": app.revision(),
+                                    "error": format!("Failed to spawn live listen worker: {err}"),
+                                });
+                                if let Some(id) = req_id {
+                                    payload["id"] = id;
+                                }
+                                let _ = pending.reply_tx.send(payload);
+                            }
                         }
                     }
                 }
@@ -318,10 +362,89 @@ mod unix_impl {
             if let Some(handle) = self.accept_thread.take() {
                 let _ = handle.join();
             }
+            if let Ok(mut slot) = self.live_listen_thread.lock() {
+                if let Some(handle) = slot.take() {
+                    let _ = handle.join();
+                }
+            }
             let _ = fs::remove_file(&self.path);
             let _ = fs::remove_file(&self.ear_path);
             let _ = fs::remove_file(&self.eye_path);
         }
+    }
+
+    fn bind_unix_socket_0600(sock_path: &Path) -> Result<UnixListener> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::DirBuilderExt;
+        static STAGE_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+        let format_bind_err = |probe_path: &Path| {
+            let byte_len = probe_path.as_os_str().as_bytes().len();
+            if byte_len > cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES {
+                format!(
+                    "Binding control socket {} ({byte_len} bytes exceeds the Unix ~104-byte SUN_LEN limit; pass a shorter path such as /tmp/cadence.sock or omit the path to let --ctl pick a short socket automatically)",
+                    sock_path.display()
+                )
+            } else {
+                format!("Binding control socket {}", sock_path.display())
+            }
+        };
+
+        let parent = sock_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent_is_private = fs::metadata(parent)
+            .map(|m| (m.permissions().mode() & 0o077) == 0)
+            .unwrap_or(false);
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = parent.join(format!(".c{}-{seq}", std::process::id()));
+        let staged_sock = stage_dir.join("s");
+        if !parent_is_private
+            && staged_sock.as_os_str().as_bytes().len()
+                <= cadence_core::store::SessionDir::MAX_UNIX_SOCKET_PATH_BYTES
+        {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&stage_dir)
+                .with_context(|| {
+                    format!("Creating 0700 socket staging dir {}", stage_dir.display())
+                })?;
+            let res = (|| -> Result<UnixListener> {
+                let listener = UnixListener::bind(&staged_sock)
+                    .with_context(|| format_bind_err(&staged_sock))?;
+                fs::set_permissions(&staged_sock, fs::Permissions::from_mode(0o600)).with_context(
+                    || {
+                        format!(
+                            "Setting 0600 permissions on control socket {}",
+                            sock_path.display()
+                        )
+                    },
+                )?;
+                fs::rename(&staged_sock, sock_path).with_context(|| {
+                    format!(
+                        "Atomically publishing 0600 control socket {}",
+                        sock_path.display()
+                    )
+                })?;
+                Ok(listener)
+            })();
+            let _ = fs::remove_file(&staged_sock);
+            let _ = fs::remove_dir(&stage_dir);
+            return res;
+        }
+
+        let listener = UnixListener::bind(sock_path).with_context(|| format_bind_err(sock_path))?;
+        if let Err(err) = fs::set_permissions(sock_path, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(sock_path);
+            return Err(err).with_context(|| {
+                format!(
+                    "Setting 0600 permissions on control socket {}",
+                    sock_path.display()
+                )
+            });
+        }
+        Ok(listener)
     }
 
     fn handle_client_stream(
@@ -436,9 +559,6 @@ mod unix_impl {
                     if UnixStream::connect(sock).is_ok() {
                         return Ok(sock.clone());
                     }
-                }
-                if let Some((_, first)) = candidates.into_iter().next() {
-                    return Ok(first);
                 }
             }
         }

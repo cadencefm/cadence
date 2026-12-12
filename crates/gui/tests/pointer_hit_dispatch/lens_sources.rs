@@ -1,0 +1,284 @@
+use super::*;
+use cadence_app::layout::SplitAxis;
+use cadence_app::pointer::{SoundOp, WorkspaceOp};
+
+fn button([x, y]: [f32; 2], down: bool) -> PointerEvent {
+    let button = PointerButtonKind::Left;
+    let mods = PointerMods::default();
+    if down {
+        PointerEvent::ButtonDown { x, y, button, mods }
+    } else {
+        PointerEvent::ButtonUp { x, y, button, mods }
+    }
+}
+
+#[test]
+fn graph_press_cancels_when_a_lane_or_cable_is_reordered() {
+    for (cable, stale_frame) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = demo_app("graph-press");
+        app.open_deck(DeckKind::Graph).unwrap();
+        app.set_zoomed(true);
+        let (frame, dl) = render_frame(&app);
+        let target = if cable {
+            dl.hits()
+                .entries()
+                .iter()
+                .rev()
+                .find(|e| matches!(e.target, HitTarget::Graph(GraphHit::SignalCable(_))))
+                .unwrap()
+                .target
+        } else {
+            HitTarget::Graph(GraphHit::SignalNode { col: 2, row: 1 })
+        };
+        let pos = visible_hit_point(&dl, target);
+        let mut ctrl = PointerController::new();
+        ctrl.handle_event(button(pos, true), &mut app, &frame, dl.hits());
+        let lane = app.project().lanes[1].id;
+        app.apply(Action::ReorderLane {
+            lane,
+            target_index: 0,
+        })
+        .unwrap();
+        let selection = (app.selected_lane(), app.graph_position());
+        app.set_status("Reordered");
+        let (current, current_dl) = render_frame(&app);
+        let (release, hits) = if stale_frame {
+            (&frame, dl.hits())
+        } else {
+            (&current, current_dl.hits())
+        };
+        ctrl.handle_event(button(pos, false), &mut app, release, hits);
+        assert_eq!((app.selected_lane(), app.graph_position()), selection);
+        assert_eq!(app.status(), "Reordered");
+    }
+}
+
+#[test]
+fn rack_press_never_selects_or_mutes_a_replacement_row() {
+    for zone in [true, false] {
+        let mut app = App::new_in_memory(Project::empty(), "kit-press.json".into()).unwrap();
+        app.apply(Action::CreateRack {
+            name: "Kit".into(),
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Template(
+                cadence_core::rack::RackTemplate::SynthKit,
+            )),
+        })
+        .unwrap();
+        let rack = app.project().racks[0].id;
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.set_rack_tab(RackTab::Panel);
+        let hit = if zone {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+                .unwrap();
+            RackHit::ZoneMute(0)
+        } else {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+                .unwrap();
+            RackHit::ModulePill(1)
+        };
+        let (frame, dl) = render_frame(&app);
+        let pos = visible_hit_point(&dl, HitTarget::Rack(hit));
+        let mut ctrl = PointerController::new();
+        ctrl.handle_event(button(pos, true), &mut app, &frame, dl.hits());
+        let mut patch = app.voice_patch(rack).unwrap().clone();
+        if zone {
+            patch.zones.swap(0, 1)
+        } else {
+            patch.zones[0].modules.swap(0, 1)
+        }
+        app.apply(Action::SetRackPatch { rack, patch }).unwrap();
+        let (current, current_dl) = render_frame(&app);
+        let before = (app.rack_ui().panel_slot, app.revision());
+        ctrl.handle_event(button(pos, false), &mut app, &current, current_dl.hits());
+        assert_eq!((app.rack_ui().panel_slot, app.revision()), before);
+        assert!(!app.voice_patch(rack).unwrap().zones[0].muted);
+    }
+}
+
+#[test]
+fn sample_scrub_stops_when_the_pressed_tile_disappears() {
+    for promoted in [false, true] {
+        let tmp = TempDirGuard::new("sample-twin-scrub");
+        let mut app = sample_app(&tmp);
+        let first = app.layout().focus();
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Sample),
+        })
+        .unwrap();
+        let source = app.layout().focus();
+        app.set_zoomed(true);
+        let (frame, dl) = render_frame(&app);
+        let [x, y] = visible_hit_point(&dl, HitTarget::Sample(SampleHit::WaveformCanvas));
+        let mut ctrl = PointerController::new();
+        let move_to = |x| PointerEvent::Move {
+            x,
+            y,
+            mods: Default::default(),
+        };
+        ctrl.handle_event(button([x, y], true), &mut app, &frame, dl.hits());
+        if promoted {
+            ctrl.handle_event(move_to(x + 40.0), &mut app, &frame, dl.hits());
+            assert!(app.sample_ui().cursor_frame() > 0);
+        }
+        app.apply_pointer_op(WorkspaceOp::CloseTile(source))
+            .unwrap();
+        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+        app.set_zoomed(true);
+        let cursor = app.sample_ui().cursor_frame();
+        let (current, current_dl) = render_frame(&app);
+        ctrl.handle_event(move_to(x + 80.0), &mut app, &current, current_dl.hits());
+        assert!(!ctrl.is_dragging());
+        ctrl.handle_event(
+            button([x + 80.0, y], false),
+            &mut app,
+            &current,
+            current_dl.hits(),
+        );
+        assert_eq!(app.sample_ui().cursor_frame(), cursor);
+        assert!(!ctrl.is_dragging());
+    }
+}
+
+#[test]
+fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step() {
+    for scale in [0.85, 1.0, 1.5] {
+        let mut app = demo_app("sound-destination");
+        let mut pointer = PointerController::new();
+        let (frame, dl) = render_frame_at_scale(&app, scale);
+        let placement = dl
+            .hits()
+            .entries()
+            .iter()
+            .find_map(|e| {
+                matches!(e.target, HitTarget::Arrange(ArrangeHit::Placement { .. }))
+                    .then_some(e.target)
+            })
+            .unwrap();
+        click_target(&mut pointer, &mut app, &frame, &dl, placement);
+        let lane = app.selected_lane().unwrap();
+        let rack = app.project().lane(lane).unwrap().rack;
+        let occurrence = app.selected_placement().unwrap();
+        let before = app.project().clone();
+        for kind in [DeckKind::Arrange, DeckKind::Pattern] {
+            app.open_deck(kind).unwrap();
+            let tile = app.layout().focus();
+            let (frame, dl) = render_frame_at_scale(&app, scale);
+            let step = find_arrange_view(&frame).cursor_step;
+            let hit = HitTarget::Chrome(ChromeHit::SoundRack { tile, lane, rack });
+            click_target(&mut pointer, &mut app, &frame, &dl, hit);
+            assert_eq!(app.detail_voice_rack_id(), Some(rack));
+            app.press_keys(["Esc"]).unwrap();
+            assert_eq!(app.layout().focus(), tile);
+            assert_eq!(app.selected_placement(), Some(occurrence));
+            assert_eq!(find_arrange_view(&render_frame(&app).0).cursor_step, step);
+            assert!(!app.status().starts_with("Rack '"));
+            assert_eq!(app.project(), &before);
+        }
+    }
+}
+
+#[test]
+fn replacing_a_lens_in_the_same_tile_retires_its_stationary_hover() {
+    let mut app = demo_app("lens-switch");
+    app.open_deck(DeckKind::Pattern).unwrap();
+    let tile = app.layout().focus();
+    let (frame, dl) = render_frame(&app);
+    let mut pointer = PointerController::new();
+    let hit = HitTarget::Chrome(ChromeHit::DeckBody {
+        tile,
+        kind: DeckKind::Pattern,
+    });
+    let [x, y] = dl.hits().find_target(hit).unwrap().bounds.center();
+    pointer.handle_event(
+        PointerEvent::Move {
+            x,
+            y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(app.hovered_context().unwrap().deck, Some(DeckKind::Pattern));
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.layout().focus(), tile);
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+    assert!(app.hovered_context().is_none());
+    let (frame, dl) = render_frame(&app);
+    pointer.sync_hover_with_app(&mut app, &frame, dl.hits());
+    assert!(app.hovered_context().is_none());
+    app.press_keys(["v", "e"]).unwrap();
+    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
+    app.press_keys(["q"]).unwrap();
+    assert!(!matches!(
+        app.radial().unwrap().target,
+        cadence_app::RadialTarget::MaterialNode { .. }
+    ));
+}
+
+#[test]
+fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_once() {
+    for switch in [
+        RackHit::ZoneMute(0),
+        RackHit::ZoneSolo(0),
+        RackHit::ModuleBypass(1),
+    ] {
+        let mut app = demo_app("rack-switches");
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.apply(Action::SetRackPatch {
+            rack,
+            patch: RackPatch::default_synth_kit(),
+        })
+        .unwrap();
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.set_zoomed(true);
+        let mut ctrl = PointerController::new();
+        let switch = if matches!(switch, RackHit::ModuleBypass(_)) {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+                .unwrap();
+            app.set_rack_panel_slot(1);
+            let (_, dl) = render_frame(&app);
+            dl.hits()
+                .entries()
+                .iter()
+                .find(|e| matches!(e.target, HitTarget::Rack(RackHit::ModuleBypass(_))))
+                .unwrap()
+                .target
+        } else {
+            app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+                .unwrap();
+            HitTarget::Rack(switch)
+        };
+        let initial = app.project().clone();
+        let flags = app.flags().clone();
+        let revision = app.revision();
+        let (frame, dl) = render_frame(&app);
+        let [x, y] = visible_hit_point(&dl, switch);
+        ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::RightClick {
+                x,
+                y,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+        assert!(app.radial().is_some());
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.flags(), &flags);
+        assert_eq!(app.project(), &initial);
+        app.close_radial();
+        for step in 1..=2 {
+            let (frame, dl) = render_frame(&app);
+            click_target(&mut ctrl, &mut app, &frame, &dl, switch);
+            assert_eq!(app.revision(), revision + step);
+        }
+        assert_eq!(app.project(), &initial);
+    }
+}

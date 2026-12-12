@@ -3,29 +3,24 @@
 //! The caller supplies a Project and its matching compiled ScoreWindow from one
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
-use crate::material::{
-    EventOrigin, Id, NodeBody, NodeValue, Project, TransformOp, MAX_BARS, MAX_INSTRUMENTS,
-    MAX_LANES, MAX_LINKS, MAX_NODES, MAX_PLACEMENTS,
-};
-use crate::mixer::{ChannelRef, LiveFlags};
+use crate::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
+use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use crate::music::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
 pub const MAX_VISIBLE_STEPS: usize = 2048;
 /// Maximum authored note/chord gate in sixteenth-steps.
-pub const MAX_GATE_STEPS: u32 = 64;
+pub const MAX_GATE_STEPS: u32 = crate::music::MAX_GATE_STEPS as u32;
 /// Generous visible-note budget with ample headroom for wide zoom, chords, and sub-step ratchets/arps.
 pub const MAX_VISIBLE_NOTES: usize =
     MAX_LANES * (MAX_VISIBLE_STEPS + MAX_GATE_STEPS as usize) * (MAX_CHORD_TONES + 1) * 3;
 
 /// Identity of one evaluated chord voice in one placement occurrence.
 /// A chord edit can change the pitch occupying a tone slot; this is not a saved ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EventKey {
     pub placement: Id,
     pub song_step: u32,
@@ -35,23 +30,21 @@ pub struct EventKey {
     pub tone: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArrangementRequest {
     pub start_step: u32,
     pub step_count: usize,
     pub lane: Option<Id>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementNote {
     pub key: EventKey,
     /// Fractional sub-step onset inside `key.song_step` (`0.0 <= offset < 1.0`).
     pub offset: f32,
     pub lane: Id,
     pub node: Id,
-    pub instrument: Id,
-    pub channel: Id,
+    pub rack: Id,
     pub local_step: u32,
     pub pattern_time: i64,
     /// Wrapped coordinate of the root material's editor (literal or derived).
@@ -61,8 +54,8 @@ pub struct ArrangementNote {
     /// Full musical gate, never clipped to a page or placement boundary.
     pub gate: f32,
     pub local_exception: bool,
-    /// Direct Audio-channel mute only. It does not describe gain, sends or audibility.
-    pub channel_muted: bool,
+    /// Direct Voice Rack mute only. It does not describe gain, sends or audibility.
+    pub rack_muted: bool,
 }
 
 impl ArrangementNote {
@@ -76,17 +69,17 @@ impl ArrangementNote {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArrangementLane {
     pub id: Id,
-    pub instrument: Id,
+    pub rack: Id,
     pub muted: bool,
     pub solo: bool,
-    /// Lane mute/solo eligibility; channel mix state does not affect this flag.
+    /// Lane mute/solo eligibility; Rack mix state does not affect this flag.
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementProjection {
     pub start_step: u32,
     /// Requested span clipped at the finite song's end.
@@ -95,7 +88,7 @@ pub struct ArrangementProjection {
     pub notes: Vec<ArrangementNote>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SourcePoint {
     pub node: Id,
     pub parent: Option<Id>,
@@ -113,7 +106,7 @@ pub struct SourcePoint {
     pub reference_only: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArrangementInspection {
     pub note: ArrangementNote,
     pub sources: Vec<SourcePoint>,
@@ -148,7 +141,7 @@ pub fn arrangement_notes(
         .filter(|lane| request.lane.is_none_or(|id| lane.id == id))
         .map(|lane| ArrangementLane {
             id: lane.id,
-            instrument: lane.instrument,
+            rack: lane.rack,
             muted: flags.lane_muted(lane.id),
             solo: flags.lane_solo(lane.id),
             enabled: flags.lane_enabled(lane.id),
@@ -167,8 +160,11 @@ pub fn arrangement_notes(
             continue;
         }
         let (base, resolved) = resolver.onset(origin)?;
-        for tone in 0..=resolved.chord_len {
-            let note = chord_note(&base, &resolved, tone).expect("resolved chord index");
+        let max_tone = usize::from(resolved.chord_len).min(resolved.chord.len()) as u8;
+        for tone in 0..=max_tone {
+            let Some(note) = chord_note(&base, &resolved, tone) else {
+                continue;
+            };
             if note.end_step() > f64::from(request.start_step) {
                 ensure!(
                     notes.len() < MAX_VISIBLE_NOTES,
@@ -327,11 +323,12 @@ pub fn adjacent_event(
                         return Ok(chord_note(&base, &resolved, 0));
                     }
                     (None, Some(cur_tone)) => {
-                        if this_occ > 0 {
-                            continue;
-                        }
-                        let (base, resolved) = resolver.onset_at(origin, 0)?;
-                        let first_tone = usize::from(cur_tone) + 1;
+                        let (base, resolved) = resolver.onset_at(origin, this_occ)?;
+                        let first_tone = if this_occ == 0 {
+                            usize::from(cur_tone) + 1
+                        } else {
+                            0
+                        };
                         if first_tone <= usize::from(resolved.chord_len) {
                             return Ok(chord_note(&base, &resolved, first_tone as u8));
                         }
@@ -429,26 +426,29 @@ pub fn inspect_event(
 ) -> Result<ArrangementInspection> {
     let note =
         event_by_key(project, compiled, flags, key)?.context("Scheduled event no longer exists")?;
-    let mut sources = Vec::new();
-    SourceTracer::new(project, &mut sources).trace(TraceNode {
-        node: note.node,
-        parent: None,
-        role: "Material",
-        depth: 0,
-        time: note.pattern_time,
-        displaced: note.local_exception,
-    })?;
+    let step_u64 = u64::from(note.key.song_step);
+    let sheets = project.sheets();
+    let owner = sheets
+        .at(note.lane, step_u64)
+        .and_then(|played| {
+            played
+                .as_play()
+                .map(|place| project.conductor_owner(step_u64, place.context, played.instance))
+        })
+        .unwrap_or_else(|| project.conductor_at(step_u64));
+    let override_scope = project.override_scope_for(owner);
+    let mut ctx = project.definition_context();
+    ctx.song_step = Some(step_u64);
+    ctx.override_scope = override_scope;
+    let sources =
+        project.trace_source_tree(&ctx, note.node, note.pattern_time, note.local_exception)?;
     Ok(ArrangementInspection { note, sources })
 }
 
 fn check_snapshot_shape(project: &Project, compiled: &ScoreWindow) -> Result<()> {
     ensure!(
-        (1..=MAX_BARS).contains(&project.bars),
-        "Invalid song horizon"
-    );
-    ensure!(
         project.nodes.len() <= MAX_NODES
-            && project.instruments.len() <= MAX_INSTRUMENTS
+            && project.racks.len() <= MAX_RACKS
             && project.lanes.len() <= MAX_LANES
             && project
                 .lanes
@@ -460,7 +460,7 @@ fn check_snapshot_shape(project: &Project, compiled: &ScoreWindow) -> Result<()>
     );
     ensure!(
         compiled.arrangement_steps() == project.arrangement_steps()
-            && compiled.instruments.len() == project.instruments.len(),
+            && compiled.racks.len() == project.racks.len(),
         "Prepared arrangement does not match the authored snapshot"
     );
     Ok(())
@@ -470,6 +470,7 @@ struct Resolver<'a> {
     project: &'a Project,
     compiled: &'a ScoreWindow,
     flags: &'a LiveFlags,
+    sheets: crate::material::Sheets<'a>,
     periods: HashMap<Id, usize>,
     /// Tracks how many sub-step `ScoreEvent`s have already been claimed for each
     /// `(song_step, inst_idx, lane_id)` so multi-event offsets, `Ratchet`, `Arp`,
@@ -483,6 +484,7 @@ impl<'a> Resolver<'a> {
             project,
             compiled,
             flags,
+            sheets: project.sheets(),
             periods: HashMap::new(),
             consumed: HashMap::new(),
         }
@@ -491,8 +493,8 @@ impl<'a> Resolver<'a> {
     fn onset(&mut self, origin: &EventOrigin) -> Result<(ArrangementNote, ScoreEvent)> {
         let index = self
             .compiled
-            .instrument_index(origin.instrument)
-            .context("Prepared instrument mapping missing")?;
+            .rack_index(origin.rack)
+            .context("Prepared rack mapping missing")?;
         let slot_key = (origin.song_step, index, origin.lane);
         let occurrence = *self.consumed.get(&slot_key).unwrap_or(&0);
         let res = self.onset_at(origin, occurrence)?;
@@ -509,20 +511,16 @@ impl<'a> Resolver<'a> {
             .project
             .lane(origin.lane)
             .context("Prepared lane missing")?;
-        let sheets = self.project.sheets();
-        let placement = sheets
+        let placement = self
+            .sheets
             .at(lane.id, u64::from(origin.song_step))
             .and_then(|played| played.as_play())
             .filter(|p| p.id == origin.placement)
             .context("Prepared placement missing")?;
-        let instrument = self
+        let rack = self
             .project
-            .instrument(origin.instrument)
-            .context("Prepared instrument missing")?;
-        let channel = self
-            .project
-            .channel(instrument.channel)
-            .context("Prepared channel missing")?;
+            .voice_rack(origin.rack)
+            .context("Prepared voice rack missing")?;
         let local_step =
             u32::try_from(i64::from(origin.song_step) - i64::from(placement.start_step))
                 .ok()
@@ -539,19 +537,19 @@ impl<'a> Resolver<'a> {
         ensure!(
             local_step < placement.length_steps
                 && placement.node == origin.node
-                && lane.instrument == instrument.id
+                && lane.rack == rack.id
                 && (same_step || carried_from_prev),
             "Prepared event does not match its authored placement"
         );
         let index = self
             .compiled
-            .instrument_index(instrument.id)
-            .context("Prepared instrument mapping missing")?;
+            .rack_index(rack.id)
+            .context("Prepared rack mapping missing")?;
         let resolved = self
             .compiled
             .step_events(u64::from(origin.song_step))
             .iter()
-            .filter(|ev| usize::from(ev.inst_idx) == index && ev.lane_id == Some(lane.id))
+            .filter(|ev| usize::from(ev.rack_idx) == index && ev.lane_id == Some(lane.id))
             .nth(occurrence)
             .cloned()
             .context("Prepared onset does not match event provenance")?;
@@ -573,8 +571,7 @@ impl<'a> Resolver<'a> {
                 offset: resolved.offset.clamp(0.0, 0.9999),
                 lane: lane.id,
                 node: placement.node,
-                instrument: instrument.id,
-                channel: instrument.channel,
+                rack: rack.id,
                 local_step,
                 pattern_time: origin.pattern_time,
                 source_step: wrapped_step(origin.pattern_time, period),
@@ -582,7 +579,7 @@ impl<'a> Resolver<'a> {
                 velocity: resolved.velocity,
                 gate: resolved.gate,
                 local_exception: origin.local_exception,
-                channel_muted: self.flags.channel_muted(ChannelRef::Channel(channel.id)),
+                rack_muted: self.flags.rack_muted(RackRef::Rack(rack.id)),
             },
             resolved,
         ))
@@ -604,205 +601,4 @@ fn chord_note(base: &ArrangementNote, resolved: &ScoreEvent, tone: u8) -> Option
 
 fn wrapped_step(time: i64, period: usize) -> usize {
     i128::from(time).rem_euclid(period as i128) as usize
-}
-
-struct TraceNode<'a> {
-    node: Id,
-    parent: Option<Id>,
-    role: &'a str,
-    depth: usize,
-    time: i64,
-    displaced: bool,
-}
-
-struct SourceTracer<'a> {
-    project: &'a Project,
-    visited: HashSet<Id>,
-    sources: &'a mut Vec<SourcePoint>,
-}
-
-impl<'a> SourceTracer<'a> {
-    fn new(project: &'a Project, sources: &'a mut Vec<SourcePoint>) -> Self {
-        Self {
-            project,
-            visited: HashSet::new(),
-            sources,
-        }
-    }
-
-    fn trace(&mut self, trace_node: TraceNode<'_>) -> Result<()> {
-        let TraceNode {
-            node,
-            parent,
-            role,
-            depth,
-            time,
-            displaced,
-        } = trace_node;
-        ensure!(
-            depth < crate::material::MAX_DEPTH,
-            "Source trace exceeds dependency depth"
-        );
-        ensure!(
-            self.sources.len() < (MAX_NODES * 2 + 1) * (MAX_LINKS + 1),
-            "Source trace exceeds node budget"
-        );
-        let definition = self.project.node(node).context("Source node missing")?;
-        let period = self.project.editor_period(node)?;
-        let reference_only = !self.visited.insert(node);
-        self.sources.push(SourcePoint {
-            node,
-            parent,
-            role: role.into(),
-            depth,
-            time,
-            step: wrapped_step(time, period),
-            period,
-            value: self.project.evaluate_node(node, time)?,
-            displaced,
-            reference_only,
-        });
-        if reference_only {
-            return Ok(());
-        }
-        match &definition.body {
-            NodeBody::Apply {
-                op,
-                bypassed: true,
-                main,
-                ..
-            } if op.can_bypass() => {
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Bypassed",
-                    depth: depth + 1,
-                    time,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Shift { steps },
-                main,
-                ..
-            } => {
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Shifted",
-                    depth: depth + 1,
-                    time: time - i64::from(*steps),
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Reverse,
-                main,
-                ..
-            } => {
-                let src_period = self.project.node_period(*main)? as i64;
-                let cycle = time.div_euclid(src_period);
-                let idx = time.rem_euclid(src_period);
-                let rev = cycle * src_period + (src_period - 1 - idx);
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Reversed",
-                    depth: depth + 1,
-                    time: rev,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::TimeScale { num, den },
-                main,
-                ..
-            } => {
-                let scaled = (i128::from(time) * i128::from((*num).max(1)))
-                    .div_euclid(i128::from((*den).max(1))) as i64;
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Time-scaled",
-                    depth: depth + 1,
-                    time: scaled,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Concat,
-                main,
-                side,
-                ..
-            } => {
-                let mut children = Vec::with_capacity(1 + side.len());
-                children.push(*main);
-                children.extend_from_slice(side);
-                let mut periods = Vec::with_capacity(children.len());
-                let mut total = 0i64;
-                for &child in &children {
-                    let p = self.project.node_period(child)? as i64;
-                    periods.push(p);
-                    total += p;
-                }
-                let rem = time.rem_euclid(total.max(1));
-                let mut acc = 0i64;
-                for (&child, &p) in children.iter().zip(&periods) {
-                    let child_time = if rem >= acc && rem < acc + p {
-                        rem - acc
-                    } else {
-                        time - acc
-                    };
-                    acc += p;
-                    self.trace(TraceNode {
-                        node: child,
-                        parent: Some(node),
-                        role: "Concat",
-                        depth: depth + 1,
-                        time: child_time,
-                        displaced,
-                    })?;
-                }
-            }
-            NodeBody::Apply {
-                op: TransformOp::Control { target },
-                main,
-                side,
-                ..
-            } => {
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Notes",
-                    depth: depth + 1,
-                    time,
-                    displaced,
-                })?;
-                if let Some(&ctrl) = side.first() {
-                    let ctrl_role = format!("Control {target}");
-                    self.trace(TraceNode {
-                        node: ctrl,
-                        parent: Some(node),
-                        role: &ctrl_role,
-                        depth: depth + 1,
-                        time,
-                        displaced,
-                    })?;
-                }
-            }
-            other => {
-                for (child, role) in other.source_roles() {
-                    self.trace(TraceNode {
-                        node: child,
-                        parent: Some(node),
-                        role,
-                        depth: depth + 1,
-                        time,
-                        displaced,
-                    })?;
-                }
-            }
-        }
-        Ok(())
-    }
 }

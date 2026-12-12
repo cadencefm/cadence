@@ -21,6 +21,7 @@ impl RackPatch {
             RackTemplate::Synth => Self::default_synth(),
             RackTemplate::Sampler => Self::default_sampler(),
             RackTemplate::Kit => Self::default_kit(),
+            RackTemplate::SynthKit => Self::default_synth_kit(),
             RackTemplate::Modular => Self::blank_modular(),
         }
     }
@@ -40,6 +41,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "VCO 1", ModuleKind::Vco(VcoModule::default())),
@@ -136,6 +139,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
@@ -215,6 +220,206 @@ impl RackPatch {
         }
     }
 
+    /// Pure-synthesis 4-zone starter Drum Kit (`BD` 36, `SD` 37, `CH` 42, `OH` 46 with
+    /// `CH`/`OH` sharing `choke_group: Some(1)`, curated `panel_pins`, and zero `Sampler` modules).
+    pub fn default_synth_kit() -> Self {
+        let fixed_voice = VoiceSettings {
+            voice_mode: VoiceMode::Poly,
+            legato: false,
+            glide_ms: 0.0,
+            pitch_tracking: PitchTracking::Fixed,
+            phase_reset: true,
+        };
+        let one_shot_env = |mode: EnvMode, attack_ms: f32, hold_ms: f32, decay_ms: f32| {
+            ModuleKind::Env(EnvModule {
+                mode,
+                attack_ms,
+                hold_ms,
+                decay_ms,
+                sustain: 0.0,
+                release_ms: 20.0,
+                trigger_mode: TriggerMode::OneShot,
+                delay_ms: 0.0,
+                bursts: 1,
+                burst_spacing_ms: 10.0,
+            })
+        };
+
+        let bd = RackZone {
+            id: 1,
+            name: "BD".into(),
+            low_midi: 36,
+            high_midi: 36,
+            root_midi: 36,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            muted: false,
+            solo: false,
+            voice: fixed_voice,
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Kick Core",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Triangle,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 52.0,
+                        level: 0.95,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Pitch Env",
+                    one_shot_env(EnvMode::HoldDecay, 0.1, 4.0, 80.0),
+                ),
+                RackModule::new(3, "Body Env", one_shot_env(EnvMode::Adsr, 0.2, 0.0, 380.0)),
+                RackModule::new(4, "Body VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![
+                PatchCable::new(1, 2, 1, InPort::PitchCv, 24.0),
+                PatchCable::new(2, 1, 4, InPort::In, 1.0),
+                PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
+                PatchCable::new(4, 4, 5, InPort::In, 0.90),
+            ],
+        };
+
+        let sd = RackZone {
+            id: 2,
+            name: "SD".into(),
+            low_midi: 37,
+            high_midi: 37,
+            root_midi: 37,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            muted: false,
+            solo: false,
+            voice: fixed_voice,
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Shell VCO",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Triangle,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 176.0,
+                        level: 0.85,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Snap Pitch",
+                    one_shot_env(EnvMode::HoldDecay, 0.1, 2.0, 26.0),
+                ),
+                RackModule::new(
+                    3,
+                    "Snappy Wire",
+                    ModuleKind::Noise(NoiseModule {
+                        color: NoiseColor::White,
+                        highpass_hz: 1_450.0,
+                        lowpass_hz: 11_500.0,
+                        level: 0.90,
+                    }),
+                ),
+                RackModule::new(4, "Snare Env", one_shot_env(EnvMode::Adsr, 0.2, 0.0, 195.0)),
+                RackModule::new(5, "Snare VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![
+                PatchCable::new(1, 2, 1, InPort::PitchCv, 10.0),
+                PatchCable::new(2, 1, 5, InPort::In, 0.72),
+                PatchCable::new(3, 3, 5, InPort::In, 0.78),
+                PatchCable::new(4, 4, 5, InPort::Cv, 1.0),
+                PatchCable::new(5, 5, 6, InPort::In, 0.88),
+            ],
+        };
+
+        let make_hat = |id: u16, name: &str, midi: u8, cutoff_hz: f32, decay_ms: f32| RackZone {
+            id,
+            name: name.into(),
+            low_midi: midi,
+            high_midi: midi,
+            root_midi: midi,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: Some(1),
+            muted: false,
+            solo: false,
+            voice: fixed_voice,
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Hat Metal",
+                    ModuleKind::Noise(NoiseModule {
+                        color: NoiseColor::White,
+                        highpass_hz: 4_800.0,
+                        lowpass_hz: 17_200.0,
+                        level: 1.0,
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Hat HPF",
+                    ModuleKind::Filter(FilterModule {
+                        mode: FilterMode::HighPass,
+                        cutoff_hz,
+                        resonance: 0.16,
+                        drive: 0.0,
+                        key_tracking: 0.0,
+                        vel_amount: 0.0,
+                        mix: 1.0,
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Hat Env",
+                    one_shot_env(EnvMode::HoldDecay, 0.2, 4.0, decay_ms),
+                ),
+                RackModule::new(4, "Hat VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![
+                PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                PatchCable::new(2, 2, 4, InPort::In, 1.0),
+                PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
+                PatchCable::new(4, 4, 5, InPort::In, 0.85),
+            ],
+        };
+
+        let ch = make_hat(3, "CH", 42, 3_600.0, 82.0);
+        let oh = make_hat(4, "OH", 46, 3_000.0, 460.0);
+
+        Self {
+            kit_name: "Synth Kit".into(),
+            zones: vec![bd, sd, ch, oh],
+            gain_db: 0.0,
+            pan: 0.0,
+            tune_semitones: 0.0,
+            cutoff_hz: 20_000.0,
+            resonance: 0.0,
+            panel_pins: vec![
+                PanelPin::module(1, 1, ModuleParam::FixedHz, "BD Tune"),
+                PanelPin::module(1, 3, ModuleParam::Decay, "BD Decay"),
+                PanelPin::module(2, 1, ModuleParam::FixedHz, "SD Tune"),
+                PanelPin::module(2, 4, ModuleParam::Decay, "SD Decay"),
+                PanelPin::module(3, 2, ModuleParam::Cutoff, "CH Tone"),
+                PanelPin::module(3, 3, ModuleParam::Decay, "CH Decay"),
+                PanelPin::module(4, 2, ModuleParam::Cutoff, "OH Tone"),
+                PanelPin::module(4, 3, ModuleParam::Decay, "OH Decay"),
+            ],
+        }
+    }
+
     /// Minimal empty Eurorack canvas (`[Out]`) ready for modular patching from scratch.
     pub fn blank_modular() -> Self {
         let zone = RackZone {
@@ -228,6 +433,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![RackModule::new(
                 1,
@@ -262,6 +469,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -369,6 +578,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -520,6 +731,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -618,6 +831,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Poly,
                 legato: false,

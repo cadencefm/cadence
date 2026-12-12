@@ -1,7 +1,7 @@
 //! Offscreen `wgpu` GPU rendering harness for automated verification across every deck.
 //!
 //! Renders real `FrameView` scenes through the exact same `sdf_quad.wgsl`, `scope.wgsl`,
-//! `bloom.wgsl`, and `glyphon` pipelines used by the live window, reading back RGBA8 pixels
+//! `slug.wgsl`, and `bloom.wgsl` pipelines used by the live window, reading back RGBA8 pixels
 //! to assert zero WGSL/validation errors and non-empty rasterized output.
 use crate::decks::populate_display_list;
 use crate::display::DisplayList;
@@ -11,6 +11,8 @@ use anyhow::{Context, Result};
 use cadence_app::view::FrameView;
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const MIN_GPU_TARGET_DIM_PX: u32 = 64;
+const DISTINCT_PIXEL_DELTA_THRESHOLD: i16 = 4;
 
 /// Fraction of RGBA8 pixels whose RGB differs from `canvas` by more than 4/255.
 pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
@@ -23,9 +25,9 @@ pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
         .0
         .iter()
         .filter(|px| {
-            (i16::from(px[0]) - i16::from(canvas.r)).abs() > 4
-                || (i16::from(px[1]) - i16::from(canvas.g)).abs() > 4
-                || (i16::from(px[2]) - i16::from(canvas.b)).abs() > 4
+            (i16::from(px[0]) - i16::from(canvas.r)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[1]) - i16::from(canvas.g)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[2]) - i16::from(canvas.b)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
         })
         .count();
     non_bg as f32 / total as f32
@@ -70,8 +72,8 @@ impl HeadlessGpu {
     }
 
     async fn new_async(width: u32, height: u32) -> Result<Self> {
-        let width = width.max(64);
-        let height = height.max(64);
+        let width = width.max(MIN_GPU_TARGET_DIM_PX);
+        let height = height.max(MIN_GPU_TARGET_DIM_PX);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -116,10 +118,15 @@ impl HeadlessGpu {
         self.renderer.bloom_targets_allocated()
     }
 
+    /// Cumulative count of dynamic GPU buffer/target reallocations performed by the renderer.
+    pub fn gpu_alloc_count(&self) -> u64 {
+        self.renderer.gpu_alloc_count()
+    }
+
     /// Resize the offscreen render target and renderer bloom textures in place (no-op if unchanged).
     pub fn resize(&mut self, width: u32, height: u32) {
-        let width = width.max(64);
-        let height = height.max(64);
+        let width = width.max(MIN_GPU_TARGET_DIM_PX);
+        let height = height.max(MIN_GPU_TARGET_DIM_PX);
         if self.width == width && self.height == height {
             return;
         }
@@ -133,7 +140,7 @@ impl HeadlessGpu {
 
     /// Render `frame` into RGBA8 `(width * height * 4)` without test-only glyph assertions.
     pub fn render_frame_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
-        populate_display_list(
+        let scaled_theme = populate_display_list(
             &mut self.display_list,
             frame,
             self.width as f32,
@@ -146,15 +153,15 @@ impl HeadlessGpu {
             &self.queue,
             &self.target_view,
             &self.display_list,
-            theme,
+            &scaled_theme,
         )?;
         self.readback_rgba8()
     }
 
-    /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip`, non-empty base
-    /// layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
+    /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip` (`clip_depth() == 1`),
+    /// non-empty base layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
     pub fn render_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
-        populate_display_list(
+        let scaled_theme = populate_display_list(
             &mut self.display_list,
             frame,
             self.width as f32,
@@ -162,17 +169,22 @@ impl HeadlessGpu {
             1.0,
             theme,
         );
-        anyhow::ensure!(
-            self.display_list.current_clip() == self.display_list.viewport,
+        assert_eq!(
+            self.display_list.clip_depth(),
+            1,
             "unbalanced DisplayList push_clip/pop_clip stack"
         );
         anyhow::ensure!(
-            !self.display_list.base.quads.is_empty()
-                && !self.display_list.base.texts.is_empty()
-                && !self.display_list.base.commands.is_empty(),
-            "DisplayList base layer must contain quads, text runs, and draw commands"
+            self.display_list.current_clip() == self.display_list.viewport,
+            "unbalanced DisplayList push_clip/pop_clip viewport"
         );
-        if let Some((ch, run)) = find_missing_glyph(&mut self.renderer, &self.display_list, theme) {
+        anyhow::ensure!(
+            !self.display_list.base.quads.is_empty()
+                && !self.display_list.base.glyphs.is_empty()
+                && !self.display_list.base.commands.is_empty(),
+            "DisplayList base layer must contain quads, Slug glyphs, and draw commands"
+        );
+        if let Some((ch, run)) = self.display_list.first_missing_glyph() {
             anyhow::bail!(
                 "emitted missing glyph '{ch}' (U+{:04X}) in {run:?}",
                 ch as u32
@@ -183,7 +195,7 @@ impl HeadlessGpu {
             &self.queue,
             &self.target_view,
             &self.display_list,
-            theme,
+            &scaled_theme,
         )?;
         self.readback_rgba8()
     }
@@ -194,19 +206,28 @@ impl HeadlessGpu {
         dl: &DisplayList,
         theme: &Theme,
     ) -> Result<Vec<u8>> {
+        assert_eq!(
+            dl.clip_depth(),
+            1,
+            "unbalanced DisplayList push_clip/pop_clip stack"
+        );
+        anyhow::ensure!(
+            dl.current_clip() == dl.viewport,
+            "unbalanced DisplayList push_clip/pop_clip viewport"
+        );
         self.renderer
             .render(&self.device, &self.queue, &self.target_view, dl, theme)?;
         self.readback_rgba8()
     }
 
-    /// Return the first `(char, text)` in `dl` that shapes to a missing `.notdef` glyph
-    /// in the embedded font, or `None` when every emitted text run is natively covered.
+    /// Return the first `(char, text)` in `dl` that mapped to a missing `.notdef` glyph
+    /// in the embedded font, or `None` when every emitted glyph is natively covered.
     pub fn first_missing_glyph(
         &mut self,
         dl: &DisplayList,
-        theme: &Theme,
+        _theme: &Theme,
     ) -> Option<(char, String)> {
-        find_missing_glyph(&mut self.renderer, dl, theme)
+        dl.first_missing_glyph().map(|(ch, s)| (ch, s.to_owned()))
     }
 
     fn readback_rgba8(&self) -> Result<Vec<u8>> {
@@ -324,19 +345,6 @@ pub(crate) fn create_offscreen_target_with_format(
     });
     let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
     (target_tex, target_view)
-}
-
-fn find_missing_glyph(
-    renderer: &mut GpuRenderer,
-    dl: &DisplayList,
-    theme: &Theme,
-) -> Option<(char, String)> {
-    for run in dl.base.texts.iter().chain(dl.overlay.texts.iter()) {
-        if let Some(ch) = renderer.first_missing_glyph(&run.text, run.bold, theme.font.family) {
-            return Some((ch, run.text.clone()));
-        }
-    }
-    None
 }
 
 fn align_up(value: u32, align: u32) -> u32 {

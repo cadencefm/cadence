@@ -1,16 +1,16 @@
 use crate::common::{
-    build_snapshot, channel_id_named, instrument_param_addr, lane_id_named, node_id_named,
-    render_checked, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    build_snapshot, lane_id_named, node_id_named, rack_id_named, render_checked, voice_param_addr,
+    with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, DevicesTab};
-use cadence_app::{Action, App, BankMode, DeckKind};
+use cadence_app::{Action, App, DeckKind};
 use cadence_core::material::{
     Boundary, Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
     ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
-use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
-use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode, VoiceSlotParam};
+use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
+use cadence_core::params::{ConductorSlotParam, ParamRef, ValueMode, VoiceSlotParam};
 use cadence_core::runtime::{
     AudioDeviceInfo, AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus,
     AudioInputTelemetry, AudioInventory, AudioStreamStatus, CapturePhase, InputMonitorMode,
@@ -21,7 +21,13 @@ use std::path::PathBuf;
 
 fn setup_macro_showcase_app() -> App {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("macros_gpu.json")).unwrap();
-    app.config.midi_pickup = false;
+    app.apply_config(cadence_core::config::UserConfig {
+        midi_pickup: false,
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
     app.apply(Action::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
@@ -29,10 +35,7 @@ fn setup_macro_showcase_app() -> App {
 
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert in demo project")
         .id;
@@ -67,15 +70,15 @@ fn setup_macro_showcase_app() -> App {
     })
     .unwrap();
 
-    let lead_ch = ChannelRef::Channel(channel_id_named(&app, "Lead"));
-    let bass_ch = ChannelRef::Channel(channel_id_named(&app, "Bass"));
-    let music_ch = ChannelRef::Channel(channel_id_named(&app, "Music"));
-    let echo_ch = ChannelRef::Channel(channel_id_named(&app, "Echo"));
+    let lead_rack = RackRef::Rack(rack_id_named(&app, "Saw"));
+    let bass_rack = RackRef::Rack(rack_id_named(&app, "Low voice"));
+    let music_rack = RackRef::Rack(rack_id_named(&app, "Music"));
+    let echo_rack = RackRef::Rack(rack_id_named(&app, "Echo"));
     let energy_id = node_id_named(&app, "Energy");
     let lead_lane_id = lane_id_named(&app, "Lead");
     let section1_id = app.project().sections[1].id;
 
-    let bind = |app: &mut App, index: u8, target: ParamAddress, min: f32, max: f32| {
+    let bind = |app: &mut App, index: u8, target: ParamRef, min: f32, max: f32| {
         app.apply(Action::BindMacro {
             index,
             target,
@@ -84,8 +87,8 @@ fn setup_macro_showcase_app() -> App {
         })
         .unwrap();
     };
-    let bind_inst = |app: &mut App, index: u8, inst: &str, param: &str, min: f32, max: f32| {
-        let target = instrument_param_addr(app, inst, param);
+    let bind_voice = |app: &mut App, index: u8, rack: &str, param: &str, min: f32, max: f32| {
+        let target = voice_param_addr(app, rack, param);
         bind(app, index, target, min, max);
     };
 
@@ -94,14 +97,14 @@ fn setup_macro_showcase_app() -> App {
         name: "Filter Wash".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 0, "Saw", "cutoff", 0.12, 0.95);
-    bind_inst(&mut app, 0, "Saw", "resonance", 0.10, 0.72);
+    bind_voice(&mut app, 0, "Saw", "cutoff", 0.12, 0.95);
+    bind_voice(&mut app, 0, "Saw", "resonance", 0.10, 0.72);
     bind(
         &mut app,
         0,
-        ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: lead_rack,
+            param: OutParam::Pan,
         },
         0.92,
         0.08,
@@ -109,7 +112,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         0,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Mix,
         },
@@ -123,7 +126,7 @@ fn setup_macro_showcase_app() -> App {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "WashAuto".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: curve_id,
     })
     .unwrap();
@@ -133,14 +136,14 @@ fn setup_macro_showcase_app() -> App {
         name: "Sub Punch".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 1, "Low voice", "cutoff", 0.18, 0.85);
-    bind_inst(&mut app, 1, "Low voice", "drive", 0.05, 0.80);
+    bind_voice(&mut app, 1, "Low voice", "cutoff", 0.18, 0.85);
+    bind_voice(&mut app, 1, "Low voice", "drive", 0.05, 0.80);
     bind(
         &mut app,
         1,
-        ParamAddress::Channel {
-            channel: music_ch,
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: music_rack,
+            param: OutParam::Gain,
         },
         0.90,
         0.45,
@@ -159,7 +162,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         2,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Feedback,
         },
@@ -169,9 +172,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         2,
-        ParamAddress::Channel {
-            channel: echo_ch,
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: echo_rack,
+            param: OutParam::Gain,
         },
         0.15,
         0.88,
@@ -183,7 +186,7 @@ fn setup_macro_showcase_app() -> App {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "EchoAuto".into(),
-        target: ParamAddress::Macro { index: 2 },
+        target: ParamRef::Macro { index: 2 },
         node: energy_id,
     })
     .unwrap();
@@ -193,11 +196,11 @@ fn setup_macro_showcase_app() -> App {
         name: "Groove & Feel".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 3, "Kick", "attack", 0.40, 0.02);
+    bind_voice(&mut app, 3, "Kick", "Amp Env.attack", 0.40, 0.02);
     bind(
         &mut app,
         3,
-        ParamAddress::Lane {
+        ParamRef::Lane {
             lane: lead_lane_id,
             slot: VoiceSlotParam::Dynamics,
         },
@@ -207,7 +210,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         3,
-        ParamAddress::Song {
+        ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         },
         0.0,
@@ -216,7 +219,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         3,
-        ParamAddress::Section {
+        ParamRef::Section {
             section: section1_id,
             slot: ConductorSlotParam::Tempo,
         },
@@ -237,9 +240,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: lead_rack,
+            param: OutParam::Pan,
         },
         0.50,
         0.88,
@@ -247,9 +250,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Channel {
-            channel: bass_ch,
-            param: ChannelParam::Pan,
+        ParamRef::Out {
+            rack: bass_rack,
+            param: OutParam::Pan,
         },
         0.50,
         0.12,
@@ -268,9 +271,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         5,
-        ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Gain,
+        ParamRef::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
         },
         0.88,
         0.35,
@@ -407,7 +410,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let bank_snap = build_snapshot(&bank_proj, 12);
         let mut bank_app = App::new_in_memory(bank_proj, PathBuf::from("bank_32.json")).unwrap();
         bank_app.open_deck(DeckKind::Bank).unwrap();
-        bank_app.view_state.bank_launch_idx = 14;
+        bank_app.select_bank_slot(0, 14);
         let px_compact = render_checked(
             gpu,
             "stage-03-bank-32slot-compact.png",
@@ -426,7 +429,6 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         assert_ne!(px_compact, px_zoomed);
 
         bank_app.set_zoomed(false);
-        bank_app.view_state.bank_mode = BankMode::Material;
         let fv_mat = bank_app.frame_view(&bank_snap, STATUS);
         let has_ptr_badge = fv_mat.decks.iter().any(|d| match &d.view {
             DeckView::Bank(b) => b.patterns.iter().any(|p| p.pointer_badge.is_some()),
@@ -443,6 +445,139 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
             &dark,
             0.20,
         );
+    });
+}
+
+#[test]
+fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
+    use cadence_app::pointer::PerformanceOp;
+    use cadence_app::pointer::WorkspaceOp;
+    use cadence_gui::decks::build_display_list;
+    use cadence_gui::display::Rect;
+    use cadence_gui::hit::{HitTarget, MacroHit};
+    use cadence_gui::layout::apply_pane_metrics;
+    use cadence_gui::pointer::{
+        PointerButtonKind, PointerController, PointerMods, SyntheticPointerGesture,
+    };
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        for (scale, percent) in [(0.85, 85), (1.0, 100), (1.5, 150)] {
+            let mut app = setup_macro_showcase_app();
+            app.apply_config(cadence_core::config::UserConfig {
+                ui_scale: scale,
+                show_output_monitor: false,
+                ..app.config().clone()
+            })
+            .unwrap();
+            for (before, kind) in [
+                (DeckKind::Arrange, DeckKind::Bank),
+                (DeckKind::Pattern, DeckKind::Macros),
+            ] {
+                let tile = app.layout().find_kind(before).unwrap();
+                app.apply_pointer_op(WorkspaceOp::SetTileKind { tile, kind })
+                    .unwrap();
+            }
+            app.zoom_deck_horizontal(DeckKind::Bank, 1.25);
+            app.zoom_deck_vertical(DeckKind::Bank, 1.25);
+            app.zoom_deck_horizontal(DeckKind::Macros, 1.5);
+            app.zoom_deck_vertical(DeckKind::Macros, 1.15);
+            app.apply_pointer_op(PerformanceOp::SelectMacroBinding {
+                index: 0,
+                binding: 2,
+            })
+            .unwrap();
+            let snap = build_snapshot(app.project(), 14);
+            apply_pane_metrics(
+                &mut app,
+                Rect::new(0.0, 0.0, DEFAULT_W as f32, DEFAULT_H as f32),
+            );
+            let frame = app.frame_view(&snap, STATUS);
+            for (name, theme) in [
+                ("dark", Theme::cadence_dark()),
+                ("light", Theme::studio_light()),
+            ] {
+                let list =
+                    build_display_list(&frame, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &theme);
+                let row = |binding_index| {
+                    HitTarget::Macros(MacroHit::BindingRow {
+                        macro_index: 0,
+                        binding_index,
+                    })
+                };
+                let selected = list
+                    .hits()
+                    .find_target(row(2))
+                    .expect("selected binding remains visible");
+                let [x, y] = selected.bounds.center();
+                assert_eq!(list.hits().hit_test(x, y).unwrap().target, row(2));
+                let dial = list
+                    .hits()
+                    .find_target(HitTarget::Macros(MacroHit::Dial(0)))
+                    .unwrap();
+                assert!(dial.bounds.bottom() <= selected.bounds.y);
+                assert!(list
+                    .hits()
+                    .find_target(HitTarget::Macros(MacroHit::AssignHandle(0)))
+                    .is_some());
+                render_checked(
+                    gpu,
+                    &format!("bank-macros-{name}-{percent}.png"),
+                    &frame,
+                    &theme,
+                    0.20,
+                );
+                if percent == 150 {
+                    let rows = list
+                        .hits()
+                        .entries()
+                        .iter()
+                        .filter(|e| {
+                            matches!(e.target, HitTarget::Macros(MacroHit::BindingRow { .. }))
+                        })
+                        .count();
+                    assert_eq!(rows, 2);
+                    assert!(list.hits().find_target(row(3)).is_none());
+                    let mut ctrl = PointerController::new();
+                    ctrl.apply_synthetic_gesture(
+                        SyntheticPointerGesture::Wheel {
+                            x,
+                            y,
+                            delta_x: 0.0,
+                            delta_y: -8.0,
+                            mods: PointerMods::default(),
+                        },
+                        &mut app,
+                        &frame,
+                        list.hits(),
+                    );
+                    assert_eq!(app.macro_ui().binding(), Some(2));
+                    let next = app.frame_view(&snap, STATUS);
+                    let next_list =
+                        build_display_list(&next, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &theme);
+                    let last = next_list
+                        .hits()
+                        .find_target(row(3))
+                        .expect("last binding reachable by wheel");
+                    let [x, y] = last.bounds.center();
+                    ctrl.apply_synthetic_gesture(
+                        SyntheticPointerGesture::Click {
+                            x,
+                            y,
+                            button: PointerButtonKind::Left,
+                            mods: PointerMods::default(),
+                        },
+                        &mut app,
+                        &next,
+                        next_list.hits(),
+                    );
+                    assert_eq!(app.macro_ui().binding(), Some(3));
+                    app.apply_pointer_op(PerformanceOp::SelectMacroBinding {
+                        index: 0,
+                        binding: 2,
+                    })
+                    .unwrap();
+                }
+            }
+        }
     });
 }
 
@@ -495,53 +630,45 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             name: "Deep Matrix".into(),
         })
         .unwrap();
-        let lead_ch = ChannelRef::Channel(channel_id_named(&app, "Lead"));
-        let bass_ch = ChannelRef::Channel(channel_id_named(&app, "Bass"));
+        let lead_rack = RackRef::Rack(rack_id_named(&app, "Saw"));
+        let bass_rack = RackRef::Rack(rack_id_named(&app, "Low voice"));
         let deep_bindings = [
-            (instrument_param_addr(&app, "Saw", "cutoff"), 0.10, 0.90),
-            (instrument_param_addr(&app, "Saw", "resonance"), 0.05, 0.70),
-            (instrument_param_addr(&app, "Saw", "drive"), 0.00, 0.85),
-            (instrument_param_addr(&app, "Saw", "attack"), 0.05, 0.60),
-            (instrument_param_addr(&app, "Saw", "decay"), 0.20, 0.85),
-            (instrument_param_addr(&app, "Saw", "release"), 0.15, 0.80),
+            (voice_param_addr(&app, "Saw", "cutoff"), 0.10, 0.90),
+            (voice_param_addr(&app, "Saw", "resonance"), 0.05, 0.70),
+            (voice_param_addr(&app, "Saw", "drive"), 0.00, 0.85),
+            (voice_param_addr(&app, "Saw", "Amp Env.attack"), 0.05, 0.60),
+            (voice_param_addr(&app, "Saw", "Amp Env.decay"), 0.20, 0.85),
+            (voice_param_addr(&app, "Saw", "Amp Env.release"), 0.15, 0.80),
+            (voice_param_addr(&app, "Low voice", "cutoff"), 0.15, 0.92),
+            (voice_param_addr(&app, "Low voice", "resonance"), 0.10, 0.65),
             (
-                instrument_param_addr(&app, "Low voice", "cutoff"),
-                0.15,
-                0.92,
-            ),
-            (
-                instrument_param_addr(&app, "Low voice", "resonance"),
-                0.10,
-                0.65,
-            ),
-            (
-                ParamAddress::Channel {
-                    channel: lead_ch,
-                    param: ChannelParam::Gain,
+                ParamRef::Out {
+                    rack: lead_rack,
+                    param: OutParam::Gain,
                 },
                 0.85,
                 0.45,
             ),
             (
-                ParamAddress::Channel {
-                    channel: lead_ch,
-                    param: ChannelParam::Pan,
+                ParamRef::Out {
+                    rack: lead_rack,
+                    param: OutParam::Pan,
                 },
                 0.20,
                 0.80,
             ),
             (
-                ParamAddress::Channel {
-                    channel: bass_ch,
-                    param: ChannelParam::Pan,
+                ParamRef::Out {
+                    rack: bass_rack,
+                    param: OutParam::Pan,
                 },
                 0.80,
                 0.20,
             ),
             (
-                ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
                 0.95,
                 0.55,
@@ -562,8 +689,11 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         })
         .unwrap();
         app.open_deck(DeckKind::Macros).unwrap();
-        app.set_macro_slot(6);
-        app.view_state.macro_binding_cursor = Some(9);
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+            index: 6,
+            binding: 9,
+        })
+        .unwrap();
         let px_scroll = render_checked(
             gpu,
             "macros-04-deep-bindings-scroll.png",
@@ -575,7 +705,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
         app.apply(Action::LiveValue {
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             value: Some(0.35),
         })
         .unwrap();
@@ -609,19 +739,28 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("devices_gpu.json")).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.midi.in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
-        app.midi.out_ports = vec!["Arturia MiniLab 3 DAW".into()];
-        app.midi.port = Some("Arturia MiniLab 3 MIDI".into());
-        app.midi.out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
-        app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_pad_mode = MidiPadMode::Sections;
-        app.config.midi_pickup = false;
-        app.apply(Action::SetMidiProfile {
-            profile: "minilab3_daw".into(),
-        })
-        .unwrap();
-        app.config.midi_mappings.push(MidiMapping::new(
+        assert!(app
+            .observe_midi_ports(
+                vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
+                vec!["Arturia MiniLab 3 DAW".into()],
+            )
+            .is_empty());
+        assert!(app
+            .replace_midi_input(cadence_app::MidiPort::Connected(
+                "Arturia MiniLab 3 MIDI".into()
+            ))
+            .is_empty());
+        app.set_midi_out_port(cadence_app::MidiPort::Connected(
+            "Arturia MiniLab 3 DAW".into(),
+        ));
+        let mut fixture = app.config().clone();
+        fixture.show_output_monitor = app.monitor_visible();
+        fixture.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
+        fixture.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
+        fixture.midi_pad_mode = MidiPadMode::Sections;
+        fixture.midi_pickup = false;
+        fixture.midi_profile = "minilab3_daw".into();
+        fixture.midi_mappings.push(MidiMapping::new(
             501,
             MidiSource::Cc {
                 channel: Some(0),
@@ -629,13 +768,15 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                address: ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
             },
         ));
-        app.midi.record = true;
+        app.apply_config(fixture).unwrap();
+        app.set_config_persist_on_change(false);
+        app.toggle_midi_record();
         app.set_midi_out_error(Some("MiniLab 3 DAW output port disconnected".into()));
         app.set_audio_inventory(AudioInventory {
             outputs: vec![
@@ -719,7 +860,11 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_midi_dark, px_midi_light);
 
         // 2. MIDI Mappings + Learn armed
-        app.midi.cursor = 5;
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+            row: 5,
+            activate: false,
+        })
+        .unwrap();
         app.toggle_midi_learn();
         let px_learn = render_checked(
             gpu,
@@ -733,10 +878,16 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         app.set_zoomed(false);
 
         // 3. Devices · Audio (Healthy Dark & Light with active `● REC` & input monitoring)
-        app.config.audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
-        app.config.audio_input_mode = AudioInputMode::Stereo;
-        app.config.audio_input_monitor = InputMonitorMode::Auto;
-        app.config.audio_input_latency_ms = 2.5;
+        app.apply_config(cadence_core::config::UserConfig {
+            audio_input_device: Some("Focusrite Scarlett 4i4 In".into()),
+            audio_input_mode: AudioInputMode::Stereo,
+            audio_input_monitor: InputMonitorMode::Auto,
+            audio_input_latency_ms: 2.5,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         app.open_devices_tab(DevicesTab::Audio);
         app.set_zoomed(true);
         let mut healthy_snap = build_snapshot(app.project(), 24);
@@ -784,7 +935,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             })
             .expect("Devices Audio view");
         assert_eq!(audio_dv.active_tab, DevicesTab::Audio);
-        assert_eq!(audio_dv.audio.rows.len(), 11);
+        assert_eq!(audio_dv.audio.rows.len(), 10);
         assert_eq!(fv_audio_ok.chrome.recording_phase, CapturePhase::Recording);
         assert!(fv_audio_ok.chrome.input_monitoring);
 
@@ -826,7 +977,14 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         overload_snap.input.peak = [0.98, 0.91];
         overload_snap.input.peak_hold = [1.0, 0.96];
         app.observe_snapshot(&overload_snap);
-        app.devices.cursor = 8;
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+            row: cadence_app::AudioDeckRow::ALL
+                .iter()
+                .position(|&row| row == cadence_app::AudioDeckRow::RestartAudio)
+                .unwrap(),
+            activate: false,
+        })
+        .unwrap();
         let fv_overload = app.frame_view(&overload_snap, "CoreAudio · 48 kHz");
         assert!(fv_overload.chrome.audio_health.overloaded);
         assert!(fv_overload.chrome.status_alert);
@@ -840,7 +998,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_overload, px_audio_dark);
 
         // 5. STREAM ERROR alert (`!AUDIO ERR` + OS error box)
-        let mut err_inv = app.devices.inventory.clone();
+        let mut err_inv = app.devices().inventory.clone();
         err_inv.last_error = Some(
             "CoreAudio output device 'Focusrite Scarlett 4i4' disconnected during playback".into(),
         );
@@ -862,7 +1020,14 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             ..AudioHealth::default()
         };
         app.observe_snapshot(&failed_snap);
-        app.devices.cursor = 9;
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+            row: cadence_app::AudioDeckRow::ALL
+                .iter()
+                .position(|&row| row == cadence_app::AudioDeckRow::RescanDevices)
+                .unwrap(),
+            activate: false,
+        })
+        .unwrap();
         let fv_failed = app.frame_view(&failed_snap, "CoreAudio · error");
         assert!(fv_failed.chrome.audio_health.failed);
         let px_failed = render_checked(
@@ -875,7 +1040,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_failed, px_overload);
 
         // 6. Active input delivering pure 0.0 digital silence (OS mic permission hint)
-        let mut sil_inv = app.devices.inventory.clone();
+        let mut sil_inv = app.devices().inventory.clone();
         sil_inv.last_error = None;
         app.set_audio_inventory(sil_inv);
         let mut sil_snap = build_snapshot(app.project(), 24);

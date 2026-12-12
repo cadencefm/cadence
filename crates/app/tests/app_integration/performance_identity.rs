@@ -7,10 +7,12 @@ use cadence_core::{
 };
 
 fn app() -> App {
-    let mut a = App::new_with_library(
+    let mut a = App::with_host_io(
         Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
         "unused.json".into(),
         cadence_core::sampler::SampleLibrary::from_roots_only(&[], None),
+        crate::common::test_os_host_io(),
     )
     .unwrap();
     a.apply(Action::PlacedLane {
@@ -34,7 +36,10 @@ fn hold_note(a: &mut App) {
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on.len(), 1);
+    assert!(matches!(
+        out.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::On(_)]
+    ));
 }
 
 fn create_node() -> Action {
@@ -66,7 +71,12 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
             events: Vec::new(),
         },
     ));
-    std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+    cadence_formats::project::save_document(
+        &path,
+        &other,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
     a.apply(Action::Load { path }).unwrap();
     a.apply(Action::Undo).unwrap();
     a.apply(Action::CreateNode {
@@ -86,13 +96,21 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("same-ids.json");
     let mut other = a.project().clone();
-    other.title = "Other project".into();
-    std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+    other.title = cadence_core::domain::SongName::parse("Other project").unwrap();
+    cadence_formats::project::save_document(
+        &path,
+        &other,
+        &cadence_core::material::LiveFlags::default(),
+    )
+    .unwrap();
     hold_note(&mut a);
     let load = a.apply(Action::Load { path: path.clone() }).unwrap();
     assert!(load.changed && load.project_boundary);
-    assert_eq!(load.live_notes_off.len(), 1);
-    assert!(a.release_held().live_notes_off.is_empty());
+    assert!(matches!(
+        load.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
+    assert!(a.release_held().live_notes.is_empty());
     assert!(load
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
@@ -102,7 +120,10 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     hold_note(&mut a);
     let across = a.apply(Action::Undo).unwrap();
     assert!(across.project_boundary);
-    assert_eq!(across.live_notes_off.len(), 1);
+    assert!(matches!(
+        across.live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
     assert!(across
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
@@ -122,7 +143,10 @@ fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
     assert!(a.apply(Action::Load { path }).is_err());
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    assert_eq!(a.release_held().live_notes_off.len(), 1);
+    assert!(matches!(
+        a.release_held().live_notes.as_slice(),
+        [cadence_app::LiveNoteEvent::Off(_)]
+    ));
     let mut p = Project::empty();
     p.nodes.push(Node::named(
         u64::MAX,

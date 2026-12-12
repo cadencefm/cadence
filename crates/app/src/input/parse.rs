@@ -20,6 +20,7 @@ pub fn normalize_shifted_key(mut key: KeyEvent) -> KeyEvent {
                 '\\' => Some('|'),
                 '`' => Some('~'),
                 '1' => Some('!'),
+                '2' => Some('@'),
                 '3' => Some('#'),
                 '4' => Some('$'),
                 '7' => Some('&'),
@@ -66,11 +67,11 @@ pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
         };
         let prefix = &rest[..plus_idx];
         let modifier = match prefix.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "c" => KeyModifiers::CONTROL,
-            "alt" | "meta" | "m" => KeyModifiers::ALT,
+            "ctrl" | "control" | "c" | "cmd" | "command" | "super" => KeyModifiers::CONTROL,
+            "alt" | "opt" | "option" | "meta" | "m" => KeyModifiers::ALT,
             "shift" | "s" => KeyModifiers::SHIFT,
             _ => bail!(
-                "Unknown modifier '{prefix}' in key stroke '{input}' (expected Ctrl, Alt, or Shift)"
+                "Unknown modifier '{prefix}' in key stroke '{input}' (expected Cmd, Ctrl, Alt, or Shift)"
             ),
         };
         mods |= modifier;
@@ -113,6 +114,7 @@ pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
             KeyCode::BackTab
         }
         "backspace" | "bksp" | "bs" => KeyCode::Backspace,
+        "delete" | "del" => KeyCode::Delete,
         "space" => KeyCode::Char(' '),
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
@@ -137,6 +139,7 @@ pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
             KeyCode::Enter => "Enter".into(),
             KeyCode::Esc => "Esc".into(),
             KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Delete => "Delete".into(),
             KeyCode::Tab => "Tab".into(),
             KeyCode::BackTab => "BackTab".into(),
             KeyCode::Up => "Up".into(),
@@ -166,6 +169,7 @@ pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
         KeyCode::Enter => out.push_str("Enter"),
         KeyCode::Esc => out.push_str("Esc"),
         KeyCode::Backspace => out.push_str("Backspace"),
+        KeyCode::Delete => out.push_str("Delete"),
         KeyCode::Tab => out.push_str("Tab"),
         KeyCode::BackTab => {
             if modifiers == KeyModifiers::SHIFT {
@@ -252,33 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_strokes_modifiers_and_extra_fields() {
+    fn rejects_unknown_strokes_and_modifiers() {
         assert!(parse_key_stroke("").is_err());
         assert!(parse_key_stroke("Entr").is_err());
         assert!(parse_key_stroke("ga").is_err());
         assert!(parse_key_stroke("Foo+a").is_err());
         assert!(parse_key_stroke("Ctrl+").is_err());
         assert!(parse_key_stroke("\n").is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"["Entr"]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"text":"hi","extra":1}]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"key":"z","bad":1}]"#).is_err());
-        assert!(serde_json::from_str::<KeySequence>(r#"[{"text":"a\nb"}]"#).is_err());
-    }
-
-    #[test]
-    fn serde_round_trips_strokes_text_and_events() {
-        let json = r#"["g","a","<","(",{"text":"Hi!"},"Enter",{"key":"z","kind":"press"},{"key":"z","kind":"release"}]"#;
-        let seq: KeySequence = serde_json::from_str(json).unwrap();
-        assert_eq!(seq.len(), 10);
-        assert!(!seq.decoded()[0].sustain);
-        assert!(seq.decoded()[8].sustain);
-        assert_eq!(seq.decoded()[8].event.kind, KeyEventKind::Press);
-        assert!(seq.decoded()[9].sustain);
-        assert_eq!(seq.decoded()[9].event.kind, KeyEventKind::Release);
-
-        let serialized = serde_json::to_string(&seq).unwrap();
-        let reparsed: KeySequence = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(reparsed, seq);
     }
 
     #[test]
@@ -387,6 +371,7 @@ mod tests {
             ('\\', '|'),
             ('`', '~'),
             ('1', '!'),
+            ('2', '@'),
             ('3', '#'),
             ('4', '$'),
             ('7', '&'),

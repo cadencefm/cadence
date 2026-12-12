@@ -1,43 +1,33 @@
 //! Built-in empty and self-contained demo `Project` constructors.
 
 use super::{
-    InstrumentInstance, Lane, Launchable, LiveTiming, MixerGraph, Modulation, Node, NodeBody,
-    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VERSION,
+    Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
+    SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
-use crate::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, Duck, EffectDevice, MasterChannel,
-};
+use crate::domain::{NoteGate, Velocity};
+use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{EndRule, NoteEvent, TimeSignature};
-use crate::params::{ParamAddress, ValueMode};
+use crate::params::{ParamRef, ValueMode};
 use crate::rack::RackPatch;
 
 impl Project {
     pub fn empty() -> Self {
         Self {
             version: VERSION,
-            title: "Untitled".into(),
-            bpm: 128.0,
+            title: crate::domain::SongName::parse("Untitled").expect("valid project title"),
+            bpm: crate::domain::Bpm::clamped(DEFAULT_PROJECT_BPM),
             time_signature: TimeSignature::COMMON,
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
-            bars: 16,
+            bars: crate::domain::BarCount::default(),
             harmony: None,
             feel: None,
             nodes: Vec::new(),
-            instruments: Vec::new(),
+            racks: Vec::new(),
+            master: Rack::master(),
             lanes: Vec::new(),
             sections: Vec::new(),
             instances: Vec::new(),
-            mixer: MixerGraph {
-                master: MasterChannel {
-                    strip: crate::mixer::ChannelStrip {
-                        gain: 0.72,
-                        ..Default::default()
-                    },
-                    inserts: Vec::new(),
-                },
-                channels: Vec::new(),
-            },
             ducks: Vec::new(),
             modulations: Vec::new(),
             macros: Vec::new(),
@@ -49,11 +39,11 @@ impl Project {
 
     /// Empty project pre-populated with user preferences (`default_bpm`, `default_root_midi`, `default_scale`).
     pub fn empty_with_config(config: &crate::config::UserConfig) -> Self {
-        use crate::config::{
-            MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI,
-        };
+        use crate::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
         let mut project = Self::empty();
-        project.bpm = config.default_bpm.clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM);
+        if config.default_bpm.is_finite() {
+            project.bpm = crate::domain::Bpm::clamped(config.default_bpm);
+        }
         project.root_midi = config
             .default_root_midi
             .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
@@ -66,24 +56,24 @@ impl Project {
     /// Small self-contained construction example. Root demo builders may extend
     /// it, but no sample assets or external plugin are required to play it.
     pub fn demo() -> Self {
-        use crate::mixer::{ChannelSend, ChannelStrip};
         let mut project = Self::empty();
-        project.title = "Material Sketch".into();
+        project.title =
+            crate::domain::SongName::parse("Material Sketch").expect("valid demo title");
         project.end = EndRule::Loop;
-        project.bpm = 136.0;
+        project.bpm = crate::domain::Bpm::clamped(136.0);
 
         let motif_events: Vec<NoteEvent> = [0, 2, 4, 7, 6]
             .into_iter()
             .enumerate()
             .map(|(step, degree)| {
                 NoteEvent::degree(step as u32, degree + 1)
-                    .with_velocity(0.78)
-                    .with_gate(0.68)
+                    .with_velocity(Velocity::clamped(0.78))
+                    .with_gate(NoteGate::clamped(0.68))
             })
             .collect();
         let pulse_events: Vec<NoteEvent> = (0..16u32)
             .filter(|i| i % 4 == 0)
-            .map(|step| NoteEvent::degree(step, 1).with_velocity(0.92))
+            .map(|step| NoteEvent::degree(step, 1).with_velocity(Velocity::clamped(0.92)))
             .collect();
 
         project.nodes = vec![
@@ -145,8 +135,8 @@ impl Project {
                 NodeBody::Apply {
                     op: TransformOp::NotesFromValues {
                         degree_offset: -14,
-                        velocity: 0.84,
-                        gate: 1.1,
+                        velocity: Velocity::clamped(0.84),
+                        gate: NoteGate::clamped(1.1),
                     },
                     bypassed: false,
                     main: 2,
@@ -213,46 +203,23 @@ impl Project {
             ),
         ];
 
-        for (id, name, kind) in [
-            (1, "Lead", ChannelKind::Audio),
-            (2, "Bass", ChannelKind::Audio),
-            (3, "Drums", ChannelKind::Audio),
-            (4, "Music", ChannelKind::Group),
-            (5, "Echo", ChannelKind::Return),
-        ] {
-            let mut channel = Channel::new(id, kind, name);
-            if id == 1 || id == 2 {
-                channel.output = ChannelRef::Channel(4);
-            }
-            if id == 4 {
-                channel.strip.gain = 0.8;
-                channel.sends.push(ChannelSend {
-                    target: 5,
-                    amount: 0.24,
-                });
-            }
-            if id == 5 {
-                channel.strip.gain = 0.25;
-                channel.inserts.push(EffectDevice::delay(1));
-            }
-            project.mixer.channels.push(channel);
-        }
-        project.mixer.master.strip = ChannelStrip {
-            gain: 0.82,
-            ..ChannelStrip::default()
-        };
-        for (id, name, rack, channel) in [
-            (1, "Saw", RackPatch::demo_lead(), 1),
-            (2, "Low voice", RackPatch::demo_bass(), 2),
-            (3, "Kick", RackPatch::demo_kick(), 3),
-        ] {
-            project.instruments.push(InstrumentInstance {
-                id,
-                name: name.into(),
-                rack,
-                channel,
-            });
-        }
+        let mut saw = Rack::voice(1, "Saw", RackPatch::demo_lead());
+        saw.out.output = RackRef::Rack(4);
+        let mut bass_rack = Rack::voice(2, "Low voice", RackPatch::demo_bass());
+        bass_rack.out.output = RackRef::Rack(4);
+        let kick = Rack::voice(3, "Kick", RackPatch::demo_kick());
+        let mut music = Rack::bus(4, "Music");
+        music.out.gain = 0.8;
+        music.out.sends.push(RackSend {
+            target: 5,
+            amount: 0.24,
+        });
+        let mut echo = Rack::return_rack(5, "Echo");
+        echo.out.gain = 0.25;
+        echo.chain.push(EffectDevice::delay(1));
+
+        project.racks = vec![saw, bass_rack, kick, music, echo];
+        project.master.out.gain = 0.82;
 
         let mut lead = Lane::new(1, "Lead", 1);
         lead.launch = vec![Launchable::new(1), Launchable::new(9)];
@@ -275,9 +242,9 @@ impl Project {
         project.modulations.push(Modulation {
             id: 1,
             name: "Music contour".into(),
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(4),
-                param: ChannelParam::Gain,
+            target: ParamRef::Out {
+                rack: RackRef::Rack(4),
+                param: OutParam::Gain,
             },
             node: 7,
         });
@@ -285,7 +252,7 @@ impl Project {
             id: 1,
             name: "Kick breath".into(),
             source_lane: 3,
-            target: ChannelRef::Channel(4),
+            target: RackRef::Rack(4),
             depth: 0.72,
             recovery_ms: 170.0,
         });
