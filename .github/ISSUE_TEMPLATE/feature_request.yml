@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a new musical capability, deck workflow, DSP module, or UX improvement
+description: Propose a new musical capability, lens workflow, DSP module, or UX improvement
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
@@ -14,7 +14,7 @@ body:
     id: proposal
     attributes:
       label: Proposed design
-      description: Describe the expected interaction, deck/keymap behavior, Ex command, or DSP capability.
+      description: Describe the expected interaction, lens or shortcut behavior, palette command, or DSP capability.
     validations:
       required: true
   - type: dropdown
@@ -26,7 +26,7 @@ body:
         - Modular Rack & DSP (`cadence-core` / `cadence-engine`)
         - Mixer, FX & Signal Graph
         - Devices (Audio / MIDI / Recording)
-        - Keymap, Decks & GPU UI (`cadence-app` / `cadence-gui`)
+        - Keymap, Lenses & GPU UI (`cadence-app` / `cadence-gui`)
         - Formats, CLI & Live `--ctl`
   - type: textarea
     id: context

@@ -12,7 +12,7 @@ Thank you for contributing to Cadence. Before designing, editing, or reviewing c
 
 ## Crate Boundaries & Hard Invariants
 
-Read the [workspace boundaries](ARCHITECTURE.md#workspace-crate-boundaries) and [engineering rules](AGENTS.md) before changing a subsystem. The architecture owns crate dependencies, session ownership and real-time invariants. Check [open work](TODO.md) before extending an interface.
+Read the [workspace boundaries](ARCHITECTURE.md#workspace-crate-boundaries) and [engineering rules](AGENTS.md) before changing a subsystem. The architecture owns crate dependencies, session ownership and real-time invariants. Check [open issues](https://github.com/cadencefm/cadence/issues) and [milestones](https://github.com/cadencefm/cadence/milestones) before extending an interface. Link the relevant issues in your PR, include verification results and keep incomplete work open.
 
 For example, a new parameter needs a single domain descriptor and a single edit path for the keyboard, pointer and MIDI. The app projects the result into `FrameView`. The GUI draws the control with [theme tokens and shared widgets](docs/spec/design-system.md) and dispatches typed actions. Keep file formats and wire encodings at their respective edges.
 
@@ -35,4 +35,4 @@ Keep [docs/verification.md](docs/verification.md) aligned with the automated tes
 ## Examples, Presets & Docs
 
 - **Reproducible showcases & kits:** Showcase tracks are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-demo -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
-- **Writing documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in the [backlog](TODO.md). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.
+- **Writing documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.
