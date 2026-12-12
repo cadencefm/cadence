@@ -657,8 +657,8 @@ impl App {
                     2 => "Portable Bundle gathers every referenced audio sample into <dir>/samples/ with relative links for easy sharing.".into(),
                     3 => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
                     4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
-                    5 => match self.current_take() {
-                        Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
+                    5 => match self.takes().event_count() {
+                        Some(changes) => format!("Saves live take ({}) as portable .take.jsonl", super::take_description(self.take_bar_count(), changes)),
                         None => "Record a live take or load a .take.jsonl file before exporting.".into(),
                     },
                     _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
@@ -685,25 +685,25 @@ impl App {
                         }
                     },
                     crate::ExportScopeKind::CustomBars => {
-                        format!("Custom ({} bars · +/- adjusts)", hub.export_custom_bars)
+                        format!("Custom ({} bars)", hub.export_custom_bars)
                     }
-                    crate::ExportScopeKind::ActiveTake => match self.current_take() {
-                        Some(t) => format!("Active Take ({} bars)", t.bars()),
-                        None => "Active Take (no take recorded yet)".into(),
-                    },
+                    crate::ExportScopeKind::ActiveTake => {
+                        if self.takes().has_material() {
+                            format!(
+                                "Active Take ({})",
+                                super::take_length(self.take_bar_count())
+                            )
+                        } else {
+                            "Active Take (no take recorded yet)".into()
+                        }
+                    }
                 };
-                let voice_rack_count = self
-                    .doc
-                    .project()
-                    .racks
-                    .iter()
-                    .filter(|r| r.is_voice())
-                    .count();
-                let dest_detail = match hub.export_mode {
+                let dest_detail = match hub.export_mode() {
                     crate::ExportMode::MasterWav => "16-bit PCM stereo WAV".into(),
-                    crate::ExportMode::MasterAndStems => format!(
-                        "Writes 00-Master.wav + {voice_rack_count} isolated Voice Rack stems"
-                    ),
+                    crate::ExportMode::MasterAndStems => {
+                        "00-Master.wav and isolated stems for unmuted Voice Racks on unmuted buses"
+                            .into()
+                    }
                 };
                 let rows = vec![
                     FileHubRowView {
@@ -711,8 +711,12 @@ impl App {
                         badge: "MODE",
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Export Mode".into(),
-                        value: hub.export_mode.label().into(),
-                        detail: "Master stereo WAV with optional per-channel stems".into(),
+                        value: hub.export_mode().label().into(),
+                        detail: if hub.export_scope == crate::ExportScopeKind::ActiveTake {
+                            "Active Take renders one stereo WAV".into()
+                        } else {
+                            "Master stereo WAV with optional Voice Rack stems".into()
+                        },
                         selected: hub.cursor == 0,
                         is_action: false,
                         is_dir: false,
@@ -741,31 +745,31 @@ impl App {
                     },
                     FileHubRowView {
                         section: "DESTINATION",
-                        badge: if hub.export_mode == crate::ExportMode::MasterWav {
+                        badge: if hub.export_mode() == crate::ExportMode::MasterWav {
                             "WAV"
                         } else {
                             "DIR"
                         },
-                        badge_tone: if hub.export_mode == crate::ExportMode::MasterWav {
+                        badge_tone: if hub.export_mode() == crate::ExportMode::MasterWav {
                             FileHubBadgeTone::Routing
                         } else {
                             FileHubBadgeTone::Warning
                         },
                         label: "Output Path".into(),
-                        value: hub.export_dest.clone(),
+                        value: hub.export_dest().to_owned(),
                         detail: dest_detail,
                         selected: hub.cursor == 3,
                         is_action: false,
-                        is_dir: hub.export_mode == crate::ExportMode::MasterAndStems,
+                        is_dir: hub.export_mode() == crate::ExportMode::MasterAndStems,
                     },
                     FileHubRowView {
                         section: "EXECUTE",
                         badge: "RUN",
                         badge_tone: FileHubBadgeTone::Playhead,
-                        label: match hub.export_mode {
+                        label: match hub.export_mode() {
                             crate::ExportMode::MasterWav => "▶ Render Stereo WAV Now".into(),
                             crate::ExportMode::MasterAndStems => {
-                                format!("▶ Render Master + {voice_rack_count} Stems Now")
+                                "▶ Render Master + Stems Now".into()
                             }
                         },
                         value: String::new(),
@@ -777,14 +781,21 @@ impl App {
                         is_dir: false,
                     },
                 ];
-                let preview = if self.ready() {
+                let preview = if hub.export_scope == crate::ExportScopeKind::ActiveTake {
+                    if self.takes().has_material() {
+                        "Stereo playback of the recorded performance with two bars for effect tails"
+                            .to_owned()
+                    } else {
+                        "Record or open a take before rendering".to_owned()
+                    }
+                } else if self.ready() {
                     format!(
                         "Ready to render \"{}\" @ {:.1} BPM · 32-bit float mix, 16-bit PCM WAV output",
                         self.doc.project().title,
                         self.doc.project().bpm.as_f64()
                     )
                 } else {
-                    "Missing sample assets · inspect Sample Assets from Action Palette (:) before exporting".into()
+                    "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
                 };
                 (rows, preview)
             }

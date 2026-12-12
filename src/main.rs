@@ -970,9 +970,8 @@ fn run() -> Result<()> {
             write_render_report(report_path, &report)?;
         }
         eprintln!(
-            "Rendered take of {} bars ({} changes) at {} Hz to {}",
-            steps.div_ceil(take.steps_per_bar()),
-            take.events.len(),
+            "Rendered take ({} frames including tail) at {} Hz to {}",
+            report.frames,
             args.sample_rate,
             path.display()
         );

@@ -21,37 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-pub use cadence_core::store::DirEntryInfo;
-
-/// Structured metadata summary returned by [`HostIo::peek_file_summary`] for
-/// File Hub JSON previews without coupling `cadence-app` to JSON parsing.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FileMetadataSummary {
-    Project {
-        title: String,
-        bars: usize,
-        bpm: f64,
-        racks: usize,
-        nodes: usize,
-    },
-    MidiProfile {
-        name: String,
-        mappings: usize,
-    },
-    FilterGrooveBank {
-        grooves: usize,
-    },
-    RackPreset {
-        name: String,
-        category: Option<String>,
-        zones: usize,
-    },
-    TooLarge {
-        bytes: u64,
-    },
-    Unparseable,
-    UnknownJson,
-}
+pub use cadence_core::store::{DirEntryInfo, FileMetadataSummary};
 
 /// Static metadata describing an enabled external song import format exposed by [`HostIo`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -276,9 +276,7 @@ impl App {
             }
             HoveredEntity::Lens(hit) => return hit.reveal(self, hov.tile),
             HoveredEntity::TakeBar { bar_index } => {
-                let max_bar = self
-                    .current_take()
-                    .map_or(0, |t| t.bars().saturating_sub(1) as usize);
+                let max_bar = self.take_bar_count().saturating_sub(1);
                 self.session.move_take_cursor(bar_index.min(max_bar));
             }
             HoveredEntity::DevicesRow { row } => match self.capture.devices().tab {

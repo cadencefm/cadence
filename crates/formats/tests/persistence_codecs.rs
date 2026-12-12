@@ -23,7 +23,7 @@ use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{module_sample_key, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use cadence_core::sampler::SampleLibrary;
-use cadence_core::store::SessionDir;
+use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
 };
@@ -43,7 +43,7 @@ use cadence_formats::midi_profile::{
     load_midi_profile, parse_midi_profile_json, save_midi_profile, write_midi_profile_json,
 };
 use cadence_formats::presets::{discover_from_roots, load_preset, parse_preset_json, save_preset};
-use cadence_formats::preview::{peek_json_summary, JsonFileSummary};
+use cadence_formats::preview::peek_json_summary;
 use cadence_formats::project::{
     load_document, load_session_recovery, parse_document_json, save_document, write_document_json,
     write_session_recovery,
@@ -101,7 +101,7 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
             path.display()
         );
         match peek_json_summary(&bytes) {
-            JsonFileSummary::Project { title, bars, .. } => {
+            FileMetadataSummary::Project { title, bars, .. } => {
                 assert_eq!(title, project.title.as_str());
                 assert_eq!(bars, project.bars.get());
             }
@@ -141,7 +141,7 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
     assert_eq!(reparsed.grooves(), grooves.grooves());
     assert_eq!(
         peek_json_summary(&encoded),
-        JsonFileSummary::FilterGrooveBank {
+        FileMetadataSummary::FilterGrooveBank {
             grooves: grooves.len()
         }
     );

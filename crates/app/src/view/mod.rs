@@ -128,6 +128,7 @@ pub use pattern::{
     TransformUpstreamPreview,
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
+pub(crate) use take::{take_description, take_length};
 pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
 
 /// Shared safe sample rate for visual frequency/time response curves (`>= 8 kHz`, fallback 48 kHz).
@@ -501,7 +502,7 @@ impl DeckView {
             ),
             Self::Macros(m) => format!("{} active · {} bindings", m.active_count, m.total_bindings),
             Self::Sample(s) => s.sample_name.clone(),
-            Self::Take(t) if !t.empty => format!("Bar {} of {}", t.cursor_bar + 1, t.total_bars),
+            Self::Take(t) if !t.empty => t.position_label(),
             Self::Take(_) | Self::Output(_) => String::new(),
             Self::Midi(d) => match d.active_tab {
                 DevicesTab::Audio => "Audio".to_owned(),

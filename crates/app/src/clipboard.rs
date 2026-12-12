@@ -146,7 +146,7 @@ impl App {
             return Ok(Outcome::default());
         }
         if self.take_focused() {
-            let total = self.current_take().map_or(0, |t| t.bars() as usize);
+            let total = self.take_bar_count();
             if total > 0 {
                 self.session.select_take_range(0, total - 1, total);
                 self.feedback

@@ -173,7 +173,7 @@ impl App {
             DeckKind::Macros => self.workspace.pan_macros(self.doc.project(), dx, dy),
             DeckKind::Take => {
                 let delta = if dx != 0 { dx } else { dy };
-                let total = self.current_take().map_or(0, |t| t.bars() as usize);
+                let total = self.take_bar_count();
                 if total > 0 && delta != 0 {
                     let cur = self
                         .session

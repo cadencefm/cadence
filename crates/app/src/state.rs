@@ -636,26 +636,16 @@ pub(crate) struct CachedTakeBar {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TakeSummaryCacheKey {
-    pub is_active: bool,
     pub take_generation: u64,
-    pub header_fingerprint: (usize, usize, usize, usize, usize),
-    pub title: String,
-    pub start_step: u64,
-    pub total_bars: usize,
-    pub steps_per_bar: u64,
     pub event_count: usize,
-    pub last_event_at: Option<u64>,
-    pub last_event_label: Option<String>,
-    pub initial_active_len: usize,
-    pub header_bpm_bits: u64,
-    pub header_bars: usize,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct TakeSummaryCache {
     pub key: TakeSummaryCacheKey,
+    pub valid_through: u64,
+    pub review_error: Option<String>,
     pub title: String,
-    pub total_bars: usize,
     pub bars: Vec<CachedTakeBar>,
     pub events: Vec<crate::view::TakeEventMarker>,
 }

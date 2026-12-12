@@ -29,35 +29,7 @@ pub fn draw_take_with_scroll(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let badge = if view.empty {
-        if view.take_armed {
-            "ARMED".into()
-        } else {
-            "UNARMED".into()
-        }
-    } else {
-        let rec = if view.recovery_required && view.active_recording {
-            "● REC · SAVE FAILED"
-        } else if view.recovery_required {
-            "SAVE FAILED"
-        } else if view.take_capped {
-            "● REC · CAPPED"
-        } else if view.active_recording {
-            "● REC"
-        } else if view.take_armed {
-            "SEALED · ARM"
-        } else {
-            "SEALED"
-        };
-        let range = match view.mark_range {
-            Some((a, b)) if view.visual_selecting => {
-                format!(" · VISUAL B{:02}–{:02}", a + 1, b + 1)
-            }
-            Some((a, b)) => format!(" · mark B{:02}–{:02}", a + 1, b + 1),
-            None => format!(" · bar {:02}/{}", view.cursor_bar + 1, view.total_bars),
-        };
-        format!("{rec} · {} bars{range}", view.total_bars)
-    };
+    let badge = view.badge();
     let accent = if view.active_recording || view.recovery_required {
         theme.accent.alert
     } else if view.visual_selecting || view.take_armed {
@@ -148,6 +120,16 @@ pub fn draw_take_with_scroll(
         }
 
         let (body, footer) = inner.split_bottom(22.0);
+        if let Some(reason) = &view.review_error {
+            dl.text(
+                body,
+                reason,
+                theme.font.body,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+        }
         let (bars_area, events_area) = if body.h >= 86.0 {
             body.split_bottom(24.0)
         } else {
@@ -505,16 +487,7 @@ pub fn draw_take_with_scroll(
             }
         }
 
-        let footer_text = if view.recovery_required {
-            "Take held in memory · choose a save location".to_owned()
-        } else if view.visual_selecting {
-            match view.mark_range {
-                Some((start, end)) => format!("Selection  ·  bars {}–{}", start + 1, end + 1),
-                None => format!("Selection  ·  bar {}", view.cursor_bar + 1),
-            }
-        } else {
-            format!("Bar {} of {}", view.cursor_bar + 1, view.total_bars)
-        };
+        let footer_text = view.footer();
         let (label, hit) = if view.recovery_required {
             ("Save Take…", TakeHit::SaveAs)
         } else if view.take_armed {
@@ -611,6 +584,7 @@ mod tests {
             active_recording,
             take_capped: false,
             recovery_required: false,
+            review_error: None,
             visual_selecting,
             empty: false,
             title: "Midnight Pulse".into(),
@@ -820,6 +794,7 @@ mod tests {
             active_recording: false,
             take_capped: false,
             recovery_required: false,
+            review_error: None,
             visual_selecting: false,
             empty: false,
             title: "Live Jam".into(),

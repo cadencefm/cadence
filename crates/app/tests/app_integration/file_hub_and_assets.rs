@@ -580,6 +580,35 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
 }
 
 #[test]
+fn file_hub_explains_unavailable_project_versions_and_retains_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incompatible.json");
+    let version = cadence_core::material::VERSION + 1;
+    let contents = format!(r#"{{"title":"Test","bpm":120,"bars":1,"version":{version}}}"#);
+    std::fs::write(&path, &contents).unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("song.json"));
+    let revision = app.revision();
+    let project = app.project().clone();
+    app.open_file_hub(FileHubTab::Browse);
+    app.press_keys([
+        KeyStep::text("/incompatible.json"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let before = file_hub_view(&app);
+    let reason = Project::validate_version(version).unwrap_err().to_string();
+    assert!(before.preview.contains(&reason), "{}", before.preview);
+    let err = app.press_keys(["Enter"]).unwrap_err();
+    assert!(format!("{err:#}").contains(&reason), "{err:#}");
+    let after = file_hub_view(&app);
+    assert_eq!(after.cursor, before.cursor);
+    assert_eq!(after.preview, before.preview);
+    assert_eq!(app.project(), &project);
+    assert_eq!(app.revision(), revision);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+}
+
+#[test]
 fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_closes() {
     let dir = tempfile::tempdir().unwrap();
     let valid_proj = dir.path().join("other.json");

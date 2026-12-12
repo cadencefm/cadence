@@ -59,22 +59,31 @@ fn measure_example_window(
     .unwrap_or_else(|e| panic!("render {rel}: {e:#}"))
 }
 
-fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> RenderReport {
-    let project_path = repo_root().join("examples/fivefold-live/project.json");
-    let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
-    let take = load_take(&take_path).expect("load fivefold take");
+fn measure_take_window(
+    example: &str,
+    journal: &str,
+    start_step: Option<u64>,
+    tail_bars: u32,
+    sample_rate: u32,
+) -> RenderReport {
+    let base = repo_root().join("examples").join(example);
+    let project_path = base.join("project.json");
+    let take_path = base.join("takes").join(journal);
+    let take = load_take(&take_path).expect("load performance take");
     let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
         repo_root().join("presets")
     ])
     .compiled_bank();
     let scores = take
-        .compile_with_grooves(2, grooves)
-        .expect("compile fivefold take");
+        .compile_with_grooves(tail_bars, grooves)
+        .expect("compile performance take");
     let mut library = SampleLibrary::from_roots(&[], Some(&project_path));
     let mut bank = Vec::new();
     for (_, compiled) in &scores {
         let report = load_project_samples(compiled, &mut library);
-        report.ensure_ready().expect("fivefold take samples ready");
+        report
+            .ensure_ready()
+            .expect("performance take samples ready");
         for (id, sample) in report.bank {
             if !bank.iter().any(|(existing, _)| *existing == id) {
                 bank.push((id, sample));
@@ -82,11 +91,12 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
         }
     }
 
-    let full_end = take.header.start_step + take.steps() + 2 * take.steps_per_bar();
-    let from = start_step.unwrap_or(take.header.start_step);
+    let (first_step, duration) = take.render_step_span(tail_bars).unwrap();
+    let full_end = first_step + duration;
+    let from = start_step.unwrap_or(first_step);
     let steps = full_end
         .checked_sub(from)
-        .expect("fivefold take window start must precede end");
+        .expect("performance take window start must precede end");
 
     // Slice schedule cleanly to the active score at `from` plus all later transitions.
     let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
@@ -102,7 +112,7 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
     }
 
     render_schedule_measure(&schedule, from, steps, bank, sample_rate)
-        .expect("render fivefold take")
+        .expect("render performance take")
 }
 
 fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
@@ -180,6 +190,7 @@ const CANONICAL_EXAMPLES: &[&str] = &[
     "glass-cathedral",
     "iron-circuit",
     "fivefold-live",
+    "meridian",
     "material-lab",
     "drum-machines",
 ];
@@ -542,7 +553,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
 }
 
 #[test]
-fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
+fn all_showcase_examples_and_takes_pass_signal_hygiene() {
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
@@ -663,10 +674,19 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
                     name: "fivefold_take",
                     tail: TailExpectation::Silent,
                 },
-                measure_fivefold_take_window(take_start, sr),
+                measure_take_window("fivefold-live", "set.take.jsonl", take_start, 2, sr),
             )
         });
 
+        let h_meridian = s.spawn(|| {
+            (
+                HygieneExpectation {
+                    name: "Meridian performance",
+                    tail: TailExpectation::Looping,
+                },
+                measure_take_window("meridian", "lead.take.jsonl", None, 0, sr),
+            )
+        });
         let h_drums = s.spawn(|| {
             let dm_start = if cfg!(debug_assertions) {
                 384_u64
@@ -692,6 +712,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             h_fivefold.join().unwrap(),
             h_take.join().unwrap(),
             h_drums.join().unwrap(),
+            h_meridian.join().unwrap(),
         ]
     });
 

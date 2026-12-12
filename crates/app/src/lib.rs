@@ -251,15 +251,22 @@ pub struct RackNoteOff {
     pub rack_id: Id,
     pub midi: u8,
 }
+/// Arrangement exports may produce stems. A take replays one stereo performance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportSource {
+    Arrangement {
+        mode: ExportMode,
+        start_step: u64,
+        steps: u64,
+    },
+    ActiveTake,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportRequest {
     pub path: PathBuf,
-    pub bars: u32,
-    pub start_step: u64,
-    pub steps: u64,
     pub sample_rate: u32,
-    pub mode: ExportMode,
-    pub use_take: bool,
+    pub source: ExportSource,
 }
 /// Unified off-timeline audition/preview command emitted by `App` for the audio engine.
 ///

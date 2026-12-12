@@ -47,43 +47,45 @@ impl App {
         custom_bars: u32,
         sample_rate: u32,
     ) -> Result<ExportRequest> {
-        self.ensure_samples_ready()?;
-        let project = self.doc.project();
-        let bar_map = project.bar_map();
-        let project_bars = project.bars.get() as u32;
-        let full_steps = project.arrangement_steps().max(1) as u64;
-        let (start_step, steps, bars, use_take) = match scope {
-            ExportScopeKind::FullSong => (0, full_steps, project_bars, false),
-            ExportScopeKind::LoopRegion => {
-                if let Some((start, end)) = self.playing_loop() {
-                    let len = u64::from(end.saturating_sub(start)).max(1);
-                    let start_bar = bar_map.bar_at_step(u64::from(start)).bar;
-                    let end_bar = bar_map.bars_covering(u64::from(end)).max(start_bar + 1);
-                    (u64::from(start), len, (end_bar - start_bar) as u32, false)
-                } else {
-                    (0, full_steps, project_bars, false)
-                }
-            }
-            ExportScopeKind::CustomBars => {
-                let b = custom_bars.clamp(1, 1024);
-                (0, bar_map.bar_start(b as usize), b, false)
-            }
-            ExportScopeKind::ActiveTake => {
-                let take = self
-                    .current_take()
-                    .context("No recorded take yet · play a performance first")?;
-                let len = take.steps().max(take.steps_per_bar());
-                (0, len, take.bars() as u32, true)
-            }
-        };
-        Ok(ExportRequest {
-            path,
-            bars,
+        ensure!(
+            scope.mode(mode) == mode,
+            "Active Take exports a single stereo WAV"
+        );
+        let full_song = || (0, self.doc.project().arrangement_steps() as u64);
+        let arrangement = |(start_step, steps)| ExportSource::Arrangement {
+            mode,
             start_step,
             steps,
+        };
+        let source = match scope {
+            ExportScopeKind::ActiveTake => {
+                ensure!(
+                    self.takes().has_material(),
+                    "No recorded take yet · play a performance first"
+                );
+                ExportSource::ActiveTake
+            }
+            ExportScopeKind::FullSong => arrangement(full_song()),
+            ExportScopeKind::LoopRegion => {
+                arrangement(self.playing_loop().map_or_else(full_song, |(start, end)| {
+                    (
+                        u64::from(start),
+                        u64::from(end.saturating_sub(start)).max(1),
+                    )
+                }))
+            }
+            ExportScopeKind::CustomBars => {
+                let bars = cadence_core::domain::BarCount::new(custom_bars as usize)?;
+                arrangement((0, self.doc.project().bar_map().bar_start(bars.get())))
+            }
+        };
+        if matches!(source, ExportSource::Arrangement { .. }) {
+            self.ensure_samples_ready()?;
+        }
+        Ok(ExportRequest {
+            path,
+            source,
             sample_rate,
-            mode,
-            use_take,
         })
     }
 
@@ -171,6 +173,12 @@ impl App {
     }
 
     fn apply_export_dialog_result(&mut self, mode: ExportMode, path: PathBuf) -> Result<Outcome> {
+        if let Some(hub) = self.overlays.file_hub() {
+            ensure!(
+                hub.tab == FileHubTab::Export && hub.export_mode() == mode,
+                "Export destination changed while choosing a path"
+            );
+        }
         let (scope, custom_bars, sample_rate) = self.overlays.file_hub().map_or(
             (
                 ExportScopeKind::FullSong,
@@ -179,11 +187,10 @@ impl App {
             ),
             |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
         );
-        if let Some(hub) = self.overlays.file_hub_mut() {
-            hub.export_mode = mode;
-            hub.export_dest = path.display().to_string();
-        }
         let export = self.build_export_request(path, mode, scope, custom_bars, sample_rate)?;
+        if let Some(hub) = self.overlays.file_hub_mut() {
+            hub.set_export_dest(export.path.display().to_string());
+        }
         Ok(Outcome {
             export: Some(export),
             ..Outcome::default()
@@ -381,9 +388,13 @@ impl App {
                 },
             },
             FileHubTab::Import => FileDialogRequest::ImportAsset,
-            FileHubTab::Export => match hub.export_mode {
+            FileHubTab::Export => match hub.export_mode() {
                 ExportMode::MasterWav => FileDialogRequest::ExportWav {
-                    default_name: format!("{slug}.wav"),
+                    default_name: Path::new(hub.export_dest())
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("mix.wav")
+                        .to_string(),
                 },
                 ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
             },
@@ -493,8 +504,8 @@ impl App {
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        let adjust_row = |hub: &mut FileHubState, dir: isize, title: &str| match hub.cursor {
-            0 => hub.toggle_export_mode(title),
+        let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.cursor {
+            0 => hub.toggle_export_mode(),
             1 => hub.export_scope = hub.export_scope.cycle(dir),
             2 => hub.cycle_export_sample_rate(dir),
             _ => {}
@@ -519,20 +530,20 @@ impl App {
             }
             FileHubExportVerb::EnterEditOrPath => {
                 if hub.cursor == 3 {
-                    hub.editing_field = Some(hub.export_dest.clone());
+                    hub.editing_field = Some(hub.export_dest().to_owned());
                 } else {
                     hub.editing_export = true;
                     self.feedback.show("File Hub · Edit export options".into());
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
-                let title = self.doc.project().title.to_string();
-                adjust_row(hub, dir, &title);
+                adjust_row(hub, dir);
             }
             FileHubExportVerb::AdjustCustomBars(delta) => {
                 hub.export_scope = ExportScopeKind::CustomBars;
                 if delta > 0 {
-                    hub.export_custom_bars = (hub.export_custom_bars + delta as u32).min(1024);
+                    hub.export_custom_bars = (hub.export_custom_bars + delta as u32)
+                        .min(cadence_core::material::MAX_BARS as u32);
                 } else {
                     hub.export_custom_bars = hub
                         .export_custom_bars
@@ -543,12 +554,12 @@ impl App {
             FileHubExportVerb::ActivateOrRender => {
                 if hub.cursor == 3 {
                     hub.editing_export = false;
-                    hub.editing_field = Some(hub.export_dest.clone());
+                    hub.editing_field = Some(hub.export_dest().to_owned());
                 } else if hub.cursor == 4 {
                     hub.editing_export = false;
                     let export = self.build_export_request(
-                        PathBuf::from(&hub.export_dest),
-                        hub.export_mode,
+                        PathBuf::from(hub.export_dest()),
+                        hub.export_mode(),
                         hub.export_scope,
                         hub.export_custom_bars,
                         hub.export_sample_rate,
@@ -560,8 +571,7 @@ impl App {
                         ..Outcome::default()
                     });
                 } else {
-                    let title = self.doc.project().title.to_string();
-                    adjust_row(hub, 1, &title);
+                    adjust_row(hub, 1);
                 }
             }
         }

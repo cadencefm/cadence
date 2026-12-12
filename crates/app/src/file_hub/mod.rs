@@ -77,7 +77,7 @@ impl ExportMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::MasterWav => "Master Stereo WAV",
-            Self::MasterAndStems => "Master + Per-Channel Stems",
+            Self::MasterAndStems => "Master + Voice Rack Stems",
         }
     }
 
@@ -99,6 +99,13 @@ pub enum ExportScopeKind {
 }
 
 impl ExportScopeKind {
+    fn mode(self, arrangement_mode: ExportMode) -> ExportMode {
+        match self {
+            Self::ActiveTake => ExportMode::MasterWav,
+            Self::FullSong | Self::LoopRegion | Self::CustomBars => arrangement_mode,
+        }
+    }
+
     pub const ALL: [Self; 4] = [
         Self::FullSong,
         Self::LoopRegion,
@@ -237,11 +244,13 @@ pub(crate) struct FileHubState {
     pub preset_path: String,
     pub midi_profile_path: String,
     pub take_path: String,
-    pub export_mode: ExportMode,
+    arrangement_mode: ExportMode,
     pub export_scope: ExportScopeKind,
     pub export_custom_bars: u32,
     pub export_sample_rate: u32,
-    pub export_dest: String,
+    master_wav: String,
+    stems_dir: String,
+    take_wav: String,
     pub preview_cache: HashMap<PathBuf, String>,
 }
 
@@ -297,15 +306,34 @@ impl FileHubState {
         }
     }
 
-    pub(super) fn toggle_export_mode(&mut self, title: &str) {
-        self.export_mode = self.export_mode.toggle();
-        let slug = slugify(title);
-        self.export_dest = match self.export_mode {
-            ExportMode::MasterWav => self.dir.join(format!("{slug}.wav")).display().to_string(),
-            ExportMode::MasterAndStems => {
-                self.dir.join(format!("{slug}-stems")).display().to_string()
-            }
-        };
+    pub(crate) fn export_mode(&self) -> ExportMode {
+        self.export_scope.mode(self.arrangement_mode)
+    }
+
+    fn toggle_export_mode(&mut self) {
+        if self.export_scope != ExportScopeKind::ActiveTake {
+            self.arrangement_mode = self.arrangement_mode.toggle();
+        }
+    }
+
+    pub(crate) fn export_dest(&self) -> &str {
+        match self.export_scope {
+            ExportScopeKind::ActiveTake => &self.take_wav,
+            _ => match self.arrangement_mode {
+                ExportMode::MasterWav => &self.master_wav,
+                ExportMode::MasterAndStems => &self.stems_dir,
+            },
+        }
+    }
+
+    fn set_export_dest(&mut self, path: String) {
+        match self.export_scope {
+            ExportScopeKind::ActiveTake => self.take_wav = path,
+            _ => match self.arrangement_mode {
+                ExportMode::MasterWav => self.master_wav = path,
+                ExportMode::MasterAndStems => self.stems_dir = path,
+            },
+        }
     }
 
     pub(super) fn cycle_export_sample_rate(&mut self, dir: isize) {
@@ -360,7 +388,10 @@ impl App {
             .join(format!("{slug}.take.jsonl"))
             .display()
             .to_string();
-        let export_dest = dir.join(format!("{slug}.wav")).display().to_string();
+        let output = |name: String| dir.join(name).display().to_string();
+        let master_wav = output(format!("{slug}.wav"));
+        let stems_dir = output(format!("{slug}-stems"));
+        let take_wav = output(format!("{slug}-take.wav"));
         let export_custom_bars = self.doc.project().bars.get() as u32;
 
         let mut state = FileHubState {
@@ -379,11 +410,13 @@ impl App {
             preset_path,
             midi_profile_path,
             take_path,
-            export_mode: ExportMode::MasterWav,
+            arrangement_mode: ExportMode::MasterWav,
             export_scope: ExportScopeKind::FullSong,
             export_custom_bars,
             export_sample_rate: 48_000,
-            export_dest,
+            master_wav,
+            stems_dir,
+            take_wav,
             preview_cache: HashMap::new(),
         };
         self.refresh_file_hub_entries(&mut state);
@@ -523,7 +556,7 @@ impl App {
                         (FileHubTab::Save, 3) => hub.preset_path = buf,
                         (FileHubTab::Save, 4) => hub.midi_profile_path = buf,
                         (FileHubTab::Save, 5) => hub.take_path = buf,
-                        (FileHubTab::Export, 3) => hub.export_dest = buf,
+                        (FileHubTab::Export, 3) => hub.set_export_dest(buf),
                         _ => {}
                     }
                     self.feedback
@@ -729,6 +762,59 @@ mod tests {
     }
 
     #[test]
+    fn active_take_uses_a_separate_wav_destination_and_preserves_the_stem_directory() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(12);
+        app.apply(Action::Stop).unwrap();
+        app.open_file_hub(FileHubTab::Export);
+        app.press_keys(["e", "Right"]).unwrap();
+        let stems = app.build_file_hub_view().unwrap();
+        assert!(stems.rows[3].is_dir);
+        assert!(stems.rows[3].value.ends_with("-stems"));
+        app.press_keys(["Down", "Left", "Up", "Right", "Esc"])
+            .unwrap();
+        let take = app.build_file_hub_view().unwrap();
+        assert_eq!(take.rows[0].value, ExportMode::MasterWav.label());
+        assert!(take.rows[1].value.contains("Active Take"));
+        assert!(!take.rows[3].is_dir);
+        assert!(take.rows[3].value.ends_with("-take.wav"));
+        assert!(take.rows[4].label.contains("Stereo WAV"));
+        let dialog = app
+            .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+            .unwrap()
+            .file_dialog;
+        assert!(
+            matches!(dialog,Some(FileDialogRequest::ExportWav{default_name}) if default_name.ends_with("-take.wav"))
+        );
+        assert!(app
+            .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())
+            .is_err());
+        assert!(app
+            .build_export_request(
+                "/virtual/export".into(),
+                ExportMode::MasterAndStems,
+                ExportScopeKind::ActiveTake,
+                1,
+                48_000
+            )
+            .is_err());
+        app.press_keys(["End"]).unwrap();
+        let export = app
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap()
+            .export
+            .unwrap();
+        assert_eq!(export.source, ExportSource::ActiveTake);
+        assert_eq!(export.path, PathBuf::from(&take.rows[3].value));
+        app.press_keys(["0", "Down", "e", "Right"]).unwrap();
+        let restored = app.build_file_hub_view().unwrap();
+        assert_eq!(restored.rows[0].value, stems.rows[0].value);
+        assert_eq!(restored.rows[3].value, stems.rows[3].value);
+    }
+
+    #[test]
     fn file_hub_tabs_stems_export_and_native_dialog_handoff_work() {
         let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
         let proj_path = PathBuf::from("/virtual/studio/demo.json");
@@ -753,7 +839,7 @@ mod tests {
         assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
         app.press_keys(["e", "Right"]).unwrap(); // Enter Export edit mode and toggle Master+Stems on row 0
         assert_eq!(
-            app.overlays.file_hub().unwrap().export_mode,
+            app.overlays.file_hub().unwrap().export_mode(),
             ExportMode::MasterAndStems
         );
         app.press_keys(["Down", "Down"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
@@ -764,7 +850,13 @@ mod tests {
             .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         let req = exp_out.export.expect("expected ExportRequest");
-        assert_eq!(req.mode, ExportMode::MasterAndStems);
+        assert!(matches!(
+            req.source,
+            ExportSource::Arrangement {
+                mode: ExportMode::MasterAndStems,
+                ..
+            }
+        ));
         assert_eq!(req.sample_rate, 96_000);
 
         // 3. Action::SaveBundle creates portable bundle directory + records recent project!

@@ -1,13 +1,14 @@
 //! On-disk JSONL persistence and streaming journal sinks for performance takes (`.take.jsonl`).
 
 use crate::dto::take::{TakeEndDto, TakeEventDto, TakeHeaderDto, TakeMarkDto};
+use crate::project::ProjectIdentity;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::store;
 use cadence_core::take::{
     validate_take_event_payload, validate_take_header_live_state, Take, TakeEvent, TakeHeader,
     TakeJournalSink, MAX_TAKE_BYTES, TAKE_VERSION,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -41,38 +42,72 @@ pub fn save_take(path: &Path, take: &Take) -> Result<()> {
     store::write_atomic_bytes(path, MAX_TAKE_BYTES, &bytes)
 }
 
-/// Parse and validate a `.take.jsonl` byte stream into a [`Take`].
-///
-/// When `recover` is `true`, partial or corrupted trailing lines are truncated cleanly
-/// and `end_step` is derived from the end record, the last periodic bar mark, or the
-/// last valid event.
-pub fn parse_take_jsonl(bytes: &[u8], recover: bool) -> Result<Take> {
-    let text = std::str::from_utf8(bytes).context("Take is not valid UTF-8")?;
-    let mut lines = text.lines();
-    let header_dto: TakeHeaderDto = serde_json::from_str(lines.next().context("Take is empty")?)
-        .context("Invalid take header")?;
-    let header = TakeHeader::try_from(header_dto).context("Invalid take header")?;
+/// Envelope and project identities are independent. An unsupported envelope
+/// can have a different layout, including no embedded project at all.
+#[derive(Deserialize)]
+struct TakeIdentity {
+    take: u32,
+}
+
+#[derive(Deserialize)]
+struct EmbeddedProject {
+    project: ProjectIdentity,
+}
+
+#[derive(Deserialize)]
+struct EventIdentity {
+    change: ChangeIdentity,
+}
+
+#[derive(Deserialize)]
+struct ChangeIdentity {
+    project: Option<ProjectIdentity>,
+}
+
+fn parse_header(line: &str) -> Result<TakeHeader> {
+    let TakeIdentity { take } = serde_json::from_str(line).context("Invalid take header")?;
     ensure!(
-        header.take == TAKE_VERSION,
-        "Unsupported take version {}",
-        header.take
+        take == TAKE_VERSION,
+        "Unsupported take version {take} (expected {TAKE_VERSION})"
     );
+    let identity: EmbeddedProject = serde_json::from_str(line).context("Invalid take header")?;
+    identity.project.check().context("Take header")?;
+    let dto: TakeHeaderDto = serde_json::from_str(line).context("Invalid take header")?;
+    let header = TakeHeader::try_from(dto).context("Invalid take header")?;
     header.project.validate()?;
     header.project.validate_flags(&header.flags)?;
     validate_take_header_live_state(&header)?;
+    Ok(header)
+}
+
+/// Parse and validate a `.take.jsonl` byte stream into a [`Take`].
+///
+/// Recovery accepts a missing end and an incomplete final JSON record. Complete
+/// records must still have a known schema and replay together successfully.
+pub fn parse_take_jsonl(bytes: &[u8], recover: bool) -> Result<Take> {
+    ensure!(
+        bytes.len() as u64 <= MAX_TAKE_BYTES,
+        "Take exceeds {MAX_TAKE_BYTES} byte limit"
+    );
+    let text = match std::str::from_utf8(bytes) {
+        Err(err) if recover && err.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()])
+        }
+        result => result,
+    }
+    .context("Take is not valid UTF-8")?;
+    let mut lines = text.lines();
+    let header = parse_header(lines.next().context("Take is empty")?)?;
 
     let mut events = Vec::new();
     let mut end = None;
     let mut last_mark = header.start_step;
-    let remaining: Vec<&str> = lines.collect();
-    for (idx, line) in remaining.iter().enumerate() {
+    let mut remaining = lines.enumerate().peekable();
+    while let Some((idx, line)) = remaining.next() {
         if line.trim().is_empty() {
             continue;
         }
         if end.is_some() {
-            if recover {
-                break;
-            }
             bail!("Take line {}: trailing data after end record", idx + 2);
         }
         if let Ok(done) = serde_json::from_str::<TakeEndDto>(line) {
@@ -95,50 +130,48 @@ pub fn parse_take_jsonl(bytes: &[u8], recover: bool) -> Result<Take> {
             }
             continue;
         }
-        let parsed_event = serde_json::from_str::<TakeEventDto>(line)
-            .map_err(anyhow::Error::from)
-            .and_then(TakeEvent::try_from);
-        match parsed_event {
-            Ok(event) => {
-                ensure!(
-                    events.last().is_none_or(|e: &TakeEvent| e.at <= event.at)
-                        && event.at >= header.start_step,
-                    "Take events must be in order and after the take starts"
-                );
-                validate_take_event_payload(&event)
-                    .with_context(|| format!("Take line {}", idx + 2))?;
-                events.push(event);
+        // A torn write may leave incomplete JSON. A complete replacement
+        // with another schema must never be recovered as an earlier song.
+        let location = || format!("Take line {}", idx + 2);
+        let identity = match serde_json::from_str::<EventIdentity>(line) {
+            Err(e) if recover && remaining.peek().is_none() && (e.is_eof() || e.is_syntax()) => {
+                break
             }
-            Err(err) => {
-                if recover && idx + 1 == remaining.len() {
-                    break;
-                }
-                return Err(err).with_context(|| format!("Take line {}", idx + 2));
-            }
+            result => result.with_context(location)?,
+        };
+        if let Some(project) = identity.change.project {
+            project.check().with_context(location)?;
         }
+        let event = serde_json::from_str::<TakeEventDto>(line)
+            .map_err(anyhow::Error::from)
+            .and_then(TakeEvent::try_from)
+            .with_context(location)?;
+        ensure!(
+            events.last().is_none_or(|e: &TakeEvent| e.at <= event.at)
+                && event.at >= header.start_step,
+            "Take events must be in order and after the take starts"
+        );
+        validate_take_event_payload(&event).with_context(location)?;
+        events.push(event);
     }
     let end_step = match end {
         Some(step) => step,
         None if recover => {
             let last_event = events.last().map_or(header.start_step, |e| e.at);
-            last_mark.max(last_event).max(header.start_step + 1)
+            let first_end = header
+                .start_step
+                .checked_add(1)
+                .context("Take start exceeds the recoverable range")?;
+            last_mark.max(last_event).max(first_end)
         }
         None => bail!("Take has no end; it was not stopped cleanly"),
     };
-    let mut take = Take {
+    let take = Take {
         header,
         events,
         end_step,
     };
-    if recover {
-        while let Err(err) = take.states() {
-            if take.events.pop().is_none() {
-                return Err(err);
-            }
-        }
-    } else {
-        take.states()?;
-    }
+    take.states()?;
     Ok(take)
 }
 

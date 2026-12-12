@@ -84,6 +84,57 @@ fn stdio(directory: &Path, input: Vec<u8>) -> Output {
 }
 
 #[test]
+fn unsupported_project_is_rejected_before_replacing_the_session() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("phrase.json");
+    let incompatible = cadence_core::material::VERSION + 1;
+    let bytes = serde_json::to_vec(&json!({"unrecognized": [], "version": incompatible})).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let reason = Project::validate_version(incompatible)
+        .unwrap_err()
+        .to_string();
+    let check = example_command(dir.path())
+        .arg("--project")
+        .arg(&path)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains(&reason));
+
+    let script = dir.path().join("session.jsonl");
+    write_script(
+        &script,
+        &[
+            json!({"action":{"op":"set_tempo","bpm":123.0}}),
+            json!({"action":{"op":"get_state"}}),
+            json!({"action":{"op":"load","path":path}}),
+            json!({"action":{"op":"get_state"}}),
+        ],
+    );
+    let output = example_command(dir.path())
+        .arg("--script")
+        .arg(&script)
+        .output()
+        .unwrap();
+    let rows = responses(&output);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["ok"], true);
+    assert_eq!(rows[1]["dirty"], true);
+    assert_eq!(rows[2]["ok"], false);
+    assert!(
+        rows[2]["error"].as_str().unwrap().contains(&reason),
+        "{}",
+        rows[2]
+    );
+    assert_eq!(rows[3]["ok"], true);
+    for key in ["project", "revision", "dirty"] {
+        assert_eq!(rows[1][key], rows[3][key], "{key}");
+    }
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn script_conflicts_and_invalid_edits_preserve_the_last_valid_revision() {
     let directory = tempdir().unwrap();
     let script = directory.path().join("requests.jsonl");
@@ -648,10 +699,53 @@ fn shipped_fivefold_performance_replays_the_same_musical_changes_on_the_same_ste
         load_document(&setup).unwrap(),
         load_document(&source.join("project.json")).unwrap()
     );
+    check_performance(&source, &destination, "set.take.jsonl");
+}
+
+#[test]
+fn meridian_launch_and_release_match_the_arrangement_space_score() {
+    let temp = tempdir().unwrap();
+    let example = Path::new("examples/meridian");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+    let destination = temp.path().join(example);
+    fs::create_dir_all(destination.join("takes")).unwrap();
+    let output = example_command(temp.path())
+        .arg("--project")
+        .arg(source.join("project.json"))
+        .arg("--key-script")
+        .arg(source.join("perform.keys.jsonl"))
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    check_performance(&source, &destination, "lead.take.jsonl");
+    let take = cadence_formats::take::load_take(&source.join("takes/lead.take.jsonl")).unwrap();
+    let review = take.review().unwrap();
+    assert_eq!(review.selection(11, 13).unwrap(), 160..208);
+    assert_eq!(review.selection(14, 14).unwrap(), 208..224);
+    let project = &take.header.project;
+    let lane = |name| project.lanes.iter().find(|l| l.name == name).unwrap().id;
+    let pickup = project.trace_step(lane("Lead"), 120, &[]).unwrap();
+    assert_eq!(pickup.key_root_midi, 65);
+    assert_eq!(project.tempo_at(120, &[]), 124.0);
+    assert_eq!(project.tempo_at(128, &[]), 128.0);
+    let hats = project.trace_step(lane("Hats"), 208, &[]).unwrap();
+    assert!(matches!(
+        hats.resolution,
+        cadence_core::material::StepResolution::ExplicitSilence { .. }
+    ));
+}
+
+fn check_performance(source: &Path, destination: &Path, journal: &str) {
     let read =
-        |dir: &Path| cadence_formats::take::load_take(&dir.join("takes/set.take.jsonl")).unwrap();
-    let actual = read(&destination);
-    let expected = read(&source);
+        |dir: &Path| cadence_formats::take::load_take(&dir.join("takes").join(journal)).unwrap();
+    let actual = read(destination);
+    let expected = read(source);
+    assert_eq!(
+        expected.header.project.as_ref(),
+        &load_project(&source.join("project.json")).unwrap()
+    );
+    assert_eq!(actual.header.segment, expected.header.segment);
     assert_eq!(actual.header.project, expected.header.project);
     assert_eq!(actual.header.flags, expected.header.flags);
     assert_eq!(

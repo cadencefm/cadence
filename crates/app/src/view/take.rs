@@ -1,8 +1,9 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
 //! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
-use crate::state::{CachedTakeBar, TakeSummaryCache, TakeSummaryCacheKey};
+use crate::state::{CachedTakeBar, TakeSession, TakeSummaryCache, TakeSummaryCacheKey};
 use crate::App;
-use cadence_core::take::{Take, TakeChange, TakeEvent, TakeHeader};
+use cadence_core::take::{Take, TakeChange};
+use std::cell::Ref;
 
 #[derive(Clone, Debug)]
 pub struct TakeDeckView {
@@ -10,6 +11,7 @@ pub struct TakeDeckView {
     pub active_recording: bool,
     pub take_capped: bool,
     pub recovery_required: bool,
+    pub review_error: Option<String>,
     pub visual_selecting: bool,
     pub empty: bool,
     pub title: String,
@@ -18,6 +20,80 @@ pub struct TakeDeckView {
     pub mark_range: Option<(usize, usize)>,
     pub bars: Vec<TakeBarSummary>,
     pub events: Vec<TakeEventMarker>,
+}
+
+pub(crate) fn take_length(bars: usize) -> String {
+    match bars {
+        0 => "Review unavailable".into(),
+        1 => "1 bar".into(),
+        _ => format!("{bars} bars"),
+    }
+}
+
+pub(crate) fn take_description(bars: usize, changes: usize) -> String {
+    let change_unit = if changes == 1 { "change" } else { "changes" };
+    format!("{} · {changes} {change_unit}", take_length(bars))
+}
+
+impl TakeDeckView {
+    pub fn badge(&self) -> String {
+        if self.empty {
+            if self.take_armed {
+                "ARMED".into()
+            } else {
+                "UNARMED".into()
+            }
+        } else {
+            let rec = if self.recovery_required && self.active_recording {
+                "● REC · SAVE FAILED"
+            } else if self.recovery_required {
+                "SAVE FAILED"
+            } else if self.take_capped {
+                "● REC · CAPPED"
+            } else if self.active_recording {
+                "● REC"
+            } else if self.take_armed {
+                "SEALED · ARM"
+            } else {
+                "SEALED"
+            };
+            if self.review_error.is_some() {
+                return format!("{rec} · Review unavailable");
+            }
+            let range = match self.mark_range {
+                Some((a, b)) if self.visual_selecting => {
+                    format!(" · VISUAL B{:02}–{:02}", a + 1, b + 1)
+                }
+                Some((a, b)) => format!(" · mark B{:02}–{:02}", a + 1, b + 1),
+                None => format!(" · bar {:02}/{}", self.cursor_bar + 1, self.total_bars),
+            };
+            format!("{rec} · {}{range}", take_length(self.total_bars))
+        }
+    }
+
+    pub(super) fn position_label(&self) -> String {
+        if self.total_bars == 0 {
+            return take_length(0);
+        }
+        format!("Bar {} of {}", self.cursor_bar + 1, self.total_bars)
+    }
+
+    pub fn footer(&self) -> String {
+        if self.recovery_required {
+            "Take held in memory · choose a save location".to_owned()
+        } else if self.review_error.is_some() {
+            "Save the take to render offline".into()
+        } else if self.visual_selecting {
+            match self.mark_range {
+                Some((start, end)) if start != end => {
+                    format!("Selection  ·  bars {}–{}", start + 1, end + 1)
+                }
+                _ => format!("Selection  ·  bar {}", self.cursor_bar + 1),
+            }
+        } else {
+            self.position_label()
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -42,163 +118,143 @@ pub struct TakeEventMarker {
     pub is_edit: bool,
 }
 
-fn take_cache_key(
-    is_active: bool,
-    take_generation: u64,
-    header: &TakeHeader,
-    events: &[TakeEvent],
-    end_step: u64,
-) -> (TakeSummaryCacheKey, u64, usize) {
-    let steps_per_bar = header.project.time_signature.steps_per_bar().max(1) as u64;
-    let total_bars = end_step
-        .saturating_sub(header.start_step)
-        .div_ceil(steps_per_bar)
-        .max(1) as usize;
-    let last = events.last();
-    let p = header.project.as_ref();
-    let key = TakeSummaryCacheKey {
-        is_active,
-        take_generation,
-        header_fingerprint: (
-            p.nodes.len(),
-            p.lanes.len(),
-            p.racks.len(),
-            p.sections.len(),
-            p.instances.len(),
-        ),
-        title: header.title.clone(),
-        start_step: header.start_step,
-        total_bars,
-        steps_per_bar,
-        event_count: events.len(),
-        last_event_at: last.map(|e| e.at),
-        last_event_label: last.map(|e| e.label.clone()),
-        initial_active_len: header.active.len(),
-        header_bpm_bits: header.project.bpm.as_f64().to_bits(),
-        header_bars: header.project.bars.get(),
-    };
-    (key, steps_per_bar, total_bars)
-}
-
-fn build_cached_take_summary(
-    key: TakeSummaryCacheKey,
-    take: &Take,
-    take_bar_steps: u64,
-    total_bars: usize,
-) -> TakeSummaryCache {
-    let states = take.states().unwrap_or_default();
-    let mut bars = Vec::with_capacity(total_bars);
-    for bar_idx in 0..total_bars {
-        let step = take.header.start_step + bar_idx as u64 * take_bar_steps;
-        let bar_end = step + take_bar_steps;
-        let st_idx = states
-            .partition_point(|(from, _)| *from <= step)
-            .saturating_sub(1);
-        let (song_bar, in_loop, overrides, muted_lanes) =
-            if let Some((_, state)) = states.get(st_idx) {
-                let seg = state.timeline.unwrap_or_else(|| {
-                    cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
-                });
-                let song_len = state.project.arrangement_steps().max(1) as u64;
-                let state_bar_map = state.project.bar_map();
-                let sb = seg
-                    .song_step(step, song_len)
-                    .map(|s| state_bar_map.bar_at_step(s).bar + 1);
-                let ovs: Vec<(usize, String)> = state
-                    .active
-                    .iter()
-                    .map(|ov| {
-                        let lane_idx = state
-                            .project
-                            .lanes
-                            .iter()
-                            .position(|l| l.id == ov.lane)
-                            .unwrap_or(0);
-                        let name = state
-                            .project
-                            .node(ov.entry.node)
-                            .map_or_else(|| "?".into(), |n| n.display_name());
-                        (lane_idx, name)
-                    })
-                    .collect();
-                let muted = state
-                    .project
-                    .lanes
-                    .iter()
-                    .filter(|l| state.flags.lane_muted(l.id))
-                    .count();
-                (sb, seg.region.is_some(), ovs, muted)
-            } else {
-                (Some(bar_idx + 1), false, Vec::new(), 0)
+fn build_cached_take_summary(key: TakeSummaryCacheKey, take: &Take) -> TakeSummaryCache {
+    let title = take.header.title.clone();
+    let review = match take.review() {
+        Ok(review) => review,
+        Err(error) => {
+            // A recording can grow beyond the interactive timeline while the
+            // journal remains playable offline. Keep saving available.
+            return TakeSummaryCache {
+                key,
+                valid_through: u64::MAX,
+                title,
+                bars: Vec::new(),
+                review_error: Some(error.to_string()),
+                events: Vec::new(),
             };
-        let edited = take.events.iter().any(|ev| {
-            ev.at >= step
-                && ev.at < bar_end
-                && matches!(
-                    ev.change,
+        }
+    };
+    let mut bars = Vec::with_capacity(review.bars().len());
+    for (bar_idx, bar) in review.bars().iter().enumerate() {
+        let state = review.state_at(bar.start);
+        let overrides = state
+            .active
+            .iter()
+            .filter_map(|ov| {
+                let lane = state.project.lanes.iter().position(|l| l.id == ov.lane)?;
+                let node = state.project.node(ov.entry.node)?;
+                Some((lane, node.display_name()))
+            })
+            .collect();
+        let first = take.events.partition_point(|event| event.at < bar.start);
+        let edited = take.events[first..]
+            .iter()
+            .take_while(|event| event.at < bar.until)
+            .any(|event| {
+                matches!(
+                    event.change,
                     TakeChange::Edits { .. } | TakeChange::Replace { .. }
                 )
-        });
+            });
         bars.push(CachedTakeBar {
             take_bar: bar_idx + 1,
-            song_bar,
-            in_loop,
+            song_bar: bar.song_bar,
+            in_loop: state.timeline.is_some_and(|seg| seg.region.is_some()),
             overrides,
             edited,
-            muted_lanes,
+            muted_lanes: state
+                .project
+                .lanes
+                .iter()
+                .filter(|l| state.flags.lane_muted(l.id))
+                .count(),
         });
     }
-
     let events = take
         .events
         .iter()
-        .map(|ev| TakeEventMarker {
-            bar_offset: ev.at.saturating_sub(take.header.start_step) as f32 / take_bar_steps as f32,
-            label: ev.label.clone(),
+        .map(|event| TakeEventMarker {
+            bar_offset: review.position(event.at),
+            label: event.label.clone(),
             is_edit: matches!(
-                ev.change,
+                event.change,
                 TakeChange::Edits { .. } | TakeChange::Replace { .. }
             ),
         })
         .collect();
-
     TakeSummaryCache {
         key,
-        title: take.header.title.clone(),
-        total_bars,
+        review_error: None,
+        valid_through: review.bars().last().map_or(take.end_step, |bar| bar.until),
+        title,
         bars,
         events,
     }
 }
 
+impl TakeSession {
+    fn summary(&self, next_step: u64) -> Option<Ref<'_, TakeSummaryCache>> {
+        let (event_count, end_step) = if let Some(journal) = &self.active {
+            (
+                journal.len(),
+                journal
+                    .end_step()
+                    .max(next_step)
+                    .max(journal.start_step().saturating_add(1)),
+            )
+        } else {
+            let last = self.last.as_ref()?;
+            (last.events.len(), last.end_step)
+        };
+
+        // Events append to an active journal. Loading, sealing, starting and
+        // discarding all invalidate the generation.
+        let key = TakeSummaryCacheKey {
+            take_generation: self.generation,
+            event_count,
+        };
+        let hit = self
+            .summary_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.key == key && end_step <= c.valid_through);
+        if !hit {
+            let summary = match &self.active {
+                Some(journal) => build_cached_take_summary(key, &journal.snapshot(next_step)),
+                None => build_cached_take_summary(key, self.last.as_ref()?),
+            };
+            self.summary_cache.replace(Some(summary));
+        }
+        Ref::filter_map(self.summary_cache.borrow(), Option::as_ref).ok()
+    }
+}
+
 impl App {
+    pub(crate) fn take_bar_count(&self) -> usize {
+        self.session
+            .takes()
+            .summary(self.session.performance().next_step)
+            .map_or(0, |summary| summary.bars.len())
+    }
+
     pub(super) fn build_take_view(&self) -> TakeDeckView {
         let take_armed = self.session.takes().armed;
         let active_recording = self.take_recording().is_some();
         let take_capped = self.take_capped();
         let visual_selecting = self.session.takes().visual_anchor.is_some();
 
-        let meta = if let Some(journal) = &self.session.takes().active {
-            let end_step = journal
-                .end_step()
-                .max(self.session.performance().next_step)
-                .max(journal.start_step() + 1);
-            Some((true, journal.header(), journal.events(), end_step))
-        } else {
-            self.session
-                .takes()
-                .last
-                .as_ref()
-                .map(|last| (false, &last.header, last.events.as_slice(), last.end_step))
-        };
-
-        let Some((is_active, header, events, end_step)) = meta else {
-            self.session.takes().summary_cache.borrow_mut().take();
+        let Some(cached) = self
+            .session
+            .takes()
+            .summary(self.session.performance().next_step)
+        else {
             return TakeDeckView {
                 take_armed,
                 active_recording,
                 take_capped,
                 recovery_required: false,
+                review_error: None,
                 visual_selecting: false,
                 empty: true,
                 title: self.project().title.to_string(),
@@ -210,28 +266,7 @@ impl App {
             };
         };
 
-        let (key, take_bar_steps, total_bars) = take_cache_key(
-            is_active,
-            self.session.takes().generation,
-            header,
-            events,
-            end_step,
-        );
-        let mut cache_slot = self.session.takes().summary_cache.borrow_mut();
-        let hit = cache_slot.as_ref().is_some_and(|c| c.key == key);
-        if !hit {
-            let summary = if let Some(journal) = &self.session.takes().active {
-                let snap = journal.snapshot(self.session.performance().next_step);
-                build_cached_take_summary(key, &snap, take_bar_steps, total_bars)
-            } else if let Some(last) = &self.session.takes().last {
-                build_cached_take_summary(key, last, take_bar_steps, total_bars)
-            } else {
-                unreachable!()
-            };
-            *cache_slot = Some(summary);
-        }
-        let cached = cache_slot.as_ref().expect("populated take summary cache");
-        let total_bars = cached.total_bars;
+        let total_bars = cached.bars.len();
         let cursor_bar = self
             .session
             .takes()
@@ -264,6 +299,7 @@ impl App {
             active_recording,
             take_capped,
             recovery_required: self.takes().recovery_notice().is_some(),
+            review_error: cached.review_error.clone(),
             visual_selecting,
             empty: false,
             title: cached.title.clone(),

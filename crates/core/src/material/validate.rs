@@ -546,12 +546,17 @@ impl Project {
         Ok(result)
     }
 
-    pub fn validate(&self) -> Result<()> {
+    /// Check the project identity independently of the payload's field layout.
+    pub fn validate_version(version: u32) -> Result<()> {
         ensure!(
-            self.version == VERSION,
-            "Unsupported authoring project version {}; expected {VERSION}",
-            self.version
+            version == VERSION,
+            "Unsupported project version {version} (expected {VERSION})"
         );
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        Self::validate_version(self.version)?;
         self.time_signature
             .validate()
             .context("Invalid song time signature")?;

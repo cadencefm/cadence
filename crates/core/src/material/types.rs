@@ -13,7 +13,8 @@ use std::ops::RangeInclusive;
 
 pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
-pub const VERSION: u32 = 2;
+/// Schema of a native project, including a project embedded in a take.
+pub const VERSION: u32 = 3;
 /// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.
 pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
 pub const MAX_BARS: usize = 2048;

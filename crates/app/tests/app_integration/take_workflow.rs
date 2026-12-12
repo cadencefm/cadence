@@ -202,6 +202,13 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
+    let lane = &app.project().lanes[0];
+    app.apply(Action::Launch {
+        lane: lane.id,
+        entry: lane.launch[1],
+        at: Some(cadence_core::material::Boundary::Now),
+    })
+    .unwrap();
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Advance { steps: 80 }).unwrap(); // 6 bars total
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();

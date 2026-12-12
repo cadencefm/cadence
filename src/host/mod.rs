@@ -168,63 +168,68 @@ pub fn execute_export_request(
     app: &mut App,
     export: &cadence_app::ExportRequest,
 ) -> Result<cadence_app::ExportSummary> {
-    let (report, files_written, target) = if export.use_take {
-        let (scores, start_step, steps) = {
-            let take = app
-                .current_take()
-                .ok_or_else(|| anyhow!("No recorded take available to export"))?;
-            let grooves = app.filter_grooves().compiled_bank();
-            let scores = take.compile_with_grooves(2, grooves)?;
-            let (start_step, steps) = take.render_step_span(2)?;
-            (scores, start_step, steps)
-        };
-        let segment_banks = app.prepare_take_samples(&scores)?;
-        let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let report = cadence_engine::audio::render_schedule_segments_report(
-            &schedule,
-            segment_banks,
+    use cadence_app::ExportSource;
+    let (report, files_written) = match export.source {
+        ExportSource::ActiveTake => {
+            let (scores, start_step, steps) = {
+                let take = app
+                    .current_take()
+                    .ok_or_else(|| anyhow!("No recorded take available to export"))?;
+                let grooves = app.filter_grooves().compiled_bank();
+                let scores = take.compile_with_grooves(2, grooves)?;
+                let (start_step, steps) = take.render_step_span(2)?;
+                (scores, start_step, steps)
+            };
+            let segment_banks = app.prepare_take_samples(&scores)?;
+            let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
+            let report = cadence_engine::audio::render_schedule_segments_report(
+                &schedule,
+                segment_banks,
+                start_step,
+                steps,
+                &export.path,
+                export.sample_rate,
+            )?;
+            (report, 1usize)
+        }
+        ExportSource::Arrangement {
+            mode,
             start_step,
             steps,
-            &export.path,
-            export.sample_rate,
-        )?;
-        (report, 1usize, export.path.display().to_string())
-    } else {
-        let min_steps = app
-            .project()
-            .time_signature_at(export.start_step)
-            .steps_per_bar()
-            .max(1) as u64;
-        match export.mode {
-            cadence_app::ExportMode::MasterWav => {
-                let report = cadence_engine::audio::render_schedule_report(
-                    &[(0, app.compiled_project())],
-                    export.start_step,
-                    export.steps.max(min_steps),
-                    app.sample_bank(),
-                    &export.path,
-                    export.sample_rate,
-                )?;
-                (report, 1usize, export.path.display().to_string())
-            }
-            cadence_app::ExportMode::MasterAndStems => {
-                let grooves = app.filter_grooves().compiled_bank();
-                let stems = cadence_engine::audio::render_stems_with_grooves_and_samples_report(
-                    app.project(),
-                    app.flags(),
-                    &grooves,
-                    app.sample_bank(),
-                    &export.path,
-                    export.start_step,
-                    export.steps.max(min_steps),
-                    export.sample_rate,
-                )?;
-                let count = 1 + stems.stem_paths.len();
-                (
-                    stems.master_report,
-                    count,
-                    export.path.display().to_string(),
-                )
+        } => {
+            let min_steps = app
+                .project()
+                .time_signature_at(start_step)
+                .steps_per_bar()
+                .max(1) as u64;
+            match mode {
+                cadence_app::ExportMode::MasterWav => {
+                    let report = cadence_engine::audio::render_schedule_report(
+                        &[(0, app.compiled_project())],
+                        start_step,
+                        steps.max(min_steps),
+                        app.sample_bank(),
+                        &export.path,
+                        export.sample_rate,
+                    )?;
+                    (report, 1usize)
+                }
+                cadence_app::ExportMode::MasterAndStems => {
+                    let grooves = app.filter_grooves().compiled_bank();
+                    let stems =
+                        cadence_engine::audio::render_stems_with_grooves_and_samples_report(
+                            app.project(),
+                            app.flags(),
+                            &grooves,
+                            app.sample_bank(),
+                            &export.path,
+                            start_step,
+                            steps.max(min_steps),
+                            export.sample_rate,
+                        )?;
+                    let count = 1 + stems.stem_paths.len();
+                    (stems.master_report, count)
+                }
             }
         }
     };
@@ -234,7 +239,7 @@ pub fn execute_export_request(
         * 0.5)
         .sqrt();
     Ok(cadence_app::ExportSummary {
-        target,
+        target: export.path.display().to_string(),
         files_written,
         duration_sec,
         peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
@@ -696,7 +701,7 @@ pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::{Action, ExportMode, ExportRequest};
+    use cadence_app::{Action, ExportRequest, ExportSource};
     use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{Edit, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::Rack;
@@ -780,12 +785,8 @@ mod tests {
             &mut app,
             &ExportRequest {
                 path: export_wav.clone(),
-                bars: 2,
-                start_step: 0,
-                steps: 32,
+                source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
-                mode: ExportMode::MasterWav,
-                use_take: true,
             },
         )
         .unwrap();
@@ -1057,7 +1058,7 @@ mod tests {
 
     #[test]
     fn mixed_meter_take_export_and_discard_quit_recovery_cleanup() {
-        use cadence_app::{Action, ExportMode, ExportRequest};
+        use cadence_app::{Action, ExportRequest, ExportSource};
         use cadence_core::material::{ConductorSlots, Project, Section, SectionInstance};
         use cadence_core::music::TimeSignature;
 
@@ -1108,11 +1109,7 @@ mod tests {
             &mut app,
             &ExportRequest {
                 path: export_wav.clone(),
-                mode: ExportMode::MasterWav,
-                use_take: true,
-                start_step: 0,
-                steps: 0,
-                bars: 0,
+                source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
             },
         )

@@ -413,13 +413,13 @@ impl App {
                 let label = self.format_context_mode(mode);
                 let detail = match mode {
                     ContextMode::Follow => {
-                        "Follows surrounding section or song harmony, key, tempo & feel".into()
+                        "Use harmony, key and feel at the current song position".into()
                     }
                     ContextMode::Own => {
-                        "Uses its owning section's harmony, key, tempo & feel".into()
+                        "Use the owning section’s harmony, key and feel, including pickups".into()
                     }
                     ContextMode::Instance(_) => {
-                        "Always resolves against this section instance's context".into()
+                        "Use this visit’s harmony, key and feel wherever the phrase plays".into()
                     }
                 };
                 (idx as Id, label, detail)

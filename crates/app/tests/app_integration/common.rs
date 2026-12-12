@@ -172,38 +172,7 @@ impl HostIo for TestOsHostIo {
     }
     fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
         let bytes = store::read_bounded(path, store::MAX_PROJECT_BYTES).ok()?;
-        match cadence_formats::preview::peek_json_summary(&bytes) {
-            cadence_formats::preview::JsonFileSummary::Project {
-                title,
-                bars,
-                bpm,
-                racks,
-                nodes,
-            } => Some(FileMetadataSummary::Project {
-                title,
-                bars,
-                bpm,
-                racks,
-                nodes,
-            }),
-            cadence_formats::preview::JsonFileSummary::MidiProfile { name, mappings } => {
-                Some(FileMetadataSummary::MidiProfile { name, mappings })
-            }
-            cadence_formats::preview::JsonFileSummary::FilterGrooveBank { grooves } => {
-                Some(FileMetadataSummary::FilterGrooveBank { grooves })
-            }
-            cadence_formats::preview::JsonFileSummary::RackPreset {
-                name,
-                category,
-                zones,
-            } => Some(FileMetadataSummary::RackPreset {
-                name,
-                category,
-                zones,
-            }),
-            cadence_formats::preview::JsonFileSummary::Unparseable
-            | cadence_formats::preview::JsonFileSummary::UnknownJson => None,
-        }
+        Some(cadence_formats::preview::peek_json_summary(&bytes))
     }
 }
 

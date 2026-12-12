@@ -4,6 +4,7 @@ use clap::Parser;
 
 #[derive(Parser)]
 #[command(
+    name = env!("CARGO_BIN_NAME"),
     version,
     about = "Play and inspect virtual MIDI ports on macOS or Linux",
     after_help = "\

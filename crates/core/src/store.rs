@@ -51,6 +51,38 @@ pub struct DirEntryInfo {
     pub is_file: bool,
 }
 
+/// Metadata returned by a bounded file preview without loading the document.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileMetadataSummary {
+    UnsupportedProject {
+        reason: String,
+    },
+    Project {
+        title: String,
+        bars: usize,
+        bpm: f64,
+        racks: usize,
+        nodes: usize,
+    },
+    MidiProfile {
+        name: String,
+        mappings: usize,
+    },
+    FilterGrooveBank {
+        grooves: usize,
+    },
+    RackPreset {
+        name: String,
+        category: Option<String>,
+        zones: usize,
+    },
+    TooLarge {
+        bytes: u64,
+    },
+    Unparseable,
+    Unknown,
+}
+
 /// Summary returned after exporting a portable Cadence project bundle directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleReport {

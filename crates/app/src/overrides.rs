@@ -3,9 +3,10 @@
 //! the arrangement as one undoable edit.
 use super::*;
 use crate::document::TransactionIds;
-use cadence_core::material::{ContextMode, Launchable, Node, Sheet, VoiceSlots, MAX_BARS};
-use cadence_core::music::{EndRule, StepChange};
-use std::collections::HashMap;
+use cadence_core::material::{ContextMode, Launchable, VoiceSlots, MAX_BARS};
+use cadence_core::music::EndRule;
+
+mod keep;
 
 /// A kept override can grow bar by bar under one undo entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,342 +585,25 @@ impl App {
         Ok(out)
     }
 
-    /// Keep an inclusive 1-based bar range `[start_bar..=end_bar]` from the active
-    /// (or most recently sealed) take into the arrangement as one undoable edit:
-    /// - Song-mode spans land at the song bars where they were heard.
-    /// - Loop-mode spans land sequentially starting at the Arrange cursor bar.
-    /// - Muted spans leave gaps.
-    /// - Definitions edited mid-take are forked automatically so every kept span
-    ///   retains live editable relationships reproducing what was heard.
+    /// Keep the selected performance as one undoable document transaction.
     pub(super) fn keep_take_range(&mut self, start_bar: usize, end_bar: usize) -> Result<Outcome> {
-        ensure!(
-            start_bar >= 1 && end_bar >= start_bar,
-            "Bar range must be 1-based with start <= end"
-        );
         let take = self
             .current_take()
             .context("No take has been recorded yet")?;
-        ensure!(take.steps() > 0, "Selected take range is empty");
-        let take_bar_steps = take.steps_per_bar();
-        let total_bars = take.bars() as usize;
-        ensure!(
-            start_bar <= total_bars,
-            "Take only has {total_bars} bar(s); bar {start_bar} is out of range"
-        );
-        let clamped_end = end_bar.min(total_bars);
-        let states = take.states()?;
-        let initial_seg = states[0].1.timeline.unwrap_or_else(|| {
-            cadence_core::timeline::Segment::new(0, 0, None, states[0].1.project.end)
-        });
-        let initial_bar_offset = initial_seg
-            .song_step_unbounded(take.header.start_step)
-            .map_or(take.header.start_step % take_bar_steps, |s| {
-                s % take_bar_steps
-            });
-        let bar_origin = take
-            .header
-            .start_step
-            .saturating_sub(initial_bar_offset)
-            .max(initial_seg.from);
-        let range_start = bar_origin + (start_bar as u64 - 1) * take_bar_steps;
-        let range_end = bar_origin + clamped_end as u64 * take_bar_steps;
-        ensure!(range_end > range_start, "Selected take range is empty");
-
-        let base_project = self.doc.project().clone();
-        let base_bar_map = base_project.bar_map();
-        let mut resolver = KeepResolver::new(&base_project, self.doc.transaction_ids());
-        let mut lane_placements: HashMap<Id, Vec<Placement>> = base_project
-            .lanes
-            .iter()
-            .map(|l| (l.id, l.placements.clone()))
-            .collect();
-
-        // Collect all bar-aligned boundaries & state change points within [range_start, range_end).
-        let mut cuts = vec![range_start, range_end];
-        let mut b = range_start.saturating_add(take_bar_steps);
-        while b < range_end {
-            cuts.push(b);
-            b = b.saturating_add(take_bar_steps);
+        let review = take.review()?;
+        let range = review.selection(start_bar, end_bar)?;
+        let clamped_end = end_bar.min(review.bars().len());
+        let edits = keep::plan(&self.doc, self.workspace.arrange().step, &review, range)?;
+        let selection = if start_bar == clamped_end {
+            format!("take bar {start_bar}")
+        } else {
+            format!("take bars {start_bar}–{clamped_end}")
+        };
+        if edits.is_empty() {
+            self.feedback
+                .show(format!("Arrangement already matches {selection}"));
+            return Ok(Outcome::default());
         }
-        for (at, _) in &states {
-            if *at > range_start && *at < range_end {
-                cuts.push(*at);
-            }
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
-
-        let mut loop_write_cursor =
-            base_bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32;
-        let max_steps = base_bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
-        let base_song_steps = base_project.arrangement_steps().min(u32::MAX as usize) as u32;
-        let mut max_end = base_song_steps;
-        let mut spans_written = 0usize;
-        // What each state of the take played on each lane, sheet over sheet.
-        let state_sheets: Vec<_> = states
-            .iter()
-            .map(|(_, state)| state.project.sheets())
-            .collect();
-        // Spans written from a launched node or moved to another place: where a section
-        // plays the lane there, they become the instance's own.
-        let mut written: Vec<(Id, u32, u32)> = Vec::new();
-        let mut instances = base_project.instances.clone();
-
-        for pair in cuts.windows(2) {
-            let (seg_start, seg_end) = (pair[0], pair[1]);
-            if seg_end <= seg_start {
-                continue;
-            }
-            let st_idx = states
-                .partition_point(|(from, _)| *from <= seg_start)
-                .saturating_sub(1);
-            let state = &states[st_idx].1;
-            let seg = state.timeline.unwrap_or_else(|| {
-                cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
-            });
-            let song_len = state.project.arrangement_steps().max(1) as u64;
-
-            let mut t0 = seg_start;
-            while t0 < seg_end {
-                let (heard_song_step, len, dest_start) = if seg.region.is_some() {
-                    let Some(heard) = seg.song_step(t0, song_len) else {
-                        break;
-                    };
-                    let t1 = seg
-                        .pass_end(t0, song_len)
-                        .filter(|&pe| pe > t0)
-                        .map_or(seg_end, |pe| pe.min(seg_end));
-                    let len = (t1 - t0) as u32;
-                    let d = loop_write_cursor;
-                    loop_write_cursor = loop_write_cursor.saturating_add(len);
-                    (heard, len, d)
-                } else {
-                    match seg.end {
-                        EndRule::Continue => {
-                            if let Some(heard) = seg.song_step(t0, song_len) {
-                                let len = (seg_end - t0).min(song_len - heard) as u32;
-                                let dest = seg.song_step_unbounded(t0).unwrap_or(heard) as u32;
-                                (heard, len, dest)
-                            } else if let Some(unbounded) = seg.song_step_unbounded(t0) {
-                                let len = (seg_end - t0) as u32;
-                                (unbounded, len, unbounded as u32)
-                            } else {
-                                break;
-                            }
-                        }
-                        EndRule::Loop | EndRule::Stop => {
-                            let Some(heard) = seg.song_step(t0, song_len) else {
-                                break;
-                            };
-                            let len = (seg_end - t0).min(song_len - heard) as u32;
-                            (heard, len, heard as u32)
-                        }
-                    }
-                };
-                if len == 0 {
-                    break;
-                }
-                ensure!(
-                    dest_start.saturating_add(len) <= max_steps,
-                    "Kept range exceeds the {MAX_BARS}-bar arrangement limit"
-                );
-                let any_solo = state
-                    .project
-                    .lanes
-                    .iter()
-                    .any(|l| state.flags.lane_solo(l.id));
-
-                for lane in &state.project.lanes {
-                    let Some(list) = lane_placements.get_mut(&lane.id) else {
-                        continue;
-                    };
-                    let muted = state.flags.lane_muted(lane.id)
-                        || (any_solo && !state.flags.lane_solo(lane.id));
-                    if muted {
-                        // Muted span creates a clean gap in the destination window (and emits
-                        // `Item::Silence` overrides where a section plays this lane).
-                        clear_placement_range(
-                            list,
-                            dest_start,
-                            dest_start + len,
-                            &mut resolver.ids,
-                        )?;
-                        written.push((lane.id, dest_start, dest_start + len));
-                        continue;
-                    }
-
-                    // Determine what played on this lane at step `t0`.
-                    let active_span = if let Some(ov) =
-                        state.active.iter().find(|a| a.lane == lane.id)
-                    {
-                        let (phase, offset) = match ov.entry.phase {
-                            PhaseMode::Song => {
-                                let elapsed_from_song = heard_song_step as i64 - dest_start as i64;
-                                (
-                                    PhaseMode::Song,
-                                    ov.entry.offset_steps + elapsed_from_song as i32,
-                                )
-                            }
-                            PhaseMode::Section => {
-                                let origin = state
-                                    .project
-                                    .instance_at(heard_song_step)
-                                    .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
-                                let elapsed_from_song =
-                                    (heard_song_step as i64 - origin) - dest_start as i64;
-                                (
-                                    PhaseMode::Song,
-                                    ov.entry.offset_steps + elapsed_from_song as i32,
-                                )
-                            }
-                            PhaseMode::Restart => {
-                                let elapsed = t0.saturating_sub(ov.anchor) as i32;
-                                (PhaseMode::Restart, ov.entry.offset_steps + elapsed)
-                            }
-                        };
-                        written.push((lane.id, dest_start, dest_start + len));
-                        Some((
-                            ov.entry.node,
-                            phase,
-                            offset,
-                            ContextMode::Follow,
-                            VoiceSlots::default(),
-                            Vec::new(),
-                        ))
-                    } else {
-                        let played = state_sheets[st_idx].at(lane.id, heard_song_step);
-                        let in_place = u64::from(dest_start) == heard_song_step;
-                        // What a section or one of its instances played or silenced stays where it is.
-                        if in_place && played.is_some_and(|played| played.sheet != Sheet::Song) {
-                            continue;
-                        }
-                        if !in_place && played.is_some() {
-                            written.push((lane.id, dest_start, dest_start + len));
-                        }
-                        played.and_then(|played| played.as_play()).map(|p| {
-                            let skip = (heard_song_step as i64 - i64::from(p.start_step)) as u32;
-                            let (phase, offset) = match p.phase {
-                                PhaseMode::Song | PhaseMode::Section => (
-                                    PhaseMode::Song,
-                                    p.offset_steps
-                                        + (heard_song_step as i64 - dest_start as i64) as i32,
-                                ),
-                                PhaseMode::Restart => {
-                                    (PhaseMode::Restart, p.offset_steps + skip as i32)
-                                }
-                            };
-                            let exceptions = p
-                                .exceptions
-                                .iter()
-                                .filter(|ex| ex.step >= skip && ex.step < skip + len)
-                                .map(|ex| StepChange {
-                                    step: ex.step - skip,
-                                    events: ex.events.clone(),
-                                })
-                                .collect();
-                            (p.node, phase, offset, p.context, p.voice, exceptions)
-                        })
-                    };
-
-                    let Some((orig_node_id, phase, offset_steps, context, voice, exceptions)) =
-                        active_span
-                    else {
-                        clear_placement_range(
-                            list,
-                            dest_start,
-                            dest_start + len,
-                            &mut resolver.ids,
-                        )?;
-                        written.push((lane.id, dest_start, dest_start + len));
-                        continue;
-                    };
-
-                    if state.project.node(orig_node_id).is_none() {
-                        continue;
-                    }
-                    let resolved_node_id = resolver.resolve_node(orig_node_id, &state.project)?;
-                    apply_placement_span(
-                        list,
-                        Placement {
-                            id: resolver.ids.allocate()?,
-                            node: resolved_node_id,
-                            start_step: dest_start as i32,
-                            length_steps: len,
-                            phase,
-                            offset_steps,
-                            context,
-                            voice,
-                            exceptions,
-                        },
-                        &mut resolver.ids,
-                    )?;
-                    coalesce_adjacent_placements(list);
-                    max_end = max_end.max(dest_start + len);
-                    spans_written += 1;
-                }
-                t0 += u64::from(len);
-            }
-        }
-
-        // Coalesce adjacent written spans per lane so multi-bar muted/kept stretches over a
-        // section produce single clean overrides instead of per-bar fragments.
-        written.sort_unstable();
-        let mut coalesced_written: Vec<(Id, u32, u32)> = Vec::with_capacity(written.len());
-        for (lane, from, until) in written {
-            if let Some(last) = coalesced_written
-                .last_mut()
-                .filter(|last| last.0 == lane && from <= last.2)
-            {
-                last.2 = last.2.max(until);
-            } else {
-                coalesced_written.push((lane, from, until));
-            }
-        }
-        let mut lifted = 0usize;
-        for (lane, from, until) in coalesced_written {
-            if let Some(list) = lane_placements.get_mut(&lane) {
-                lifted += crate::sections::lift_kept_under_sections(
-                    &base_project,
-                    lane,
-                    list,
-                    &mut instances,
-                    (from, until),
-                    &mut resolver.ids,
-                )?;
-            }
-        }
-        let created_nodes = resolver.created_nodes;
-        ensure!(
-            spans_written > 0 || !created_nodes.is_empty() || lifted > 0,
-            "No audible lane passages in take bars {start_bar}–{clamped_end}"
-        );
-
-        let mut edits = Vec::new();
-        if max_end > base_song_steps {
-            edits.push(Edit::SetBars {
-                bars: base_bar_map.bars_covering(u64::from(max_end)),
-            });
-        }
-        for node in created_nodes {
-            edits.push(Edit::PutNode { node });
-        }
-        for lane in &base_project.lanes {
-            if let Some(updated) = lane_placements.remove(&lane.id) {
-                if updated != lane.placements {
-                    edits.push(Edit::PutLane {
-                        lane: Lane {
-                            placements: updated,
-                            ..lane.clone()
-                        },
-                    });
-                }
-            }
-        }
-        edits.extend(crate::sections::changed_instances(&base_project, instances));
-        ensure!(
-            !edits.is_empty(),
-            "Arrangement already matches take bars {start_bar}–{clamped_end}"
-        );
         let forks = edits
             .iter()
             .filter(|e| matches!(e, Edit::PutNode { .. }))
@@ -927,11 +611,11 @@ impl App {
         let out = self.commit_transaction(edits)?;
         self.feedback.show(if forks > 0 {
             format!(
-                "Kept take bars {start_bar}–{clamped_end} (forked {forks} mid-take definition{})",
+                "Kept {selection} (forked {forks} mid-take definition{})",
                 if forks == 1 { "" } else { "s" }
             )
         } else {
-            format!("Kept take bars {start_bar}–{clamped_end} into arrangement")
+            format!("Kept {selection} into arrangement")
         });
         Ok(out)
     }
@@ -979,102 +663,6 @@ pub(crate) fn apply_placement_span(
     placements.push(incoming);
     placements.sort_by_key(|p| p.start_step);
     Ok(())
-}
-
-/// Merge adjacent placements on the same lane that share identical node, phase,
-/// context, voice slots, continuous offset, and have no exceptions.
-fn coalesce_adjacent_placements(placements: &mut Vec<Placement>) {
-    placements.sort_by_key(|p| p.start_step);
-    let mut merged: Vec<Placement> = Vec::with_capacity(placements.len());
-    for pl in placements.drain(..) {
-        if let Some(prev) = merged.last_mut().filter(|prev| {
-            prev.node == pl.node
-                && prev.phase == pl.phase
-                && prev.context == pl.context
-                && prev.voice == pl.voice
-                && prev.start_step + prev.length_steps as i32 == pl.start_step
-                && prev.exceptions.is_empty()
-                && pl.exceptions.is_empty()
-                && match prev.phase {
-                    PhaseMode::Song | PhaseMode::Section => prev.offset_steps == pl.offset_steps,
-                    PhaseMode::Restart => {
-                        prev.offset_steps + prev.length_steps as i32 == pl.offset_steps
-                    }
-                }
-        }) {
-            prev.length_steps += pl.length_steps;
-        } else {
-            merged.push(pl);
-        }
-    }
-    *placements = merged;
-}
-
-struct KeepResolver<'a> {
-    base_project: &'a Project,
-    ids: TransactionIds,
-    created_nodes: Vec<Node>,
-    node_fork_cache: Vec<(Id, NodeBody, Id)>,
-}
-
-impl<'a> KeepResolver<'a> {
-    fn new(base_project: &'a Project, ids: TransactionIds) -> Self {
-        Self {
-            base_project,
-            ids,
-            created_nodes: Vec::new(),
-            node_fork_cache: Vec::new(),
-        }
-    }
-
-    fn resolve_node(&mut self, orig_id: Id, state_project: &Project) -> Result<Id> {
-        let state_node = state_project
-            .node(orig_id)
-            .with_context(|| format!("Take references missing node {orig_id}"))?;
-        let mut remapped: HashMap<Id, Id> = HashMap::new();
-        for src in state_node.body.sources() {
-            let resolved = self.resolve_node(src, state_project)?;
-            remapped.insert(src, resolved);
-        }
-        let rewritten_body = state_node
-            .body
-            .remap_sources(|id| remapped.get(&id).copied().unwrap_or(id));
-
-        if self
-            .base_project
-            .node(orig_id)
-            .is_some_and(|n| n.body == rewritten_body)
-        {
-            return Ok(orig_id);
-        }
-        if let Some((_, _, cached)) = self
-            .node_fork_cache
-            .iter()
-            .find(|(id, body, _)| *id == orig_id && *body == rewritten_body)
-        {
-            return Ok(*cached);
-        }
-        let id = self.ids.allocate()?;
-        let name = state_node.name_str().map(|orig_name| {
-            let base_name = format!("{orig_name} take");
-            crate::unique_name(
-                &base_name,
-                self.base_project
-                    .nodes
-                    .iter()
-                    .chain(self.created_nodes.iter())
-                    .filter_map(|n| n.name_str()),
-                Some(120),
-            )
-        });
-        self.created_nodes.push(Node {
-            id,
-            name,
-            body: rewritten_body.clone(),
-        });
-        self.node_fork_cache.push((orig_id, rewritten_body, id));
-        Ok(id)
-    }
 }
 
 #[cfg(test)]

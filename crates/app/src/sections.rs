@@ -239,7 +239,7 @@ pub(crate) fn lift_kept_under_sections(
         // Write kept `Play` pieces as instance overrides.
         for mut piece in kept {
             piece.id = ids.allocate()?;
-            piece.context = ContextMode::Own;
+            // Retain the heard conductor, including explicit anchors on unfolded loop passes.
             instance
                 .overrides
                 .push(Item::from_placed(lane, &piece, instance.start_step));

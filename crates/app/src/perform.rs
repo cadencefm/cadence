@@ -1178,9 +1178,8 @@ impl App {
         };
         let take = self.save_take(&target)?;
         self.feedback.show(format!(
-            "Saved take: {} bars, {} changes → {}",
-            take.bars(),
-            take.events.len(),
+            "Saved take: {} → {}",
+            crate::view::take_description(self.take_bar_count(), take.events.len()),
             target.display()
         ));
         Ok(Outcome::default())
@@ -1214,14 +1213,15 @@ impl App {
             path
         };
         let take = self.io.load_take(&resolved, true)?;
-        // Seal any active take journal cleanly before replacing the take view.
+        let bars = take.review()?.bars().len();
+        // Seal any active take journal only after the replacement is reviewable.
         self.finish_active_take()?;
-        let bars = take.bars();
         let events = take.events.len();
         self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take))?;
         self.session.load_take(take, Some(resolved.clone()));
         self.feedback.show(format!(
-            "Loaded take · {bars} bars, {events} changes ← {} · mark a range to keep",
+            "Loaded take · {} ← {} · mark a range to keep",
+            crate::view::take_description(bars, events),
             resolved.display()
         ));
         Ok(Outcome::default())

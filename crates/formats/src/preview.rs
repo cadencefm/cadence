@@ -1,63 +1,51 @@
 //! Fast metadata inspection for Cadence JSON documents (`.json`, `.preset.json`,
 //! `.midi.json`, `filter_grooves.json`) used by File Hub previews.
 
-/// Concise typed summary of an arbitrary JSON file on disk.
-#[derive(Clone, Debug, PartialEq)]
-pub enum JsonFileSummary {
-    Project {
-        title: String,
-        bars: usize,
-        bpm: f64,
-        racks: usize,
-        nodes: usize,
-    },
-    MidiProfile {
-        name: String,
-        mappings: usize,
-    },
-    FilterGrooveBank {
-        grooves: usize,
-    },
-    RackPreset {
-        name: String,
-        category: Option<String>,
-        zones: usize,
-    },
-    Unparseable,
-    UnknownJson,
+use crate::project::ProjectIdentity;
+use cadence_core::store::FileMetadataSummary;
+use serde::{de::IgnoredAny, Deserialize};
+
+#[derive(Deserialize)]
+struct ProjectSummary {
+    title: String,
+    bpm: f64,
+    bars: usize,
+    racks: Vec<IgnoredAny>,
+    nodes: Vec<IgnoredAny>,
+}
+
+fn project_summary(project: &serde_json::Value) -> FileMetadataSummary {
+    let Ok(identity) = ProjectIdentity::deserialize(project) else {
+        return FileMetadataSummary::Unparseable;
+    };
+    if let Err(err) = identity.check() {
+        return FileMetadataSummary::UnsupportedProject {
+            reason: err.to_string(),
+        };
+    }
+    let Ok(summary) = ProjectSummary::deserialize(project) else {
+        return FileMetadataSummary::Unparseable;
+    };
+    FileMetadataSummary::Project {
+        title: summary.title,
+        bars: summary.bars,
+        bpm: summary.bpm,
+        racks: summary.racks.len(),
+        nodes: summary.nodes.len(),
+    }
 }
 
 /// Inspect raw JSON bytes without requiring full project compilation to summarize
 /// Cadence projects, presets, MIDI profiles, and filter groove banks.
-pub fn peek_json_summary(bytes: &[u8]) -> JsonFileSummary {
+pub fn peek_json_summary(bytes: &[u8]) -> FileMetadataSummary {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return JsonFileSummary::Unparseable;
+        return FileMetadataSummary::Unparseable;
     };
-    if let Some(proj) = val
-        .get("project")
-        .or_else(|| val.get("title").map(|_| &val))
-    {
-        if let (Some(title), Some(bpm), Some(bars)) = (
-            proj.get("title").and_then(|v| v.as_str()),
-            proj.get("bpm").and_then(|v| v.as_f64()),
-            proj.get("bars").and_then(|v| v.as_u64()),
-        ) {
-            let racks = proj
-                .get("racks")
-                .and_then(|v| v.as_array())
-                .map_or(0, Vec::len);
-            let nodes = proj
-                .get("nodes")
-                .and_then(|v| v.as_array())
-                .map_or(0, Vec::len);
-            return JsonFileSummary::Project {
-                title: title.to_string(),
-                bars: bars as usize,
-                bpm,
-                racks,
-                nodes,
-            };
-        }
+    if let Some(project) = val.get("project") {
+        return project_summary(project);
+    }
+    if val.get("title").is_some() && (val.get("version").is_some() || val.get("bars").is_some()) {
+        return project_summary(&val);
     }
     if val.get("mappings").is_some() && val.get("feedback").is_some() {
         let name = val
@@ -69,10 +57,10 @@ pub fn peek_json_summary(bytes: &[u8]) -> JsonFileSummary {
             .get("mappings")
             .and_then(|v| v.as_array())
             .map_or(0, Vec::len);
-        return JsonFileSummary::MidiProfile { name, mappings };
+        return FileMetadataSummary::MidiProfile { name, mappings };
     }
     if let Some(grooves) = val.get("grooves").and_then(|v| v.as_array()) {
-        return JsonFileSummary::FilterGrooveBank {
+        return FileMetadataSummary::FilterGrooveBank {
             grooves: grooves.len(),
         };
     }
@@ -86,12 +74,12 @@ pub fn peek_json_summary(bytes: &[u8]) -> JsonFileSummary {
                 .get("zones")
                 .and_then(|v| v.as_array())
                 .map_or(0, Vec::len);
-            return JsonFileSummary::RackPreset {
+            return FileMetadataSummary::RackPreset {
                 name: name.to_string(),
                 category,
                 zones,
             };
         }
     }
-    JsonFileSummary::UnknownJson
+    FileMetadataSummary::Unknown
 }

@@ -188,7 +188,7 @@ impl App {
                 self.workspace.graph_edge(self.doc.project(), end);
             }
             Some(layout::DeckKind::Take) => {
-                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
+                let total_bars = self.take_bar_count();
                 let bar = if end { total_bars.saturating_sub(1) } else { 0 };
                 self.session.move_take_cursor(bar);
             }

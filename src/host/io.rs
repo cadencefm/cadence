@@ -16,7 +16,7 @@ use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::store::{self, BundleReport, MAX_PROJECT_BYTES};
 use cadence_core::take::{Take, TakeJournalSink, MAX_TAKE_BYTES};
-use cadence_formats::preview::{peek_json_summary, JsonFileSummary};
+use cadence_formats::preview::peek_json_summary;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -161,10 +161,7 @@ impl HostIo for FormatsHostIo {
 
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         let bytes = self.read_bounded(path, MAX_PROJECT_BYTES)?;
-        let (project, flags) = cadence_formats::project::parse_document_json(&bytes)
-            .context("Invalid retained-material project")?;
-        project.validate()?;
-        Ok((project, flags))
+        cadence_formats::project::parse_document_json(&bytes)
     }
 
     fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
@@ -362,38 +359,7 @@ impl HostIo for FormatsHostIo {
         let Ok(bytes) = self.read_bounded(path, MAX_PREVIEW_BYTES) else {
             return None;
         };
-        Some(match peek_json_summary(&bytes) {
-            JsonFileSummary::Project {
-                title,
-                bars,
-                bpm,
-                racks,
-                nodes,
-            } => FileMetadataSummary::Project {
-                title,
-                bars,
-                bpm,
-                racks,
-                nodes,
-            },
-            JsonFileSummary::MidiProfile { name, mappings } => {
-                FileMetadataSummary::MidiProfile { name, mappings }
-            }
-            JsonFileSummary::FilterGrooveBank { grooves } => {
-                FileMetadataSummary::FilterGrooveBank { grooves }
-            }
-            JsonFileSummary::RackPreset {
-                name,
-                category,
-                zones,
-            } => FileMetadataSummary::RackPreset {
-                name,
-                category,
-                zones,
-            },
-            JsonFileSummary::Unparseable => FileMetadataSummary::Unparseable,
-            JsonFileSummary::UnknownJson => FileMetadataSummary::UnknownJson,
-        })
+        Some(peek_json_summary(&bytes))
     }
 
     fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {

@@ -105,13 +105,13 @@ impl PerformanceOp {
                 bar_index,
                 extend_mark,
             } => {
-                let total_bars = app.current_take().map_or(0, |t| t.bars() as usize);
+                let total_bars = app.take_bar_count();
                 app.session
                     .select_take_bar(bar_index, extend_mark, total_bars);
                 Ok(Outcome::default())
             }
             Self::MarqueeSelectTakeBars { start_bar, end_bar } => {
-                let total_bars = app.current_take().map_or(0, |t| t.bars() as usize);
+                let total_bars = app.take_bar_count();
                 if let Some((b0, b1)) = app
                     .session
                     .select_take_range(start_bar, end_bar, total_bars)

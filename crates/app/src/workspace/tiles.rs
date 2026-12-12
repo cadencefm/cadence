@@ -452,8 +452,7 @@ impl App {
             DeckKind::Output => return self.set_monitor_visible(true),
             DeckKind::Take => {
                 self.go_to_deck(Deck::song(kind))?;
-                if let Some(take) = self.current_take() {
-                    let last = (take.bars() as usize).saturating_sub(1);
+                if let Some(last) = self.take_bar_count().checked_sub(1) {
                     self.session
                         .move_take_cursor(self.session.takes().cursor_bar.min(last));
                 }

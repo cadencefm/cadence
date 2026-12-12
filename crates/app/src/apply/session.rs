@@ -165,22 +165,22 @@ impl App {
     }
 
     pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
-        self.ensure_samples_ready()?;
-        let project = self.doc.project();
-        let bars = bars.unwrap_or(project.bars.get() as u32);
-        let steps = project.bar_map().bar_start(bars as usize);
+        let scope = if bars.is_some() {
+            ExportScopeKind::CustomBars
+        } else {
+            ExportScopeKind::FullSong
+        };
+        let export = self.build_export_request(
+            path,
+            ExportMode::MasterWav,
+            scope,
+            bars.unwrap_or_default(),
+            self.effective_audio_sample_rate(0),
+        )?;
         self.feedback
-            .show(format!("Exporting {}...", path.display()));
+            .show(format!("Exporting {}...", export.path.display()));
         Ok(Outcome {
-            export: Some(ExportRequest {
-                path,
-                bars,
-                start_step: 0,
-                steps,
-                sample_rate: self.effective_audio_sample_rate(0),
-                mode: ExportMode::MasterWav,
-                use_take: false,
-            }),
+            export: Some(export),
             ..Outcome::default()
         })
     }

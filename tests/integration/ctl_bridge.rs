@@ -13,7 +13,8 @@ use cadence::host::protocol::{
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
     load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
-    FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, MidiPort, Outcome,
+    ExportSource, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
+    MidiPort, Outcome,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
@@ -402,12 +403,12 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
             path: "out.wav".into(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
             sample_rate: 24_000,
-            mode: ExportMode::MasterWav,
-            use_take: false,
+            source: ExportSource::Arrangement {
+                mode: ExportMode::MasterWav,
+                start_step: 0,
+                steps: 16,
+            },
         }),
         file_dialog: Some(FileDialogRequest::OpenProject),
         midi_feedback: vec![MidiFeedback::InitDawMode(true)],
@@ -542,12 +543,12 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
             path: stems_dir.clone(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
             sample_rate: 24_000,
-            mode: ExportMode::MasterAndStems,
-            use_take: false,
+            source: ExportSource::Arrangement {
+                mode: ExportMode::MasterAndStems,
+                start_step: 0,
+                steps: 16,
+            },
         }),
         ..Outcome::default()
     };
@@ -559,6 +560,33 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         stem_app.last_export_summary().map(|s| s.files_written),
         Some(3)
     );
+
+    let bass = stem_app
+        .project()
+        .voice_racks()
+        .find(|rack| rack.name == "Bass")
+        .unwrap()
+        .id;
+    stem_app
+        .apply(Action::SetRackMuted {
+            rack: RackRef::Rack(bass),
+            muted: true,
+        })
+        .unwrap();
+    let without_bass = dir.path().join("lead_stem");
+    let request = stem_app
+        .build_export_request(
+            without_bass.clone(),
+            ExportMode::MasterAndStems,
+            cadence_app::ExportScopeKind::CustomBars,
+            1,
+            24_000,
+        )
+        .unwrap();
+    let summary = cadence::host::execute_export_request(&mut stem_app, &request).unwrap();
+    assert_eq!(summary.files_written, 2);
+    assert!(without_bass.join("00-Master.wav").is_file());
+    assert!(without_bass.join("01-Lead.wav").is_file());
 }
 
 #[test]

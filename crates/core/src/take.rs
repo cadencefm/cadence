@@ -5,6 +5,9 @@
 //! the transport step it landed on. Because every change lands on a step and
 //! folds through the same [`PerformanceState`] transition as live playback, a
 //! take replays exactly and renders offline deterministically.
+mod review;
+pub use review::{TakeBar, TakeReview};
+
 use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
     Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
@@ -893,9 +896,9 @@ impl Take {
         self.render_step_span_from_states(&states, tail_bars)
     }
 
-    /// Whole bars spanned by this take (at least 1) in its header song meter.
+    /// Number of selectable bars. Invalid or over-budget takes cannot be reviewed.
     pub fn bars(&self) -> u64 {
-        self.steps().div_ceil(self.steps_per_bar()).max(1)
+        self.review().map_or(0, |review| review.bars().len() as u64)
     }
 
     /// Replay the take through the same [`PerformanceState`] fold used live.

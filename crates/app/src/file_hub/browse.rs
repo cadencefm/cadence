@@ -195,16 +195,17 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 if sample_count == 1 { "" } else { "s" }
             )
         }
-        FileEntryKind::Take => match io.load_take(path, true) {
-            Ok(take) => format!(
-                "Live Take · \"{}\" · {} bars · {} change{}",
-                take.header.project.title,
-                take.bars(),
-                take.events.len(),
-                if take.events.len() == 1 { "" } else { "s" }
-            ),
-            Err(err) => format!("Live Take ({err})"),
-        },
+        FileEntryKind::Take => io
+            .load_take(path, true)
+            .and_then(|take| {
+                let bars = take.review()?.bars().len();
+                Ok(format!(
+                    "Live Take · \"{}\" · {}",
+                    take.header.project.title,
+                    crate::view::take_description(bars, take.events.len())
+                ))
+            })
+            .unwrap_or_else(|err| format!("Live Take ({err:#})")),
         FileEntryKind::ExternalImport(_) => {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let Some(spec) = crate::find_import_format_for_path(io, path) else {
@@ -233,6 +234,7 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
             Some(FileMetadataSummary::TooLarge { bytes }) => {
                 format!("Large JSON file ({:.1} MB)", bytes as f64 / 1_048_576.0)
             }
+            Some(FileMetadataSummary::UnsupportedProject { reason }) => reason,
             Some(FileMetadataSummary::Unparseable) => "Unparseable JSON file".into(),
             Some(FileMetadataSummary::Project {
                 title,
@@ -264,7 +266,7 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                     format!("{cat} Preset · \"{name}\"")
                 }
             }
-            Some(FileMetadataSummary::UnknownJson) => format!("JSON file · {}", path.display()),
+            Some(FileMetadataSummary::Unknown) => format!("JSON file · {}", path.display()),
             None => format!("{}", path.display()),
         },
     }
@@ -308,6 +310,7 @@ fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubE
                 .unwrap_or("example");
             let label = match folder_name {
                 "demo" => "Afterglow (Flagship EDM Demo)".into(),
+                "meridian" => "Meridian (Arrangement Space)".into(),
                 "glass-cathedral" => "Glass Cathedral (Ambient Poly)".into(),
                 other => other.replace('-', " "),
             };

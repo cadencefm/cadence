@@ -925,7 +925,7 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
             .add_filter("WAV Audio", &["wav"])
             .save_file(),
         FileDialogRequest::ExportStemsDir => rfd::FileDialog::new()
-            .set_title("Choose Folder for Master + Per-Channel Stems")
+            .set_title("Choose Folder for Master + Voice Rack Stems")
             .pick_folder(),
         FileDialogRequest::PickSampleDir => rfd::FileDialog::new()
             .set_title("Add Sample Library Directory")
