@@ -255,7 +255,7 @@ impl FreqAxisView {
 }
 
 use crate::layout::{Deck, DeckKind, Target, TileId, TileNode, WorkspacePreset};
-use crate::{App, EditScope, LANE_KEYS, SECTION_KEYS};
+use crate::{App, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::music::{scale_label, EndRule};
 
@@ -388,7 +388,6 @@ pub struct ChromeView {
     pub mode_name: &'static str,
     pub mode_kind: UiModeKind,
     pub mode_badge_tone: ChromeModeBadgeTone,
-    pub pending_key_count: Option<usize>,
     pub selection_label: String,
     pub search_line: Option<String>,
     pub status: String,
@@ -595,11 +594,7 @@ impl App {
                 crate::state::PATTERN_V_ZOOM_MAX,
             ),
             pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
-            sample_v: crate::state::sanitize_zoom(
-                self.workspace.sample().v_zoom,
-                crate::state::SAMPLE_V_ZOOM_MIN,
-                crate::state::SAMPLE_V_ZOOM_MAX,
-            ),
+            sample_v: self.workspace.sample().v_zoom(),
             patchbay_h: crate::state::sanitize_zoom(
                 active_rack.patchbay_zoom,
                 crate::state::GRAPH_ZOOM_MIN,
@@ -616,8 +611,8 @@ impl App {
             mixer_bank_follow_selection: self.workspace.view().mixer_bank_follow_selection,
             mixer_detail_follow_selection: self.workspace.view().mixer_detail_follow_selection,
             mixer_hovered_chip_scroll: self.workspace.view().mixer_hovered_chip_scroll,
-            macro_strip_scroll: self.workspace.view().macro_strip_scroll,
-            macro_binding_scroll: self.workspace.view().macro_binding_scroll,
+            macro_strip_scroll: self.macro_ui().strip_scroll(),
+            macro_binding_scroll: self.macro_ui().binding_scroll(),
             take_bar_scroll: self.session.takes().bar_scroll_offset,
             devices_scroll: match self.capture.devices().tab {
                 crate::DevicesTab::Audio => self.capture.devices().scroll_offset,
@@ -812,9 +807,9 @@ impl App {
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
         let status = if !self.ready() {
-            format!("REQUIRED SAMPLE UNAVAILABLE · {}", self.status)
+            format!("REQUIRED SAMPLE UNAVAILABLE · {}", self.status())
         } else {
-            self.status.clone()
+            self.status().to_owned()
         };
         let timing = self.project().timing;
         let live_timing_label = timing.launch.label(self.project());
@@ -879,9 +874,9 @@ impl App {
         let (key_root, key_scale) = self.project().key_at(song_step);
         let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
         ChromeView {
-            theme: self.config.theme,
-            font_family: self.config.font_family,
-            ui_scale: self.config.ui_scale,
+            theme: self.config().theme,
+            font_family: self.config().font_family,
+            ui_scale: self.config().ui_scale,
             title: self.project().title.to_string(),
             dirty: self.dirty(),
             audio_status: audio_status.into(),
@@ -944,7 +939,7 @@ impl App {
                 .count(),
             live_values: self.session.performance().live_values().len(),
             output_observed: observed,
-            show_compact_meter: match self.config.top_bar_meter {
+            show_compact_meter: match self.config().top_bar_meter {
                 cadence_core::config::TopBarMeterMode::Auto => {
                     !self.layout().displays_kind(DeckKind::Output)
                 }
@@ -974,11 +969,13 @@ impl App {
             mode_name: self.mode_name(),
             mode_kind: self.ui_mode_kind(),
             mode_badge_tone: self.mode_badge_tone(),
-            pending_key_count: self.pending_count(),
             selection_label,
             search_line: self.search_line().map(str::to_owned),
             status,
-            status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
+            status_alert: !self.ready()
+                || snapshot.health.overloaded
+                || snapshot.health.failed
+                || self.capture.active_fault().is_some(),
             trail: self.trail(),
         }
     }
@@ -1000,13 +997,7 @@ impl App {
                     Target::Node(id) => Some(id),
                     _ => None,
                 };
-                let scope = deck
-                    .state
-                    .material
-                    .edit_scope
-                    .local_placement()
-                    .filter(|p| self.placement(*p).is_some())
-                    .map_or(EditScope::Definition, EditScope::Placement);
+                let scope = deck.state.material.step_scope(self.project());
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
                         state: &deck.state,

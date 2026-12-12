@@ -89,6 +89,27 @@ pub fn find_import_format_for_path(io: &dyn HostIo, path: &Path) -> Option<Impor
         .and_then(|ext| find_import_format_by_ext(io, ext))
 }
 
+pub(crate) struct SampleFolders<'a>(pub &'a dyn HostIo);
+
+impl cadence_core::sampler::SampleFolders for SampleFolders<'_> {
+    fn canonical(&self, path: &Path) -> PathBuf {
+        self.0
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.0.is_dir(path)
+    }
+    fn children(&self, dir: &Path) -> Result<Vec<(PathBuf, bool)>> {
+        Ok(self
+            .0
+            .read_dir(dir)?
+            .into_iter()
+            .map(|entry| (entry.path, entry.is_dir))
+            .collect())
+    }
+}
+
 /// Narrow host I/O trait injected into [`crate::App`].
 pub trait HostIo: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
@@ -799,7 +820,6 @@ impl HostIo for MemoryHostIo {
                     roots.push((prefix.map(str::to_string), norm));
                 }
             };
-            push_if_dir(None, project_dir.join("samples"));
             for dir in extra_dirs {
                 push_if_dir(None, dir.clone());
             }
@@ -833,19 +853,7 @@ impl HostIo for MemoryHostIo {
             }
             (project_dir, roots)
         };
-        SampleLibrary::from_virtual_roots_with(
-            roots,
-            project_dir,
-            true,
-            |p| self.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
-            |dir| {
-                Ok(self
-                    .read_dir(dir)?
-                    .into_iter()
-                    .map(|e| (e.path, e.is_dir))
-                    .collect())
-            },
-        )
+        SampleLibrary::from_virtual_roots_with(roots, &project_dir, true, &SampleFolders(self))
     }
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
@@ -1076,6 +1084,31 @@ fn insert_ancestors(dirs: &mut BTreeSet<PathBuf>, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_switch_replaces_local_samples_and_keeps_explicit_roots() {
+        let io = MemoryHostIo::new("/virtual/session");
+        io.insert_file("/virtual/first/samples/kick.wav", b"RIFF");
+        io.insert_file("/virtual/second/samples/snare.wav", b"RIFF");
+        io.insert_file("/virtual/shared/hat.wav", b"RIFF");
+        let mut library = io.discover_samples(
+            &[PathBuf::from("/virtual/shared")],
+            Some(Path::new("/virtual/first/project.json")),
+            &UserConfig::default(),
+        );
+        let names = |lib: &SampleLibrary| {
+            lib.visible_entries()
+                .map(|(_, e)| e.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&library), ["hat", "kick"]);
+        library.rebase_with(Path::new("/virtual/second"), &SampleFolders(&io));
+        assert_eq!(names(&library), ["hat", "snare"]);
+        assert_eq!(
+            library.project_directory(),
+            Some(Path::new("/virtual/second"))
+        );
+    }
 
     #[test]
     fn memory_host_io_discover_samples_scans_virtual_dirs_via_rescan_with() {

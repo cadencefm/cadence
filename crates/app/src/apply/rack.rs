@@ -69,11 +69,9 @@ impl App {
             "Sample path must be project-relative or a catalog label, not absolute ({trimmed})"
         );
         let sampler_id = Self::ensure_zone_sampler_module(zone, module_id)?;
-        let load_result = if force_reload {
-            self.reload_library_sample(trimmed)
-        } else {
-            self.load_library_sample(trimmed)
-        };
+        let load_result = self
+            .assets
+            .load_sample(self.io.as_ref(), trimmed, force_reload);
         match load_result {
             Ok(sample) => {
                 let resolved_fallback = cadence_core::sampler::parse_filename_midi(&sample.name)
@@ -125,7 +123,7 @@ impl App {
         {
             return Ok(format!("./{}", rel.to_string_lossy().replace('\\', "/")));
         }
-        if let Some(label) = self.assets.library.catalog_label_for(&canon) {
+        if let Some(label) = self.assets.sample_label(&canon) {
             return Ok(label);
         }
         if let Some(rel) = document::relative_path(&canon_base, &canon) {
@@ -140,30 +138,13 @@ impl App {
     /// Scan an audio folder, read RIFF `inst`+`smpl` metadata (and filename pitches),
     /// and construct a validated key-split multi-zone `RackPatch`.
     pub(crate) fn import_multisample_folder(&mut self, folder: &str) -> Result<RackPatch> {
-        let io = Arc::clone(&self.io);
-        let files = self.assets.library.list_folder_samples_with(
-            folder,
-            |p| io.is_dir(p),
-            |p| io.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
-            |dir| {
-                Ok(io
-                    .read_dir(dir)?
-                    .into_iter()
-                    .map(|e| (e.path, !e.is_dir))
-                    .collect())
-            },
-        )?;
+        let files = self.assets.folder_samples(self.io.as_ref(), folder)?;
         let mut entries = Vec::with_capacity(files.len());
         for (stem, path) in files {
             let locator = self.portable_sample_locator(&path)?;
-            let sample = self.load_library_sample(&locator).or_else(|_| {
-                let loaded = self.io.load_sample_file(&path, Some(locator.clone()))?;
-                let canon = self.io.canonicalize(&path).unwrap_or_else(|_| path.clone());
-                self.assets
-                    .library
-                    .cache_prepared_canonical(canon, Arc::clone(&loaded));
-                Ok::<_, anyhow::Error>(loaded)
-            })?;
+            let sample = self
+                .assets
+                .load_folder_sample(self.io.as_ref(), &path, &locator)?;
             entries.push((stem, locator, sample.meta.clone(), sample.frames));
         }
         let mut rack = RackPatch::from_multisample_entries(&entries)?;
@@ -230,7 +211,6 @@ impl App {
         preset.patch.validate()?;
         let preset_name = preset.name;
         let has_samplers = preset.patch.has_samplers();
-        let zone_count = preset.patch.zones.len();
         let mut out = self.commit(
             vec![Edit::UpdateRackVoice {
                 id: rack_id,
@@ -238,22 +218,17 @@ impl App {
             }],
             format!("Loaded Rack preset '{preset_name}' into {rack_name}"),
         )?;
-        self.workspace.rack_ui_mut().zone_cursor = self
-            .workspace
-            .rack_ui()
-            .zone_cursor
-            .min(zone_count.saturating_sub(1));
-        self.workspace.rack_ui_mut().panel_slot = 0;
-        self.workspace.rack_ui_mut().patchbay_cable_id = None;
+        self.workspace
+            .select_panel_slot(self.doc.project(), rack_id, 0);
         if has_samplers {
             self.sync_loaded_samples();
             out.samples_changed = true;
             let missing_count = self.assets.missing_in_rack(rack_id);
             if missing_count > 0 {
-                self.status = format!(
+                self.feedback.show(format!(
                     "Loaded Rack preset '{preset_name}' into {rack_name} ({missing_count} missing sample{} — check Assets)",
                     if missing_count == 1 { "" } else { "s" }
-                );
+                ));
             }
         }
         Ok(out)
@@ -317,7 +292,10 @@ impl App {
             .save_preset(path, &preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
         self.reload_presets();
-        self.status = format!("Saved Rack preset '{clean_name}' → {}", path.display());
+        self.feedback.show(format!(
+            "Saved Rack preset '{clean_name}' → {}",
+            path.display()
+        ));
         Ok(())
     }
 

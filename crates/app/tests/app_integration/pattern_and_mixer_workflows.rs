@@ -1019,7 +1019,10 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.set_cursor(2);
     app.press_keys(["Ctrl+c"]).unwrap();
     assert!(
-        app.status().contains("Cmd/Ctrl+V pastes"),
+        app.status().split(" · ").any(|hint| hint
+            .strip_suffix(" pastes")
+            .and_then(|key| cadence_app::parse_key_stroke(key).ok())
+            == Some(cadence_app::parse_key_stroke("Ctrl+v").unwrap())),
         "expected updated copy hint, got: {}",
         app.status()
     );
@@ -1797,7 +1800,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert!(fv.chrome.live_edits_on_launch);
 
     // Settings groups timing controls separately from persisted preferences.
-    assert!(!app.settings_ui().config_dirty());
+    assert!(!app.config_dirty());
     app.press_keys(["Ctrl+,"]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
@@ -1841,7 +1844,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     app.press_keys(["Right"]).unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
-        !app.settings_ui().config_dirty(),
+        !app.config_dirty(),
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
     app.press_keys(["Esc"]).unwrap();

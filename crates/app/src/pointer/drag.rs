@@ -107,7 +107,7 @@ impl DragOp {
                 let block = app.block(placement_id).context("Placement missing")?;
                 let key = app
                     .input
-                    .drag
+                    .drag()
                     .key(CoalesceKey::PlacementShape(placement_id));
                 app.set_placement_span_with_lane_and_key(
                     placement_id,
@@ -134,7 +134,7 @@ impl DragOp {
                 let length = new_length_steps.max(min_len);
                 let key = app
                     .input
-                    .drag
+                    .drag()
                     .key(CoalesceKey::PlacementShape(placement_id));
                 app.set_placement_span_with_lane_and_key(
                     placement_id,
@@ -152,7 +152,7 @@ impl DragOp {
                 delta_lane,
                 delta_steps,
             } => {
-                let key = app.input.drag.group_key();
+                let key = app.input.drag().group_key();
                 app.move_or_duplicate_arrange_group(
                     &items,
                     delta_lane,
@@ -166,7 +166,7 @@ impl DragOp {
                 delta_midi,
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(None);
-                let key = app.input.drag.group_key();
+                let key = app.input.drag().group_key();
                 app.move_or_duplicate_selected_pattern_notes(
                     delta_step,
                     delta_midi,
@@ -178,7 +178,7 @@ impl DragOp {
                 app.lock_pattern_pitch_viewport_for_edit(Some(midi));
                 let node = app.selected_node().unwrap_or(0);
                 let max_step = app.current_length().saturating_sub(1);
-                let key = app.input.drag.key(CoalesceKey::NodeStep {
+                let key = app.input.drag().key(CoalesceKey::NodeStep {
                     node,
                     scope: app.workspace.pattern_scope(),
                     step: step.min(max_step),
@@ -192,7 +192,7 @@ impl DragOp {
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
                 let node = app.selected_node().unwrap_or(0);
-                let key = app.input.drag.key(CoalesceKey::NodeStep {
+                let key = app.input.drag().key(CoalesceKey::NodeStep {
                     node,
                     scope: app.workspace.pattern_scope(),
                     step: to_step,
@@ -217,8 +217,8 @@ impl DragOp {
             ),
             Self::SetValuePoint { index, value } => Self::set_value_point(app, index, value),
             Self::NudgeControlRow { row, delta } => {
-                app.select_control(row);
-                app.nudge_control(delta, false, app.input.drag.is_active())
+                app.set_control_cursor(row);
+                app.nudge_control(delta, false, app.input.drag().is_active())
             }
             Self::SetParamNormalized { address, norm } => {
                 app.pointer_set_param_normalized(address, norm)
@@ -250,21 +250,24 @@ impl DragOp {
                     norm,
                 )
             }
-            Self::SetSampleCrop { start, end } => Self::set_sample_crop(app, start, end),
-            Self::SetSampleLoop { start, end } => Self::set_sample_loop(app, start, end),
+            Self::SetSampleCrop { start, end } => {
+                Self::drag_sample_region(app, crate::sample_deck::SampleRegion::Crop, start, end)
+            }
+            Self::SetSampleLoop { start, end } => {
+                Self::drag_sample_region(app, crate::sample_deck::SampleRegion::Loop, start, end)
+            }
             Self::MoveSampleSlice { index, frame } => Self::move_sample_slice(app, index, frame),
             Self::NudgeSampleToolbar { field_idx, delta } => {
-                if let Some(&field) = SampleToolbarField::ALL.get(field_idx) {
-                    app.workspace.sample_mut().toolbar_field = field;
-                    return app.nudge_sample_deck(delta, false, app.input.drag.is_active());
+                if app.workspace.select_sample_field(field_idx).is_some() {
+                    return app.nudge_sample_deck(delta, false, app.input.drag().is_active());
                 }
                 Ok(Outcome::default())
             }
             Self::SetMacroValue { index, value } => {
-                app.workspace.view_mut().macro_cursor =
-                    usize::from(index).min(MAX_PROJECT_MACROS - 1);
+                app.workspace
+                    .focus_macro(app.doc.project(), usize::from(index), None);
                 let target = ParamRef::Macro { index };
-                let key = app.input.drag.param_key(target);
+                let key = app.input.drag().param_key(target);
                 app.set_macro_normalized_with_key(index, value, Some(key))
             }
             Self::ScrubRadialPetal { index, norm } => {
@@ -275,19 +278,19 @@ impl DragOp {
                     .map(|p| p.kind.clone());
                 let key = match kind {
                     Some(crate::radial::RadialPetalKind::Sculpt { address, .. }) => {
-                        app.input.drag.param_key(address)
+                        app.input.drag().param_key(address)
                     }
                     Some(crate::radial::RadialPetalKind::NoteSculpt {
                         node_id,
                         step,
                         field,
-                    }) => app.input.drag.key(CoalesceKey::NoteSculpt {
+                    }) => app.input.drag().key(CoalesceKey::NoteSculpt {
                         node: node_id,
                         scope: app.workspace.pattern_scope(),
                         step,
                         field,
                     }),
-                    _ => app.input.drag.group_key(),
+                    _ => app.input.drag().group_key(),
                 };
                 app.scrub_radial_petal_norm(index, norm, key)
             }
@@ -297,7 +300,7 @@ impl DragOp {
             } => {
                 let key = app
                     .input
-                    .drag
+                    .drag()
                     .key(CoalesceKey::PlacementOffset(placement_id));
                 app.set_score_offset(placement_id, offset_steps, Some((key, true)))
             }
@@ -312,7 +315,7 @@ impl DragOp {
         let Some(node) = app.selected_node() else {
             return Ok(Outcome::default());
         };
-        let key = app.input.drag.key(CoalesceKey::NodeStep {
+        let key = app.input.drag().key(CoalesceKey::NodeStep {
             node,
             scope: app.workspace.pattern_scope(),
             step,
@@ -333,7 +336,7 @@ impl DragOp {
             })
             .unwrap_or(1);
         let step = index.min(period.saturating_sub(1));
-        let key = app.input.drag.key(CoalesceKey::NodeValue {
+        let key = app.input.drag().key(CoalesceKey::NodeValue {
             node: node_id,
             step,
         });
@@ -345,63 +348,32 @@ impl DragOp {
         a: (ParamRef, f32),
         b: (ParamRef, f32),
     ) -> Result<Outcome> {
-        let key = app.input.drag.pair_key(a.0, b.0);
+        let key = app.input.drag().pair_key(a.0, b.0);
         app.set_param_pair_normalized_with_key(a, b, key)
     }
 
-    fn set_sample_crop(app: &mut App, start: Option<usize>, end: Option<usize>) -> Result<Outcome> {
-        let (inst, zone, module) = app
+    fn drag_sample_region(
+        app: &mut App,
+        region: crate::sample_deck::SampleRegion,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<Outcome> {
+        let (rack, zone, module) = app
             .focused_sample_target()
-            .or_else(|| app.resolve_sample_deck_target())
             .context("No active Sampler target")?;
-        let snap_zero = !app.input.drag.is_active();
-        let key = app.input.drag.key(CoalesceKey::SampleRegion {
-            rack: inst,
-            zone,
-            module,
-        });
-        app.set_sample_crop_bounds(
-            inst,
-            zone,
-            module,
-            start,
-            end,
-            snap_zero,
-            false,
-            Some((key, true)),
-        )
-    }
-
-    fn set_sample_loop(app: &mut App, start: Option<usize>, end: Option<usize>) -> Result<Outcome> {
-        let (inst, zone, module) = app
-            .focused_sample_target()
-            .or_else(|| app.resolve_sample_deck_target())
-            .context("No active Sampler target")?;
-        let snap_zero = !app.input.drag.is_active();
-        let key = app.input.drag.key(CoalesceKey::SampleRegion {
-            rack: inst,
-            zone,
-            module,
-        });
-        app.set_sample_loop_bounds(
-            inst,
-            zone,
-            module,
-            start,
-            end,
-            snap_zero,
-            false,
-            Some((key, true)),
-        )
+        let key = app
+            .input
+            .drag()
+            .key(CoalesceKey::SampleRegion { rack, zone, module });
+        app.adjust_sample_region((rack, zone, module), region, start, end, key)
     }
 
     fn move_sample_slice(app: &mut App, index: usize, frame: usize) -> Result<Outcome> {
         let (inst, zone, module) = app
             .focused_sample_target()
-            .or_else(|| app.resolve_sample_deck_target())
             .context("No active Sampler target")?;
-        let snap_zero = !app.input.drag.is_active();
-        let key = app.input.drag.key(CoalesceKey::SampleSliceMove {
+        let snap_zero = !app.input.drag().is_active();
+        let key = app.input.drag().key(CoalesceKey::SampleSliceMove {
             rack: inst,
             zone,
             module,

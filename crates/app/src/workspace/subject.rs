@@ -1,10 +1,11 @@
-//! Read-only musical context for one Material Rack. Step queries resolve
-//! harmony, authored voices and placement exceptions without moving the cursor.
-use super::{Selection, Workspace};
+//! Resolve the focused lens to its musical subject and sound destination.
+//! Step queries borrow the song without moving the cursor.
+use super::{DeckKind, MaterialRackState, Selection, Target, Workspace};
 use crate::editing::{step_voices_sorted_in_key, StepVoiceInfo};
+use crate::{view::GraphTarget, BankPane, RackRef};
 use crate::{Edit, EditScope, NodeBody, NodeType, NodeValue, NoteEvent, Project, StepCondition};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::material::{Block, Id};
+use cadence_core::material::{Block, Id, Lane};
 
 #[derive(Clone, Copy)]
 pub(crate) struct MaterialContext<'a> {
@@ -16,11 +17,121 @@ pub(crate) struct MaterialContext<'a> {
 }
 
 impl Workspace {
+    /// Resolve the destination from the initiating lens. A graph pick is
+    /// needed only when the Graph lens owns focus.
+    pub(crate) fn track_rack(
+        &self,
+        project: &Project,
+        graph: impl FnOnce() -> Option<GraphTarget>,
+    ) -> Option<RackRef> {
+        let deck = self.layout.focused()?;
+        let selection = self.selection();
+        let selected_voice = || selection.voice_rack(project);
+        let lane_voice = |id| project.lane(id).map(|lane| lane.rack);
+        let node_voice =
+            |node| self.material_rack_destination(project, node, EditScope::Definition, None);
+        let rack = match deck.kind {
+            DeckKind::Rack | DeckKind::Effect | DeckKind::Sample => match deck.target {
+                Target::Rack(rack) => return project.rack_ref(rack).map(|_| rack),
+                Target::Effect(id) => return project.device(id).map(|(owner, _)| owner),
+                Target::Sample { rack, zone, module } => {
+                    let m = project.voice_patch(rack)?.zone(zone)?.module(module)?;
+                    matches!(m.kind, cadence_core::rack::ModuleKind::Sampler(_)).then_some(rack)
+                }
+                Target::Node(_) | Target::Orbit(_) | Target::Song => None,
+            },
+            DeckKind::Mixer => return Some(selection.rack()),
+            DeckKind::Pattern => self.material_rack_destination(
+                project,
+                selection.node()?,
+                self.pattern_scope(),
+                Some(&deck.state.material),
+            ),
+            DeckKind::Bank if self.bank_pane() == BankPane::Material => selection
+                .node()
+                .and_then(node_voice)
+                .or_else(selected_voice),
+            DeckKind::Bank => self
+                .bank
+                .current(project)
+                .map(|slot| slot.rack)
+                .or_else(selected_voice),
+            DeckKind::Graph => match graph()? {
+                GraphTarget::Rack(rack) => return project.rack_ref(rack).map(|_| rack),
+                GraphTarget::Effect(id) => return project.device(id).map(|(owner, _)| owner),
+                GraphTarget::Lane(id) => lane_voice(id),
+                GraphTarget::Node(id) => node_voice(id),
+                GraphTarget::Macro(_) => None,
+            },
+            DeckKind::Arrange
+            | DeckKind::Orbit
+            | DeckKind::Take
+            | DeckKind::Macros
+            | DeckKind::Midi
+            | DeckKind::Output => selection
+                .lane()
+                .and_then(lane_voice)
+                .or_else(selected_voice),
+        }?;
+        project.voice_rack(rack).map(|_| RackRef::Rack(rack))
+    }
+
+    /// An explicit occurrence determines the lane even when the same upstream
+    /// node feeds several instruments. Only unplaced inspection ranks readers.
+    pub(crate) fn material_rack_destination(
+        &self,
+        project: &Project,
+        node: Id,
+        scope: EditScope,
+        material: Option<&MaterialRackState>,
+    ) -> Option<Id> {
+        project.node(node)?;
+        if let EditScope::Placement(id) = scope {
+            let (lane, _) = project.any_placement(id)?;
+            return Some(project.lane(lane)?.rack);
+        }
+        if let Some(at) = material.and_then(|m| m.occurrence) {
+            let (lane, _) = project.any_placement(at.placement)?;
+            return (lane == at.lane).then_some(project.lane(lane)?.rack);
+        }
+
+        let selection = self.selection();
+        let selected = selection.voice_rack(project);
+        let reads = |lane: &Lane| project.lane_nodes(lane).any(|n| n == node);
+        let derives = |lane: &Lane| {
+            project
+                .lane_nodes(lane)
+                .any(|n| project.derives_from(n, node))
+        };
+        if let Some(lane) = selection.lane().and_then(|id| project.lane(id)) {
+            if reads(lane) || derives(lane) {
+                return Some(lane.rack);
+            }
+        }
+        // Direct readers precede derived readers. Within each group, prefer
+        // the selected instrument and retain song order for the rest.
+        fn preferred(
+            project: &Project,
+            selected: Option<Id>,
+            reads: impl Fn(&Lane) -> bool,
+        ) -> Option<Id> {
+            project
+                .lanes
+                .iter()
+                .filter(|lane| reads(lane))
+                .min_by_key(|lane| Some(lane.rack) != selected)
+                .map(|lane| lane.rack)
+        }
+        preferred(project, selected, reads)
+            .or_else(|| preferred(project, selected, derives))
+            .or(selected)
+    }
+
     pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {
         MaterialContext {
             project,
-            selection: self.selection,
-            song_step: self.arrange.step,
+            selection: self.selection(),
+            song_step: self.arrange().step,
             scope: self.pattern_scope(),
             occurrence: self.material_state().occurrence,
         }
@@ -37,24 +148,7 @@ impl<'a> MaterialContext<'a> {
     }
 
     pub(crate) fn block(&self, id: Id) -> Option<Block> {
-        let project = self.project;
-        let step = self.song_step;
-        let view = self
-            .selection
-            .lane()
-            .and_then(|lane| {
-                project
-                    .sheets()
-                    .at(lane, u64::from(step))
-                    .filter(|played| played.id() == id)
-                    .and_then(|played| played.instance.map(|inst| inst.id))
-            })
-            .or_else(|| {
-                project
-                    .instance_at(u64::from(step))
-                    .map(|(instance, _)| instance.id)
-            });
-        project.block(id, view)
+        super::score::block_at(self.project, self.selection.lane(), self.song_step, id)
     }
     pub(crate) fn length_of(&self, node: Option<Id>, scope: EditScope) -> usize {
         match scope {

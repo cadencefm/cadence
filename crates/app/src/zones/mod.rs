@@ -8,7 +8,7 @@ pub(crate) use ops::{next_free_midi, AddZoneTemplate};
 use crate::*;
 use cadence_core::music::note_name;
 use cadence_core::params::{ParamRef, ZoneParam};
-use cadence_core::rack::{ModuleKind, RackPatch};
+use cadence_core::rack::ModuleKind;
 
 /// Interactive structural zone-level control targets for Voice Sound Racks on the Zones tab.
 ///
@@ -103,12 +103,7 @@ impl App {
     }
 
     /// Build interactive controls for the focused zone on the `Zones` tab of a Sound Rack.
-    pub(crate) fn zone_control_descriptors(&self, id: Id, rack: &RackPatch) -> Vec<Control> {
-        if rack.zones.is_empty() {
-            return Vec::new();
-        }
-        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
-        let zone = &rack.zones[idx];
+    pub(crate) fn zone_control_descriptors(&self, id: Id, zone: &RackZone) -> Vec<Control> {
         let zone_id = zone.id;
         let mut out = Vec::with_capacity(15);
         let make_struct = |group: &'static str,
@@ -232,35 +227,34 @@ impl App {
     }
 
     pub(crate) fn step_zone_cursor_for(&mut self, id: Id, delta: isize) {
-        let (next, summary) = {
-            let Some(rack) = self.voice_patch(id) else {
-                return;
-            };
-            if rack.zones.is_empty() {
-                self.workspace.rack_ui_mut().zone_cursor = 0;
-                return;
-            }
-            let len = rack.zones.len() as isize;
-            let cur = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor) as isize;
-            let next = (cur + delta).rem_euclid(len) as usize;
-            let zone = &rack.zones[next];
-            let summary = format!(
-                "Zone {}/{}: {} ({}m/{}c)",
-                next + 1,
-                rack.zones.len(),
-                zone.name,
-                zone.modules.len(),
-                zone.cables.len()
-            );
-            (next, summary)
-        };
-        self.workspace.rack_ui_mut().zone_cursor = next;
-        if let Some(rack) = self.voice_patch(id).cloned() {
-            self.clamp_rack_state(&rack);
+        if self
+            .workspace
+            .select_zone(
+                self.doc.project(),
+                id,
+                crate::workspace::ZoneChoice::Step(delta),
+                None,
+            )
+            .is_some()
+        {
+            self.reconcile_zone_controls(id);
+            self.update_zone_tab_status(id);
         }
-        let count = self.control_descriptors().len();
-        self.workspace
-            .set_control_cursor(self.workspace.control_cursor().min(count.saturating_sub(1)));
-        self.status = summary;
+    }
+
+    pub(crate) fn select_zone_index(&mut self, id: Id, index: usize, tab: Option<RackTab>) {
+        self.workspace.select_zone(
+            self.doc.project(),
+            id,
+            crate::workspace::ZoneChoice::Index(index),
+            tab,
+        );
+        self.reconcile_zone_controls(id);
+    }
+
+    fn reconcile_zone_controls(&mut self, id: Id) {
+        if self.detail_voice_rack_id() == Some(id) {
+            self.set_control_cursor(self.control_cursor());
+        }
     }
 }

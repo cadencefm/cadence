@@ -35,15 +35,15 @@ impl App {
     pub fn toggle_midi_record(&mut self) -> Outcome {
         let recording = self.capture.toggle_midi_record();
         self.doc.break_coalesce();
-        self.status = if recording {
+        self.feedback.show(if recording {
             if self.session.performance().playing {
                 "● REC · NOTE+CC ON · play notes or move MIDI CCs to record automation".into()
             } else {
-                "● MIDI STEP REC ON · play notes to enter · press Space to record CCs live".into()
+                "● MIDI STEP REC ON · play notes for step entry · start playback to record automation".into()
             }
         } else {
             "MIDI Record off".into()
-        };
+        });
         let mut out = Outcome::default();
         out.midi_feedback.push(MidiFeedback::Display {
             line1: if recording {
@@ -374,7 +374,7 @@ impl App {
         };
         let mut out = self.commit_edit(edit)?;
         self.capture.record_midi_step(recorded_step);
-        self.status = label.clone();
+        self.feedback.show(label.clone());
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),
             line2: label.clone(),

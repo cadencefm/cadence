@@ -25,11 +25,11 @@ pub(crate) fn quick_digit_range(count: usize) -> Option<String> {
     }
 }
 
-/// Format the bottom hint-bar choose shortcut (`"1/Enter"`, `"1–5/Enter"`, `"1–9, 0/Enter"`, or `"Enter"`).
-pub(crate) fn quick_digit_choose_hint(count: usize) -> String {
+fn quick_digit_choose_hint(count: usize, separator: &str) -> String {
+    let accept = crate::commands::dialog::DialogAction::Accept.label();
     match quick_digit_range(count) {
-        Some(range) => format!("{range}/Enter"),
-        None => "Enter".into(),
+        Some(range) => format!("{range}{separator}{accept}"),
+        None => accept,
     }
 }
 
@@ -264,6 +264,34 @@ impl Picker {
         self.list.searching()
     }
 
+    pub(crate) fn choose_hint(&self) -> String {
+        quick_digit_choose_hint(self.list.visible_count(Self::matches), "/")
+    }
+
+    pub(crate) fn choice_status(&self) -> String {
+        let count = self.list.visible_count(Self::matches);
+        if self.searching() {
+            return format!(
+                "{} · {count} match{}",
+                self.title,
+                if count == 1 { "" } else { "es" }
+            );
+        }
+        if count == 0 {
+            return format!("{} · no matching choices", self.title);
+        }
+        let choices = quick_digit_choose_hint(count, " / ");
+        format!("{} · {choices} choose", self.title)
+    }
+
+    pub(crate) fn query(&self) -> &str {
+        &self.list.query
+    }
+
+    pub(crate) fn supports_audition(&self) -> bool {
+        self.purpose.supports_audition()
+    }
+
     fn visible(&self) -> Vec<&(Id, String, String)> {
         self.list
             .entries
@@ -406,7 +434,6 @@ impl App {
             list: FilterPicker::new(items, current_idx),
             current: Some(current_idx as Id),
         });
-        self.status = "Placement context · ↑/↓ select · Enter applies · Esc cancels".into();
         Ok(Outcome::default())
     }
 
@@ -436,8 +463,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status =
-            format!("Pin parameter on '{label}' · / search · Enter enters value · Esc cancels");
         Ok(Outcome::default())
     }
 
@@ -484,10 +509,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = format!(
-            "Choose section for {} · Enter sets value · Esc cancels",
-            slot.label()
-        );
         Ok(Outcome::default())
     }
 
@@ -1073,7 +1094,8 @@ impl App {
             targets.push((at.lane, at.placement, at.song_step));
         }
         if items.is_empty() {
-            self.status = format!("'{node_name}' is not placed on Score yet");
+            self.feedback
+                .show(format!("'{node_name}' is not placed on Score yet"));
             return Ok(Outcome::default());
         }
         self.open_picker(Picker {
@@ -1129,7 +1151,7 @@ impl App {
             "Built-in bank (empty · neutral pulse)".into()
         } else {
             format!(
-                "Built-in bank ({bank_count} groove{}) · P browses",
+                "Built-in bank ({bank_count} groove{})",
                 if bank_count == 1 { "" } else { "s" }
             )
         };
@@ -1257,7 +1279,6 @@ impl App {
                 (i as Id, tag.label().to_string(), desc.to_string())
             })
             .collect();
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::RackAddModule {
                 rack,
@@ -1268,12 +1289,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => {
-                format!("Add module · ↑/↓ select · {digits} or Enter add · Esc cancel")
-            }
-            None => "Add module · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1283,7 +1298,7 @@ impl App {
         let rack_name = r.name.clone();
         let active_zone = voice
             .zones
-            .get(self.active_zone_index(voice))
+            .get(self.active_zone_index(rack, voice))
             .map(|z| z.name.clone())
             .unwrap_or_else(|| "Zone".into());
         let items = vec![
@@ -1329,17 +1344,12 @@ impl App {
                     .into(),
             ),
         ];
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::RackAddZone { rack },
             title: format!("ADD ZONE · {rack_name}"),
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => format!("Add zone · {digits} or Enter choose · / filter · Esc cancel"),
-            None => "Add zone · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1353,7 +1363,7 @@ impl App {
         let title = if replace_active {
             let zname = voice
                 .zones
-                .get(self.active_zone_index(voice))
+                .get(self.active_zone_index(rack, voice))
                 .map_or("Zone", |z| z.name.as_str());
             format!("LOAD PRESET INTO ZONE · {zname}")
         } else {
@@ -1395,7 +1405,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = "Choose single-zone preset · / filter · Enter load · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -1527,9 +1536,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current,
         });
-        self.status = format!(
-            "Re-patch c{cable_id} from {src_name} (preserves pins & modulations) · Enter choose"
-        );
         Ok(Outcome::default())
     }
 
@@ -1573,7 +1579,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = format!("Patch from {src_name} · select target.port · Enter sets amount");
         Ok(Outcome::default())
     }
 
@@ -1630,7 +1635,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = "Select cable to edit amount · Enter edits · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -1672,10 +1676,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = format!(
-            "Bind parameter to M{} · / fuzzy search · ↑/↓ select · Enter binds · Esc cancel",
-            usize::from(slot) + 1
-        );
         Ok(Outcome::default())
     }
 
@@ -1690,17 +1690,12 @@ impl App {
             actions.push(action);
             items.push((idx as Id, name, detail));
         }
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::LinkMenu { actions },
             title,
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => format!("Links · {digits} / Enter choose · / filter · Esc cancel"),
-            None => "Links · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1709,28 +1704,25 @@ impl App {
             (
                 0,
                 "Add Rack Send…".into(),
-                "Route a Voice or Bus Rack to a Return Rack (s)".into(),
+                "Route a Voice or Bus Rack to a Return Rack".into(),
             ),
             (
                 1,
                 "Add Modulation…".into(),
-                "Connect a Values curve to any Rack, Effect, Out, Macro, or Score target (m)"
-                    .into(),
+                "Connect a Values curve to any Rack, Effect, Out, Macro, or Score target".into(),
             ),
             (
                 2,
                 "Add Sidechain Duck…".into(),
-                "Trigger gain ducking on a Rack from a Lane (d)".into(),
+                "Trigger gain ducking on a Rack from a Lane".into(),
             ),
         ];
-        let choose = quick_digit_choose_hint(items.len());
         self.open_picker(Picker {
             purpose: Purpose::GraphAdd,
             title: "ADD GRAPH CONNECTION".into(),
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = format!("Add Graph connection · ↑/↓ select · {choose} choose · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1764,19 +1756,12 @@ impl App {
             "Add Bus / Return Rack…".into(),
             "Create a new Bus or Return Sound Rack".into(),
         ));
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MixerAdd { rack },
             title: format!("ADD TO MIXER · {rack_name}"),
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => {
-                format!("Add to mixer · {digits} / Enter choose · / filter · Esc cancel")
-            }
-            None => "Add to mixer · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1825,7 +1810,6 @@ impl App {
             list: FilterPicker::new(items, current as usize),
             current: Some(current),
         });
-        self.status = format!("{title} · ↑/↓ select · Enter connect · / filter · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1862,23 +1846,16 @@ impl App {
         } else {
             MidiProfile::BUILTIN_IDS
                 .iter()
-                .position(|&id| id == self.config.midi_profile)
+                .position(|&id| id == self.config().midi_profile)
                 .map(|i| i as Id)
         };
         let cursor = current.unwrap_or(0) as usize;
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MidiProfile,
             title: "MIDI CONTROLLER PROFILE".into(),
             list: FilterPicker::new(items, cursor),
             current,
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => {
-                format!("MIDI Profile · {digits} / Enter choose · / filter · Esc cancel")
-            }
-            None => "MIDI Profile · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1893,7 +1870,7 @@ impl App {
             .context("Sampler module missing")?;
         ensure!(
             !smp.slices.is_empty(),
-            "No slice markers yet · use Q → Detect Transients, Equal Grid, or C split first"
+            "No slice markers yet · split the sample, detect transients or use Equal Grid"
         );
         let sample = self
             .loaded_sample_for(rack, zone, module)
@@ -1920,17 +1897,12 @@ impl App {
                 "Replaces this Rack's voice zones with the sliced kit (single undoable step)".into(),
             ),
         ];
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::SliceToKit { rack, zone, module },
             title: format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
             list: FilterPicker::new(items, 0),
             current: Some(0),
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => format!("Slice to Rack Kit · {digits} / Enter choose · Esc cancel"),
-            None => "Slice to Rack Kit · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -1945,21 +1917,21 @@ impl App {
             .context("Sampler module missing")?;
         let sample = self
             .loaded_sample_for(rack, zone, module)
-            .context("Load a sample first (Cmd/Ctrl+B)")?;
+            .with_context(|| self.sample_required())?;
         let total = sample.frames;
         let sr = sample.sample_rate.max(8_000);
         let (crop_start, crop_end) = crate::sample_deck::effective_sampler_bounds(smp, total);
         let has_crop = crop_start > 0 || crop_end < total;
         let trim_desc = if has_crop {
             let dur = crate::sample_deck::format_sample_time(crop_end - crop_start, sr);
-            format!("Crop ({dur}) → new WAV (Cmd/Ctrl+Z undoes)")
+            format!("Crop ({dur}) → new WAV")
         } else {
-            "Set crop bounds in e Edit ([ / ]) first to trim".into()
+            "Set crop bounds before trimming".into()
         };
         let fi_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.workspace.sample().cursor_frame,
+            self.workspace.sample().cursor_frame(),
             sr,
             None,
             true,
@@ -1967,7 +1939,7 @@ impl App {
         let fo_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.workspace.sample().cursor_frame,
+            self.workspace.sample().cursor_frame(),
             sr,
             None,
             false,
@@ -1975,11 +1947,11 @@ impl App {
         let fi_dur = crate::sample_deck::format_sample_time(fi_frames, sr);
         let fo_dur = crate::sample_deck::format_sample_time(fo_frames, sr);
         let items = vec![
-            (0, "Trim Crop → New WAV  [T]".into(), trim_desc),
+            (0, "Trim Crop → New WAV".into(), trim_desc),
             (
                 1,
                 format!(
-                    "Normalize Peak ({:.1} dBFS)  [N]",
+                    "Normalize Peak ({:.1} dBFS)",
                     cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS
                 ),
                 "Stereo-linked peak norm → new WAV".into(),
@@ -2000,20 +1972,12 @@ impl App {
                 "Hann fade-out (cursor or default)".into(),
             ),
         ];
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::SampleEdit { rack, zone, module },
-            title: format!(
-                "OFFLINE SAMPLE EDIT · {} (new WAV · Cmd/Ctrl+Z undoes)",
-                sample.name
-            ),
+            title: format!("OFFLINE SAMPLE EDIT · {} (new WAV)", sample.name),
             list: FilterPicker::new(items, if has_crop { 0 } else { 1 }),
             current: Some(if has_crop { 0 } else { 1 }),
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => format!("Offline Sample Edit · {digits} / Enter apply · Esc cancel"),
-            None => "Offline Sample Edit · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -2033,19 +1997,14 @@ impl App {
             .collect();
         let current = MidiPadMode::ALL
             .iter()
-            .position(|&m| m == self.config.midi_pad_mode)
+            .position(|&m| m == self.config().midi_pad_mode)
             .unwrap_or(0);
-        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MidiPadMode,
             title: "PERFORMANCE PAD MODE".into(),
             list: FilterPicker::new(items, current),
             current: Some(current as Id),
         });
-        self.status = match quick_digit_range(count) {
-            Some(digits) => format!("Pad Mode · {digits} / Enter choose · Esc cancel"),
-            None => "Pad Mode · Esc cancel".into(),
-        };
         Ok(Outcome::default())
     }
 
@@ -2171,7 +2130,6 @@ impl App {
             list: FilterPicker::new(items, 0),
             current: None,
         });
-        self.status = "Add MIDI Mapping · / filter · Enter arms MIDI Learn · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -2201,7 +2159,7 @@ impl App {
         }
         let current = devices
             .iter()
-            .position(|d| d == &self.config.audio_output_device)
+            .position(|d| d == &self.config().audio_output_device)
             .map(|i| i as Id)
             .unwrap_or(0);
         let title = "AUDIO OUTPUT DEVICE";
@@ -2211,7 +2169,6 @@ impl App {
             list: FilterPicker::new(items, current as usize),
             current: Some(current),
         });
-        self.status = format!("{title} · ↑/↓ select · Enter apply · / filter · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -2236,7 +2193,7 @@ impl App {
         }
         let current = devices
             .iter()
-            .position(|d| d == &self.config.audio_input_device)
+            .position(|d| d == &self.config().audio_input_device)
             .map(|i| i as Id)
             .unwrap_or(0);
         self.open_picker(Picker {
@@ -2245,7 +2202,6 @@ impl App {
             list: FilterPicker::new(items, current as usize),
             current: Some(current),
         });
-        self.status = "AUDIO INPUT DEVICE · ↑/↓ select · Enter save · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -2273,7 +2229,7 @@ impl App {
         }
         let current = rates
             .iter()
-            .position(|r| *r == self.config.audio_sample_rate)
+            .position(|r| *r == self.config().audio_sample_rate)
             .map(|i| i as Id)
             .unwrap_or(0);
         self.open_picker(Picker {
@@ -2282,7 +2238,6 @@ impl App {
             list: FilterPicker::new(items, current as usize),
             current: Some(current),
         });
-        self.status = "AUDIO SAMPLE RATE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -2316,7 +2271,7 @@ impl App {
         }
         let current = sizes
             .iter()
-            .position(|s| *s == self.config.audio_buffer_size)
+            .position(|s| *s == self.config().audio_buffer_size)
             .map(|i| i as Id)
             .unwrap_or(0);
         self.open_picker(Picker {
@@ -2325,7 +2280,6 @@ impl App {
             list: FilterPicker::new(items, current as usize),
             current: Some(current),
         });
-        self.status = "AUDIO BUFFER SIZE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -2340,8 +2294,8 @@ impl App {
             GraphCable::Modulation(id) => self.begin_workflow(WorkflowKind::EditModulation(id)),
             GraphCable::MacroBinding { index, binding } => {
                 self.push_back();
-                self.workspace.view_mut().macro_cursor = usize::from(index);
-                self.workspace.view_mut().macro_binding_cursor = Some(binding);
+                self.workspace
+                    .focus_macro(self.doc.project(), usize::from(index), Some(binding));
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
@@ -2352,7 +2306,7 @@ impl App {
                 if let Some(pos) = self.control_descriptors().iter().position(
                     |c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == device),
                 ) {
-                    self.workspace.set_control_cursor(pos);
+                    self.set_control_cursor(pos);
                 }
                 Ok(Outcome::default())
             }
@@ -2360,8 +2314,7 @@ impl App {
     }
 
     fn open_picker(&mut self, picker: Picker) {
-        self.input.count = None;
-        self.status.clone_from(&picker.title);
+        self.feedback.show(picker.choice_status());
         self.overlays.open_picker(Box::new(picker));
     }
 
@@ -2370,19 +2323,7 @@ impl App {
     }
 
     pub fn picker_query(&self) -> &str {
-        self.overlays.picker().map_or("", |p| p.list.query.as_str())
-    }
-
-    pub(crate) fn picker_visible_count(&self) -> usize {
-        self.overlays
-            .picker()
-            .map_or(0, |p| p.list.visible_count(Picker::matches))
-    }
-
-    pub(crate) fn picker_supports_audition(&self) -> bool {
-        self.overlays
-            .picker()
-            .is_some_and(|p| p.purpose.supports_audition())
+        self.overlays.picker().map_or("", Picker::query)
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
@@ -2401,13 +2342,12 @@ impl App {
             filter: (picker.searching() || !picker.list.query.is_empty())
                 .then(|| picker.list.query.clone()),
             searching: picker.searching(),
-            audition: picker.purpose.supports_audition(),
+            audition: picker.supports_audition(),
         })
     }
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
         let Some(picker) = self.overlays.picker_mut() else {
-            self.close_modal();
             return Ok(Outcome::default());
         };
         // Digits outside the filter address visible choices, including 0 for the tenth.
@@ -2426,27 +2366,37 @@ impl App {
                 return self.choose_picked(Some(row));
             }
         }
-        match picker.list.handle_key(key, Picker::matches) {
+        let searching = picker.searching();
+        let outcome = picker.list.handle_key(key, Picker::matches);
+        if searching != picker.searching() || outcome == FilterListKeyOutcome::PreviewChanged {
+            self.feedback.show(picker.choice_status());
+        }
+        match outcome {
             FilterListKeyOutcome::CancelBrowser => {
                 let message = picker.purpose.cancel_message();
-                self.close_modal();
+                self.overlays.take_picker();
                 let out = if self.is_any_auditioning() {
                     self.stop_audition()?
                 } else {
                     Outcome::default()
                 };
-                self.status = message.into();
+                self.feedback.show(message.into());
                 return Ok(out);
             }
             FilterListKeyOutcome::CommitBrowser => return self.choose_picked(None),
             FilterListKeyOutcome::Unhandled => {}
-            _ => return Ok(Outcome::default()),
+            FilterListKeyOutcome::Ignored
+            | FilterListKeyOutcome::PreviewChanged
+            | FilterListKeyOutcome::SearchStarted
+            | FilterListKeyOutcome::ToggleTransport => return Ok(Outcome::default()),
         }
-        if key.code == KeyCode::Char('A') && key.kind == KeyEventKind::Press {
+        if let Some(crate::commands::browser::PickerVerb::Audition) =
+            crate::commands::browser::PickerVerb::resolve(key)
+        {
             let Some(picker) = self.overlays.picker() else {
                 return Ok(Outcome::default());
             };
-            if !picker.purpose.supports_audition() {
+            if !picker.supports_audition() {
                 return Ok(Outcome::default());
             }
             let Some(chosen_id) = picker.list.selected(Picker::matches).map(|e| e.0) else {
@@ -2553,16 +2503,12 @@ impl App {
             match visible.get(target_idx) {
                 Some((id, _, _)) => *id,
                 None => {
-                    if let Some(digit_idx) = index {
-                        let n = digit_idx + 1;
-                        self.status = if visible.is_empty() {
-                            "No matching choices · Esc clears filter".into()
-                        } else {
-                            format!("Choice {n} out of range (1..={})", visible.len())
-                        };
-                    } else {
-                        self.status = "No matching choices · Esc clears filter".into();
-                    }
+                    self.feedback.show(match index {
+                        Some(digit) if !visible.is_empty() => {
+                            format!("Choice {} out of range (1..={})", digit + 1, visible.len())
+                        }
+                        _ => "No matching choices · try a different filter".into(),
+                    });
                     return Ok(Outcome::default());
                 }
             }
@@ -2606,7 +2552,7 @@ impl App {
                 self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())?
             }
             Purpose::BankAddLaunchable { lane } => {
-                if chosen == 0 {
+                let (res, node) = if chosen == 0 {
                     let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
                     let name = crate::unique_name_in(
                         &format!("{lane_name} clip"),
@@ -2634,38 +2580,12 @@ impl App {
                         ],
                         format!("Created '{name}' and added to {lane_name} launch"),
                     )?;
-                    self.workspace.select_node(Some(node_id));
-                    if let Some(lane_idx) =
-                        self.doc.project().lanes.iter().position(|l| l.id == lane)
-                    {
-                        self.workspace.view_mut().bank_lane_idx = lane_idx;
-                        if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
-                            .launch
-                            .iter()
-                            .position(|e| e.node == node_id)
-                        {
-                            self.workspace.view_mut().bank_launch_idx = slot_idx;
-                        }
-                    }
-                    self.sync_bank_part_selection();
-                    res
+                    (res, node_id)
                 } else {
-                    let res = self.add_launchable(lane, Launchable::new(chosen))?;
-                    if let Some(lane_idx) =
-                        self.doc.project().lanes.iter().position(|l| l.id == lane)
-                    {
-                        self.workspace.view_mut().bank_lane_idx = lane_idx;
-                        if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
-                            .launch
-                            .iter()
-                            .position(|e| e.node == chosen)
-                        {
-                            self.workspace.view_mut().bank_launch_idx = slot_idx;
-                        }
-                    }
-                    self.sync_bank_part_selection();
-                    res
-                }
+                    (self.add_launchable(lane, Launchable::new(chosen))?, chosen)
+                };
+                self.focus_bank_part(crate::workspace::BankTarget::Added { lane, node });
+                res
             }
             Purpose::LaunchCycle => {
                 self.set_launch_boundary(cadence_core::material::Boundary::Cycle { node: chosen })?
@@ -2766,7 +2686,11 @@ impl App {
                 let cid = *cables
                     .get(chosen as usize)
                     .context("Cable choice missing")?;
-                self.rack_ui_mut().patchbay_cable_id = Some(cid);
+                ensure!(
+                    self.workspace
+                        .select_patchbay_cable(self.doc.project(), rack, zone_id, cid),
+                    "Cable or zone changed"
+                );
                 self.begin_param_value_input(
                     ParamRef::Cable {
                         rack,
@@ -2781,11 +2705,12 @@ impl App {
                     .get(chosen as usize)
                     .context("Binding target missing")?;
                 let res = self.apply_bind_macro(slot, target, 0.0, 1.0)?;
-                self.workspace.view_mut().macro_cursor = usize::from(slot);
-                self.workspace.view_mut().macro_binding_cursor = self
+                let binding = self
                     .project()
                     .macro_control(slot)
                     .and_then(|m| m.bindings.iter().position(|b| b.target == target));
+                self.workspace
+                    .focus_macro(self.doc.project(), usize::from(slot), binding);
                 res
             }
             Purpose::LinkMenu { actions } => {
@@ -2868,19 +2793,19 @@ impl App {
                     .get(chosen as usize)
                     .cloned()
                     .context("Audio input choice missing")?;
-                self.set_audio_input_choice(dev)
+                self.configure_audio_input([crate::preferences::InputEdit::Device(dev)])?
             }
             Purpose::AudioSampleRate { rates } => {
                 let rate = *rates
                     .get(chosen as usize)
                     .context("Audio sample rate choice missing")?;
-                self.set_audio_sample_rate_choice(rate)
+                self.set_audio_sample_rate_choice(rate)?
             }
             Purpose::AudioBufferSize { sizes } => {
                 let size = *sizes
                     .get(chosen as usize)
                     .context("Audio buffer size choice missing")?;
-                self.set_audio_buffer_size_choice(size)
+                self.set_audio_buffer_size_choice(size)?
             }
             Purpose::SliceToKit { rack, zone, module } => match chosen {
                 0 => {
@@ -2923,7 +2848,7 @@ impl App {
                     .device(device_id)
                     .context("Effect device missing")?;
                 if owner == target {
-                    self.status = "Effect already on that rack".into();
+                    self.feedback.show("Effect already on that rack".into());
                     Outcome::default()
                 } else {
                     let res = self.apply_move_effect(device_id, target, position)?;
@@ -2992,7 +2917,8 @@ impl App {
                 }
                 self.select_arrange_placement(lane_id, placement_id, start_step);
                 self.sync_view();
-                self.status = format!("Jumped to placement at step {}", start_step + 1);
+                self.feedback
+                    .show(format!("Jumped to placement at step {}", start_step + 1));
                 Outcome::default()
             }
         };
@@ -3014,10 +2940,10 @@ mod tests {
         assert_eq!(quick_digit_range(10).as_deref(), Some("1–9, 0"));
         assert_eq!(quick_digit_range(14).as_deref(), Some("1–9, 0"));
 
-        assert_eq!(quick_digit_choose_hint(0), "Enter");
-        assert_eq!(quick_digit_choose_hint(1), "1/Enter");
-        assert_eq!(quick_digit_choose_hint(5), "1–5/Enter");
-        assert_eq!(quick_digit_choose_hint(9), "1–9/Enter");
-        assert_eq!(quick_digit_choose_hint(10), "1–9, 0/Enter");
+        assert_eq!(quick_digit_choose_hint(0, "/"), "Enter");
+        assert_eq!(quick_digit_choose_hint(1, "/"), "1/Enter");
+        assert_eq!(quick_digit_choose_hint(5, "/"), "1–5/Enter");
+        assert_eq!(quick_digit_choose_hint(9, "/"), "1–9/Enter");
+        assert_eq!(quick_digit_choose_hint(10, "/"), "1–9, 0/Enter");
     }
 }

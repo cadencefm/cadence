@@ -1126,6 +1126,13 @@ pub struct SampleEntry {
     search_key: String,
 }
 
+/// Directory operations supplied by the host for browsing sample roots.
+pub trait SampleFolders {
+    fn canonical(&self, path: &Path) -> PathBuf;
+    fn is_dir(&self, path: &Path) -> bool;
+    fn children(&self, dir: &Path) -> Result<Vec<(PathBuf, bool)>>;
+}
+
 /// Indexed sample browser and bounded decoded cache across portable roots.
 pub struct SampleLibrary {
     roots: Vec<(Option<String>, PathBuf)>,
@@ -1157,20 +1164,7 @@ impl SampleLibrary {
                 unique.push((prefix.map(str::to_string), path));
             }
         }
-        let mut library = Self {
-            roots: unique.clone(),
-            global_roots: unique,
-            project_dir: None,
-            entries: Vec::new(),
-            canonical_index: HashMap::new(),
-            filtered: Vec::new(),
-            query: String::new(),
-            cursor: 0,
-            cache: HashMap::new(),
-            cache_order: VecDeque::new(),
-            index_truncated: false,
-            include_project_assets,
-        };
+        let mut library = Self::unscanned(unique, include_project_assets);
         if let Some(path) = project_path {
             library.set_project_path(path);
         } else {
@@ -1195,49 +1189,11 @@ impl SampleLibrary {
         Self::from_prefixed_roots(&prefixed, project_path, false)
     }
 
-    /// Purely in-memory library anchored to `project_dir` with zero OS filesystem probes.
-    /// Intended for `HostIo`-backed virtual sessions (e.g. `MemoryHostIo` or WASM).
-    pub fn empty_virtual(project_dir: PathBuf) -> Self {
+    fn unscanned(roots: Vec<(Option<String>, PathBuf)>, include_project_assets: bool) -> Self {
         Self {
-            roots: Vec::new(),
-            global_roots: Vec::new(),
-            project_dir: Some(project_dir),
-            entries: Vec::new(),
-            canonical_index: HashMap::new(),
-            filtered: Vec::new(),
-            query: String::new(),
-            cursor: 0,
-            cache: HashMap::new(),
-            cache_order: VecDeque::new(),
-            index_truncated: false,
-            include_project_assets: false,
-        }
-    }
-
-    /// Virtual `HostIo`-backed library populated strictly via caller-provided canonicalization
-    /// and directory enumeration, performing zero direct `std::fs` probes.
-    pub fn from_virtual_roots_with<C, R>(
-        roots: Vec<(Option<String>, PathBuf)>,
-        project_dir: PathBuf,
-        include_project_assets: bool,
-        canonicalize: C,
-        read_dir: R,
-    ) -> Self
-    where
-        C: Fn(&Path) -> PathBuf,
-        R: Fn(&Path) -> Result<Vec<(PathBuf, bool)>>,
-    {
-        let mut unique: Vec<(Option<String>, PathBuf)> = Vec::new();
-        for (prefix, root) in roots {
-            let norm = canonicalize(&root);
-            if !unique.iter().any(|(_, existing)| existing == &norm) {
-                unique.push((prefix, norm));
-            }
-        }
-        let mut lib = Self {
-            roots: unique.clone(),
-            global_roots: unique,
-            project_dir: Some(project_dir),
+            roots: roots.clone(),
+            global_roots: roots,
+            project_dir: None,
             entries: Vec::new(),
             canonical_index: HashMap::new(),
             filtered: Vec::new(),
@@ -1247,18 +1203,49 @@ impl SampleLibrary {
             cache_order: VecDeque::new(),
             index_truncated: false,
             include_project_assets,
-        };
-        lib.rescan_with(canonicalize, read_dir);
+        }
+    }
+
+    /// In-memory library with no automatic project roots.
+    pub fn empty_virtual(project_dir: PathBuf) -> Self {
+        let mut library = Self::unscanned(Vec::new(), false);
+        library.project_dir = Some(project_dir);
+        library
+    }
+
+    /// Project assets are scoped to the current document. Only explicitly
+    /// configured and host-wide roots survive a change of project directory.
+    pub fn from_virtual_roots_with(
+        roots: Vec<(Option<String>, PathBuf)>,
+        project_dir: &Path,
+        include_project_assets: bool,
+        folders: &impl SampleFolders,
+    ) -> Self {
+        let mut unique = Vec::new();
+        for (prefix, root) in roots {
+            let norm = folders.canonical(&root);
+            if !unique.iter().any(|(_, existing)| existing == &norm) {
+                unique.push((prefix, norm));
+            }
+        }
+        let mut lib = Self::unscanned(unique, include_project_assets);
+        lib.rebase_with(project_dir, folders);
         lib
     }
+
     pub fn index_truncated(&self) -> bool {
         self.index_truncated
     }
     /// Exact-path resource reuse for asynchronous browser decoding.
     pub fn cached_path(&self, path: &Path) -> Option<Arc<SampleData>> {
         let path = path.canonicalize().ok()?;
-        self.cache.get(&path).cloned()
+        self.cached_canonical(&path)
     }
+
+    pub fn cached_canonical(&self, path: &Path) -> Option<Arc<SampleData>> {
+        self.cache.get(path).cloned()
+    }
+
     pub fn cache_prepared(&mut self, path: &Path, sample: Arc<SampleData>) {
         let Ok(path) = path.canonicalize() else {
             return;
@@ -1326,40 +1313,51 @@ impl SampleLibrary {
             std::env::current_dir().unwrap_or_default().join(parent)
         };
         let project_dir = absolute.canonicalize().unwrap_or(absolute);
+        if self.change_directory(project_dir, |candidate| {
+            candidate
+                .is_dir()
+                .then(|| candidate.canonicalize().unwrap_or(candidate))
+        }) {
+            self.rescan();
+        }
+    }
+
+    pub fn rebase_with(&mut self, dir: &Path, folders: &impl SampleFolders) {
+        if self.change_directory(folders.canonical(dir), |candidate| {
+            folders
+                .is_dir(&candidate)
+                .then(|| folders.canonical(&candidate))
+        }) {
+            self.rescan_with(folders);
+        }
+    }
+
+    fn change_directory(
+        &mut self,
+        project_dir: PathBuf,
+        directory: impl FnOnce(PathBuf) -> Option<PathBuf>,
+    ) -> bool {
         if self.project_dir.as_ref() == Some(&project_dir) {
-            return;
+            return false;
         }
-        self.project_dir = Some(project_dir.clone());
         self.roots.clear();
-        let candidate = project_dir.join("samples");
-        if self.include_project_assets && candidate.is_dir() {
-            let resolved = candidate.canonicalize().unwrap_or(candidate);
-            self.roots.push((None, resolved));
+        if self.include_project_assets {
+            if let Some(resolved) = directory(project_dir.join("samples")) {
+                self.roots.push((None, resolved));
+            }
         }
+        self.project_dir = Some(project_dir);
         for (prefix, root) in &self.global_roots {
             if !self.roots.iter().any(|(_, p)| p == root) {
                 self.roots.push((prefix.clone(), root.clone()));
             }
         }
         self.invalidate_decoded_cache();
-        self.rescan();
+        true
     }
 
     pub fn project_directory(&self) -> Option<&Path> {
         self.project_dir.as_deref()
-    }
-
-    /// Anchor `project_dir` when unset without evicting decoded caches or triggering a full rescan.
-    pub fn set_project_dir_if_unset(&mut self, dir: &Path) {
-        if self.project_dir.is_some() {
-            return;
-        }
-        let absolute = if dir.is_absolute() {
-            dir.to_path_buf()
-        } else {
-            std::env::current_dir().unwrap_or_default().join(dir)
-        };
-        self.project_dir = Some(absolute.canonicalize().unwrap_or(absolute));
     }
 
     /// Explicit reloads re-read assets even when their path has not changed.
@@ -1436,11 +1434,11 @@ impl SampleLibrary {
 
     /// Incrementally register (or refresh) a single newly created audio file without rescanning
     /// all configured sample roots or evicting unrelated decoded buffers from cache.
-    pub fn register_file(&mut self, path: &Path) -> bool {
-        if !path.is_file() || !is_supported_sample_ext(path) {
+    pub fn register_file(&mut self, base: &Path, path: &Path, canonical: PathBuf) -> bool {
+        if !is_supported_sample_ext(path) {
             return false;
         }
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.project_dir.get_or_insert_with(|| base.to_path_buf());
         self.cache.remove(&canonical);
         self.cache_order.retain(|p| p != &canonical);
 
@@ -1490,13 +1488,8 @@ impl SampleLibrary {
         self.rescan_with_limits(MAX_LIBRARY_ENTRIES, MAX_LIBRARY_SCAN_ITEMS);
     }
 
-    /// Rescan configured roots via caller-provided directory enumeration (so `HostIo` callers
-    /// never touch `std::fs` directly).
-    pub fn rescan_with<C, R>(&mut self, canonicalize: C, read_dir: R)
-    where
-        C: Fn(&Path) -> PathBuf,
-        R: Fn(&Path) -> Result<Vec<(PathBuf, bool)>>,
-    {
+    /// Rescan using the same host that provided the roots.
+    pub fn rescan_with(&mut self, folders: &impl SampleFolders) {
         self.entries.clear();
         self.canonical_index.clear();
         self.index_truncated = false;
@@ -1508,11 +1501,11 @@ impl SampleLibrary {
         for (prefix, root) in &roots {
             let mut stack: Vec<PathBuf> = vec![root.clone()];
             while let Some(dir) = stack.pop() {
-                let canon_dir = canonicalize(&dir);
+                let canon_dir = folders.canonical(&dir);
                 if !seen_dirs.insert(canon_dir) {
                     continue;
                 }
-                let Ok(mut children) = read_dir(&dir) else {
+                let Ok(mut children) = folders.children(&dir) else {
                     continue;
                 };
                 children.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1534,7 +1527,7 @@ impl SampleLibrary {
                         hit_entry_limit = true;
                         break;
                     }
-                    let canonical_child = canonicalize(&child);
+                    let canonical_child = folders.canonical(&child);
                     self.entries.push(Self::build_entry(
                         prefix.as_deref(),
                         root,
@@ -1689,11 +1682,8 @@ impl SampleLibrary {
 
     /// Returns the catalog label for a canonicalized file inside a configured
     /// sample root, if one matches.
-    pub fn catalog_label_for(&self, resolved: &Path) -> Option<String> {
-        let canonical = resolved
-            .canonicalize()
-            .unwrap_or_else(|_| resolved.to_path_buf());
-        if let Some(&idx) = self.canonical_index.get(&canonical) {
+    pub fn catalog_label_for(&self, canonical: &Path) -> Option<String> {
+        if let Some(&idx) = self.canonical_index.get(canonical) {
             if let Some(entry) = self.entries.get(idx) {
                 return Some(entry.label.clone());
             }

@@ -46,7 +46,7 @@ impl App {
     pub(crate) fn open_zone_control(&mut self, id: Id, field: ZoneControl) -> Result<Outcome> {
         if field == ZoneControl::SamplePath {
             if let Some((zone_id, mod_id)) = self.voice_patch(id).and_then(|patch| {
-                let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+                let idx = self.active_zone_index(id, patch);
                 let z = patch.zones.get(idx)?;
                 let mid = z
                     .modules
@@ -120,7 +120,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut rack = self.clone_rack_patch(id)?;
         ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+        let idx = self.active_zone_index(id, &rack);
         let zone = &mut rack.zones[idx];
         let label = match parsed {
             ParsedZoneField::LowMidi(midi) => {
@@ -183,7 +183,7 @@ impl App {
         if rack.zones.is_empty() {
             return Ok(Outcome::default());
         }
-        let idx = rack.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+        let idx = self.active_zone_index(id, &rack);
         let zone = &mut rack.zones[idx];
         let label = match field {
             ZoneControl::LowMidi => {
@@ -262,14 +262,14 @@ impl App {
     /// Audition the currently focused Rack zone at its root MIDI note.
     pub(crate) fn audition_focused_zone(&mut self, id: Id) -> Result<Outcome> {
         let Some(zone) = self.voice_patch(id).and_then(|patch| {
-            let idx = patch.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+            let idx = self.active_zone_index(id, patch);
             patch.zones.get(idx)
         }) else {
             return Ok(Outcome::default());
         };
         ensure!(
             self.assets.zone_samples(id, zone) != state::ZoneSamples::Missing,
-            "Zone '{}' sample is unavailable · press Cmd/Ctrl+B to assign a WAV",
+            "Zone '{}' sample is unavailable · assign a WAV in the Sample Browser",
             zone.name
         );
         let zone_id = zone.id;

@@ -1713,7 +1713,8 @@ fn exercise_sample_gestures(scale: f32) {
         .unwrap()
         .id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.open_sample_deck_view().unwrap();
+    app.open_deck(cadence_app::layout::DeckKind::Sample)
+        .unwrap();
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
 
@@ -2725,7 +2726,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
         &frame_bank,
         dl_bank.hits(),
     );
-    assert_eq!(app.view_state().bank_material_scroll, 2);
+    assert_eq!(app.bank_ui().material_scroll(), 2);
     assert_eq!(app.selected_node(), sel_node0);
 
     // 3. 1-click direct row activation across Settings, Song Properties, File Hub Export, Devices, and Empty Sample,
@@ -2830,7 +2831,8 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
         .unwrap()
         .id;
     app.open_rack(RackRef::Rack(empty_id)).unwrap();
-    app.open_sample_deck_view().unwrap();
+    app.open_deck(cadence_app::layout::DeckKind::Sample)
+        .unwrap();
     let (f_smp, dl_smp) = render_frame(&app);
     assert!(
         dl_smp
@@ -3308,18 +3310,12 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         &f_arr,
         dl_arr.hits(),
     );
-    let sel_pl_count = app.view_state().arrange_selection.selected_placements.len();
+    let sel_pl_count = app.arrange_selection().ids().len();
     assert!(
         sel_pl_count >= 2,
         "Shift + Left-Drag across 2 Arrange lanes must select >= 2 placements, got {sel_pl_count}"
     );
-    let first_sel_pid = *app
-        .view_state()
-        .arrange_selection
-        .selected_placements
-        .iter()
-        .next()
-        .unwrap();
+    let first_sel_pid = app.arrange_selection().ids().next().unwrap();
     let (f_arr_sel, dl_arr_sel) = render_frame(&app);
     assert!(
         find_arrange_view(&f_arr_sel)
@@ -3814,15 +3810,8 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     })
     .unwrap();
     assert!(
-        app.view_state()
-            .arrange_selection
-            .selected_placements
-            .contains(&pid_a)
-            && app
-                .view_state()
-                .arrange_selection
-                .selected_placements
-                .contains(&pid_b)
+        app.arrange_selection().ids().any(|id| id == pid_a)
+            && app.arrange_selection().ids().any(|id| id == pid_b)
     );
     // Scroll Arrange to bar 16 (step 256) so `pid_a` is visible on the folded row, then drag +1 bar!
     app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
@@ -4109,7 +4098,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     let (f_rack_focus, dl_rack_focus) = render_frame(&app);
     ctrl.sync_hover_with_app(&mut app, &f_rack_focus, dl_rack_focus.hits());
     ctrl.begin_key_pie(
-        'v',
+        app.workspace_pie_for_key('v').unwrap(),
         &mut app,
         &f_rack_focus,
         dl_rack_focus.hits(),
@@ -4123,7 +4112,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.press_keys(["Esc"]).unwrap();
     let (f_rack_focus2, dl_rack_focus2) = render_frame(&app);
     ctrl.begin_key_pie(
-        'q',
+        app.workspace_pie_for_key('q').unwrap(),
         &mut app,
         &f_rack_focus2,
         dl_rack_focus2.hits(),
@@ -4159,7 +4148,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
 
     // 5. `Patchbay` visible port jacks on patched & unpatched modules, right-out -> left-in backward/same-col cables,
-    //    `"Drag port to patch"` inspector copy, and `"· Cmd/Ctrl+Z undoes"` delete copy!
+    //    patch inspector and deletion feedback.
     app.press_keys(["3"]).unwrap();
     app.press_keys(["Ctrl+w", "o"]).unwrap();
     let pb_rack = RackPatch {
@@ -4337,14 +4326,14 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "Patchbay inspector copy must say `Drag port to patch` without stale `c patch`"
     );
 
-    // Deleting a cable reports `"· Cmd/Ctrl+Z undoes"` (never `"· u restores"`):
     app.apply_pointer_op(cadence_app::pointer::SoundOp::DisconnectRackCable { cable_id: 11 })
         .unwrap();
-    let del_status = app.status().to_string();
-    assert!(
-        del_status.contains("Cmd/Ctrl+Z undoes") && !del_status.contains("u restores"),
-        "expected modern undo hint in delete status, got {del_status:?}"
-    );
+    let undo = if cfg!(target_os = "macos") {
+        "Cmd+z"
+    } else {
+        "Ctrl+z"
+    };
+    assert_eq!(app.status(), format!("Cut cable c11 · {undo} undoes"));
 
     // 6. Unassigned `Sampler` Quick-card prompt & `Resonator` primary-source fallback on `PINS Quick`!
     let blank_sampler_rack = RackPatch::from_template(cadence_core::rack::RackTemplate::Sampler);

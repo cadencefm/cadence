@@ -66,7 +66,7 @@ impl App {
             RadialPetal::action(
                 '5',
                 "Output Monitor",
-                RadialCommand::GoDeck(DeckKind::Output),
+                RadialCommand::ToggleOutputMonitor,
                 None,
                 false,
             ),
@@ -529,8 +529,8 @@ impl App {
                 if is_values {
                     self.build_interpolation_leader_ring()
                 } else {
-                    let halo = self.workspace.view().pattern_compose.active;
-                    let ghosts = self.workspace.view().pattern_compose.ghosts_visible;
+                    let halo = self.workspace.bloom().active();
+                    let ghosts = self.workspace.bloom().ghosts_visible();
                     let is_local = matches!(
                         self.workspace.pattern_scope(),
                         crate::EditScope::Placement(_)

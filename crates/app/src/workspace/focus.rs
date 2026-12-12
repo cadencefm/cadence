@@ -4,8 +4,7 @@
 use super::*;
 use crate::document::HistoryStep;
 use crate::layout::{Deck, WorkspacePreset};
-use crate::{ArrangeView, Detail, MixerSlot};
-use cadence_core::arrangement_view::EventKey;
+use crate::{Detail, MixerSlot};
 use cadence_core::material::Project;
 
 const MAX_BACK_ENTRIES: usize = 32;
@@ -18,7 +17,29 @@ pub(crate) struct Selection {
     rack: RackRef,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Subject {
+    node: Option<Id>,
+    rack: RackRef,
+}
+
+impl Subject {
+    pub(super) fn node(self) -> Option<Id> {
+        self.node
+    }
+    pub(super) fn rack(self) -> RackRef {
+        self.rack
+    }
+}
+
 impl Selection {
+    pub(super) fn subject(self) -> Subject {
+        Subject {
+            node: self.node,
+            rack: self.rack,
+        }
+    }
+
     pub(super) fn initial(project: &Project) -> Self {
         let lane = project.lanes.first();
         Self {
@@ -50,6 +71,20 @@ impl Selection {
         self.rack
     }
 
+    /// The selected voice takes precedence over the lane and project defaults.
+    pub(crate) fn voice_rack(self, project: &Project) -> Option<Id> {
+        if let RackRef::Rack(id) = self.rack {
+            if project.voice_rack(id).is_some() {
+                return Some(id);
+            }
+        }
+        self.lane
+            .and_then(|id| project.lane(id))
+            .and_then(|lane| project.voice_rack(lane.rack))
+            .or_else(|| project.voice_racks().next())
+            .map(|rack| rack.id)
+    }
+
     pub(super) fn layout(self) -> Layout {
         let target = self.node.map_or(Target::Song, Target::Node);
         Layout::from_preset(
@@ -64,28 +99,18 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ScorePosition {
-    view: ArrangeView,
-    step: u32,
-    event: Option<EventKey>,
-    pitch_anchor: Option<u8>,
-    source_cursor: usize,
-}
-
-/// Lightweight navigation checkpoint. Waveform caches and selection sets stay
-/// out of the trail and editor cursors travel with their owning tiles.
+/// Each lens travels with its layout. Large selections are shared until changed.
 #[derive(Clone, Debug)]
 pub(crate) struct Navigation {
     layout: Layout,
     fallback_pattern_state: DeckState,
-    fallback_rack_ui: RackUiState,
+    fallback_rack_ui: super::rack::DetachedRack,
     fallback_score_state: ScoreLensState,
     fallback_control_cursor: usize,
-    arrange: ScorePosition,
-    selection: Selection,
+    score_tile: Option<TileId>,
+    subject: Subject,
     mixer_slot: MixerSlot,
-    macro_binding: Option<usize>,
+    macros: MacroUiState,
     inspecting: bool,
     query: crate::input::MaterialQuery,
 }
@@ -115,16 +140,15 @@ impl Workspace {
         };
         let pattern = continuing(
             DeckKind::Pattern,
-            self.selection.node().map_or(Target::Song, Target::Node),
+            self.subject.node().map_or(Target::Song, Target::Node),
         );
-        let rack =
-            has_racks.then(|| continuing(DeckKind::Rack, Target::Rack(self.selection.rack())));
+        let rack = has_racks.then(|| continuing(DeckKind::Rack, Target::Rack(self.subject.rack())));
         let mut next = self.layout.with_preset(preset, pattern, rack);
         if let Some(score) = next
             .find_kind(DeckKind::Arrange)
             .and_then(|id| next.deck_mut(id))
         {
-            score.state.score = *self.score_state();
+            score.state.score = self.score_state().clone();
         }
         if let Some(graph) = next
             .find_kind(DeckKind::Graph)
@@ -132,128 +156,99 @@ impl Workspace {
         {
             graph.state.graph = *self.graph();
         }
+        if next.find_kind(DeckKind::Arrange).is_none() {
+            self.fallback_score_state = self.score_state().clone();
+        }
+        self.score_tile = next.find_kind(DeckKind::Arrange);
         self.layout = next;
         self.clear_back();
     }
 
     pub(crate) fn selection(&self) -> Selection {
-        self.selection
-    }
-
-    pub(crate) fn select_node(&mut self, node: Option<Id>) {
-        self.selection.node = node;
-    }
-
-    pub(crate) fn select_lane(&mut self, lane: Option<Id>) {
-        if self.selection.lane != lane {
-            self.selection.lane = lane;
-            self.selection.placement = None;
-            self.arrange.event = None;
+        let score = self.arrange();
+        Selection {
+            node: self.subject.node,
+            rack: self.subject.rack,
+            lane: score.lane,
+            placement: score.placement,
         }
     }
 
+    pub(crate) fn select_node(&mut self, node: Option<Id>) {
+        self.subject.node = node;
+    }
+
     pub(crate) fn select_rack(&mut self, rack: RackRef) {
-        if self.selection.rack != rack {
-            self.selection.rack = rack;
+        if self.subject.rack != rack {
+            self.subject.rack = rack;
             self.view.mixer_hovered_chip_scroll = None;
         }
     }
 
-    pub(crate) fn select_placement(&mut self, placement: Option<Id>) {
-        self.selection.placement = placement;
+    /// Reconcile subjects before updating followers. Cursor bounds depend on
+    /// the new targets, so they are resolved only after those transitions.
+    pub(crate) fn repair_focus(&mut self, doc: &crate::Document) {
+        let project = doc.project();
+        self.repair_selection(project);
+        self.retain_decks(project);
+        self.repair_rack_chain_focus(project);
+        self.reconcile_focus(project);
+        self.follow_selection(project);
+
+        let position = &self.pattern_state().position;
+        self.move_material_cursor(project, position.step(), position.voice());
+        self.repair_mixer_slot(project);
+        self.repair_macro_focus(project);
+        self.repair_score_event(doc);
     }
 
-    /// Move to a block as a unit. An explicit silence keeps the existing source focus.
-    pub(crate) fn focus_block(&mut self, lane: Id, placement: Id, node: Option<Id>) {
-        self.select_lane(Some(lane));
-        self.selection.placement = Some(placement);
-        if let Some(node) = node {
-            self.select_node(Some(node));
-        }
-    }
-
-    pub(crate) fn select_event(&mut self, note: &cadence_core::arrangement_view::ArrangementNote) {
-        self.focus_block(note.lane, note.key.placement, Some(note.node));
-        self.select_rack(RackRef::Rack(note.rack));
-        self.arrange.event = Some(note.key);
-        self.arrange.pitch_anchor = Some(note.midi);
-        self.arrange.pitch_lane = Some(note.lane);
-    }
-
-    pub(crate) fn set_sub_ticks(&mut self, ticks: u32) {
-        self.view.pattern_compose.set_sub_ticks(
-            self.selection.node,
-            self.pattern_state().position.step(),
-            ticks,
-        );
-    }
-
-    /// Keep a focused Material Rack's independent target while the Score cursor
-    /// updates the selected occurrence, including explicit silence.
-    pub(crate) fn select_at_cursor(&mut self, project: &Project) {
-        self.arrange.event = None;
-        let sheets = project.sheets();
-        let played = self
-            .selection
-            .lane
-            .and_then(|lane| sheets.at(lane, u64::from(self.arrange.step)));
-        self.selection.placement = played.map(cadence_core::material::Played::id);
-        if let Some(lane) = self.selection.lane.and_then(|lane| project.lane(lane)) {
-            self.select_rack(RackRef::Rack(lane.rack));
-        }
-        let anchor = self
-            .layout
-            .focused()
-            .and_then(|deck| match (deck.kind, deck.target) {
-                (DeckKind::Pattern, Target::Node(id)) if project.node(id).is_some() => Some(id),
-                _ => None,
-            });
-        if let Some(id) = anchor.or_else(|| played.and_then(|p| p.as_play()).map(|p| p.node)) {
-            self.select_node(Some(id));
-        }
-    }
-
-    pub(crate) fn repair_selection(&mut self, project: &Project) {
+    fn repair_selection(&mut self, project: &Project) {
         if self
-            .selection
+            .subject
             .node
             .is_none_or(|id| project.node(id).is_none())
         {
             self.select_node(Selection::initial(project).node);
         }
-        if self
-            .selection
-            .lane
-            .is_none_or(|id| project.lane(id).is_none())
-        {
-            self.select_lane(project.lanes.first().map(|lane| lane.id));
+        self.repair_scores(project);
+        self.repair_bank(project);
+        let scope = self.material_state().step_scope(project);
+        if scope != self.pattern_scope() {
+            self.set_pattern_scope(scope);
         }
-        if self
-            .selection
-            .placement
-            .is_some_and(|id| project.block(id, None).is_none())
-        {
-            self.selection.placement = None;
-        }
-        if matches!(self.pattern_scope(), EditScope::Placement(id) if project.any_placement(id).is_none())
-        {
-            self.set_pattern_scope(EditScope::Definition);
-        }
-        if project.rack_ref(self.selection.rack).is_none() {
+        if project.rack_ref(self.subject.rack).is_none() {
             let fallback = self
-                .selection
+                .arrange()
                 .lane
                 .and_then(|id| project.lane(id))
                 .map_or_else(
                     || Selection::initial(project).rack,
-                    |l| RackRef::Rack(l.rack),
+                    |lane| RackRef::Rack(lane.rack),
                 );
             self.select_rack(fallback);
         }
-        self.arrange.step = self
-            .arrange
-            .step
-            .min(project.arrangement_steps().saturating_sub(1) as u32);
+    }
+
+    pub(super) fn reconcile_focus(&mut self, project: &Project) {
+        let score_focused = self
+            .layout
+            .focused()
+            .is_some_and(|d| d.kind == DeckKind::Arrange);
+        let target = match self.pattern_scope() {
+            EditScope::Placement(id) => Some(id),
+            EditScope::Definition if score_focused => self.arrange().placement,
+            EditScope::Definition => None,
+        };
+        let block = target.and_then(|id| self.arrange().block(project, id));
+        if let Some(place) = block.as_ref().and_then(|b| b.as_play()) {
+            self.select_node(Some(place.node));
+        }
+        let lane = block
+            .map(|b| b.lane)
+            .or_else(|| score_focused.then_some(self.arrange().lane).flatten());
+        if let Some(lane) = lane.and_then(|id| project.lane(id)) {
+            self.select_rack(RackRef::Rack(lane.rack));
+        }
     }
 
     /// Preserve valid focus on ordinary edits. Redo of a creation returns to
@@ -272,7 +267,7 @@ impl Workspace {
             let recreated = redo && previous.node(node).is_none();
             if recreated
                 || self
-                    .selection
+                    .selection()
                     .node
                     .is_none_or(|id| project.node(id).is_none())
             {
@@ -289,7 +284,7 @@ impl Workspace {
         if let Some(lane) = saved.lane.filter(|&id| project.lane(id).is_some()) {
             if (redo && previous.lane(lane).is_none())
                 || self
-                    .selection
+                    .selection()
                     .lane
                     .is_none_or(|id| project.lane(id).is_none())
             {
@@ -297,7 +292,7 @@ impl Workspace {
             }
         }
         if clear_local {
-            self.selection.placement = None;
+            self.select_placement(None);
             self.set_pattern_scope(EditScope::Definition);
         } else if let Some((id, block)) = saved
             .placement
@@ -305,7 +300,7 @@ impl Workspace {
         {
             if (redo && previous.block(id, None).is_none())
                 || self
-                    .selection
+                    .selection()
                     .placement
                     .is_none_or(|id| project.block(id, None).is_none())
             {
@@ -314,7 +309,7 @@ impl Workspace {
             }
         }
         if project.rack_ref(saved.rack).is_some()
-            && (project.rack_ref(self.selection.rack).is_none()
+            && (project.rack_ref(self.selection().rack).is_none()
                 || (redo && previous.rack_ref(saved.rack).is_none()))
         {
             self.select_rack(saved.rack);
@@ -346,18 +341,12 @@ impl Workspace {
             layout: self.layout.clone(),
             fallback_pattern_state: self.fallback_pattern_state.clone(),
             fallback_rack_ui: self.fallback_rack_ui,
-            fallback_score_state: self.fallback_score_state,
+            fallback_score_state: self.fallback_score_state.clone(),
             fallback_control_cursor: self.fallback_control_cursor,
-            arrange: ScorePosition {
-                view: self.arrange.view,
-                step: self.arrange.step,
-                event: self.arrange.event,
-                pitch_anchor: self.arrange.pitch_anchor,
-                source_cursor: self.arrange.source_cursor,
-            },
-            selection: self.selection,
+            score_tile: self.score_tile,
+            subject: self.subject,
             mixer_slot: self.view.mixer_slot,
-            macro_binding: self.view.macro_binding_cursor,
+            macros: self.macros,
             inspecting,
             query: query.to_owned(),
         }
@@ -368,19 +357,15 @@ impl Workspace {
         n: Navigation,
         project: &Project,
     ) -> RestoredNavigation {
-        let previous = self.selection;
-        let old_step = self.arrange.step;
+        let previous = self.selection();
+        let old_step = self.arrange().step;
         let old_cursor = self.pattern_state().position.step();
         let old_scope = self.pattern_scope();
-        self.selection = n.selection;
-        self.arrange.view = n.arrange.view;
-        self.arrange.step = n.arrange.step;
-        self.arrange.event = n.arrange.event;
-        self.arrange.pitch_anchor = n.arrange.pitch_anchor;
-        self.arrange.pitch_lane = self.selection.lane;
-        self.arrange.source_cursor = n.arrange.source_cursor;
-        self.view.mixer_slot = n.mixer_slot;
-        self.view.macro_binding_cursor = n.macro_binding;
+        self.subject = n.subject;
+        self.score_tile = n.score_tile;
+        self.select_mixer_slot(project, n.mixer_slot);
+        self.macros = n.macros;
+        self.repair_macro_focus(project);
         self.layout = n.layout;
         self.fallback_pattern_state = n.fallback_pattern_state;
         self.fallback_rack_ui = n.fallback_rack_ui;
@@ -389,8 +374,8 @@ impl Workspace {
         self.repair_selection(project);
         self.sync_pattern_selection();
         RestoredNavigation {
-            moved: !previous.same_material(self.selection)
-                || old_step != self.arrange.step
+            moved: !previous.same_material(self.selection())
+                || old_step != self.arrange().step
                 || old_cursor != self.pattern_state().position.step()
                 || old_scope != self.pattern_scope(),
             inspecting: n.inspecting,
@@ -472,28 +457,20 @@ mod tests {
         let project = Project::demo();
         let mut workspace = Workspace::new(&project);
         workspace.select_at_cursor(&project);
-        workspace
-            .view
-            .arrange_selection
-            .selected_placements
-            .insert(5);
-        workspace.view.bank_lane_rows = Some(8);
+        workspace.select_score_range(&project, super::super::ScoreRange::All);
+        assert!(workspace.arrange().selection().has_multi_selection());
+        workspace.update_bank_viewport(8, 8);
         workspace.view.mixer_page_size = 12;
-        workspace.graph_mut().current_mut().pan(4, 0, &[1; 5]);
+        workspace.pan_graph(&project, None, 4, 0);
         workspace.open_sample((1, 1, 1), 24_000, 120);
         workspace.reset_for_document(&Project::empty());
-        assert_eq!(workspace.selection.node(), None);
-        assert_eq!(workspace.selection.lane(), None);
-        assert_eq!(workspace.selection.placement(), None);
-        assert_eq!(workspace.selection.rack(), RackRef::Master);
-        assert!(workspace
-            .view
-            .arrange_selection
-            .selected_placements
-            .is_empty());
-        assert_eq!(workspace.graph().signal().viewport().column, None);
-        assert_eq!(workspace.sample().last_target, None);
-        assert_eq!(workspace.view.bank_lane_rows, Some(8));
+        assert_eq!(workspace.selection().node(), None);
+        assert_eq!(workspace.selection().lane(), None);
+        assert_eq!(workspace.selection().placement(), None);
+        assert_eq!(workspace.selection().rack(), RackRef::Master);
+        assert!(!workspace.arrange().selection().has_multi_selection());
+        workspace.pan_bank_material(9, None, isize::MAX);
+        assert_eq!(workspace.bank.material_scroll(), 1);
         assert_eq!(workspace.view.mixer_page_size, 12);
     }
 }

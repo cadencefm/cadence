@@ -301,7 +301,8 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
 
     // 14. Sample
     app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.open_sample_deck_view().unwrap();
+    app.open_deck(cadence_app::layout::DeckKind::Sample)
+        .unwrap();
     assert_modeless_scope(&mut app, "Sample");
 
     // 15. Macros
@@ -799,7 +800,7 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     for slot in 0..8u8 {
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
             .unwrap();
-        assert_eq!(app.view_state().macro_cursor, usize::from(slot));
+        assert_eq!(app.macro_ui().slot(), slot);
     }
 
     // 3. FileHub Export & Help arrow navigation (`↑/↓/←/→/Tab/?`).

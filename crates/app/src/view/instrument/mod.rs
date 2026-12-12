@@ -1275,7 +1275,7 @@ impl App {
                 } else {
                     Vec::new()
                 }),
-                "No zones · Click + or press C to add a zone".into(),
+                "No zones · choose + to add a zone".into(),
             )
         };
 

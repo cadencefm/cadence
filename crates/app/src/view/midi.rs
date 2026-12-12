@@ -394,12 +394,12 @@ impl App {
                 profile_name: String::new(),
                 custom_profile_path: None,
                 feedback_label: "",
-                pad_mode_label: self.config.midi_pad_mode.label(),
-                pickup: self.config.midi_pickup,
+                pad_mode_label: self.config().midi_pad_mode.label(),
+                pickup: self.config().midi_pickup,
                 recording: self.midi().recording(),
                 cc_last_recorded: None,
                 learn_target: None,
-                user_mapping_count: self.config.midi_mappings.len(),
+                user_mapping_count: self.config().midi_mappings.len(),
                 device_rows: Vec::new(),
                 pads: Vec::new(),
                 macros: Vec::new(),
@@ -494,7 +494,7 @@ impl App {
         let custom_profile_path = self
             .midi()
             .custom_profile()
-            .and(self.config.midi_profile_path.as_ref())
+            .and(self.config().midi_profile_path.as_ref())
             .map(|p| p.display().to_string());
 
         let in_value = match self.midi().input_port() {
@@ -553,22 +553,22 @@ impl App {
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
-                value: self.config.midi_pad_mode.label().into(),
+                value: self.config().midi_pad_mode.label().into(),
                 detail: "Notes, sections or mutes".into(),
-                active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
+                active: self.config().midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Pickup,
                 label: "Pickup",
-                value: if self.config.midi_pickup {
+                value: if self.config().midi_pickup {
                     "On (Soft Takeover)".into()
                 } else {
                     "Off (Immediate)".into()
                 },
                 detail: "Prevent parameter jumps on absolute knobs".into(),
-                active: self.config.midi_pickup,
+                active: self.config().midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
             },
@@ -615,7 +615,7 @@ impl App {
                     flags.push("INV");
                 }
                 if m.pickup
-                    && self.config.midi_pickup
+                    && self.config().midi_pickup
                     && m.mode == cadence_core::midi_map::MidiValueMode::Absolute
                 {
                     flags.push("PICKUP");
@@ -650,12 +650,12 @@ impl App {
             profile_name: profile.name,
             custom_profile_path,
             feedback_label: profile.feedback.label(),
-            pad_mode_label: self.config.midi_pad_mode.label(),
-            pickup: self.config.midi_pickup,
+            pad_mode_label: self.config().midi_pad_mode.label(),
+            pickup: self.config().midi_pickup,
             recording: self.midi().recording(),
             cc_last_recorded: self.midi_cc_last_recorded().map(str::to_owned),
             learn_target: self.midi().learn_target().map(|t| t.default_label()),
-            user_mapping_count: self.config.midi_mappings.len(),
+            user_mapping_count: self.config().midi_mappings.len(),
             device_rows,
             pads,
             macros,
@@ -712,11 +712,11 @@ impl App {
             active_out_info.map_or(0, |d| d.channels)
         };
 
-        let output_value = match &self.config.audio_output_device {
+        let output_value = match &self.config().audio_output_device {
             Some(name) => name.clone(),
             None => "System Default".into(),
         };
-        let output_detail = match (self.config.audio_output_device.as_deref(), active_output) {
+        let output_detail = match (self.config().audio_output_device.as_deref(), active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
                     format!("Active: {active} · {active_out_ch} ch")
@@ -773,10 +773,10 @@ impl App {
             AudioInputStatus::Inactive
         };
         let rt_latency_ms =
-            inp.round_trip_latency_ms(health, sample_rate, self.config.audio_input_latency_ms);
+            inp.round_trip_latency_ms(health, sample_rate, self.config().audio_input_latency_ms);
 
         let input_value = self
-            .config
+            .config()
             .audio_input_device
             .clone()
             .unwrap_or_else(|| "None".into());
@@ -799,17 +799,17 @@ impl App {
             )
         };
 
-        let input_mode_value = self.config.audio_input_mode.label().to_string();
+        let input_mode_value = self.config().audio_input_mode.label().to_string();
         let input_mode_detail = "Stereo 1+2, mono channel 1 or mono channel 2".to_string();
 
-        let input_monitor_value = self.config.audio_input_monitor.label().to_string();
+        let input_monitor_value = self.config().audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
             "Live monitoring is active".to_string()
         } else {
             "Auto monitors the input only while armed".to_string()
         };
 
-        let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
+        let latency_trim_value = format!("{:+.1} ms", self.config().audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
                 format!("Est. round-trip {rt:.1} ms")
@@ -817,7 +817,7 @@ impl App {
             None => "Manual offset on top of hardware buffer latency".into(),
         };
 
-        let rate_value = match self.config.audio_sample_rate {
+        let rate_value = match self.config().audio_sample_rate {
             Some(sr) => format_sample_rate(sr),
             None => "Auto (Device)".into(),
         };
@@ -828,11 +828,11 @@ impl App {
         };
 
         let effective_frames = self
-            .config
+            .config()
             .audio_buffer_size
             .or_else(|| (buffer_frames > 0).then_some(buffer_frames))
             .unwrap_or_else(|| default_auto_buffer_frames(latency_sr));
-        let buffer_value = match self.config.audio_buffer_size {
+        let buffer_value = match self.config().audio_buffer_size {
             Some(frames) => format_buffer_latency(frames, latency_sr),
             None => format!(
                 "Auto ({})",
@@ -854,38 +854,39 @@ impl App {
                     AudioDeckRow::Output => (
                         output_value.clone(),
                         output_detail.clone(),
-                        active_output.is_some() || self.config.audio_output_device.is_some(),
+                        active_output.is_some() || self.config().audio_output_device.is_some(),
                     ),
                     AudioDeckRow::Input => (
                         input_value.clone(),
                         input_detail.clone(),
                         input_status == AudioInputStatus::Running
-                            || self.config.audio_input_device.is_some(),
+                            || self.config().audio_input_device.is_some(),
                     ),
                     AudioDeckRow::InputMode => (
                         input_mode_value.clone(),
                         input_mode_detail.clone(),
-                        self.config.audio_input_device.is_some(),
+                        self.config().audio_input_device.is_some(),
                     ),
                     AudioDeckRow::InputMonitor => (
                         input_monitor_value.clone(),
                         input_monitor_detail.clone(),
-                        inp.monitoring || self.config.audio_input_monitor != InputMonitorMode::Off,
+                        inp.monitoring
+                            || self.config().audio_input_monitor != InputMonitorMode::Off,
                     ),
                     AudioDeckRow::LatencyTrim => (
                         latency_trim_value.clone(),
                         latency_trim_detail.clone(),
-                        self.config.audio_input_latency_ms.abs() > 0.01,
+                        self.config().audio_input_latency_ms.abs() > 0.01,
                     ),
                     AudioDeckRow::SampleRate => (
                         rate_value.clone(),
                         rate_detail.clone(),
-                        sample_rate > 0 || self.config.audio_sample_rate.is_some(),
+                        sample_rate > 0 || self.config().audio_sample_rate.is_some(),
                     ),
                     AudioDeckRow::BufferSize => (
                         buffer_value.clone(),
                         buffer_detail.clone(),
-                        buffer_frames > 0 || self.config.audio_buffer_size.is_some(),
+                        buffer_frames > 0 || self.config().audio_buffer_size.is_some(),
                     ),
                     AudioDeckRow::AudioPanic => (
                         "Silence All".into(),
@@ -961,7 +962,7 @@ impl App {
             active_input: inv
                 .active_input
                 .clone()
-                .or_else(|| self.config.audio_input_device.clone()),
+                .or_else(|| self.config().audio_input_device.clone()),
             sample_rate: in_sr,
             channels: in_ch,
             buffer_frames: in_buf,
@@ -974,8 +975,8 @@ impl App {
             ],
             clipped: inp.clipped,
             digital_silence: inp.digital_silence,
-            mode_label: self.config.audio_input_mode.label(),
-            monitor_label: self.config.audio_input_monitor.label(),
+            mode_label: self.config().audio_input_mode.label(),
+            monitor_label: self.config().audio_input_monitor.label(),
             monitoring: inp.monitoring,
             capture_phase: cap_phase,
             captured_sec,
@@ -985,7 +986,7 @@ impl App {
                 .dropped_frames
                 .max(inp.dropped_frames),
             round_trip_latency_ms: rt_latency_ms,
-            latency_trim_ms: self.config.audio_input_latency_ms,
+            latency_trim_ms: self.config().audio_input_latency_ms,
             last_error: inv.input_last_error.clone(),
         };
 

@@ -1,5 +1,6 @@
 //! Shared filterable list cursor (`FilterPicker`) and non-destructive live preview
 //! snapshot engine (`PreviewSession<T>`) composed by `PresetBrowserState` and `GrooveBrowserState`.
+use crate::commands::dialog;
 use crate::document::Document;
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::{App, ScoreWindow};
@@ -64,22 +65,22 @@ impl FilterInput {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
                 KeyCode::Char('c' | 'C') if !repeat => Action(CancelBrowser),
-                KeyCode::Char('u') if self.searching() => Query(String::new()),
+                crate::commands::CLEAR_TEXT if self.searching() => Query(String::new()),
                 _ => Action(Ignored),
             };
         }
         let last = || count().saturating_sub(1);
         match key.code {
-            KeyCode::Up => Select(cursor.saturating_sub(1)),
-            KeyCode::Down => Select(cursor.saturating_add(1).min(last())),
+            dialog::PREVIOUS => Select(cursor.saturating_sub(1)),
+            dialog::NEXT => Select(cursor.saturating_add(1).min(last())),
             KeyCode::PageUp => Select(cursor.saturating_sub(page)),
             KeyCode::PageDown => Select(cursor.saturating_add(page).min(last())),
             KeyCode::End => Select(last()),
             KeyCode::Home => Select(0),
-            KeyCode::Esc if self.searching() => Query(self.before.take().unwrap_or_default()),
-            KeyCode::Esc if !query.is_empty() => Query(String::new()),
-            KeyCode::Esc => Action(CancelBrowser),
-            KeyCode::Enter | KeyCode::Tab if self.searching() => {
+            dialog::CANCEL if self.searching() => Query(self.before.take().unwrap_or_default()),
+            dialog::CANCEL if !query.is_empty() => Query(String::new()),
+            dialog::CANCEL => Action(CancelBrowser),
+            dialog::ACCEPT | dialog::ADVANCE if self.searching() => {
                 self.finish_search();
                 Action(Ignored)
             }
@@ -96,14 +97,14 @@ impl FilterInput {
                 Query(updated)
             }
             _ if self.searching() => Action(Ignored),
-            KeyCode::Char('/') if !repeat => {
+            dialog::FILTER if !repeat => {
                 self.begin_search(query);
                 Action(SearchStarted)
             }
             KeyCode::Char('0') => Select(0),
             KeyCode::Char('G' | '$') => Select(last()),
-            KeyCode::Char(' ') if !repeat => Action(ToggleTransport),
-            KeyCode::Enter if !repeat => Action(CommitBrowser),
+            crate::commands::browser::PLAY if !repeat => Action(ToggleTransport),
+            dialog::ACCEPT if !repeat => Action(CommitBrowser),
             _ => Action(Unhandled),
         }
     }

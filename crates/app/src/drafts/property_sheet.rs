@@ -153,7 +153,7 @@ impl App {
     pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
         let origin = Some(self.navigation());
         self.clear_browser();
-        self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        self.input.enter_studio();
         self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
             draft, origin,
         )));
@@ -178,20 +178,20 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let choice = match key.code {
-                    KeyCode::Down => {
+                    crate::commands::dialog::NEXT => {
                         *cursor = (*cursor + 1).min(CREATE_CHOICES.len() - 1);
                         None
                     }
-                    KeyCode::Up => {
+                    crate::commands::dialog::PREVIOUS => {
                         *cursor = cursor.saturating_sub(1);
                         None
                     }
-                    KeyCode::Enter => Some(CREATE_CHOICES[*cursor].0),
+                    crate::commands::dialog::ACCEPT => Some(CREATE_CHOICES[*cursor].0),
                     KeyCode::Char(c) => CREATE_CHOICES
                         .iter()
                         .find(|(k, _, _)| k.eq_ignore_ascii_case(&c))
                         .map(|(k, _, _)| *k),
-                    KeyCode::Esc => {
+                    crate::commands::dialog::CANCEL => {
                         self.cancel_workflow_origin();
                         None
                     }
@@ -216,9 +216,7 @@ impl App {
                     let target = submission.target;
                     match self.commit_authoring(submission) {
                         Ok(outcome) => {
-                            if self.is_authoring() {
-                                self.overlays.pop();
-                            }
+                            self.overlays.close_properties();
                             if let Some(id) = target {
                                 if self.focused_deck_kind() != Some(DeckKind::Pattern)
                                     && !(self.graph_focused()
@@ -238,7 +236,7 @@ impl App {
                             {
                                 draft.set_error(message.clone());
                             }
-                            self.status = message;
+                            self.feedback.show(message);
                             Ok(Outcome::default())
                         }
                     }

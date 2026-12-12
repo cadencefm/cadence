@@ -28,10 +28,10 @@ impl PerformanceOp {
         match self {
             Self::BeginMacroAssignment(index) => {
                 let out = Self::SelectMacro { index }.dispatch(app)?;
-                app.status = format!(
+                app.feedback.show(format!(
                     "Drag to a dial or fader to assign M{}",
                     usize::from(index) + 1
-                );
+                ));
                 Ok(out)
             }
             Self::JamKey(key) => {
@@ -42,7 +42,7 @@ impl PerformanceOp {
                 let lane = app.lane_layer().context("Lane layer closed")?;
                 let entry = app.lane_launch_at(lane, slot)?;
                 let result = app.launch(lane, entry, None)?;
-                app.input.lane_layer = None;
+                app.input.take_lane_layer();
                 Ok(result)
             }
             Self::LaunchBankSection { index } => {
@@ -60,26 +60,23 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::LaunchBankSlot { lane_idx, slot_idx } => {
-                let Some((lane_id, entry)) = app
-                    .doc
-                    .project()
-                    .lanes
-                    .get(lane_idx)
-                    .map(|lane| (lane.id, lane.launch.get(slot_idx).copied()))
-                else {
-                    return Ok(Outcome::default());
-                };
-                app.workspace.view_mut().bank_lane_follow_selection = false;
-                app.select_bank_slot(lane_idx, slot_idx);
-                if let Some(entry) = entry {
-                    return app.launch(lane_id, entry, None);
+                let selected = app.focus_bank_part(crate::workspace::BankTarget::Click {
+                    lane: lane_idx,
+                    slot: slot_idx,
+                });
+                if let Some(crate::workspace::BankSlot {
+                    lane,
+                    entry: Some(entry),
+                    ..
+                }) = selected
+                {
+                    return app.launch(lane, entry, None);
                 }
                 Ok(Outcome::default())
             }
             Self::SelectBankMaterial { index, open } => {
-                app.workspace.view_mut().bank_material_active = true;
-                app.workspace.view_mut().bank_material_follow_selection = false;
                 if let Some(node_id) = app.visible_nodes().get(index).map(|n| n.id) {
+                    app.workspace.pick_bank_material();
                     if open {
                         app.select_node(node_id)?;
                     } else {
@@ -94,21 +91,13 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::SelectMacroBinding { index, binding } => {
-                let slot = usize::from(index).min(MAX_PROJECT_MACROS - 1);
-                app.workspace.view_mut().macro_cursor = slot;
-                let count = app
-                    .doc
-                    .project()
-                    .macro_control(slot as u8)
-                    .map_or(0, |m| m.bindings.len());
-                app.workspace.view_mut().macro_binding_cursor =
-                    (count > 0).then(|| binding.min(count - 1));
+                app.workspace
+                    .focus_macro(app.doc.project(), usize::from(index), Some(binding));
                 Ok(Outcome::default())
             }
             Self::ActivateMacroFocused => app.activate_macro_focused(),
             Self::SetMacroStripScroll(first) => {
-                app.workspace.view_mut().macro_strip_scroll =
-                    Some(first.min(cadence_core::macros::MAX_PROJECT_MACROS.saturating_sub(1)));
+                app.workspace.scroll_macro_strip(first);
                 Ok(Outcome::default())
             }
             Self::SelectTakeBar {
@@ -127,12 +116,12 @@ impl PerformanceOp {
                     .select_take_range(start_bar, end_bar, total_bars)
                 {
                     let count = b1 - b0 + 1;
-                    app.status = format!(
+                    app.feedback.show(format!(
                         "Selected {count} take bar{} ({}–{})",
                         if count == 1 { "" } else { "s" },
                         b0 + 1,
                         b1 + 1
-                    );
+                    ));
                 }
                 Ok(Outcome::default())
             }

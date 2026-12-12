@@ -349,8 +349,8 @@ impl App {
         if let Some(p) = &placed {
             self.set_arrange_cursor(None, p.start_step);
         }
-        self.workspace.score_state_mut().inline_focus =
-            crate::layout::ScoreInlineFocus::Section(section_id);
+        self.workspace
+            .set_score_inline(crate::layout::ScoreInlineFocus::Section(section_id));
         let detail = Detail::Orbit(instance_id);
         if focus {
             self.show_detail(detail);
@@ -363,7 +363,7 @@ impl App {
 
     /// Active Jam/Alt bank index clamped to the project's current bank count.
     pub(crate) fn clamped_bank(&self) -> usize {
-        self.input.bank.min(self.jam_bank_count().saturating_sub(1))
+        self.input.bank(self.jam_bank_count())
     }
 
     /// Whether the number row has sections to address.
@@ -515,15 +515,14 @@ impl App {
         }
         let now = self.session.performance().next_step;
         if !self.session.performance().playing {
-            self.workspace.arrange_mut().step = target.start_step;
-            self.select_at_cursor();
+            self.move_score_cursor(None, target.start_step);
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
             self.session
                 .replace_timeline(segment, &format!("section {}", target.name));
             self.session.seek(now);
             self.refresh_audio()?;
-            self.status = format!("{} · Space plays it", target.name);
+            self.feedback.show(target.name.clone());
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: now });
             return Ok(out);
@@ -582,7 +581,7 @@ impl App {
         let bar_map = self.doc.project().bar_map();
         let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
         let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
-        self.status = if boundary.is_some() || again {
+        self.feedback.show(if boundary.is_some() || again {
             format!("{} at bar {bar}", target.name)
         } else {
             match key_hint {
@@ -592,7 +591,7 @@ impl App {
                 ),
                 None => format!("{} at bar {bar} · repeat for bar {next_bar}", target.name,),
             }
-        };
+        });
         out.changed = true;
         Ok(out)
     }
@@ -616,14 +615,14 @@ impl App {
     pub(crate) fn request_delete_section(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.section_delete_summary(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteSection(id));
-        self.status = format!("{msg} y confirm · Esc cancel");
+        self.feedback.show(msg);
         Ok(Outcome::default())
     }
 
     pub(crate) fn delete_section_confirmed(&mut self, id: Id) -> Result<Outcome> {
         let name = self.section(id).context("Section missing")?.name.clone();
         let out = self.commit_edit(Edit::RemoveSection { id })?;
-        self.status = format!("Deleted section '{name}' · Cmd/Ctrl+Z undoes");
+        self.feedback.show(format!("Deleted section '{name}'"));
         Ok(out)
     }
 
@@ -690,13 +689,13 @@ impl App {
             .clone();
         instance.overrides.push(own_item);
         let label = format!(
-            "{subject} is this {}'s own here · edits stay on this instance · Scope or x reverts to every {}",
+            "{subject} is this {}'s own here · edits stay on this instance · Revert to share with every {}",
             placed.name, placed.name
         );
         let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
         self.workspace.select_placement(Some(own_id));
-        self.workspace.score_state_mut().inline_focus =
-            crate::layout::ScoreInlineFocus::Placement(own_id);
+        self.workspace
+            .set_score_inline(crate::layout::ScoreInlineFocus::Placement(own_id));
         self.select_at_cursor();
         Ok(out)
     }
@@ -718,7 +717,7 @@ impl App {
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let status = format!(
-            "Reverted this {}'s {} · every {} plays here again · Cmd/Ctrl+Z undoes",
+            "Reverted this {}'s {} · every {} plays here again",
             placed.name, subject, placed.name
         );
         let out = self.commit(
@@ -739,11 +738,11 @@ impl App {
             .map(cadence_core::material::Played::id);
         if let Some(next_id) = revealed {
             self.workspace.select_placement(Some(next_id));
-            self.workspace.score_state_mut().inline_focus =
-                crate::layout::ScoreInlineFocus::Placement(next_id);
+            self.workspace
+                .set_score_inline(crate::layout::ScoreInlineFocus::Placement(next_id));
         }
         self.select_at_cursor();
-        self.status = status;
+        self.feedback.show(status);
         Ok(out)
     }
 
@@ -766,7 +765,7 @@ impl App {
     pub(crate) fn block_reach(&self, home: Home) -> Option<String> {
         let name = self.placed_section_of(home)?.name;
         Some(if matches!(home, Home::Instance(_)) {
-            format!("This block is this {name}'s own · changes stay here · Scope or x reverts to every {name}")
+            format!("This block is this {name}'s own · changes stay here · Revert to share with every {name}")
         } else {
             format!("This block is {name}'s · changes reach every {name} · Scope row makes it this one's")
         })
@@ -897,11 +896,11 @@ impl App {
         if taken == 0 && existing.is_some() {
             let bar_map = project.bar_map();
             self.select_at_cursor();
-            self.status = format!(
+            self.feedback.show(format!(
                 "{} already owns everything heard in {}",
                 definition.name,
                 existing.map_or_else(String::new, |placed| placed.bars_label(&bar_map))
-            );
+            ));
             return Ok(Outcome::default());
         }
         let name = definition.name.clone();
@@ -920,11 +919,11 @@ impl App {
         }
         let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
-        self.status = format!(
+        self.feedback.show(format!(
             "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
             if lanes_taken == 1 { "" } else { "s" },
             if instances == 1 { "" } else { "s" },
-        );
+        ));
         Ok(out)
     }
 
@@ -993,7 +992,7 @@ impl App {
         let left = project.instances_of(section).len() - 1;
         let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
-        self.status = format!(
+        self.feedback.show(format!(
             "{} are the song's own again · {} is placed {left} time{}",
             {
                 let mut bars = placed.bars_label(&bar_map);
@@ -1004,7 +1003,7 @@ impl App {
             },
             definition.name,
             if left == 1 { "" } else { "s" },
-        );
+        ));
         Ok(out)
     }
 
@@ -1012,10 +1011,10 @@ impl App {
     pub(super) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
         let section = self
             .section_at_cursor()
-            .context("No section under the cursor · press nt to add one")?;
+            .context("No section under the cursor")?;
         let out = self.activate_loop(section.region())?;
         if self.session.performance().pending_timeline().is_none() {
-            self.status = format!("Looping {}", section.name);
+            self.feedback.show(format!("Looping {}", section.name));
         }
         Ok(out)
     }
@@ -1221,8 +1220,8 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Select the last lane (Lane 12, index 11) in Bank 1.
-        app.workspace.view_mut().bank_lane_idx = 11;
-        assert_eq!(app.workspace.view().bank_lane_idx, 11);
+        app.select_bank_slot(11, 0);
+        assert_eq!(app.bank_ui().lane_index(), 11);
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
         app.open_deck(DeckKind::Bank).unwrap();
         let frame1 = app.frame_view(&snap, "");
@@ -1242,8 +1241,8 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Select Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.workspace.view_mut().bank_lane_idx = 10;
-        assert_eq!(app.workspace.view().bank_lane_idx, 10);
+        app.select_bank_slot(10, 0);
+        assert_eq!(app.bank_ui().lane_index(), 10);
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.play_bank_lanes().len(), 2);

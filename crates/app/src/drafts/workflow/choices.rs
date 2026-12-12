@@ -297,7 +297,7 @@ impl WorkflowDraft {
                 None,
                 default_label.into(),
                 format!(
-                    "init · neutral {} Rack template · A auditions",
+                    "init · neutral {} Rack template",
                     sound.rack_template.label()
                 ),
                 None,
@@ -307,7 +307,7 @@ impl WorkflowDraft {
                 out.item(
                     None,
                     preset.name.clone(),
-                    format!("{} · {cat} preset · A auditions", preset.id),
+                    format!("{} · {cat} preset", preset.id),
                     Some(preset.id.clone()),
                 );
             }
@@ -357,7 +357,7 @@ impl WorkflowDraft {
             out.shortcut(
                 'b',
                 "Blank Kit",
-                "Empty sample-based multi-zone Kit Rack · add zones via C or Cmd/Ctrl+B",
+                "Empty multi-zone kit · add a sample to create a zone",
                 KitSourceChoice::Blank,
             );
             out.shortcut(

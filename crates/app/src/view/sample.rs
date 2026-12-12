@@ -2,7 +2,6 @@
 use super::*;
 use crate::sample_deck::{
     active_slice_index_for_cursor, effective_sampler_bounds, format_sample_time, is_wav_locator,
-    sample_deck_window_with_follow,
 };
 use crate::SampleToolbarField;
 use cadence_core::dsp::{
@@ -239,7 +238,7 @@ impl App {
             .inventory
             .active_input
             .clone()
-            .or_else(|| self.config.audio_input_device.clone())
+            .or_else(|| self.config().audio_input_device.clone())
             .unwrap_or_else(|| "Audio Input".into());
         Some(Box::new(SampleRecordMonitorView {
             phase,
@@ -251,12 +250,12 @@ impl App {
             input_mode: if input_running {
                 inp.mode
             } else {
-                self.config.audio_input_mode
+                self.config().audio_input_mode
             },
             monitor_mode: if input_running {
                 inp.monitor_mode
             } else {
-                self.config.audio_input_monitor
+                self.config().audio_input_monitor
             },
             monitoring: inp.monitoring,
             peak_left: inp.peak[0],
@@ -288,11 +287,7 @@ impl App {
         ui: &crate::SampleDeckUiState,
         snapshot: &AudioSnapshot,
     ) -> SampleDeckView {
-        let v_zoom = crate::state::sanitize_zoom(
-            ui.v_zoom,
-            crate::state::SAMPLE_V_ZOOM_MIN,
-            crate::state::SAMPLE_V_ZOOM_MAX,
-        );
+        let v_zoom = ui.v_zoom();
         let rack = self.rack(rack_id);
         let zone = rack.and_then(|r| r.voice_patch()?.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
@@ -369,11 +364,11 @@ impl App {
                 crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
-                toolbar_field: ui.toolbar_field,
-                sensitivity: ui.sensitivity,
-                min_gap_ms: ui.min_gap_ms,
-                grid_divisions: ui.grid_divisions,
-                snap_zero: ui.snap_zero,
+                toolbar_field: ui.toolbar_field(),
+                sensitivity: ui.sensitivity(),
+                min_gap_ms: ui.min_gap_ms(),
+                grid_divisions: ui.grid_divisions(),
+                snap_zero: ui.snap_zero(),
                 record_monitor,
             };
         };
@@ -426,11 +421,11 @@ impl App {
                 crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
-                toolbar_field: ui.toolbar_field,
-                sensitivity: ui.sensitivity,
-                min_gap_ms: ui.min_gap_ms,
-                grid_divisions: ui.grid_divisions,
-                snap_zero: ui.snap_zero,
+                toolbar_field: ui.toolbar_field(),
+                sensitivity: ui.sensitivity(),
+                min_gap_ms: ui.min_gap_ms(),
+                grid_divisions: ui.grid_divisions(),
+                snap_zero: ui.snap_zero(),
                 record_monitor,
             };
         };
@@ -444,15 +439,9 @@ impl App {
             smp.loop_end
                 .clamp(loop_start.saturating_add(1), total_frames)
         };
-        let cursor_frame = ui.cursor_frame.min(total_frames.saturating_sub(1));
-        let zoom = ui.zoom;
-        let prev_start = ui.view_start_frame;
-        let (view_start_frame, view_end_frame) = sample_deck_window_with_follow(
-            ui.view_follow_cursor.then_some(cursor_frame),
-            total_frames,
-            zoom,
-            prev_start,
-        );
+        let cursor_frame = ui.cursor_frame().min(total_frames.saturating_sub(1));
+        let zoom = ui.zoom();
+        let (view_start_frame, view_end_frame) = ui.window(total_frames);
 
         let waveform = self
             .assets
@@ -560,11 +549,11 @@ impl App {
             crop_range_label,
             slices,
             active_slice_idx,
-            toolbar_field: ui.toolbar_field,
-            sensitivity: ui.sensitivity,
-            min_gap_ms: ui.min_gap_ms,
-            grid_divisions: ui.grid_divisions,
-            snap_zero: ui.snap_zero,
+            toolbar_field: ui.toolbar_field(),
+            sensitivity: ui.sensitivity(),
+            min_gap_ms: ui.min_gap_ms(),
+            grid_divisions: ui.grid_divisions(),
+            snap_zero: ui.snap_zero(),
             record_monitor,
         }
     }

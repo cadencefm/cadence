@@ -8,7 +8,6 @@
 mod binding;
 use crate::document::CoalesceKey;
 use crate::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId, WorkspacePreset};
-use crate::sample_deck::{sample_deck_window, SAMPLE_MIN_VISIBLE_FRAMES};
 use crate::*;
 pub use binding::{BindingSource, BindingTarget};
 use cadence_core::macros::MAX_PROJECT_MACROS;
@@ -219,17 +218,17 @@ mod tests;
 
 impl App {
     pub fn pointer_drag_session(&self) -> PointerDragSession {
-        self.input.drag
+        self.input.drag()
     }
 
     /// Begin a new undo group, distinct from any previous drag on the same control.
     pub fn begin_pointer_drag(&mut self) {
-        self.input.drag.begin();
+        self.input.begin_drag();
         self.doc.break_coalesce();
     }
 
     pub fn end_pointer_drag(&mut self) {
-        self.input.drag.end();
+        self.input.end_drag();
         self.doc.break_coalesce();
     }
 

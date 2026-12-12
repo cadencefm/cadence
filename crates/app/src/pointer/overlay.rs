@@ -153,18 +153,7 @@ impl OverlayOp {
                     Ok(Outcome::default())
                 }
             }
-            ActiveOverlay::Browser(_) => {
-                if row >= app.assets.library.filtered_count() {
-                    return Ok(Outcome::default());
-                }
-                app.assets.library.cursor = row;
-                app.refresh_browser_selection(false)?;
-                if activate {
-                    app.accept_browser_selection()
-                } else {
-                    Ok(app.stop_preview_audition_silent())
-                }
-            }
+            ActiveOverlay::Browser(_) => app.select_browser_row(row, activate),
             ActiveOverlay::PresetBrowser(_) => {
                 if !app
                     .overlays
@@ -194,7 +183,7 @@ impl OverlayOp {
                 }
             }
             ActiveOverlay::Settings => {
-                let Some(target) = app.overlays.settings.select(&app.config, row) else {
+                let Some(target) = app.overlays.select_setting(app.preferences.get(), row) else {
                     return Ok(Outcome::default());
                 };
                 if activate {
@@ -247,14 +236,9 @@ impl OverlayOp {
                 let count = app
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
-                if row < count {
-                    app.workspace.arrange_mut().source_cursor = row;
-                    if activate {
-                        return app.handle_arrangement_inspection(KeyEvent::new(
-                            KeyCode::Enter,
-                            KeyModifiers::NONE,
-                        ));
-                    }
+                if app.workspace.select_source_row(row, count) && activate {
+                    return app
+                        .run_provenance_action(crate::commands::dialog::ProvenanceAction::Source);
                 }
                 Ok(Outcome::default())
             }
@@ -294,7 +278,7 @@ impl OverlayOp {
         };
         match top {
             ActiveOverlay::Settings => {
-                let Some(target) = app.overlays.settings.select(&app.config, row) else {
+                let Some(target) = app.overlays.select_setting(app.preferences.get(), row) else {
                     return Ok(Outcome::default());
                 };
                 if matches!(target, crate::SettingsRowTarget::Core(_)) {
@@ -323,7 +307,7 @@ impl OverlayOp {
         match top {
             ActiveOverlay::Browser(_) => {
                 if let Some(b) = app.overlays.browser_mut() {
-                    b.input.begin_search(&app.assets.library.query);
+                    b.input.begin_search(app.assets.sample_query());
                 }
             }
             ActiveOverlay::PresetBrowser(_) => {
@@ -339,6 +323,7 @@ impl OverlayOp {
             ActiveOverlay::Picker(_) => {
                 if let Some(picker) = app.overlays.picker_mut() {
                     picker.begin_search();
+                    app.feedback.show(picker.choice_status());
                 }
             }
             ActiveOverlay::Card {
@@ -542,11 +527,11 @@ mod tests {
         app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
 
         app.browse_samples().unwrap();
-        let count = app.assets.library.filtered_count();
-        let cursor = app.assets.library.cursor;
+        let count = app.assets.filtered_sample_count();
+        let cursor = app.assets.sample_cursor();
         reject_row(&mut app, count);
         assert!(app.is_sample_browser());
-        assert_eq!(app.assets.library.cursor, cursor);
+        assert_eq!(app.assets.sample_cursor(), cursor);
         assert!(!app.browser_accept_pending());
     }
 

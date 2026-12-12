@@ -42,8 +42,7 @@ pub struct BankSectionItem {
     pub staged: bool,
 }
 
-/// Number of launch slots displayed per lane window in the Bank deck (scrolling across up to
-/// `MAX_LANE_LAUNCHABLES = 32` slots as `bank_launch_idx` moves).
+/// Number of launch cards in the sliding window projected for each Bank lane.
 pub const BANK_VISIBLE_LAUNCH_SLOTS: usize = 9;
 
 #[derive(Clone, Debug)]
@@ -154,11 +153,8 @@ impl App {
             .collect();
 
         let bank_lanes = self.play_bank_lanes();
-        let selected_lane_idx = self
-            .workspace
-            .view()
-            .bank_lane_idx
-            .min(project.lanes.len().saturating_sub(1));
+        let bank = self.bank_ui();
+        let selected_lane_idx = bank.lane_index();
         let mut lanes = Vec::with_capacity(project.lanes.len());
         let sheets = project.sheets();
         for (index, lane) in project.lanes.iter().enumerate() {
@@ -185,18 +181,12 @@ impl App {
             let total_launches = all_launch.len();
             let launch_window_start = if total_launches <= BANK_VISIBLE_LAUNCH_SLOTS {
                 0
-            } else if !self.workspace.view().bank_part_follow_selection {
-                self.workspace
-                    .view()
-                    .bank_part_scroll
+            } else if !bank.follows_parts() {
+                bank.part_scroll()
                     .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else if index == selected_lane_idx {
-                let sel = self
-                    .workspace
-                    .view()
-                    .bank_launch_idx
-                    .min(total_launches.saturating_sub(1));
-                sel.saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
+                bank.slot_index()
+                    .saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
                     .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
@@ -317,15 +307,15 @@ impl App {
             zoomed: self.layout().zoomed(),
             staging_count: self.staging().map(<[_]>::len),
             selected_lane_idx,
-            selected_launch_idx: self.workspace.view().bank_launch_idx,
-            section_scroll: self.workspace.view().bank_section_scroll,
-            section_follow_active: self.workspace.view().bank_section_follow_active,
-            part_scroll: self.workspace.view().bank_part_scroll,
-            part_follow_selection: self.workspace.view().bank_part_follow_selection,
-            material_scroll: self.workspace.view().bank_material_scroll,
-            material_follow_selection: self.workspace.view().bank_material_follow_selection,
-            lane_scroll: self.workspace.view().bank_lane_scroll,
-            lane_follow_selection: self.workspace.view().bank_lane_follow_selection,
+            selected_launch_idx: bank.slot_index(),
+            section_scroll: bank.section_scroll(),
+            section_follow_active: bank.follows_sections(),
+            part_scroll: bank.part_scroll(),
+            part_follow_selection: bank.follows_parts(),
+            material_scroll: bank.material_scroll(),
+            material_follow_selection: bank.follows_material(),
+            lane_scroll: bank.lane_scroll(),
+            lane_follow_selection: bank.follows_lanes(),
             search_query: self.search_line().map(str::to_owned),
             section_bank,
             section_bank_count,

@@ -376,7 +376,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
                 };
                 let r = Rect::new(x0 + 1.5, block_y, (x1 - x0 - 3.0).max(4.0), block_h);
                 let pcol = theme.track_color(pl.node_id as usize);
-                let pl_sel = pl.selected || view.selected_placements.binary_search(&pl.id).is_ok();
+                let pl_sel=pl.selected;
                 let text_col = if pl.is_silence {
                     let (fill_top, fill_bot, border, fg) = if is_arr {
                         (

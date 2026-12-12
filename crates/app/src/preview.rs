@@ -39,7 +39,6 @@ pub(crate) enum PreviewAuditionTarget {
 pub(crate) struct PreviewAuditionState {
     pub(crate) target: PreviewAuditionTarget,
     pub(crate) badge_label: String,
-    pub(crate) status_banner: String,
     pub(crate) expected_generation: Option<u32>,
     pub(crate) observed_by_engine: bool,
     pub(crate) start_snapshot_generation: u32,
@@ -63,10 +62,8 @@ impl App {
     }
 
     fn observe_preview_audition(&mut self, snapshot: &cadence_core::runtime::AudioSnapshot) {
-        if let Some(banner) = self.session.observe_audition_snapshot(snapshot) {
-            if !banner.is_empty() && self.status == banner {
-                self.status.clear();
-            }
+        if self.session.observe_audition_snapshot(snapshot) {
+            self.feedback.finish_preview();
         }
     }
 
@@ -79,10 +76,8 @@ impl App {
 
     /// Clear pending UI preview state when the audio host fails to enqueue an audition command.
     pub fn clear_failed_preview_audition(&mut self) {
-        if let Some(preview) = self.session.take_preview_audition() {
-            if !preview.status_banner.is_empty() && self.status == preview.status_banner {
-                self.status.clear();
-            }
+        if self.session.take_preview_audition().is_some() {
+            self.feedback.finish_preview();
         }
     }
 
@@ -102,14 +97,15 @@ impl App {
     /// while preserving song transport and any active pattern audition.
     pub(crate) fn stop_preview_audition(&mut self) -> Outcome {
         let out = self.stop_preview_audition_silent();
-        self.status = "Stopped audition".into();
+        self.feedback.show("Stopped audition".into());
         out
     }
 
     /// Stop off-timeline preview audition and cancel pending browser audition without
-    /// overwriting `self.status`.
+    /// clearing unrelated feedback.
     pub(crate) fn stop_preview_audition_silent(&mut self) -> Outcome {
         self.session.clear_preview_audition();
+        self.feedback.finish_preview();
         self.stop_pending_browser_audition();
         Outcome {
             audition: Some(AuditionCommand::Stop),
@@ -132,11 +128,8 @@ impl App {
         badge_label: String,
         status_banner: String,
     ) {
-        self.session
-            .begin_preview_audition(target, badge_label, status_banner.clone());
-        if !status_banner.is_empty() {
-            self.status = status_banner;
-        }
+        self.session.begin_preview_audition(target, badge_label);
+        self.feedback.preview(status_banner);
     }
 
     /// Toggle an off-timeline Voice Rack note preview (used by Sound Rack, Zones, Preset Browser).
@@ -330,7 +323,7 @@ impl App {
         if self.session.performance().needs_extension() {
             match self.refresh_audio() {
                 Ok(()) => out.changed = true,
-                Err(error) => self.status = format!("Live: {error:#}"),
+                Err(error) => self.feedback.show(format!("Live: {error:#}")),
             }
         }
         self.observe_follow(step);
@@ -540,7 +533,7 @@ impl App {
             ready: self.ready(),
             issues: self.sample_issues().to_vec(),
             required: self.required_sample_issues().into_iter().cloned().collect(),
-            repair: "Select a Voice Rack, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)",
+            repair: "Choose a sample for the Voice Rack in the Sample Browser, then run Reload Project Samples from the Action Palette.",
         }
     }
 
@@ -607,7 +600,8 @@ impl App {
         out.transport.push(TransportIntent::Seek { step: now });
         out.transport.push(TransportIntent::Play { playing });
         let pos = self.doc.project().bar_map().format_pos(step as u64);
-        self.status = format!("Cued {pos} · Score cursor unchanged");
+        self.feedback
+            .show(format!("Cued {pos} · Score cursor unchanged"));
         Ok(out)
     }
 
@@ -625,12 +619,12 @@ impl App {
             if smp.path.is_none() {
                 if zone_count <= 1 {
                     bail!(
-                        "Rack '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
+                        "Rack '{}' has no sample assigned · choose a WAV in the Sample Browser",
                         rack.name
                     );
                 }
                 bail!(
-                    "Rack '{}' zone '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
+                    "Rack '{}' zone '{}' has no sample assigned · choose a WAV in the Sample Browser",
                     rack.name,
                     zone.name
                 );
@@ -686,7 +680,8 @@ impl App {
                 solo: true,
             });
             self.refresh_audio()?;
-            self.status = format!("AUDITION (SOLO) · {length} steps");
+            self.feedback
+                .show(format!("AUDITION (SOLO) · {length} steps"));
             let mut out = self.release_held();
             out.changed = true;
             out.audition = Some(AuditionCommand::Stop);
@@ -706,10 +701,10 @@ impl App {
                 solo: false,
             });
             self.refresh_audio()?;
-            self.status = format!(
+            self.feedback.show(format!(
                 "AUDITION (LIVE) · {length} steps · joins at {}",
                 self.transport_step_position_label(anchor)
-            );
+            ));
             Ok(Outcome {
                 changed: true,
                 audition: Some(AuditionCommand::Stop),
@@ -723,7 +718,7 @@ impl App {
         let had_preview = self.session.take_preview_audition().is_some();
         let Some(aud) = self.session.stop_score_audition() else {
             if had_preview {
-                self.status = "Stopped audition".into();
+                self.feedback.show("Stopped audition".into());
                 return Ok(Outcome {
                     audition: Some(AuditionCommand::Stop),
                     ..Outcome::default()
@@ -739,11 +734,13 @@ impl App {
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step });
-            self.status = "Stopped audition · returned to song".into();
+            self.feedback
+                .show("Stopped audition · returned to song".into());
         } else {
             self.refresh_audio()?;
             out.changed = true;
-            self.status = "Stopped audition · live playback continues".into();
+            self.feedback
+                .show("Stopped audition · live playback continues".into());
         }
         Ok(out)
     }
@@ -767,7 +764,7 @@ impl App {
         if !node_ok || !rack_ok {
             let stopped = self.stop_audition()?;
             out.merge(stopped);
-            self.status = "Edit applied · audition ended".into();
+            self.feedback.show("Edit applied · audition ended".into());
         }
         Ok(())
     }
@@ -817,11 +814,11 @@ mod tests {
 
         app.start_audition_on(node, rack, None).unwrap();
         assert!(
-            app.status.contains("joins at 018.1.1"),
+            app.status().contains("joins at 018.1.1"),
             "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
-            app.status
+            app.status()
         );
-        assert!(app.status.contains("AUDITION (LIVE)"));
+        assert!(app.status().contains("AUDITION (LIVE)"));
     }
 
     #[test]
@@ -836,7 +833,7 @@ mod tests {
         assert!(app.has_preview_audition());
         assert!(app.is_any_auditioning());
         assert!(app.has_pending_or_active_audition());
-        assert!(app.status.contains("Audition"));
+        assert!(app.status().contains("Audition"));
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
         assert!(fv.chrome.audition_badge.is_some());
 
@@ -865,7 +862,7 @@ mod tests {
             ..cadence_core::runtime::AudioSnapshot::default()
         });
         assert!(!app.has_preview_audition());
-        assert!(app.status.is_empty());
+        assert!(app.status().is_empty());
 
         // 5. Pressing A twice on the same target toggles audition off cleanly.
         app.press_keys(["A"]).unwrap();

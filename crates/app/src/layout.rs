@@ -3,12 +3,11 @@
 //! Pure data with zero knowledge of the session or pixel dimensions, so all tiling
 //! operations (`split`, `close`, `resize`, `dock`/`swap`, `pin`/`follow`, `presets`,
 //! and spatial directional focus) are verified independently of rendering.
-mod graph;
-use crate::state::RackUiState;
+use crate::workspace::GraphLensState;
+pub use crate::workspace::GraphViewport;
+use crate::RackUiState;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
-pub use graph::GraphViewport;
-pub(crate) use graph::{GraphLensState, GraphPage};
 
 /// Minimum allowed fraction for either child of a split node.
 pub const MIN_SPLIT_RATIO: f32 = 0.08;
@@ -487,8 +486,9 @@ pub enum ScoreInlineFocus {
 }
 
 /// Each Score tile keeps its own viewport, Compare mode and inline editor.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScoreLensState {
+    pub(crate) position: crate::ArrangeUiState,
     /// Optional explicit page stride override; when `None`, paging uses `arrange_page_steps()`.
     pub page_steps: Option<usize>,
     /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
@@ -512,6 +512,7 @@ pub struct ScoreLensState {
 impl Default for ScoreLensState {
     fn default() -> Self {
         Self {
+            position: Default::default(),
             page_steps: None,
             zoom: 1.0,
             v_zoom: 1.0,
@@ -524,27 +525,13 @@ impl Default for ScoreLensState {
         }
     }
 }
-impl ScoreLensState {
-    pub(crate) fn visible_bars(self, bars: usize, limit: usize) -> usize {
-        let base = bars.min(16).min(limit);
-        let zoom = if self.zoom.is_finite() && self.zoom > 0.0 {
-            self.zoom
-        } else {
-            1.0
-        };
-        ((base as f32 / zoom).round() as usize).clamp(1, limit)
-    }
-    pub(crate) fn effective_zoom(bars: usize, visible: usize) -> f32 {
-        bars.clamp(1, 16) as f32 / visible.max(1) as f32
-    }
-}
-
 /// Self-contained per-tile Lens state owned directly by each [`Tile`].
 ///
 /// Focusing another tile changes only `Layout::focus` — zero stashing or loading into global fields.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeckState {
     pub(crate) position: crate::workspace::MaterialPosition,
+    pub(crate) bloom: crate::workspace::Bloom,
     pub control_cursor: usize,
     horizontal: ZoomScale,
     vertical: ZoomScale,
@@ -555,7 +542,7 @@ pub struct DeckState {
     pub pattern_free_pan: bool,
     /// Sound Rack tiles: self-contained tab, panel slot, zone cursor, and 2D Patchbay state.
     pub rack: RackUiState,
-    pub(crate) sample: crate::state::SampleDeckUiState,
+    pub(crate) sample: crate::SampleDeckUiState,
     /// Material Rack tiles: self-contained tab, stage chain anchor, edit scope, trace, and live monitors.
     pub material: MaterialRackState,
     /// Score tiles: Compare transform overlay and inline contextual bar focus.
@@ -1400,12 +1387,12 @@ impl Layout {
     }
 
     /// Switch a tile's lens kind and target in place.
-    pub fn set_tile_kind(&mut self, tile_id: TileId, kind: DeckKind, target: Target) -> bool {
+    pub(crate) fn replace_deck(&mut self, tile_id: TileId, deck: Deck) -> bool {
         let Some(tile) = self.tile_mut(tile_id) else {
             return false;
         };
-        tile.deck = Deck::new(kind, target);
-        if kind == DeckKind::Arrange {
+        tile.deck = deck;
+        if tile.deck.kind == DeckKind::Arrange {
             tile.show_form = true;
         }
         self.active_preset = None;
@@ -1574,6 +1561,14 @@ impl Layout {
         });
     }
 
+    pub(crate) fn for_each_score_mut(&mut self, mut visit: impl FnMut(&mut ScoreLensState)) {
+        self.root.visit_leaves_mut(&mut |tile| {
+            if tile.deck.kind == DeckKind::Arrange {
+                visit(&mut tile.deck.state.score);
+            }
+        });
+    }
+
     /// Update the target of every unpinned (`Follow`) tile other than the currently focused tile.
     pub fn retarget_unpinned(&mut self, mut resolve: impl FnMut(&Tile) -> Option<Target>) {
         let focus = self.focus;
@@ -1717,6 +1712,9 @@ impl Layout {
                 return;
             };
             if let Some(rack) = project.rack_ref(target) {
+                if let Some(patch) = rack.voice_patch() {
+                    tile.deck.state.rack.repair_voice(patch);
+                }
                 if tile.deck.state.rack.repair_chain_stage(rack) {
                     tile.deck.state.control_cursor = 0;
                 }

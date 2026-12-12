@@ -1,7 +1,7 @@
 //! Standalone Conductor Orbit Lens view model — polyrhythmic concentric phase-ring
 //! projection for an active or pinned Section (or Song span), directly integrated with
 //! Score & Material Rack selection, hover cross-highlighting, and live playheads.
-use crate::layout::{MaterialOccurrence, ScoreInlineFocus};
+use crate::layout::MaterialOccurrence;
 use crate::pointer::HoveredEntity;
 use crate::App;
 use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
@@ -137,37 +137,6 @@ fn evaluate_orbit_window(
 }
 
 impl App {
-    /// Resolve the active section instance ID for a Following `Orbit` Lens.
-    pub(crate) fn active_orbit_instance_id(&self) -> Option<Id> {
-        let placed = self.form();
-        let cur_step = self.workspace.arrange().step;
-        if let ScoreInlineFocus::Section(sec_id) = self.workspace.score_state().inline_focus {
-            if let Some(p) = placed
-                .iter()
-                .find(|p| {
-                    p.section == sec_id
-                        && cur_step >= p.start_step
-                        && cur_step < p.start_step.saturating_add(p.length_steps)
-                })
-                .or_else(|| placed.iter().find(|p| p.section == sec_id))
-            {
-                return Some(p.instance);
-            }
-        }
-        if let Some(pid) = self.selected_placement() {
-            if let Some(block) = self.block(pid) {
-                return self.placed_section_of(block.home).map(|p| p.instance);
-            }
-        }
-        placed
-            .iter()
-            .find(|p| {
-                cur_step >= p.start_step && cur_step < p.start_step.saturating_add(p.length_steps)
-            })
-            .or_else(|| placed.first())
-            .map(|p| p.instance)
-    }
-
     pub(crate) fn build_orbit_view(
         &self,
         target_instance: Option<Id>,

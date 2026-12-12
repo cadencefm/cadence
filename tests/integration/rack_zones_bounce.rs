@@ -105,7 +105,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Adjust MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     let low_midi_row = find_control_index(&app, ZoneControl::LowMidi);
-    app.select_control(low_midi_row);
+    app.set_control_cursor(low_midi_row);
     app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: low_midi_row,
         delta: 1,
@@ -128,9 +128,9 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 49));
     }
     // Adjust Vel Low and Vel High via ValueInput while keeping 0 <= low_vel <= high_vel <= 1.
-    app.select_control(find_control_index(&app, ZoneControl::LowVel));
+    app.set_control_cursor(find_control_index(&app, ZoneControl::LowVel));
     app.press_keys(["Enter", "5", "%", "Enter"]).unwrap();
-    app.select_control(find_control_index(&app, ZoneControl::HighVel));
+    app.set_control_cursor(find_control_index(&app, ZoneControl::HighVel));
     app.press_keys(["Enter", "9", "5", "%", "Enter"]).unwrap();
     // Adjust Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
     let zone0_id = app.voice_patch(kit_id).unwrap().zones[0].id;
@@ -201,7 +201,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     }
 
     // Direct edit via Enter on Name row!
-    app.select_control(find_control_index(&app, ZoneControl::Name));
+    app.set_control_cursor(find_control_index(&app, ZoneControl::Name));
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("SubKick"),
@@ -661,7 +661,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     ));
     assert_eq!(controls[0].display, "(Click Browse…)");
 
-    app.select_control(0);
+    app.set_control_cursor(0);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
     app.press_keys(["Enter"]).unwrap();
@@ -733,7 +733,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         .iter()
         .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))));
 
-    app.select_control(path_idx);
+    app.set_control_cursor(path_idx);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.mode_name(),
@@ -823,7 +823,7 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         zone: zone_id,
         param: cadence_core::rack::ZoneParam::Gain,
     };
-    app.select_control(gain_row);
+    app.set_control_cursor(gain_row);
     app.begin_pointer_drag();
     let base_norm = app.read_param_normalized(gain_addr).unwrap();
     for step in 1..=5 {
@@ -951,15 +951,13 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     assert!(
         app.assets()
-            .library
-            .visible_entries()
+            .visible_samples()
             .any(|(_, e)| e.path.ends_with(req.output_path.file_name().unwrap())),
         "Newly bounced WAV must be registered in SampleLibrary"
     );
     assert!(
         app.assets()
-            .library
-            .visible_entries()
+            .visible_samples()
             .all(|(_, e)| e.name != "sneaky_unscanned"),
         "complete_bounce must not trigger a full library.rescan() across unrelated roots"
     );

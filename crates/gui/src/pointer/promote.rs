@@ -670,48 +670,40 @@ impl DragStart<'_> {
             }) => {
                 let px_per_step = arrange_px_per_step(hits, bounds, length_steps, frame);
                 if let Some(arr) = find_arrange_view_for_tile(frame, tile) {
-                    if arr.selected_placements.len() > 1
-                        && arr.selected_placements.binary_search(&placement_id).is_ok()
-                    {
-                        let items = frame.interaction.selected_placements.clone();
-                        if items.len() > 1 {
-                            let origin_row_idx = arr
-                                .lanes
-                                .iter()
-                                .position(|l| {
-                                    l.id == lane_id
-                                        || l.placements.iter().any(|p| p.id == placement_id)
-                                })
-                                .unwrap_or(0);
-                            let origin_primary_lane_idx = arr
-                                .lanes
-                                .get(origin_row_idx)
-                                .and_then(|r| {
-                                    frame.interaction.lanes.iter().position(|&id| id == r.id)
-                                })
-                                .unwrap_or(0);
-                            let origin_row_y = arr
-                                .lanes
-                                .get(origin_row_idx)
-                                .and_then(|r| {
-                                    hits.find_target(HitTarget::Arrange(
-                                        ArrangeHit::LaneTimelineRow { lane_id: r.id },
-                                    ))
-                                })
-                                .map(|e| e.bounds.y);
-                            return Some(ActiveDrag::ArrangeMultiPlacement {
-                                items,
-                                origin_row_idx,
-                                origin_primary_lane_idx,
-                                origin_row_y,
-                                cur_row_y: origin_row_y,
-                                px_per_step,
-                                last_pos: origin,
-                                accum_steps: 0.0,
-                                last_delta: (0, 0),
-                                duplicate_on_drop: press_mods.alt,
-                            });
-                        }
+                    if let Some(items) = arr.drag_group(placement_id, start_step) {
+                        let origin_row_idx = arr
+                            .lanes
+                            .iter()
+                            .position(|l| {
+                                l.id == lane_id || l.placements.iter().any(|p| p.id == placement_id)
+                            })
+                            .unwrap_or(0);
+                        let origin_primary_lane_idx = arr
+                            .lanes
+                            .get(origin_row_idx)
+                            .and_then(|r| frame.interaction.lanes.iter().position(|&id| id == r.id))
+                            .unwrap_or(0);
+                        let origin_row_y = arr
+                            .lanes
+                            .get(origin_row_idx)
+                            .and_then(|r| {
+                                hits.find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+                                    lane_id: r.id,
+                                }))
+                            })
+                            .map(|e| e.bounds.y);
+                        return Some(ActiveDrag::ArrangeMultiPlacement {
+                            items: items.to_vec(),
+                            origin_row_idx,
+                            origin_primary_lane_idx,
+                            origin_row_y,
+                            cur_row_y: origin_row_y,
+                            px_per_step,
+                            last_pos: origin,
+                            accum_steps: 0.0,
+                            last_delta: (0, 0),
+                            duplicate_on_drop: press_mods.alt,
+                        });
                     }
                 }
                 Some(ActiveDrag::ArrangePlacement {

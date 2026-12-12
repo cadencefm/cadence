@@ -6,7 +6,7 @@ use super::{
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
-use crate::state::{ActiveOverlay, OverlayCard};
+use crate::state::OverlayCard;
 use crate::{
     App, BounceScope, ChainSite, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     Outcome, StageChoice, Workspace,
@@ -77,9 +77,6 @@ impl App {
             RadialTarget::Leader(l) => Some(l),
             _ => None,
         };
-        let saved_status = self
-            .radial()
-            .map_or_else(|| self.status.clone(), |r| r.saved_status.clone());
         let prompt = match leader {
             Some(RadialLeader::Stage) => "Stage · changes pending at launch boundary".into(),
             None if has_sculpt => format!("{title} · Drag to adjust"),
@@ -89,26 +86,14 @@ impl App {
             target,
             origin,
             stack: vec![ring],
-            saved_status,
-            transient_prompt: prompt.clone(),
         };
-        self.overlays
-            .open_radial(ActiveOverlay::Radial(Box::new(state)));
-        self.status = prompt;
+        self.overlays.open_radial(state);
+        self.feedback.show_radial(prompt);
     }
 
-    /// Cancel and close the entire open Capsule Radial immediately, restoring the pre-radial
-    /// status message if `self.status` still displays the radial's transient prompt.
     pub fn close_radial(&mut self) {
-        let restore = self
-            .overlays
-            .radial()
-            .filter(|r| self.status == r.transient_prompt)
-            .map(|r| r.saved_status.clone());
         self.overlays.close_radial();
-        if let Some(prev) = restore {
-            self.status = prev;
-        }
+        self.feedback.close_radial();
     }
 
     /// Pop one sub-ring up when nested (`Backspace`), or close the radial if at the root ring.
@@ -205,9 +190,8 @@ impl App {
             let prompt = format!("BIND · {label}");
             if let Some(state) = self.radial_mut() {
                 state.stack.push(bind_ring);
-                state.transient_prompt = prompt.clone();
             }
-            self.status = prompt;
+            self.feedback.show_radial(prompt);
         }
         Ok(Outcome::default())
     }
@@ -229,7 +213,8 @@ impl App {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.status = "Load a sample first before adjusting sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before adjusting sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.reset_param_default(address)
@@ -250,7 +235,7 @@ impl App {
 
         if key.modifiers.contains(KeyModifiers::ALT) {
             if self.radial().and_then(RadialMenuState::leader) == Some(RadialLeader::Stage)
-                && key.code == KeyCode::Enter
+                && key.code == crate::commands::dialog::ACCEPT
             {
                 self.close_radial();
                 return self.finish_staging(StageChoice::Fire);
@@ -261,11 +246,12 @@ impl App {
         let repeat = key.kind == KeyEventKind::Repeat;
         let in_stage = self.radial().and_then(RadialMenuState::leader) == Some(RadialLeader::Stage);
 
-        if key.code == KeyCode::Esc {
+        if key.code == crate::commands::dialog::CANCEL {
             if !repeat {
                 self.close_radial();
                 if in_stage {
-                    self.status = "Still staging · Alt+Enter finishes".into();
+                    self.feedback
+                        .show("Still staging · finish or discard the staged changes".into());
                 }
             }
             return Ok(Outcome::default());
@@ -308,11 +294,11 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Down | KeyCode::Tab => {
+            crate::commands::dialog::NEXT | crate::commands::dialog::ADVANCE => {
                 self.radial_step_cursor(1);
                 Ok(Outcome::default())
             }
-            KeyCode::Up | KeyCode::BackTab => {
+            crate::commands::dialog::PREVIOUS | crate::commands::dialog::BACK => {
                 self.radial_step_cursor(-1);
                 Ok(Outcome::default())
             }
@@ -324,19 +310,19 @@ impl App {
                 let coarse = key.modifiers.contains(KeyModifiers::SHIFT);
                 self.radial_scrub_focused(-1, coarse)
             }
-            KeyCode::Char('0') => {
+            crate::commands::dialog::RESET => {
                 if repeat {
                     return Ok(Outcome::default());
                 }
                 self.radial_reset_focused_param()
             }
-            KeyCode::Char('=') => {
+            crate::commands::dialog::EXACT => {
                 if repeat {
                     return Ok(Outcome::default());
                 }
                 self.radial_open_focused_exact_input()
             }
-            KeyCode::Enter | KeyCode::Char(' ') => {
+            crate::commands::dialog::ACCEPT | KeyCode::Char(' ') => {
                 if repeat {
                     return Ok(Outcome::default());
                 }
@@ -371,7 +357,8 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.status = "Load a sample first before adjusting sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before adjusting sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.reset_param_default(address)
@@ -389,7 +376,8 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.status = "Load a sample first before entering sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before entering sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.begin_param_value_input(address, String::new())
@@ -409,7 +397,8 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.status = "Load a sample first before scrubbing sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before scrubbing sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.nudge_param(address, dir, coarse, true)
@@ -447,7 +436,8 @@ impl App {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.status = "Load a sample first before scrubbing sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before scrubbing sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.set_param_normalized_with_key(address, norm, Some(coalesce_key))
@@ -489,7 +479,8 @@ impl App {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.status = "Load a sample first before entering sample frame bounds".into();
+                    self.feedback
+                        .show("Load a sample first before entering sample frame bounds".into());
                     return Ok(Outcome::default());
                 }
                 self.begin_param_value_input(address, String::new())
@@ -567,8 +558,8 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                self.workspace.arrange_mut().step = start_step;
-                self.workspace.select_placement(Some(placement_id));
+                self.workspace
+                    .focus_score_block(self.doc.project(), placement_id, start_step)?;
                 self.own_section_block(Some(placement_id))
             }
             RadialCommand::RevertSectionBlock { placement_id } => {
@@ -582,8 +573,13 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                self.workspace.focus_block(lane_id, placement_id, None);
-                self.workspace.arrange_mut().step = start_step;
+                ensure!(
+                    self.workspace
+                        .score_hit(self.doc.project(), lane_id, placement_id, start_step),
+                    "Placement changed"
+                );
+                self.workspace
+                    .focus_score_block(self.doc.project(), placement_id, start_step)?;
                 self.duplicate_selected_placement()
             }
             RadialCommand::BounceLane { lane_id } => {
@@ -644,13 +640,8 @@ impl App {
             }
             RadialCommand::AddMaterialToLaunch { node_id } => {
                 let lane = self
-                    .doc
-                    .project()
-                    .lanes
-                    .get(self.workspace.view().bank_lane_idx)
-                    .or_else(|| self.selected_lane().and_then(|id| self.lane(id)))
-                    .or_else(|| self.doc.project().lanes.first())
-                    .map(|l| l.id)
+                    .bank_slot()
+                    .map(|slot| slot.lane)
                     .context("No lane available for launch slot")?;
                 self.add_launchable(lane, Launchable::new(node_id))
             }
@@ -885,8 +876,16 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::BankAudition { lane_idx, slot_idx } => {
-                let slot = slot_idx.unwrap_or(self.workspace.view().bank_launch_idx);
-                self.select_bank_slot(lane_idx, slot);
+                let slot = slot_idx.unwrap_or_else(|| self.bank_ui().slot_index());
+                if self
+                    .focus_bank_part(crate::workspace::BankTarget::Slot {
+                        lane: lane_idx,
+                        slot,
+                    })
+                    .is_none()
+                {
+                    return Ok(Outcome::default());
+                }
                 self.bank_parts_audition_part()
             }
 
@@ -915,7 +914,8 @@ impl App {
 
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::MacroAddBinding { index } => {
-                self.workspace.view_mut().macro_cursor = usize::from(index);
+                self.workspace
+                    .focus_macro(self.doc.project(), usize::from(index), None);
                 self.open_macro_bind_picker(index)
             }
             RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
@@ -955,7 +955,8 @@ impl App {
             }
 
             // ── Global Leader Commands ──
-            RadialCommand::GoDeck(deck) => self.focus_docked_deck(deck),
+            RadialCommand::GoDeck(deck) => self.open_deck(deck),
+            RadialCommand::ToggleOutputMonitor => self.toggle_output_monitor(),
             RadialCommand::EnterJam => Ok(self.enter_jam()),
             RadialCommand::OpenFileHub => {
                 self.open_file_hub(FileHubTab::Quick);
@@ -1030,7 +1031,7 @@ impl App {
             RadialCommand::TogglePatternEditScope => match self.workspace.pattern_scope() {
                 crate::EditScope::Placement(_) => {
                     self.set_scope(crate::EditScope::Definition);
-                    self.status = "Scope · Node Definition".into();
+                    self.feedback.show("Scope · Node Definition".into());
                     Ok(Outcome::default())
                 }
                 crate::EditScope::Definition => {
@@ -1092,7 +1093,8 @@ impl App {
             RadialCommand::DevicesAudioPanic => self.apply_audio_panic(),
             RadialCommand::DevicesSaveConfig => {
                 self.save_config()?;
-                self.status = "Saved audio & MIDI configuration".into();
+                self.feedback
+                    .show("Saved audio & MIDI configuration".into());
                 Ok(Outcome::default())
             }
         }
@@ -1452,8 +1454,8 @@ mod tests {
         })
         .unwrap();
         app.press_keys(["2", "c"]).unwrap();
-        assert!(app.workspace.view().pattern_compose.active);
+        assert!(app.workspace.bloom().active());
         app.apply(Action::New { title: None }).unwrap();
-        assert!(!app.workspace.view().pattern_compose.active);
+        assert!(!app.workspace.bloom().active());
     }
 }

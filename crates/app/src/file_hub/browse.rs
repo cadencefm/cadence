@@ -374,7 +374,7 @@ impl App {
             }
 
             let mut recent_added = 0usize;
-            for recent in &self.config.recent_projects {
+            for recent in &self.config().recent_projects {
                 if query.is_empty() && recent_added >= MAX_QUICK_RECENT {
                     break;
                 }
@@ -649,45 +649,48 @@ impl App {
         hub: &mut FileHubState,
         key: KeyEvent,
     ) -> Result<Outcome> {
-        match key.code {
-            KeyCode::Left => {
+        use crate::commands::browser::FileVerb;
+        match FileVerb::resolve(hub.tab, key) {
+            Some(FileVerb::PreviousTab) => {
                 let prev = hub.tab.cycle(-1);
                 self.switch_file_hub_tab(hub, prev);
             }
-            KeyCode::Right => {
+            Some(FileVerb::NextTab) => {
                 let next = hub.tab.cycle(1);
                 self.switch_file_hub_tab(hub, next);
             }
-            KeyCode::Char('R') if hub.tab == FileHubTab::Import => {
+            Some(FileVerb::Reload) => {
                 self.reload_presets_with_status();
                 hub.preview_cache.clear();
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('~') if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Home) => {
                 if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {
-                    self.status = format!("Browsing home · {}", home.display());
+                    self.feedback
+                        .show(format!("Browsing home · {}", home.display()));
                     self.navigate_file_hub_dir(hub, home);
                 } else {
-                    self.status = "Home directory unavailable".into();
+                    self.feedback.show("Home directory unavailable".into());
                 }
             }
-            KeyCode::Char('.') if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Project) => {
                 let root = self.doc.asset_base().clone();
-                self.status = format!("Browsing project folder · {}", root.display());
+                self.feedback
+                    .show(format!("Browsing project folder · {}", root.display()));
                 self.navigate_file_hub_dir(hub, root);
             }
-            KeyCode::Backspace if hub.tab.has_dir_browser() => {
+            Some(FileVerb::Parent) => {
                 self.navigate_file_hub_parent(hub);
             }
-            KeyCode::Enter => {
+            Some(FileVerb::Open) => {
                 if let Some(entry) = hub.entries.get(hub.cursor).cloned() {
                     match entry.kind {
                         FileEntryKind::NewProject => {
                             if self.dirty() {
                                 self.open_confirm_overlay(ConfirmAction::New(None));
-                                self.status =
-                                    "Unsaved changes · s save · y discard & new · Esc cancel"
-                                        .into();
+                                self.feedback.show(
+                                    "Save unsaved changes before starting a new project?".into(),
+                                );
                                 return Ok(Outcome::default());
                             }
                             return self.apply_new(None);
@@ -732,7 +735,7 @@ impl App {
                     }
                 }
             }
-            _ => {}
+            None => {}
         }
         Ok(Outcome::default())
     }
@@ -774,7 +777,11 @@ mod tests {
             Arc::clone(&io) as Arc<dyn HostIo>,
         )
         .unwrap();
-        app.config.recent_projects = vec![pulse_path, cathedral_path, standalone_path];
+        app.apply_config(cadence_core::config::UserConfig {
+            recent_projects: vec![pulse_path, cathedral_path, standalone_path],
+            ..app.config().clone()
+        })
+        .unwrap();
         app.open_file_hub(FileHubTab::Quick);
 
         let recent_labels: Vec<String> = app

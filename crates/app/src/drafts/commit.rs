@@ -26,7 +26,11 @@ pub(crate) const CREATE_CHOICES: &[(char, &str, &str)] = &[
     ('i', "Sound Rack", "Synth, Sampler, Kit, or Modular Rack"),
     ('l', "Lane", "Arrangement lane targeting a Sound Rack"),
     ('o', "Placement", "Schedule a node on a lane"),
-    ('t', "Section", "Named timeline section (Alt+1–0 jump)"),
+    (
+        't',
+        "Section",
+        "Named section for the Score and live launches",
+    ),
     (
         'c',
         "Bus / Return",
@@ -168,10 +172,6 @@ fn materialize_inline_sides(
 }
 
 impl App {
-    fn automatable_mod_target(&self, addr: ParamRef) -> Option<ParamRef> {
-        (addr.is_automatable() && self.doc.project().validate_address(addr).is_ok()).then_some(addr)
-    }
-
     /// Commit a validated [`DraftSubmission`] from the authoring overlay, atomically
     /// materializing any inline side-input nodes in the same transaction as the parent node.
     pub(crate) fn commit_authoring(&mut self, mut submission: DraftSubmission) -> Result<Outcome> {
@@ -247,7 +247,7 @@ impl App {
             let existing = self.node(id).context("The edited node no longer exists")?;
             if submission.inline_sides.is_empty() {
                 if existing.name == submission.name && existing.body == submission.body {
-                    self.status = "Material unchanged".into();
+                    self.feedback.show("Material unchanged".into());
                     return Ok(Outcome::default());
                 }
                 return self.commit_material_edit(Edit::PutNode {
@@ -333,156 +333,78 @@ impl App {
     }
 
     pub(crate) fn workflow_context(&self) -> WorkflowContext {
-        if self.graph_focused() {
-            if let Some(target) = self.focused_graph_entity() {
-                let mut ctx = WorkflowContext {
-                    node: self.selected_node(),
-                    rack: Some(self.selected_rack()),
-                    lane: self.selected_lane(),
-                    effect: None,
-                    macro_slot: None,
-                    mod_target: None,
-                    send_target: None,
-                    arrange_step: self.workspace.arrange().step,
-                };
-                match target {
-                    crate::view::GraphTarget::Node(id) => {
-                        ctx.node = Some(id);
-                    }
-                    crate::view::GraphTarget::Lane(id) => {
-                        ctx.lane = Some(id);
-                        if let Some(lane) = self.lane(id) {
-                            ctx.rack = Some(RackRef::Rack(lane.rack));
-                            if let Some(node_id) = lane
-                                .launch
-                                .first()
-                                .map(|l| l.node)
-                                .or_else(|| lane.placements.first().map(|p| p.node))
-                            {
-                                ctx.node = Some(node_id);
-                            }
-                        }
-                    }
-                    crate::view::GraphTarget::Macro(slot) => {
-                        ctx.macro_slot = Some(slot);
-                        ctx.rack = None;
-                    }
-                    crate::view::GraphTarget::Rack(r) => {
-                        ctx.rack = Some(r);
-                        if let RackRef::Rack(id) = r {
-                            if self
-                                .rack(id)
-                                .is_some_and(|rk| rk.role() == RackRole::Return)
-                            {
-                                ctx.send_target = Some(id);
-                            }
-                        }
-                    }
-                    crate::view::GraphTarget::Effect(dev_id) => {
-                        ctx.effect = Some(dev_id);
-                        ctx.rack = self.effect(dev_id).map(|(owner, _)| owner);
-                    }
-                }
-                return ctx;
-            }
-        }
-        let node = self.selected_node();
-        let lane = self.selected_lane();
-        let mut rack = Some(self.selected_rack());
-        let mut effect = None;
-        let mut mod_target = None;
-        let mut send_target = None;
-        if self.mixer_canvas_focused() {
-            rack = Some(self.selected_rack());
-            match self.workspace.view().mixer_slot {
-                MixerSlot::Fader => {
-                    mod_target = self.automatable_mod_target(ParamRef::Out {
-                        rack: self.selected_rack(),
-                        param: OutParam::Gain,
-                    });
-                }
-                MixerSlot::Pan => {
-                    mod_target = self.automatable_mod_target(ParamRef::Out {
-                        rack: self.selected_rack(),
-                        param: OutParam::Pan,
-                    });
-                }
-                MixerSlot::Send(idx) => {
-                    if let Some((src, ret)) = self.mixer_focused_send(idx) {
-                        send_target = Some(ret);
-                        mod_target = self.automatable_mod_target(ParamRef::Send {
-                            rack: RackRef::Rack(src),
-                            target: ret,
-                        });
-                    }
-                }
-                MixerSlot::Insert(idx) => {
-                    effect = self.mixer_focused_insert(idx);
-                }
-                MixerSlot::Output | MixerSlot::Duck(_) => {}
-            }
-        } else if self.deck_focused() {
-            match self.detail() {
-                Detail::Rack(rack_ref) => {
-                    rack = Some(rack_ref);
-                    if let RackRef::Rack(rack_id) = rack_ref {
-                        if self.voice_rack(rack_id).is_some()
-                            && self.workspace.rack_ui().tab == RackTab::Patchbay
-                        {
-                            if let (Some(cid), Some(z)) = (
-                                self.workspace.rack_ui().patchbay_cable_id,
-                                self.active_rack_zone(rack_id),
-                            ) {
-                                mod_target = self.automatable_mod_target(ParamRef::Cable {
-                                    rack: rack_id,
-                                    zone: z.id,
-                                    cable: cid,
-                                });
-                            }
-                        }
-                    }
-                    if mod_target.is_none() {
-                        if let Some(ctrl) = self.selected_control() {
-                            match ctrl.target {
-                                ControlTarget::Param(addr) => {
-                                    mod_target = self.automatable_mod_target(addr);
-                                    if let ParamRef::Send { target, .. } = addr {
-                                        send_target = Some(target);
-                                    }
-                                }
-                                ControlTarget::Effect(dev) => {
-                                    effect = Some(dev);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                Detail::Effect(dev) => {
-                    effect = Some(dev);
-                    rack = self.effect(dev).map(|(owner, _)| owner);
-                    if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            mod_target = self.automatable_mod_target(addr);
-                        }
-                    }
-                }
-                Detail::Orbit(_) | Detail::None => {}
-            }
-        }
-        let macro_slot = self
-            .macros_focused()
-            .then_some(self.workspace.view().macro_cursor as u8);
-        WorkflowContext {
-            node,
+        let graph = self
+            .graph_focused()
+            .then(|| self.focused_graph_entity())
+            .flatten();
+        let rack = match self.focused_deck_kind() {
+            Some(
+                DeckKind::Rack
+                | DeckKind::Effect
+                | DeckKind::Sample
+                | DeckKind::Pattern
+                | DeckKind::Graph,
+            ) => self.workspace.track_rack(self.project(), || graph),
+            _ => Some(self.selected_rack()),
+        };
+        let mut ctx = WorkflowContext {
+            node: self.selected_node(),
             rack,
-            lane,
-            effect,
-            macro_slot,
-            mod_target,
-            send_target,
+            lane: self.selected_lane(),
+            effect: None,
+            macro_slot: self.macros_focused().then_some(self.macro_ui().slot()),
+            mod_target: None,
+            send_target: None,
             arrange_step: self.workspace.arrange().step,
+        };
+        if let Some(target) = graph {
+            use crate::view::GraphTarget;
+            match target {
+                GraphTarget::Node(id) => ctx.node = Some(id),
+                GraphTarget::Lane(id) => {
+                    ctx.lane = Some(id);
+                    if let Some(lane) = self.lane(id) {
+                        ctx.node = lane
+                            .launch
+                            .first()
+                            .map(|l| l.node)
+                            .or_else(|| self.project().lane_nodes(lane).next())
+                            .or(ctx.node);
+                    }
+                }
+                GraphTarget::Macro(slot) => ctx.macro_slot = Some(slot),
+                GraphTarget::Rack(RackRef::Rack(id)) => {
+                    ctx.send_target = self
+                        .rack(id)
+                        .filter(|rack| rack.role() == RackRole::Return)
+                        .map(|rack| rack.id);
+                }
+                GraphTarget::Rack(RackRef::Master) => {}
+                GraphTarget::Effect(device) => ctx.effect = Some(device),
+            }
         }
+        if self.mixer_canvas_focused() || self.deck_focused() {
+            ctx.mod_target = self
+                .focused_automatable_control_param()
+                .filter(|&address| self.project().validate_address(address).is_ok());
+            if let Some(ParamRef::Send { target, .. }) = ctx.mod_target {
+                ctx.send_target = Some(target);
+            }
+            if self.mixer_canvas_focused() {
+                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
+                    ctx.effect = self.mixer_focused_insert(idx);
+                }
+            } else if let Detail::Effect(device) = self.detail() {
+                ctx.effect = Some(device);
+            } else if ctx.mod_target.is_none() {
+                if let Some(ControlTarget::Effect(device)) =
+                    self.selected_control().map(|c| c.target)
+                {
+                    ctx.effect = Some(device);
+                }
+            }
+        }
+        ctx
     }
 
     pub(crate) fn begin_create(&mut self) -> Result<Outcome> {
@@ -560,7 +482,7 @@ impl App {
         self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::for_workflow(
             draft, origin,
         )));
-        self.status = status;
+        self.feedback.show(status);
     }
 
     pub(crate) fn begin_workflow(&mut self, kind: WorkflowKind) -> Result<Outcome> {
@@ -582,14 +504,13 @@ impl App {
 
     pub(crate) fn cancel_workflow_origin(&mut self) {
         let origin = self.overlays.take_top_origin();
-        if self.is_authoring() {
-            self.overlays.pop();
-        }
-        self.input.count = None;
+        self.overlays.close_properties();
+
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
-        self.status = "Creation cancelled · musical state unchanged".into();
+        self.feedback
+            .show("Creation cancelled · musical state unchanged".into());
     }
 
     pub(crate) fn apply_workflow_outcome(&mut self, outcome: WorkflowOutcome) -> Result<Outcome> {
@@ -601,7 +522,7 @@ impl App {
             }
             WorkflowOutcome::ChooseSample => self.begin_sample_browser(BrowserTarget::Workflow),
             WorkflowOutcome::BrowseFolder => {
-                self.status = "Opening native folder picker…".into();
+                self.feedback.show("Opening native folder picker…".into());
                 Ok(Outcome {
                     file_dialog: Some(FileDialogRequest::PickWorkflowSampleFolder),
                     ..Outcome::default()
@@ -629,7 +550,7 @@ impl App {
                     if let Some(draft) = self.overlays.workflow_mut() {
                         draft.set_error(message.clone());
                     }
-                    self.status = message;
+                    self.feedback.show(message);
                     Ok(Outcome::default())
                 }
             },
@@ -649,7 +570,9 @@ impl App {
             "Active workflow field is not SampleFolder"
         );
         draft.set_sample_folder(display.clone());
-        self.status = format!("Selected sample folder: {display} · press Enter to import");
+        self.feedback.show(format!(
+            "Selected sample folder: {display} · ready to import"
+        ));
         Ok(Outcome::default())
     }
 
@@ -659,9 +582,7 @@ impl App {
             outcome.merge(restored);
         }
         outcome.merge(self.stop_preview_audition_silent());
-        if self.is_authoring() {
-            self.overlays.pop();
-        }
+        self.overlays.close_properties();
         Ok(outcome)
     }
 
@@ -685,10 +606,10 @@ impl App {
                     .lane(*lane)
                     .map_or("Lane", |l| l.name.as_str())
                     .to_string();
-                self.status = format!(
+                self.feedback.show(format!(
                     "Updated '{node_name}' on '{lane_name}' ({:?}, {:+} steps)",
                     entry.phase, entry.offset_steps
-                );
+                ));
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::FreezeNode {
@@ -980,9 +901,7 @@ impl App {
         }
         outcome.merge(self.stop_preview_audition_silent());
         let origin = self.overlays.take_top_origin();
-        if self.is_authoring() {
-            self.overlays.pop();
-        }
+        self.overlays.close_properties();
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
@@ -1002,8 +921,8 @@ impl App {
             if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
                 if let Some(node) = selected.node {
                     self.select_node(node)?;
-                    self.status =
-                        "Lane created · Click/drag notes or press C for Phrase Bloom".into();
+                    self.feedback
+                        .show("Lane created · click or drag to write notes".into());
                 }
             }
         } else if let Some(id) = selected.lane {
@@ -1011,9 +930,8 @@ impl App {
         } else if let Some(rack_ref) = selected.rack {
             self.open_rack(rack_ref)?;
         } else if let Some(start_step) = selected.section_start {
-            self.workspace.arrange_mut().step = start_step;
             self.show_workspace(Workspace::Arrange);
-            self.select_at_cursor();
+            self.move_score_cursor(None, start_step);
         }
         Ok(outcome)
     }
@@ -1046,15 +964,7 @@ mod tests {
                 "Create menu entry '{key}' must have a non-empty label and description"
             );
         }
-        let section_desc = CREATE_CHOICES
-            .iter()
-            .find(|&&(k, _, _)| k == 't')
-            .map(|&(_, _, d)| d)
-            .expect("Section entry");
-        assert!(
-            section_desc.contains("Alt+1–0"),
-            "Section create-menu hint must advertise Alt+1–0, got: {section_desc}"
-        );
+        assert!(CREATE_CHOICES.iter().any(|(_, name, _)| *name == "Section"));
     }
 
     #[test]
@@ -1068,7 +978,7 @@ mod tests {
             Some(WorkflowKind::Bounce)
         );
         let bounce = app.authoring_view().unwrap();
-        assert_eq!(app.status, WorkflowKind::Bounce.title());
+        assert_eq!(app.status(), WorkflowKind::Bounce.title());
         assert_eq!(
             bounce.candidates[bounce.selected.unwrap()].label,
             "Bounce now"
@@ -1085,7 +995,7 @@ mod tests {
             Some(WorkflowKind::Record)
         );
         let record = app.authoring_view().unwrap();
-        assert_eq!(app.status, WorkflowKind::Record.title());
+        assert_eq!(app.status(), WorkflowKind::Record.title());
         assert_eq!(
             record.candidates[record.selected.unwrap()].label,
             "Record now"
@@ -1273,7 +1183,7 @@ mod tests {
         assert!(inline_notes.name.is_none());
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
-        app.workspace.arrange_mut().step = next_free_step;
+        app.set_arrange_cursor(None, next_free_step);
         let sections_before = app.doc.project().sections.len();
         app.begin_workflow(WorkflowKind::Section).unwrap();
         // Step through Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel.
@@ -1297,7 +1207,7 @@ mod tests {
             app.doc.project().sections.len(),
             sections_before + 1,
             "Section commit failed: {}",
-            app.status
+            app.status()
         );
         let sec = app.doc.project().sections.last().unwrap().clone();
         assert_eq!(sec.conductor.key.as_ref().map(|k| k.root_midi), Some(65));

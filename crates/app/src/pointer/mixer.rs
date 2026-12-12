@@ -19,7 +19,7 @@ impl MixerOp {
                     app.set_selected_rack(rack);
                     app.clamp_mixer_slot();
                     app.follow_deck();
-                    app.status = app.mixer_slot_status();
+                    app.feedback.show(app.mixer_slot_status());
                 }
                 Ok(Outcome::default())
             }
@@ -30,9 +30,8 @@ impl MixerOp {
                 Ok(Outcome::default())
             }
             Self::SelectMixerSlot(slot) => {
-                app.workspace.view_mut().mixer_detail_follow_selection = true;
                 app.set_mixer_slot(slot);
-                app.status = app.mixer_slot_status();
+                app.feedback.show(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
             Self::ToggleRackMute(rack) => {
@@ -40,7 +39,7 @@ impl MixerOp {
             }
             Self::ToggleRackSolo(rack) => {
                 if rack == RackRef::Master {
-                    app.status = "Master cannot be soloed".into();
+                    app.feedback.show("Master cannot be soloed".into());
                     return Ok(Outcome::default());
                 }
                 app.set_rack_solo(rack, !app.doc.flags().rack_solo(rack))

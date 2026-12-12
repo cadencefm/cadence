@@ -1734,10 +1734,10 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.workspace.set_control_cursor(macro_row);
+        app.set_control_cursor(macro_row);
         app.press_keys(["Enter"]).unwrap();
         assert!(app.macros_focused());
-        assert_eq!(app.workspace.view().macro_cursor, 2);
-        assert_eq!(app.workspace.view().macro_binding_cursor, Some(0));
+        assert_eq!(app.macro_ui().slot(), 2);
+        assert_eq!(app.macro_ui().binding(), Some(0));
     }
 }

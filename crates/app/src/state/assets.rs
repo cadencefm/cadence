@@ -1,7 +1,10 @@
 //! Catalog discovery, decoded sample readiness and waveform projections.
+mod decoder;
+mod library;
 mod waveforms;
+pub(crate) use decoder::{SampleIntent, SampleRequest};
 
-use crate::{browser, App, HostIo};
+use crate::{App, HostIo};
 use cadence_core::assets::{
     load_project_samples_with, SampleIssue, SampleLoadReport, ScheduleSampleLoadReport,
 };
@@ -65,14 +68,13 @@ pub(crate) enum CatalogRefresh {
 
 /// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
-    pub library: SampleLibrary,
+    library: SampleLibrary,
     presets: Presets,
     filter_grooves: FilterGrooveCatalog,
     samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
     waveforms: Waveforms,
     issues: Vec<SampleIssue>,
-    pub(crate) browser_loader: Option<browser::BrowserLoader>,
-    pub(crate) browser_generation: u64,
+    decoder: decoder::Decoder,
 }
 
 impl AssetCatalogs {
@@ -99,8 +101,7 @@ impl AssetCatalogs {
             samples: HashMap::new(),
             waveforms: Waveforms::default(),
             issues: Vec::new(),
-            browser_loader: None,
-            browser_generation: 0,
+            decoder: Default::default(),
         }
     }
 
@@ -129,10 +130,9 @@ impl AssetCatalogs {
     ) -> Option<FilterGrooveCatalog> {
         use CatalogRefresh::{Grooves, Project, Rescan, Settings};
         if matches!(reason, Project) {
-            let filename = project
-                .file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("project.json"));
-            self.library.set_project_path(&asset_base.join(filename));
+            self.cancel_sample_selection();
+            self.library
+                .rebase_with(asset_base, &crate::host_io::SampleFolders(io));
         }
         match (reason, &self.presets) {
             (Settings, Presets::Explicit(_)) => return None,
@@ -282,7 +282,7 @@ impl App {
             self.io.as_ref(),
             self.doc.save_path(),
             self.doc.asset_base(),
-            &self.config,
+            self.preferences.get(),
         ) {
             self.set_filter_grooves(catalog);
         }

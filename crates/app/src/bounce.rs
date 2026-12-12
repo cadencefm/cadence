@@ -224,10 +224,10 @@ impl App {
             return None;
         };
         let patch = self.voice_patch(rack_id)?;
-        if patch.zones.len() > 1 || self.workspace.rack_ui().tab == RackTab::Zones {
+        if patch.zones.len() > 1 || self.rack_ui_for(rack_id).tab == RackTab::Zones {
             Some(BounceTarget::ReplaceZone {
                 rack: rack_id,
-                zone_id: patch.zones.get(self.active_zone_index(patch))?.id,
+                zone_id: patch.zones.get(self.active_zone_index(rack_id, patch))?.id,
                 zone_name: None,
             })
         } else {
@@ -646,7 +646,8 @@ impl App {
             rack_name: rack_name.clone(),
             create_lane,
         };
-        self.status = format!("Bouncing {rack_name} → {relative_path}…");
+        self.feedback
+            .show(format!("Bouncing {rack_name} → {relative_path}…"));
         Ok(Outcome {
             bounce: Some(request),
             ..Outcome::default()
@@ -689,13 +690,14 @@ impl App {
     pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
         let landing = spec.target.resolve(self.doc.project())?;
         let stay_on_sample_deck = self.sample_deck_focused();
-        self.assets
-            .library
-            .set_project_dir_if_unset(self.doc.asset_base());
-        self.assets.library.register_file(&spec.output_path);
-
         let sample = self
-            .load_library_sample(&spec.relative_path)
+            .assets
+            .register_wav(
+                self.io.as_ref(),
+                self.doc.asset_base(),
+                &spec.output_path,
+                &spec.relative_path,
+            )
             .with_context(|| format!("Loading sample {}", spec.relative_path))?;
 
         if let Some(ZoneLanding {
@@ -758,16 +760,13 @@ impl App {
                 .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
 
             if stay_on_sample_deck {
-                self.workspace.sample_mut().cursor_frame = 0;
-                self.workspace.sample_mut().zoom = 1.0;
-                self.workspace.sample_mut().view_start_frame = 0;
                 self.open_sample_deck_for(rack_id, z_id, mod_id)?;
-                self.workspace.rack_ui_mut_for_rack(rack_id).zone_cursor = z_idx;
+                self.workspace.restart_sample();
             } else {
                 self.open_rack(RackRef::Rack(rack_id))?;
-                self.workspace.rack_ui_mut().zone_cursor = z_idx;
+                self.select_zone_index(rack_id, z_idx, None);
             }
-            self.status = spec.status_summary;
+            self.feedback.show(spec.status_summary);
             out.changed = true;
             out.samples_changed = true;
             return Ok(out);
@@ -892,14 +891,12 @@ impl App {
             self.workspace.select_placement(Some(placement_id));
         }
         if stay_on_sample_deck {
-            self.workspace.sample_mut().cursor_frame = 0;
-            self.workspace.sample_mut().zoom = 1.0;
-            self.workspace.sample_mut().view_start_frame = 0;
             self.open_sample_deck_for(rack_id, z_id, mod_id)?;
+            self.workspace.restart_sample();
         } else {
             self.open_rack(RackRef::Rack(rack_id))?;
         }
-        self.status = spec.status_summary;
+        self.feedback.show(spec.status_summary);
         out.changed = true;
         out.samples_changed = true;
         Ok(out)

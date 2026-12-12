@@ -1621,7 +1621,8 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
-        app.open_sample_deck_view().unwrap();
+        app.open_deck(cadence_app::layout::DeckKind::Sample)
+            .unwrap();
         app.set_zoomed(true);
         app.apply_pointer_op(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 1 })
             .unwrap();

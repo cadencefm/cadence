@@ -13,7 +13,6 @@ pub struct InteractionView {
     pub focus: RadialTarget,
     pub selected_node: Option<Id>,
     pub lanes: Vec<Id>,
-    pub selected_placements: Vec<(Id, usize, u32)>,
     pub bar_map: BarMap,
     pub effect_ids: Vec<(RackRef, Id)>,
     pub controls: HashMap<ParamRef, ControlValue>,
@@ -139,18 +138,6 @@ impl App {
             }
         }
         let lanes: Vec<_> = project.lanes.iter().map(|l| l.id).collect();
-        let selected_placements = self
-            .workspace
-            .view()
-            .arrange_selection
-            .selected_placements
-            .iter()
-            .filter_map(|&id| {
-                let block = self.block(id)?;
-                let index = lanes.iter().position(|&lane| lane == block.lane)?;
-                Some((id, index, block.start_step().max(0) as u32))
-            })
-            .collect();
         let effect_ids = project
             .all_effects_with_owner()
             .map(|(rack, fx)| (rack, fx.id))
@@ -161,7 +148,6 @@ impl App {
             focus: self.radial_target_from_focus(),
             selected_node: self.selected_node(),
             lanes,
-            selected_placements,
             bar_map: project.bar_map(),
             effect_ids,
             controls,

@@ -856,7 +856,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("LoopMode row on Sampler module faceplate");
-    app.select_control(loop_row);
+    app.set_control_cursor(loop_row);
     assert!(
         app.learn_target_from_focus().is_none(),
         "MIDI Learn must reject non-automatable ModuleParam::LoopMode"
@@ -877,7 +877,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("Cutoff row on Quick panel");
-    app.select_control(cutoff_row);
+    app.set_control_cursor(cutoff_row);
     assert!(app.learn_target_from_focus().is_some());
 }
 

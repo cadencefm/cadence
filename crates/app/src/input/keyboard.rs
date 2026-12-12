@@ -3,7 +3,9 @@
 //! `s d g h j`. Shift accents a note; Caps Lock therefore only accents.
 
 /// Bottom-row keys in semitone order from C.
-const NOTE_KEYS: &str = "zsxdcvgbhnjm,";
+pub(crate) const NOTE_KEYS: &[char] = &[
+    'z', 's', 'x', 'd', 'c', 'v', 'g', 'b', 'h', 'n', 'j', 'm', ',',
+];
 
 /// The velocity of a note played in Jam.
 pub(crate) const VELOCITY: f32 = 0.85;
@@ -13,18 +15,9 @@ pub(crate) const ACCENT_VELOCITY: f32 = 1.0;
 /// A note key's semitone above C and whether it is accented.
 pub(crate) fn note_key(c: char) -> Option<(i16, bool)> {
     let semitone = NOTE_KEYS
-        .chars()
-        .position(|k| k == c.to_ascii_lowercase())?;
+        .iter()
+        .position(|&k| k == c.to_ascii_lowercase())?;
     Some((semitone as i16, c.is_ascii_uppercase()))
-}
-
-/// `<` and `>` move the note octave down and up.
-pub(crate) fn octave_step(c: char) -> Option<i8> {
-    match c {
-        '<' => Some(-1),
-        '>' => Some(1),
-        _ => None,
-    }
 }
 
 pub(crate) fn shift_octave(octave: i8, step: i8) -> i8 {

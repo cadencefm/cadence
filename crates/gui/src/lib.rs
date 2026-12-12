@@ -1374,15 +1374,18 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             }
                         }
                     }
-                    if key.kind == cadence_app::keys::KeyEventKind::Press
+                    let pie = if key.kind == cadence_app::keys::KeyEventKind::Press
                         && !key.modifiers.intersects(
                             cadence_app::keys::KeyModifiers::CONTROL
                                 | cadence_app::keys::KeyModifiers::ALT,
                         )
                         && self.pointer.active_pie_key().is_none()
-                        && self.app.can_open_workspace_pie_key(lower)
-                        && self.ensure_pointer_frame(true)
                     {
+                        self.app.workspace_pie_for_key(lower)
+                    } else {
+                        None
+                    };
+                    if let Some(pie) = pie.filter(|_| self.ensure_pointer_frame(true)) {
                         self.suppressed_pie_key = Some(lower);
                         let fallback_center = self.gpu.as_ref().map_or([720.0, 450.0], |g| {
                             let (lw, lh) = g.logical_size();
@@ -1396,7 +1399,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                 return;
                             };
                             self.pointer.begin_key_pie(
-                                lower,
+                                pie,
                                 self.app,
                                 frame,
                                 gpu.display_list.hits(),

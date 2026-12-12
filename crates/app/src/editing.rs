@@ -634,7 +634,8 @@ impl App {
             self.set_note_voice(self.note_voice().min(voices.len().saturating_sub(1)));
         }
         if let Some(readout) = format_voice_readout(&voices, self.note_voice(), prefers_flats) {
-            self.status = format!("Step {} · {readout}", self.cursor() + 1);
+            self.feedback
+                .show(format!("Step {} · {readout}", self.cursor() + 1));
         }
     }
 
@@ -644,7 +645,8 @@ impl App {
         let mut events = self.current_notes()?;
         if events.is_empty() {
             self.set_note_voice(0);
-            self.status = format!("Step {} is already empty", self.cursor() + 1);
+            self.feedback
+                .show(format!("Step {} is already empty", self.cursor() + 1));
             return Ok(Outcome::default());
         }
         let Some(slot) = self.selected_slot_in(&events) else {
@@ -657,9 +659,11 @@ impl App {
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         self.set_note_voice(self.note_voice().min(voices.len().saturating_sub(1)));
-        self.status = format_voice_readout(&voices, self.note_voice(), prefers_flats).map_or_else(
-            || format!("Step {} cleared", self.cursor() + 1),
-            |r| format!("Deleted voice · {r}"),
+        self.feedback.show(
+            format_voice_readout(&voices, self.note_voice(), prefers_flats).map_or_else(
+                || format!("Step {} cleared", self.cursor() + 1),
+                |r| format!("Deleted voice · {r}"),
+            ),
         );
         Ok(out)
     }
@@ -750,7 +754,7 @@ impl App {
         );
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -765,7 +769,10 @@ impl App {
         };
         let edit = self.edits_for_current_notes(events)?;
         let out = self.commit_material_edit(edit)?;
-        self.status = format!("Step {} condition → {cond_label}", self.cursor() + 1);
+        self.feedback.show(format!(
+            "Step {} condition → {cond_label}",
+            self.cursor() + 1
+        ));
         Ok(out)
     }
 
@@ -777,7 +784,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -795,7 +802,7 @@ impl App {
     pub(crate) fn edit_selected_voice_retrigger(&mut self, delta: i8) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -818,10 +825,10 @@ impl App {
             let (_, place) = self.placement(placement_id).context("Placement missing")?;
             let step = self.cursor() as u32;
             if !place.exceptions.iter().any(|e| e.step == step) {
-                self.status = format!(
-                    "Step {} already inherits from node definition · Esc returns",
+                self.feedback.show(format!(
+                    "Step {} already inherits from node definition",
                     self.cursor() + 1
-                );
+                ));
                 return Ok(Outcome::default());
             }
             let out = self.commit_material_edit(Edit::SetException {
@@ -829,10 +836,10 @@ impl App {
                 step,
                 events: None,
             })?;
-            self.status = format!(
-                "Re-inherited step {} from node definition · Cmd/Ctrl+Z undoes",
+            self.feedback.show(format!(
+                "Re-inherited step {} from node definition",
                 self.cursor() + 1
-            );
+            ));
             return Ok(out);
         }
         if let Some(node_id) = self.selected_node() {
@@ -843,7 +850,10 @@ impl App {
             {
                 let step = self.cursor() as u32;
                 if !changes.iter().any(|c| c.step == step) {
-                    self.status = format!("Step {} already follows base node", self.cursor() + 1);
+                    self.feedback.show(format!(
+                        "Step {} already follows base node",
+                        self.cursor() + 1
+                    ));
                     return Ok(Outcome::default());
                 }
                 let out = self.commit_material_edit(Edit::SetVariationStep {
@@ -851,10 +861,10 @@ impl App {
                     step,
                     events: None,
                 })?;
-                self.status = format!(
-                    "Reverted variation step {} to base node · Cmd/Ctrl+Z undoes",
+                self.feedback.show(format!(
+                    "Reverted variation step {} to base node",
                     self.cursor() + 1
-                );
+                ));
                 return Ok(out);
             }
         }
@@ -869,7 +879,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let Some(slot) = self.selected_slot_in(&events) else {
@@ -890,7 +900,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let Some(slot) = self.selected_slot_in(&events) else {
@@ -984,7 +994,7 @@ impl App {
         self.set_cursor(step);
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -1013,7 +1023,11 @@ impl App {
             self.commit_material_edit(edit)?
         };
         self.retrack_slot(&events, slot);
-        self.status = format!("Step {} · {} → {display}", self.cursor() + 1, field.label());
+        self.feedback.show(format!(
+            "Step {} · {} → {display}",
+            self.cursor() + 1,
+            field.label()
+        ));
         Ok(out)
     }
 
@@ -1031,7 +1045,7 @@ impl App {
         self.set_cursor(step);
         let events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -1109,7 +1123,8 @@ impl App {
         self.set_cursor(step);
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
-            self.status = "Derived material is read-only · open a source or freeze to edit".into();
+            self.feedback
+                .show("Derived material is read-only · open a source or freeze to edit".into());
             return Ok(Outcome::default());
         }
         let mut events = self.current_notes()?;
@@ -1120,7 +1135,8 @@ impl App {
             self.set_note_voice(pos);
             let vel = voices[pos].properties.velocity.as_f32();
             if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
-                self.status = format!("Step {} · {readout}", self.cursor() + 1);
+                self.feedback
+                    .show(format!("Step {} · {readout}", self.cursor() + 1));
             }
             let mut out = Outcome::default();
             self.attach_note_audition(&mut out, midi, vel);
@@ -1170,7 +1186,8 @@ impl App {
         self.set_cursor(step);
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
-            self.status = "Derived material is read-only · open a source or freeze to edit".into();
+            self.feedback
+                .show("Derived material is read-only · open a source or freeze to edit".into());
             return Ok(Outcome::default());
         }
         let mut events = self.current_notes()?;
@@ -1280,7 +1297,7 @@ impl App {
             self.doc.project().nodes.iter().filter_map(Node::name_str),
         );
         let out = self.apply_create_node(Some(name.clone()), body, tile)?;
-        self.status = format!("Created '{name}'");
+        self.feedback.show(format!("Created '{name}'"));
         Ok(out)
     }
 
@@ -1342,7 +1359,8 @@ impl App {
             }
         }
         if changed == 0 {
-            self.status = "Notes are already quantized to grid".into();
+            self.feedback
+                .show("Notes are already quantized to grid".into());
             return Ok(Outcome::default());
         }
         let kind_lbl = match mode {
@@ -1367,7 +1385,7 @@ impl App {
             }],
             label.clone(),
         )?;
-        self.status = format!("{label} · Cmd/Ctrl+Z undoes");
+        self.feedback.show(label);
         Ok(out)
     }
 
@@ -1475,7 +1493,8 @@ impl App {
         };
         let name = format!("{parent_name} · {suffix}");
         let out = self.apply_create_node(Some(name.clone()), body, tile)?;
-        self.status = format!("Branched {name} from {parent_name}");
+        self.feedback
+            .show(format!("Branched {name} from {parent_name}"));
         Ok(out)
     }
 
@@ -1648,7 +1667,7 @@ impl App {
             _ => return Ok(Outcome::default()),
         };
         let out = self.commit_material_edit(Edit::PutNode { node })?;
-        self.status = format!("Arp mode → {next_label}");
+        self.feedback.show(format!("Arp mode → {next_label}"));
         Ok(out)
     }
 
@@ -1680,18 +1699,18 @@ impl App {
                 had
             }
             _ => {
-                self.status =
-                    "Derived transform cannot be cleared directly · edit its source".into();
+                self.feedback
+                    .show("Derived transform cannot be cleared directly · edit its source".into());
                 return Ok(Outcome::default());
             }
         };
         if !changed {
-            self.status = format!("{name} is already empty");
+            self.feedback.show(format!("{name} is already empty"));
             return Ok(Outcome::default());
         }
         let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.clear_pattern_multi_selection();
-        self.status = format!("Cleared {name} · Cmd/Ctrl+Z undoes");
+        self.feedback.show(format!("Cleared {name}"));
         Ok(out)
     }
 
@@ -1728,21 +1747,21 @@ impl App {
             }
         }
         if removed == 0 {
-            self.status = format!(
+            self.feedback.show(format!(
                 "No notes on {} to clear",
                 cadence_core::music::note_name_in_key(midi, prefers_flats)
-            );
+            ));
             return Ok(Outcome::default());
         }
         *events = next_events;
         let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.clamp_note_voice();
         self.clear_pattern_multi_selection();
-        self.status = format!(
-            "Cleared {removed} {} note{} · Cmd/Ctrl+Z undoes",
+        self.feedback.show(format!(
+            "Cleared {removed} {} note{}",
             cadence_core::music::note_name_in_key(midi, prefers_flats),
             if removed == 1 { "" } else { "s" }
-        );
+        ));
         Ok(out)
     }
 
@@ -1785,8 +1804,8 @@ impl App {
         let (src_step, from_voice, from_midi) = match source {
             PatternNoteSource::Hit { step, voice, midi } => (step, voice, midi),
             PatternNoteSource::Dragged { step, midi } => {
-                if !self.input.drag.is_active()
-                    || self.input.drag.edits_committed() == 0
+                if !self.input.drag().is_active()
+                    || self.input.drag().edits_committed() == 0
                     || self.cursor() != step
                 {
                     return Ok(Outcome::default());
@@ -2047,7 +2066,7 @@ impl App {
     ) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -2085,7 +2104,7 @@ impl App {
     pub(crate) fn set_selected_voice_offset(&mut self, offset: f32) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.status = "Empty step · press o or i to add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         }
         let slot = self
@@ -2120,11 +2139,11 @@ impl App {
             return Ok(Outcome::default());
         };
         if body == node_obj.body {
-            self.status = format!(
+            self.feedback.show(format!(
                 "{} · {} is at its limit",
                 node_obj.display_name(),
                 body.summary()
-            );
+            ));
             return Ok(Outcome::default());
         }
         let label = format!("{} · {}", node_obj.display_name(), body.summary());
@@ -2303,7 +2322,7 @@ mod tests {
         app.set_selected_rack(RackRef::Rack(rack_id));
         app.workspace.select_node(Some(node_id));
         app.workspace.select_placement(Some(pl_id));
-        app.workspace.arrange_mut().step = 16;
+        app.set_arrange_cursor(None, 16);
 
         // In Definition scope tied to the Chorus placement, editing_key resolves G major (67).
         assert_eq!(app.editing_key(), (67, g_major.as_slice()));

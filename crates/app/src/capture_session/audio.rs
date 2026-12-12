@@ -8,7 +8,41 @@ use cadence_core::runtime::{
     AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory, CapturePhase,
 };
 
+const OUTPUT_FAILURE: &str =
+    "Audio stream error — open Devices · Audio to restart or switch output";
+const INPUT_FAILURE: &str = "check microphone permissions or reconnect device";
+
 impl CaptureSession {
+    pub(crate) fn fail_recording(&mut self, message: String) {
+        self.reset_recording();
+        self.recording_failure = Some(format!("Audio recording failed: {message}"));
+    }
+
+    pub(crate) fn active_fault(&self) -> Option<&str> {
+        let devices = &self.devices;
+        self.recording_failure
+            .as_deref()
+            .or_else(|| {
+                devices.last_failed.then_some(
+                    devices
+                        .inventory
+                        .last_error
+                        .as_deref()
+                        .unwrap_or(OUTPUT_FAILURE),
+                )
+            })
+            .or_else(|| {
+                self.recording.last_input_failed.then_some(
+                    devices
+                        .inventory
+                        .input_last_error
+                        .as_deref()
+                        .unwrap_or(INPUT_FAILURE),
+                )
+            })
+            .or(devices.midi_out_error.as_deref())
+    }
+
     pub(crate) fn devices(&self) -> &AudioDevicesState {
         &self.devices
     }
@@ -79,7 +113,7 @@ impl CaptureSession {
 
     pub(crate) fn observe_health(&mut self, health: &AudioHealth) -> Option<&'static str> {
         let alert = if health.failed && !self.devices.last_failed {
-            Some("Audio stream error — open Devices · Audio to restart or switch output")
+            Some(OUTPUT_FAILURE)
         } else if health.overloaded && !self.devices.last_overloaded {
             Some(if cfg!(debug_assertions) {
                 "Audio overload — paused safely · raise Buffer Size in Devices · Audio or run --release"
@@ -107,6 +141,7 @@ impl CaptureSession {
     }
 
     pub(crate) fn begin_recording(&mut self, request: RecordingRequest) -> RecordingHostCommand {
+        self.recording_failure = None;
         self.recording.reset();
         self.recording.phase = if request.arm_spec.quantized {
             CapturePhase::Armed
@@ -154,8 +189,8 @@ impl CaptureSession {
                 .inventory
                 .input_last_error
                 .as_deref()
-                .unwrap_or("check microphone permissions or reconnect device");
-            format!("Audio input error: {err} · Ctrl+d (Audio) to reconfigure")
+                .unwrap_or(INPUT_FAILURE);
+            format!("Audio input error: {err} · check Devices → Audio")
         });
         rec.last_input_failed = failed;
         let Some(request) = &rec.active_request else {
@@ -168,7 +203,7 @@ impl CaptureSession {
             (CapturePhase::Armed, CapturePhase::Recording) => {
                 rec.phase = CapturePhase::Recording;
                 Some(format!(
-                    "● Recording {}… · T → R → R or Space stops",
+                    "● Recording {}… · stop transport to finish",
                     request.rack_name
                 ))
             }

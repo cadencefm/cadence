@@ -32,6 +32,10 @@ The workspace is a **binary space partition (BSP) tiling tree** of dockable, res
 
 These are single keystrokes with no menu prefix. Each command focuses or opens the corresponding lens independently of the preset commands. Jam, Phrase Bloom and active overlays consume their own inputs before the studio bindings.
 
+A lens command has one destination across direct keys, the Go radial, the Action Palette and pointer controls. An empty Sample lens can monitor recording and has no MIDI Learn target until it addresses a sampler. Orbit opens on the selected visit. Opening Output twice keeps the monitor visible. The visibility toggle can hide it.
+
+Ask the command owner for the label of an action. Display only a shortcut that would invoke it in the indicated context. For example, when Phrase Bloom takes a number key for entry, the palette must omit that direct lens shortcut. Help identifies the mode each row describes.
+
 **Workspace layouts** are separate commands. The Layout radial opens with `Z`. Choose **Layout Presets** with `D`, then a number. The corresponding Action Palette command applies the same preset. Keep the preset selector out of the header.
 
 | Key sequence | Action Palette | Lenses |
@@ -77,6 +81,14 @@ These are single keystrokes with no menu prefix. Each command focuses or opens t
 - Pointer click, double-click, hover, wheel/trackpad scroll, pinch-zoom, and drag sessions live in modular per-domain pointer handlers inside `cadence-gui` that read **strictly from `FrameView` + `HitMap`** — never peeking into internal `App`, `Project`, or `ViewState` fields.
 - Every state change crosses into `cadence-app` via typed **`PointerOp`** / command entry points, bracketed by explicit drag-session begin/end calls so continuous drags (knob turn, fader slide, note move/resize, breakpoint sculpt, cable amount) coalesce into **one atomic undo step** (or one live-value ride when driven by automation).
 - **Single constant table:** Drag sensitivities, deadzones, slop radii, zoom step factors, and stepped-control increments live in one authoritative table (scaled by `ui_scale` for screen-space distances). Domain limits (velocity floor, note gate bounds, tempo/MIDI ranges) come directly from `cadence-core` constants.
+
+#### Score selection
+
+Each Score tile keeps its own lane, visit, cursor, folded groups, marquee and scroll position. Focus changes, docking and Back preserve these together. A range starts on a lane identity, so folding a group cannot silently move its anchor to another lane.
+
+A marquee selects the authored placement at the first selected visit of that placement. A silence can divide a phrase into several visible segments. Selecting the resumed segment copies the whole phrase once, at the selected visit, including its original timing. An explicit Silence is independently selectable. An uncovered gap has no authored identity. If a gesture loses its tile or its subject, cancel it without redirecting it to a sibling.
+
+Opening Material Rack from a Score placement restores the clicked song step, visit and local phase even when the rack was closed. A pinned Material Rack retains its lane and visit while Score moves. If a pad and an arp share a chord source, opening Sound Rack or Mixer from the arp’s upstream chord editor reveals the arp instrument. The pad remains selected in its own Score tile.
 
 #### Binding and release
 

@@ -106,7 +106,8 @@ impl App {
                     "Macro index out of range"
                 );
                 let outcome = self.apply_bind_macro(index, address, 0.0, 1.0)?;
-                self.workspace.view_mut().macro_cursor = usize::from(index);
+                self.workspace
+                    .focus_macro(self.doc.project(), usize::from(index), None);
                 Ok(outcome)
             }
             BindingSource::Values(node) => {

@@ -2,12 +2,7 @@
 //! only explicit acceptance writes an instrument patch or a pending workflow.
 use super::*;
 use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome, PreviewSession};
-use std::sync::atomic::Ordering;
-use std::sync::{
-    atomic::AtomicU64,
-    mpsc::{self, Receiver, SyncSender},
-};
-use std::thread;
+use crate::state::{SampleIntent, SampleRequest};
 
 /// The actions offered by a browser, shared by pointer and keyboard input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,76 +64,12 @@ pub struct BrowserView {
     pub sample_meta_line: Option<String>,
     pub status: String,
 }
-#[derive(Clone, Debug)]
-struct BrowserJob {
-    token: u64,
-    path: PathBuf,
-    label: String,
-}
-struct BrowserResult {
-    job: BrowserJob,
-    result: Result<Arc<SampleData>, String>,
-}
-pub(super) struct BrowserLoader {
-    tx: SyncSender<BrowserJob>,
-    rx: Receiver<BrowserResult>,
-    active: Arc<AtomicU64>,
-}
-impl BrowserLoader {
-    fn new(io: Arc<dyn HostIo>) -> Result<Self> {
-        Self::with_decoder(move |job| {
-            io.load_sample_file(&job.path, Some(job.label.clone()))
-                .map_err(|error| format!("{error:#}"))
-        })
-    }
-    fn with_decoder(
-        decode: impl Fn(&BrowserJob) -> Result<Arc<SampleData>, String> + Send + 'static,
-    ) -> Result<Self> {
-        let (tx, jobs) = mpsc::sync_channel::<BrowserJob>(1);
-        let (results, rx) = mpsc::sync_channel(1);
-        let active = Arc::new(AtomicU64::new(0));
-        let worker_active = Arc::clone(&active);
-        thread::Builder::new()
-            .name("cadence-sample-browser".into())
-            .spawn(move || {
-                while let Ok(job) = jobs.recv() {
-                    if worker_active.load(Ordering::Acquire) != job.token {
-                        continue;
-                    }
-                    // A codec panic must not leave a pending acceptance waiting
-                    // forever or prevent later files from being browsed.
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&job)))
-                            .unwrap_or_else(|_| {
-                                Err(
-                            "Sample decoder failed unexpectedly; choose another file or reload"
-                                .into(),
-                        )
-                            });
-                    if worker_active.load(Ordering::Acquire) != job.token {
-                        continue;
-                    }
-                    if results.send(BrowserResult { job, result }).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self { tx, rx, active })
-    }
-}
 pub(super) struct BrowserState {
     target: BrowserTarget,
     session: PreviewSession<Navigation>,
     pub(crate) input: FilterInput,
     pub(crate) scroll_offset: Option<usize>,
-    selected_path: Option<PathBuf>,
-    sample: Option<Arc<SampleData>>,
     error: Option<String>,
-    loading: bool,
-    job: Option<BrowserJob>,
-    submitted: bool,
-    pub(crate) audition_when_ready: bool,
-    accept_when_ready: bool,
 }
 impl App {
     pub(crate) fn activate_browser_action(&mut self, action: BrowserAction) -> Result<Outcome> {
@@ -182,19 +113,18 @@ impl App {
             let Some(state) = self.overlays.browser_mut() else {
                 return Ok(Outcome::default());
             };
-            if let Some(sample) = &state.sample {
-                let path = state
-                    .selected_path
-                    .clone()
-                    .unwrap_or_else(|| sample.resolved_path.clone());
+            if let Some(sample) = self.assets.prepared_sample() {
+                let path = self
+                    .assets
+                    .sample_preview_path()
+                    .unwrap_or(&sample.resolved_path)
+                    .to_owned();
                 let label = self
                     .assets
-                    .library
-                    .selected_entry()
+                    .selected_sample_entry()
                     .map_or_else(|| sample.name.clone(), |e| e.name.clone());
                 Some((Arc::clone(sample), path, label))
-            } else if state.loading {
-                state.audition_when_ready = true;
+            } else if self.assets.defer_sample_action(SampleIntent::Audition) {
                 None
             } else {
                 state.error = Some("Choose a decodable sample to audition".into());
@@ -215,21 +145,21 @@ impl App {
         self.overlays.browser().is_some()
     }
     pub fn browser_busy(&self) -> bool {
-        self.overlays.browser().is_some_and(|b| b.loading)
+        self.is_sample_browser() && self.assets.sample_loading()
     }
     pub fn browser_accept_pending(&self) -> bool {
-        self.overlays.browser().is_some_and(|b| b.accept_when_ready)
+        self.is_sample_browser()
+            && self.assets.pending_sample_action() == Some(SampleIntent::Accept)
     }
     pub fn browser_view(&self) -> Option<BrowserView> {
         let state = self.overlays.browser()?;
-        let selected = self.assets.library.cursor;
+        let selected = self.assets.sample_cursor();
         let anchor = state.scroll_offset.unwrap_or(selected);
         let first = anchor.saturating_sub(30);
         let local_scroll = state.scroll_offset.map(|off| off.saturating_sub(first));
         let entries = self
             .assets
-            .library
-            .visible_entries()
+            .visible_samples()
             .skip(first)
             .take(61)
             .map(|(index, e)| BrowserEntryView {
@@ -272,7 +202,7 @@ impl App {
             ),
             BrowserTarget::NewSampler => "Choose to create a Sampler Rack".into(),
         };
-        let sample_meta_line = state.sample.as_ref().map(|sample| {
+        let sample_meta_line = self.assets.prepared_sample().map(|sample| {
             format!(
                 "{:.2}s  ·  {} Hz  ·  {}ch  ·  root {}",
                 sample.duration_seconds(),
@@ -285,27 +215,30 @@ impl App {
             actions: vec![BrowserAction::Audition, BrowserAction::Load],
             title: "SAMPLE BROWSER".into(),
             destination,
-            query: self.assets.library.query.clone(),
+            query: self.assets.sample_query().to_owned(),
             searching: state.input.searching(),
-            total: self.assets.library.total_count(),
-            filtered: self.assets.library.filtered_count(),
+            total: self.assets.sample_count(),
+            filtered: self.assets.filtered_sample_count(),
             first,
             selected,
             scroll_offset: local_scroll,
             entries,
-            loading: state.loading,
-            error: state.error.clone(),
-            sample: state.sample.clone(),
+            loading: self.assets.sample_loading(),
+            error: state
+                .error
+                .clone()
+                .or_else(|| self.assets.sample_decode_error().map(str::to_owned)),
+            sample: self.assets.prepared_sample().cloned(),
             sample_meta_line,
-            status: if state.accept_when_ready {
+            status: if self.browser_accept_pending() {
                 "Preparing the chosen sample before acceptance…".into()
-            } else if state.audition_when_ready {
+            } else if self.assets.pending_sample_action() == Some(SampleIntent::Audition) {
                 "Preparing audition…".into()
-            } else if state.loading {
+            } else if self.assets.sample_loading() {
                 "Loading waveform and metadata…".into()
             } else if state.input.searching() {
                 "Filtering samples".into()
-            } else if !self.assets.library.query.is_empty() {
+            } else if !self.assets.sample_query().is_empty() {
                 "Filtered samples".into()
             } else {
                 "Ready".into()
@@ -321,15 +254,11 @@ impl App {
             }
         } else if let Some(rack_id) = self.active_voice_rack_id() {
             if let Some(voice) = self.voice_patch(rack_id) {
-                let z_idx = self.active_zone_index(voice);
+                let z_idx = self.active_zone_index(rack_id, voice);
                 if let Some(zone) = voice.zones.get(z_idx) {
                     // Prefer the currently focused Sampler module (Panel pill or Patchbay focus),
                     // else the first Sampler module in the active zone, else None (auto-adds Sampler).
-                    let focused_mod = match self.rack_ui().tab {
-                        RackTab::Panel => self.active_panel_pill(rack_id).and_then(|(_, m)| m),
-                        RackTab::Patchbay => self.focused_patchbay_module_in(zone),
-                        RackTab::Zones => None,
-                    };
+                    let focused_mod = self.rack_ui_for(rack_id).focused_module(zone);
                     let module_id = focused_mod
                         .filter(|&mid| {
                             zone.module(mid)
@@ -359,9 +288,6 @@ impl App {
     }
     pub(super) fn begin_sample_browser(&mut self, target: BrowserTarget) -> Result<Outcome> {
         let mut out = self.cancel_active_preview_browser()?;
-        if self.assets.browser_loader.is_none() {
-            self.assets.browser_loader = Some(BrowserLoader::new(Arc::clone(&self.io))?);
-        }
         let preferred = match target {
             BrowserTarget::AssignModule {
                 rack,
@@ -389,240 +315,61 @@ impl App {
                 .and_then(|(p, _)| self.resolve_library_sample_path(p)),
             BrowserTarget::AddZone { .. } | BrowserTarget::NewSampler => None,
         };
-        if let Some(path) = preferred {
-            let canonical_pref = self.io.canonicalize(&path).unwrap_or(path);
-            let position = self
-                .assets
-                .library
-                .visible_entries()
-                .find(|(_, e)| {
-                    e.path == canonical_pref
-                        || self
-                            .io
-                            .canonicalize(&e.path)
-                            .is_ok_and(|c| c == canonical_pref)
-                })
-                .map(|(i, _)| i);
-            if let Some(position) = position {
-                self.assets.library.cursor = position;
-            }
-        }
+        self.assets
+            .request_sample(&self.io, SampleRequest::Open(preferred))?;
         let session = PreviewSession::capture(&self.doc, self.navigation());
-        self.status = "Sample Browser".into();
+        self.feedback.show("Sample Browser".into());
         self.overlays.open_browser(Box::new(BrowserState {
             target,
             session,
             input: FilterInput::default(),
             scroll_offset: None,
-            selected_path: None,
-            sample: None,
             error: None,
-            loading: false,
-            job: None,
-            submitted: false,
-            audition_when_ready: false,
-            accept_when_ready: false,
         }));
-        self.input.count = None;
-        self.refresh_browser_selection(false)?;
         out.merge(self.release_held());
         out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }
-    pub(crate) fn refresh_browser_selection(&mut self, force: bool) -> Result<()> {
-        if force {
-            self.assets.library.invalidate_decoded_cache();
-        }
-        let selected = self.assets.library.selected_entry().map(|e| {
-            (
-                self.io
-                    .canonicalize(&e.path)
-                    .unwrap_or_else(|_| e.path.clone()),
-                e.label.clone(),
-            )
-        });
+    fn change_sample_selection(&mut self, request: SampleRequest) -> Result<bool> {
         let state = self.overlays.browser_mut().context("Browser missing")?;
-        if !force && selected.as_ref().map(|(p, _)| p) == state.selected_path.as_ref() {
-            return Ok(());
+        if !self.assets.request_sample(&self.io, request)? {
+            return Ok(false);
         }
-        self.assets.browser_generation = self
-            .assets
-            .browser_generation
-            .checked_add(1)
-            .context("Browser request identity exhausted")?;
-        if let Some(loader) = &self.assets.browser_loader {
-            loader
-                .active
-                .store(self.assets.browser_generation, Ordering::Release);
-        }
-        state.sample = None;
         state.error = None;
-        state.loading = false;
-        state.job = None;
-        state.submitted = false;
-        state.audition_when_ready = false;
-        state.accept_when_ready = false;
-        state.selected_path = selected.as_ref().map(|(p, _)| p.clone());
-        if let Some((path, label)) = selected {
-            if !force {
-                if let Some(sample) = self.assets.library.cached_path(&path) {
-                    state.sample = Some(sample);
-                    return Ok(());
-                }
-            }
-            state.loading = true;
-            state.job = Some(BrowserJob {
-                token: self.assets.browser_generation,
-                path,
-                label,
-            });
-            self.submit_browser_job();
-        }
-        Ok(())
+        state.scroll_offset = None;
+        Ok(true)
     }
-    fn submit_browser_job(&mut self) {
-        let Some(state) = self.overlays.browser() else {
-            return;
-        };
-        if !state.loading || state.submitted {
-            return;
+
+    pub(crate) fn select_browser_row(&mut self, row: usize, activate: bool) -> Result<Outcome> {
+        if !self.change_sample_selection(SampleRequest::Select(row))? {
+            return Ok(Outcome::default());
         }
-        let Some(job) = state.job.clone() else {
-            return;
-        };
-        let loader = match self.assets.browser_loader.as_ref() {
-            Some(loader) => loader,
-            None => match BrowserLoader::new(Arc::clone(&self.io)) {
-                Ok(loader) => self.assets.browser_loader.insert(loader),
-                Err(error) => {
-                    self.fail_browser_loader(format!("Could not start sample decoder: {error:#}"));
-                    return;
-                }
-            },
-        };
-        loader.active.store(job.token, Ordering::Release);
-        match loader.tx.try_send(job) {
-            Ok(()) => {
-                if let Some(state) = self.overlays.browser_mut() {
-                    state.submitted = true;
-                }
-            }
-            Err(mpsc::TrySendError::Full(_)) => {}
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.fail_browser_loader(
-                    "Sample decoder disconnected; reload or choose another file to retry".into(),
-                );
-            }
+        if activate {
+            self.accept_browser_selection()
+        } else {
+            Ok(self.stop_preview_audition_silent())
         }
     }
-    fn fail_browser_loader(&mut self, error: String) {
-        if let Some(loader) = self.assets.browser_loader.take() {
-            loader.active.store(0, Ordering::Release);
-        }
-        if let Some(state) = self.overlays.browser_mut() {
-            if state.loading {
-                state.loading = false;
-                state.job = None;
-                state.submitted = false;
-                state.accept_when_ready = false;
-                state.audition_when_ready = false;
-                state.error = Some(error);
-            }
-        }
-    }
-    /// Called by live/headless hosts between input and rendering. Never waits on IO.
+
+    /// Drain only completions belonging to the same document and browser.
     pub fn poll_browser_updates(&mut self) -> Result<Outcome> {
-        let mut ready = None;
-        let mut disconnected = false;
-        if let Some(loader) = &self.assets.browser_loader {
-            loop {
-                let result = match loader.rx.try_recv() {
-                    Ok(result) => result,
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                };
-                if self
-                    .overlays
-                    .browser()
-                    .and_then(|b| b.job.as_ref())
-                    .is_some_and(|j| j.token == result.job.token && j.path == result.job.path)
-                {
-                    ready = Some(result);
-                }
-            }
+        let Some(browser) = self.overlays.browser() else {
+            self.assets.cancel_sample_selection();
+            return Ok(Outcome::default());
+        };
+        if !browser.session.is_current(&self.doc) {
+            self.assets.cancel_sample_selection();
+            return Ok(Outcome::default());
         }
-        if disconnected {
-            if ready.is_some() {
-                // A completed result remains valid even if its worker ended.
-                // Future requests will create a fresh worker lazily.
-                self.assets.browser_loader = None;
-            } else {
-                self.fail_browser_loader(
-                    "Sample decoder disconnected; reload or choose another file to retry".into(),
-                );
-            }
+        match self.assets.poll_sample(&self.io) {
+            Some(SampleIntent::Accept) => self.accept_browser_selection(),
+            Some(SampleIntent::Audition) => self.audition_browser_selection(),
+            None => Ok(Outcome::default()),
         }
-        let mut out = Outcome::default();
-        if let (Some(result), Some(state)) = (ready, self.overlays.browser_mut()) {
-            state.loading = false;
-            state.job = None;
-            state.submitted = false;
-            let accept = state.accept_when_ready;
-            let audition = state.audition_when_ready;
-            state.accept_when_ready = false;
-            state.audition_when_ready = false;
-            match result.result {
-                Ok(sample) => {
-                    self.assets
-                        .library
-                        .cache_prepared(&result.job.path, Arc::clone(&sample));
-                    state.sample = Some(Arc::clone(&sample));
-                    state.error = None;
-                    if accept {
-                        return self.accept_browser_selection();
-                    }
-                    if audition {
-                        let target = preview::PreviewAuditionTarget::BrowserSample {
-                            path: result.job.path.clone(),
-                        };
-                        let aud = self.start_sample_preview(
-                            target,
-                            cadence_core::sampler::SamplePreview::full(sample),
-                            result.job.label.clone(),
-                        )?;
-                        out.merge(aud);
-                    }
-                }
-                Err(error) => state.error = Some(error),
-            }
-        }
-        self.submit_browser_job();
-        Ok(out)
     }
-    fn browser_query(&mut self, query: String) -> Result<Outcome> {
-        if let Some(b) = self.overlays.browser_mut() {
-            b.scroll_offset = None;
-        }
-        let selected = self.assets.library.selected_entry().map(|e| e.path.clone());
-        self.assets.library.set_query(query);
-        let matching = selected.and_then(|path| {
-            self.assets
-                .library
-                .visible_entries()
-                .find(|(_, e)| e.path == path)
-                .map(|(i, _)| i)
-        });
-        self.assets.library.cursor = matching.unwrap_or(0);
-        self.refresh_browser_selection(false)?;
-        Ok(self.stop_preview_audition_silent())
-    }
+
     pub(crate) fn close_browser(&mut self) -> Outcome {
-        if let Some(loader) = &self.assets.browser_loader {
-            loader.active.store(0, Ordering::Release);
-        }
+        self.assets.cancel_sample_selection();
         if let Some(taken) = self.overlays.take_browser() {
             if taken.session.is_current(&self.doc)
                 && (!matches!(taken.target, BrowserTarget::Workflow)
@@ -631,7 +378,8 @@ impl App {
                 self.restore_navigation(taken.session.original);
             }
         }
-        self.status = "Sample browsing cancelled · rack unchanged".into();
+        self.feedback
+            .show("Sample browsing cancelled · rack unchanged".into());
         self.stop_preview_audition_silent()
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
@@ -641,22 +389,22 @@ impl App {
             .is_some_and(|state| !state.session.is_current(&self.doc))
         {
             let out = self.close_browser();
-            self.status =
-                "Project changed during sample selection. Reopen the browser to load.".into();
+            self.feedback.show(
+                "Project changed during sample selection. Reopen the browser to load.".into(),
+            );
             return Ok(out);
         }
         let Some(state) = self.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
-        if state.loading {
-            state.accept_when_ready = true;
+        if self.assets.defer_sample_action(SampleIntent::Accept) {
             return Ok(Outcome::default());
         }
-        let Some(sample) = state.sample.clone() else {
+        let Some(sample) = self.assets.prepared_sample().cloned() else {
             state.error = Some("Choose a decodable sample first".into());
             return Ok(Outcome::default());
         };
-        let Some(entry) = self.assets.library.selected_entry().cloned() else {
+        let Some(entry) = self.assets.selected_sample_entry().cloned() else {
             return Ok(Outcome::default());
         };
         let exact = match self.io.canonicalize(&entry.path) {
@@ -669,7 +417,7 @@ impl App {
                 return Ok(Outcome::default());
             }
         };
-        if state.selected_path.as_ref() != Some(&exact) {
+        if self.assets.sample_preview_path() != Some(exact.as_path()) {
             state.error = Some("Sample selection changed; reload or choose again".into());
             return Ok(Outcome::default());
         }
@@ -718,11 +466,10 @@ impl App {
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.session.original);
-                    if let Some(loader) = &self.assets.browser_loader {
-                        loader.active.store(0, Ordering::Release);
-                    }
+                    self.assets.cancel_sample_selection();
                     out.merge(self.stop_preview_audition_silent());
-                    self.status = format!("Loaded {} into {assigned_label}", entry.name);
+                    self.feedback
+                        .show(format!("Loaded {} into {assigned_label}", entry.name));
                     return Ok(out);
                 }
                 Err(error) => {
@@ -803,24 +550,11 @@ impl App {
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.session.original);
-                    {
-                        let ui = self.rack_ui_mut();
-                        ui.zone_cursor = created_idx;
-                        ui.panel_slot = 0;
-                        ui.patchbay_cable_id = None;
-                    }
-                    if let Some(v) = self.voice_patch(id).cloned() {
-                        self.clamp_rack_state(&v);
-                    }
-                    let count = self.control_descriptors().len();
-                    self.workspace.set_control_cursor(
-                        self.workspace.control_cursor().min(count.saturating_sub(1)),
-                    );
-                    if let Some(loader) = &self.assets.browser_loader {
-                        loader.active.store(0, Ordering::Release);
-                    }
+                    self.select_zone_index(id, created_idx, None);
+                    self.assets.cancel_sample_selection();
                     out.merge(self.stop_preview_audition_silent());
-                    self.status = format!("Added zone {} ({created_label})", entry.name);
+                    self.feedback
+                        .show(format!("Added zone {} ({created_label})", entry.name));
                     return Ok(out);
                 }
                 Err(error) => {
@@ -835,13 +569,11 @@ impl App {
             .overlays
             .take_browser()
             .context("Browser state missing")?;
-        if let Some(loader) = &self.assets.browser_loader {
-            loader.active.store(0, Ordering::Release);
-        }
+        self.assets.cancel_sample_selection();
         let mut out = if matches!(target, BrowserTarget::Workflow) {
             let draft = self.overlays.workflow_mut().context("Rack draft missing")?;
             let next = draft.set_sample(self.doc.project(), path, entry.name);
-            self.status = draft.kind().title().to_owned();
+            self.feedback.show(draft.kind().title().to_owned());
             self.apply_workflow_outcome(next)?
         } else {
             let draft = WorkflowDraft::rack_with_sample(
@@ -861,80 +593,50 @@ impl App {
         let Some(browser) = self.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
-        let library = &self.assets.library;
         browser.scroll_offset = None;
         match browser.input.command(
             key,
-            &library.query,
-            library.cursor,
-            || library.filtered_count(),
+            self.assets.sample_query(),
+            self.assets.sample_cursor(),
+            || self.assets.filtered_sample_count(),
             16,
             256,
         ) {
-            FilterCommand::Query(query) => return self.browser_query(query),
-            FilterCommand::Select(row) => {
-                self.assets.library.cursor = row;
-                self.refresh_browser_selection(false)?;
+            FilterCommand::Query(query) => {
+                self.change_sample_selection(SampleRequest::Query(query))?;
                 return Ok(self.stop_preview_audition_silent());
             }
+            FilterCommand::Select(row) => return self.select_browser_row(row, false),
             FilterCommand::Action(action) => match action {
                 FilterListKeyOutcome::CancelBrowser => return Ok(self.close_browser()),
                 FilterListKeyOutcome::CommitBrowser => {
                     return self.activate_browser_action(BrowserAction::Load)
                 }
                 FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
-                FilterListKeyOutcome::Unhandled if key.kind != KeyEventKind::Repeat => {}
+                FilterListKeyOutcome::Unhandled => {}
                 _ => return Ok(Outcome::default()),
             },
         }
-        match key.code {
-            KeyCode::Char('a' | 'A') => {
+        use crate::commands::browser::SampleVerb;
+        match SampleVerb::resolve(key) {
+            Some(SampleVerb::Audition) => {
                 return self.activate_browser_action(BrowserAction::Audition)
             }
-            KeyCode::Char('r') => self.refresh_browser_selection(true)?,
-            KeyCode::Char('R') => {
-                let selected = self
-                    .assets
-                    .library
-                    .selected_entry()
-                    .map(|entry| entry.path.clone());
-                let io = Arc::clone(&self.io);
-                self.assets.library.rescan_with(
-                    |p| io.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
-                    |dir| {
-                        Ok(io
-                            .read_dir(dir)?
-                            .into_iter()
-                            .map(|e| (e.path, e.is_dir))
-                            .collect())
-                    },
-                );
-                let position = selected.and_then(|path| {
-                    self.assets
-                        .library
-                        .visible_entries()
-                        .find(|(_, entry)| entry.path == path)
-                        .map(|(index, _)| index)
-                });
-                self.assets.library.cursor = position.unwrap_or(0);
-                self.refresh_browser_selection(true)?;
+            Some(SampleVerb::Reload) => {
+                self.change_sample_selection(SampleRequest::Reload)?;
             }
-            _ => {}
+            Some(SampleVerb::Rescan) => {
+                self.change_sample_selection(SampleRequest::Rescan)?;
+            }
+            None => {}
         }
         Ok(Outcome::default())
     }
     pub(super) fn clear_browser(&mut self) {
-        if let Some(loader) = &self.assets.browser_loader {
-            loader.active.store(0, Ordering::Release);
-        }
+        self.assets.cancel_sample_selection();
         self.overlays.take_browser();
     }
     pub(super) fn stop_pending_browser_audition(&mut self) {
-        if let Some(state) = self.overlays.browser_mut() {
-            state.audition_when_ready = false;
-        }
+        self.assets.cancel_sample_audition();
     }
 }
-
-#[cfg(test)]
-mod tests;

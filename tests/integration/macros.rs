@@ -498,7 +498,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     app.open_deck(DeckKind::Macros).unwrap();
     assert!(app.macros_focused());
     app.set_macro_slot(1);
-    assert_eq!(app.view_state().macro_cursor, 1);
+    assert_eq!(app.macro_ui().slot(), 1);
     app.apply(Action::SetMacro {
         index: 1,
         value: 0.10,
@@ -749,7 +749,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     app.press_keys(["Enter"]).unwrap();
     assert!(app.deck_visible_kind(DeckKind::Macros));
     assert!(app.macros_focused());
-    assert_eq!(app.view_state().macro_cursor, 0);
+    assert_eq!(app.macro_ui().slot(), 0);
 }
 
 #[test]
@@ -1186,7 +1186,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     .unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 1);
-    assert_eq!(app.view_state().macro_binding_cursor, Some(0));
+    assert_eq!(app.macro_ui().binding(), Some(0));
 
     app.press_keys([
         cadence_app::KeyStep::text("c/out music pan"),
@@ -1207,7 +1207,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     ])
     .unwrap();
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 4);
-    assert_eq!(app.view_state().macro_binding_cursor, Some(3));
+    assert_eq!(app.macro_ui().binding(), Some(3));
 
     // 3. Binding invert (`w`), min/max range drags, `0` reset, and `Action::BindMacro` range checks.
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
@@ -1241,7 +1241,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     // 4. Dial header sculpting (`cadence_app::pointer::DragOp::SetMacroValue`, `0` reset, and `e` ValueInput).
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 4 })
         .unwrap();
-    assert_eq!(app.view_state().macro_binding_cursor, None);
+    assert_eq!(app.macro_ui().binding(), None);
     app.apply_pointer_op(cadence_app::pointer::DragOp::SetMacroValue {
         index: 4,
         value: 0.06,
@@ -1325,7 +1325,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     app.press_keys(["g", "e", "1"]).unwrap();
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 4 })
         .unwrap();
-    assert_eq!(app.view_state().macro_binding_cursor, None);
+    assert_eq!(app.macro_ui().binding(), None);
     app.press_keys(["q", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     // Single action when unautomated: attach song-clock Modulation.

@@ -10,12 +10,12 @@ impl App {
     }
 
     pub(crate) fn apply_reload_samples(&mut self) -> Outcome {
-        self.assets.library.invalidate_decoded_cache();
+        self.assets.invalidate_samples();
         self.sync_loaded_samples();
-        self.status = format!(
+        self.feedback.show(format!(
             "Reloaded samples · {} unavailable",
             self.assets.issues().len()
-        );
+        ));
         Outcome {
             samples_changed: true,
             ..Outcome::default()
@@ -60,21 +60,17 @@ impl App {
         latency_ms: Option<f32>,
         monitor: Option<cadence_core::runtime::InputMonitorMode>,
     ) -> Result<Outcome> {
-        let mut out = Outcome::default();
-        if let Some(dev) = device {
-            out.merge(self.set_audio_input_choice(dev));
-        }
-        if let Some(m) = mode {
-            out.merge(self.set_audio_input_mode_choice(m));
-        }
-        if let Some(ms) = latency_ms {
-            ensure!(ms.is_finite(), "Recording latency trim must be finite");
-            out.merge(self.set_audio_latency_trim_ms(ms));
-        }
-        if let Some(mon) = monitor {
-            out.merge(self.set_audio_input_monitor_choice(mon));
-        }
-        Ok(out)
+        use crate::preferences::InputEdit;
+        self.configure_audio_input(
+            [
+                device.map(InputEdit::Device),
+                mode.map(InputEdit::Mode),
+                latency_ms.map(InputEdit::Latency),
+                monitor.map(InputEdit::Monitor),
+            ]
+            .into_iter()
+            .flatten(),
+        )
     }
 
     pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
@@ -91,7 +87,7 @@ impl App {
         if base_changed || bindings_changed {
             self.sync_loaded_samples();
         }
-        self.status = format!("Saved {}", path.display());
+        self.feedback.show(format!("Saved {}", path.display()));
         self.note_project_success(&path);
         let mut out = Outcome {
             samples_changed: base_changed || bindings_changed,
@@ -148,13 +144,13 @@ impl App {
             json_path,
             true,
         )?;
-        self.status = imported.status_line;
+        self.feedback.show(imported.status_line);
         self.note_project_success(&path);
         Ok(out)
     }
 
     pub(crate) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
-        let mut project = Project::empty_with_config(&self.config);
+        let mut project = Project::empty_with_config(self.preferences.get());
         if let Some(title) = title {
             project.title = cadence_core::domain::SongName::new(title, "Project")?;
         }
@@ -173,7 +169,8 @@ impl App {
         let project = self.doc.project();
         let bars = bars.unwrap_or(project.bars.get() as u32);
         let steps = project.bar_map().bar_start(bars as usize);
-        self.status = format!("Exporting {}...", path.display());
+        self.feedback
+            .show(format!("Exporting {}...", path.display()));
         Ok(Outcome {
             export: Some(ExportRequest {
                 path,

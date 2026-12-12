@@ -45,7 +45,7 @@ impl WorkspaceOp {
                 app.focus_tile(tile_id);
                 Ok(Outcome::default())
             }
-            Self::OpenDeck(kind) => Self::open_deck(app, kind),
+            Self::OpenDeck(kind) => app.open_deck(kind),
             Self::ApplyWorkspacePreset(preset) => {
                 app.apply_workspace_preset(preset);
                 Ok(Outcome::default())
@@ -59,15 +59,15 @@ impl WorkspaceOp {
                 Ok(Outcome::default())
             }
             Self::SplitTile { tile, axis, kind } => {
-                let _ = app.split_tile(tile, axis, kind);
+                app.split_tile(tile, axis, kind)?;
                 Ok(Outcome::default())
             }
             Self::CloseTile(tile) => {
-                let _ = app.close_tile(tile);
+                app.close_tile(tile)?;
                 Ok(Outcome::default())
             }
             Self::ToggleTilePin(tile) => {
-                let _ = app.toggle_tile_pin(tile);
+                app.toggle_tile_pin(tile)?;
                 Ok(Outcome::default())
             }
             Self::SetTileKind { tile, kind } => {
@@ -94,36 +94,6 @@ impl WorkspaceOp {
             }
         }
     }
-    fn open_deck(app: &mut App, kind: DeckKind) -> Result<Outcome> {
-        match kind {
-            DeckKind::Rack => {
-                app.open_rack(app.selected_rack())?;
-                Ok(Outcome::default())
-            }
-            DeckKind::Effect => {
-                let device = match app.detail() {
-                    Detail::Effect(id) => Some(id),
-                    _ => app.rack_chain(app.selected_rack()).first().map(|d| d.id),
-                };
-                if let Some(id) = device {
-                    app.open_effect(id)?;
-                }
-                Ok(Outcome::default())
-            }
-            DeckKind::Sample => {
-                if let Some((instrument, zone, module)) = app.resolve_sample_deck_target() {
-                    app.open_sample_deck_for(instrument, zone, module)
-                } else {
-                    app.go_to_deck(layout::Deck::song(DeckKind::Sample));
-                    app.normalize_focus();
-                    app.status = "Sample deck · live recording monitor".into();
-                    Ok(Outcome::default())
-                }
-            }
-            other => app.open_deck(other),
-        }
-    }
-
     fn activate_trail_crumb(app: &mut App, index: usize) {
         let entries = app.trail_entries();
         let Some(back_idx) = entries.get(index).and_then(|(_, idx)| *idx) else {

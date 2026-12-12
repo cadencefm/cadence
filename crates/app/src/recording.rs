@@ -1,4 +1,4 @@
-//! Pure live audio input recording controller (`t a` / `t A` / `t i`).
+//! Live audio input recording controller.
 //!
 //! `cadence-app` stays strictly pure (no `cadence-engine` or OS audio I/O):
 //! `start_audio_recording` emits `Outcome::recording_command` (`RecordingHostCommand::Arm`)
@@ -119,6 +119,8 @@ impl RecordingState {
     }
 }
 
+const INPUT_REQUIRED: &str = "Select an Audio Input in Devices → Audio before recording";
+
 impl App {
     /// Publish bounded growing recording peaks from the off-RT host drainer (`HostRecorder`)
     /// so `DeckKind::Sample` renders the captured waveform in real time while recording.
@@ -158,17 +160,15 @@ impl App {
         Ok(self.release_held())
     }
 
-    /// Direct toggle (`t a`):
+    /// Direct recording toggle.
     /// - `Idle` → arm/start immediately with smart defaults
     /// - `Armed` → disarm cleanly
     /// - `Recording` → stop & finalize into a 24-bit WAV
     pub(crate) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
         match self.capture.recording().phase {
             CapturePhase::Idle => {
-                if self.config.audio_input_device.is_none() {
-                    self.status =
-                        "No audio input selected · open Devices · Audio (Ctrl+d) to choose an input"
-                            .into();
+                if self.config().audio_input_device.is_none() {
+                    self.feedback.show(INPUT_REQUIRED.into());
                     return Ok(Outcome::default());
                 }
                 self.start_audio_recording(StartRecordingOpts::default())
@@ -176,7 +176,7 @@ impl App {
             CapturePhase::Armed => self.cancel_audio_recording(),
             CapturePhase::Recording => self.stop_audio_recording(),
             CapturePhase::Finishing => {
-                self.status = "Finalizing audio recording…".into();
+                self.feedback.show("Finalizing audio recording…".into());
                 Ok(Outcome::default())
             }
         }
@@ -190,8 +190,8 @@ impl App {
             self.capture.recording().phase.label()
         );
         ensure!(
-            self.config.audio_input_device.is_some(),
-            "No audio input selected · open Devices · Audio (Ctrl+d) to select an input"
+            self.config().audio_input_device.is_some(),
+            "{INPUT_REQUIRED}"
         );
         if let Some(bars) = opts.bars {
             validate_recording_length(bars)?;
@@ -331,7 +331,7 @@ impl App {
         } else {
             0.0
         };
-        let total_lat_ms = (in_ms + out_ms + self.config.audio_input_latency_ms).max(0.0);
+        let total_lat_ms = (in_ms + out_ms + self.config().audio_input_latency_ms).max(0.0);
         let tail_frames =
             ((f64::from(total_lat_ms) * f64::from(in_sr) / 1000.0).round() as u32).min(in_sr);
 
@@ -352,16 +352,16 @@ impl App {
             punch_in_abs_step,
             punch_in_song_step,
             punch_out_abs_step,
-            latency_trim_ms: self.config.audio_input_latency_ms,
+            latency_trim_ms: self.config().audio_input_latency_ms,
             arm_spec,
         };
 
-        self.status = match mode {
+        self.feedback.show(match mode {
             RecordingMode::Free => {
-                format!("● Recording {rack_name} (free) · T → R → R finishes")
+                format!("● Recording {rack_name} (free)")
             }
             RecordingMode::CountIn => format!(
-                "○ Count-in armed for {rack_name} · punches in at {} · T → R → R cancels",
+                "○ Count-in armed for {rack_name} · punches in at {}",
                 self.transport_step_position_label(punch_in_abs_step)
             ),
             RecordingMode::Quantized => {
@@ -377,18 +377,18 @@ impl App {
                         ((end_bar.saturating_sub(start_bar)) + 1) as u64
                     };
                     format!(
-                        "○ Armed {rack_name} ({bars} bar{}) · punches in at {} · T → R → R cancels",
+                        "○ Armed {rack_name} ({bars} bar{}) · punches in at {}",
                         if bars == 1 { "" } else { "s" },
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 } else {
                     format!(
-                        "○ Armed {rack_name} · punches in at {} · T → R → R cancels",
+                        "○ Armed {rack_name} · punches in at {}",
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 }
             }
-        };
+        });
 
         out.recording_command = Some(self.capture.begin_recording(request));
         Ok(out)
@@ -398,12 +398,12 @@ impl App {
     pub(crate) fn stop_audio_recording(&mut self) -> Result<Outcome> {
         match self.capture.recording().phase {
             CapturePhase::Idle => {
-                self.status = "No audio recording is active".into();
+                self.feedback.show("No audio recording is active".into());
                 Ok(Outcome::default())
             }
             CapturePhase::Armed => self.cancel_audio_recording(),
             CapturePhase::Recording | CapturePhase::Finishing => {
-                self.status = "Finalizing audio recording…".into();
+                self.feedback.show("Finalizing audio recording…".into());
                 Ok(Outcome {
                     recording_command: Some(self.capture.finish_recording()),
                     ..Outcome::default()
@@ -416,11 +416,11 @@ impl App {
     pub(crate) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
         let was_active = self.capture.recording().is_active();
         self.capture.reset_recording();
-        self.status = if was_active {
+        self.feedback.show(if was_active {
             "Audio recording cancelled".into()
         } else {
             "No audio recording to cancel".into()
-        };
+        });
         Ok(Outcome {
             recording_command: was_active.then_some(RecordingHostCommand::Cancel),
             ..Outcome::default()
@@ -510,21 +510,21 @@ impl App {
     /// Clear active recording state and report an actionable status if the host fails
     /// to finalize or write the recorded WAV.
     pub fn fail_recording(&mut self, message: impl Into<String>) {
-        self.capture.reset_recording();
-        self.status = format!("Audio recording failed: {}", message.into());
+        self.capture.fail_recording(message.into());
+        self.feedback.clear();
     }
 
     /// Sync live `RecordingState` with [`AudioSnapshot::input`] each frame.
     pub fn observe_audio_recording(&mut self, snapshot: &AudioSnapshot) {
         if let Some(message) = self.capture.observe_input(snapshot.input) {
-            self.status = message;
+            self.feedback.show(message);
         }
     }
 
     /// Cycle software input monitoring (`Off` → `Auto (Armed)` → `On` → `Off`) via `t i`.
     pub(crate) fn cycle_input_monitor(&mut self) -> Result<Outcome> {
-        let next = self.config.audio_input_monitor.cycle(1);
-        Ok(self.set_audio_input_monitor_choice(next))
+        let next = self.config().audio_input_monitor.cycle(1);
+        self.configure_audio_input([crate::preferences::InputEdit::Monitor(next)])
     }
 
     /// Compute the next monotonic absolute step at or after `live.next_step` whose song
@@ -576,7 +576,10 @@ mod tests {
             sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-        app.config.audio_input_device = Some("Built-in Mic".into());
+        app.configure_audio_input([crate::preferences::InputEdit::Device(Some(
+            "Built-in Mic".into(),
+        ))])
+        .unwrap();
 
         // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is in bar 1.
         app.apply(Action::CueSong {
@@ -594,9 +597,9 @@ mod tests {
         })
         .unwrap();
         assert!(
-            app.status.contains("punches in at 018.1.1"),
+            app.status().contains("punches in at 018.1.1"),
             "quantized armed status must report song position 018.1.1, got: {}",
-            app.status
+            app.status()
         );
         app.open_deck(DeckKind::Sample).unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "ready");
@@ -621,9 +624,9 @@ mod tests {
         })
         .unwrap();
         assert!(
-            app.status.contains("punches in at 019.1.1"),
+            app.status().contains("punches in at 019.1.1"),
             "count-in armed status must report song position 019.1.1, got: {}",
-            app.status
+            app.status()
         );
     }
 
@@ -648,7 +651,10 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "mixed-meter-countin.json".into()).unwrap();
-        app.config.audio_input_device = Some("Virtual In".into());
+        app.configure_audio_input([crate::preferences::InputEdit::Device(Some(
+            "Virtual In".into(),
+        ))])
+        .unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
         let out = app
             .start_audio_recording(StartRecordingOpts {

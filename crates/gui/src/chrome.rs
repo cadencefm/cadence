@@ -135,10 +135,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         let font = theme.font.caption;
         let cell = theme.char_width(font);
         let width = |text: &str| text.chars().count() as f32 * cell + theme.space.md;
-        let mode_text = match chrome.pending_key_count {
-            Some(n) => format!("{} · {n}", chrome.mode_name),
-            None => chrome.mode_name.to_owned(),
-        };
+        let mode_text = chrome.mode_name;
         let accent = match chrome.mode_badge_tone {
             ChromeModeBadgeTone::Jam | ChromeModeBadgeTone::Stage => theme.accent.jam,
             ChromeModeBadgeTone::Edit | ChromeModeBadgeTone::ValueEntry => theme.accent.edit,
@@ -147,9 +144,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         };
         let palette_width = width("Palette").max(theme.scale_px(60.));
         let (left, palette) = row.split_right(palette_width.min(row.w * 0.36));
-        let mode_width = width(&mode_text)
-            .max(theme.scale_px(56.))
-            .min(left.w * 0.40);
+        let mode_width = width(mode_text).max(theme.scale_px(56.)).min(left.w * 0.40);
         let (mode, body) = left.split_left(mode_width);
         let (fill, _, ink) = theme.pill_colors(accent, false);
         dl.panel(
@@ -162,7 +157,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         );
         dl.text(
             mode,
-            trim_to_width(&mode_text, mode.w - theme.space.xs, font, theme),
+            trim_to_width(mode_text, mode.w - theme.space.xs, font, theme),
             font,
             true,
             ink,
@@ -1267,7 +1262,6 @@ mod tests {
             mode_name: "STUDIO",
             mode_kind: UiModeKind::Normal,
             mode_badge_tone: ChromeModeBadgeTone::Focus,
-            pending_key_count: None,
             selection_label: "Arrange · Placements · Lead Lane · Placement 04 · Pattern Moving Lead · Rack Acid Synth · Master Bus".into(),
             search_line: None,
             status: "Copied 16 note steps (bars 1–2) to clipboard · press Cmd/Ctrl+V to paste or Shift+Click to extend".into(),

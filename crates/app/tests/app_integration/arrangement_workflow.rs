@@ -4329,10 +4329,15 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     app.press_keys(["Ctrl+n", "p"]).unwrap();
     let view = app.authoring_view().expect("workflow view");
     assert!(view.can_commit);
-    assert!(app
+    let commit = app
         .hints()
         .iter()
-        .any(|(k, v)| k == "Cmd/Ctrl+Enter" && v == "commit"));
+        .find(|(_, label)| label == "commit")
+        .map(|(keys, _)| cadence_app::parse_key_stroke(keys).unwrap());
+    assert_eq!(
+        commit,
+        Some(cadence_app::parse_key_stroke("Ctrl+Enter").unwrap())
+    );
 
     // Empty required name stops on `Name` with validation error and mutates nothing.
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
@@ -4670,11 +4675,11 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     };
     let assert_cursors_reset = |app: &App, context: &str| {
         assert_eq!(app.view_state().mixer_slot, MixerSlot::Fader, "{context}");
-        assert_eq!(app.view_state().bank_lane_idx, 0, "{context}");
-        assert_eq!(app.view_state().bank_launch_idx, 0, "{context}");
+        assert_eq!(app.bank_ui().lane_index(), 0, "{context}");
+        assert_eq!(app.bank_ui().slot_index(), 0, "{context}");
         assert_eq!(app.graph_position(), (0, 0), "{context}");
-        assert_eq!(app.view_state().macro_cursor, 0, "{context}");
-        assert_eq!(app.view_state().macro_binding_cursor, None, "{context}");
+        assert_eq!(app.macro_ui().slot(), 0, "{context}");
+        assert_eq!(app.macro_ui().binding(), None, "{context}");
     };
 
     dirty_cursors(&mut app);

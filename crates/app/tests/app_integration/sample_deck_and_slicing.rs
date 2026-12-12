@@ -267,7 +267,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::PingPong);
 
     // Toolbar parameter controls: SnapZero switch + Sensitivity rotary knob via cadence_app::pointer::DragOp::NudgeSampleToolbar
-    assert!(app.sample_ui().snap_zero);
+    assert!(app.sample_ui().snap_zero());
     let snap_idx = SampleToolbarField::ALL
         .iter()
         .position(|&f| f == SampleToolbarField::SnapZero)
@@ -277,7 +277,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         delta: 1,
     })
     .unwrap();
-    assert!(!app.sample_ui().snap_zero);
+    assert!(!app.sample_ui().snap_zero());
     let sens_idx = SampleToolbarField::ALL
         .iter()
         .position(|&f| f == SampleToolbarField::Sensitivity)
@@ -288,10 +288,10 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     })
     .unwrap();
     assert_eq!(
-        app.sample_ui().toolbar_field,
+        app.sample_ui().toolbar_field(),
         SampleToolbarField::Sensitivity
     );
-    assert!((app.sample_ui().sensitivity - 0.60).abs() < 1e-4);
+    assert!((app.sample_ui().sensitivity() - 0.60).abs() < 1e-4);
 
     // 3. Explicit lossless RIFF WAV write-back (`Q → f → w`)!
     let pre_write_view = find_sample_view(&app);

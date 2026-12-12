@@ -275,12 +275,13 @@ impl crate::SettingsUiState {
     // The cursor, pointer hits and this projection all enumerate the same row descriptors.
     fn view(
         &self,
-        config: &cadence_core::config::UserConfig,
+        preferences: &crate::preferences::Preferences,
         project: &crate::Project,
         monitor_visible: bool,
         config_path: String,
     ) -> SettingsView {
         use crate::{SettingsDirKind, SettingsRowTarget};
+        let config = preferences.get();
         let preset_name = crate::layout::WorkspacePreset::from_index(config.default_preset)
             .unwrap_or(crate::layout::WorkspacePreset::Compose)
             .label();
@@ -460,7 +461,7 @@ impl crate::SettingsUiState {
             rows,
             cursor,
             scroll_offset: self.scroll_offset(),
-            dirty: self.config_dirty(),
+            dirty: preferences.dirty(),
             config_path,
             editing_prompt,
         }
@@ -470,13 +471,13 @@ impl crate::SettingsUiState {
 impl App {
     pub(crate) fn build_help_view(&self) -> HelpView {
         self.overlays
-            .help
+            .help()
             .view(self.overlays.card_scroll().unwrap_or_default())
     }
 
     pub(crate) fn build_settings_view(&self) -> SettingsView {
-        self.overlays.settings.view(
-            &self.config,
+        self.overlays.settings().view(
+            &self.preferences,
             self.project(),
             self.monitor_visible(),
             self.io.config_path().display().to_string(),
@@ -805,7 +806,7 @@ impl App {
 
     pub(crate) fn card_line_count(&self, kind: OverlayCard) -> usize {
         match kind {
-            OverlayCard::Help => self.overlays.help.entries().count(),
+            OverlayCard::Help => self.overlays.help().entries().count(),
             OverlayCard::Inspect | OverlayCard::Assets => self.inspect_overlay_lines().len(),
         }
     }
@@ -1094,7 +1095,7 @@ impl App {
             RadialTarget::RackZone { rack_id, .. } => {
                 let z_idx = self
                     .voice_patch(*rack_id)
-                    .map_or(0, |patch| self.active_zone_index(patch));
+                    .map_or(0, |patch| self.active_zone_index(*rack_id, patch));
                 Some(FocusedEntityAnchor::RackZonePill(z_idx))
             }
             RadialTarget::Effect { .. } => match scope {
@@ -1121,7 +1122,7 @@ impl App {
             RadialTarget::Sample { slice_index, .. } => {
                 Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: *slice_index,
-                    toolbar_index: self.workspace.sample().toolbar_field.index(),
+                    toolbar_index: self.workspace.sample().toolbar_field().index(),
                 })
             }
             RadialTarget::Bank { lane_idx, slot_idx } => match slot_idx {
@@ -1179,14 +1180,9 @@ impl App {
                 ),
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: None,
-                    toolbar_index: self.workspace.sample().toolbar_field.index(),
+                    toolbar_index: self.workspace.sample().toolbar_field().index(),
                 }),
-                NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(
-                    self.workspace
-                        .view()
-                        .macro_cursor
-                        .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
-                )),
+                NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(self.macro_ui().slot())),
                 NormalScope::GraphComposition => Some(FocusedEntityAnchor::GraphNode {
                     is_composition: true,
                     col: self.workspace.graph().composition().position().0,
@@ -1232,10 +1228,7 @@ impl App {
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
         match self.overlays.top()? {
             ActiveOverlay::Confirm(_) => {
-                let (title, fallback) = self.confirm_prompt()?;
-                let message = self
-                    .confirm_detail()
-                    .unwrap_or_else(|| fallback.to_string());
+                let (title, message) = self.confirm_prompt()?;
                 let (confirm_label, save_label) =
                     self.confirm_button_labels().unwrap_or(("Confirm", None));
                 Some(OverlayView::Confirm {

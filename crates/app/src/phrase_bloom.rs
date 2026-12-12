@@ -467,7 +467,7 @@ impl App {
         }
 
         if edits.is_empty() {
-            self.status = label;
+            self.feedback.show(label);
             return Ok(Outcome::default());
         }
         self.commit_material(edits, label)
@@ -478,35 +478,28 @@ impl App {
         let step = (self.cursor() % period.max(1)) as u32;
         let sub = self
             .workspace
-            .view()
-            .pattern_compose
+            .bloom()
             .sub_ticks_for(self.selected_node(), self.cursor());
         step.saturating_mul(TICKS_PER_STEP).saturating_add(sub)
     }
 
     /// Toggle sibling-lane Ghost Notes (`G` or toolbar `[G] Ghosts` pill).
     pub fn toggle_pattern_ghosts(&mut self) -> Outcome {
-        self.workspace.view_mut().pattern_compose.ghosts_visible =
-            !self.workspace.view().pattern_compose.ghosts_visible;
-        self.status = if self.workspace.view().pattern_compose.ghosts_visible {
+        self.feedback.show(if self.workspace.toggle_ghosts() {
             "Sibling Ghost Notes: ON".into()
         } else {
             "Sibling Ghost Notes: OFF".into()
-        };
+        });
         Outcome::default()
     }
 
     /// Toggle the `/` Tuplet Subdivision Prompt inside `Phrase Bloom` Compose Mode.
     pub fn toggle_tuplet_split_prompt(&mut self) -> Outcome {
-        self.workspace
-            .view_mut()
-            .pattern_compose
-            .tuplet_split_prompt = !self.workspace.view().pattern_compose.tuplet_split_prompt;
-        self.status = if self.workspace.view().pattern_compose.tuplet_split_prompt {
+        self.feedback.show(if self.workspace.toggle_tuplet() {
             "Choose a tuplet subdivision".into()
         } else {
             "Cancelled tuplet split".into()
-        };
+        });
         Outcome::default()
     }
 
@@ -515,170 +508,88 @@ impl App {
         let can_compose = self.normal_scope() == crate::commands::NormalScope::PatternNotes
             && self.can_edit_current_node_notes();
         if !can_compose {
-            self.workspace.view_mut().pattern_compose.active = false;
-            self.workspace
-                .view_mut()
-                .pattern_compose
-                .tuplet_split_prompt = false;
-            self.status = "Select an editable Notes pattern to toggle Phrase Bloom".into();
+            self.workspace.set_bloom_active(false);
+            self.feedback
+                .show("Select an editable Notes pattern to toggle Phrase Bloom".into());
             return Ok(Outcome::default());
         }
-        let next = force.unwrap_or(!self.workspace.view().pattern_compose.active);
-        self.workspace.view_mut().pattern_compose.active = next;
-        self.workspace
-            .view_mut()
-            .pattern_compose
-            .tuplet_split_prompt = false;
+        let next = force.unwrap_or(!self.workspace.bloom().active());
+        self.workspace.set_bloom_active(next);
         if next {
-            self.status = "Phrase Bloom · Choose a continuation".into();
+            self.feedback
+                .show("Phrase Bloom · Choose a continuation".into());
         } else {
-            self.status = "Phrase Bloom halo closed".into();
+            self.feedback.show("Phrase Bloom halo closed".into());
         }
         Ok(Outcome::default())
     }
 
-    /// Dispatch a stationary left-hand keystroke while the `Phrase Bloom` Compose Halo is active.
-    /// Returns `None` for non-compose keys (`Tab`, `` ` ``, `?`, `Space`, `Q`, `V`, `0`) so workspace
-    /// verbs and pies continue working seamlessly alongside the halo.
+    /// The binding owner resolves the same input priority used by shortcut labels.
     pub(crate) fn handle_phrase_bloom_key(
         &mut self,
         key: crate::KeyEvent,
     ) -> Option<Result<Outcome>> {
-        use crate::{KeyCode, KeyEventKind, KeyModifiers};
-        if !self.is_compose_halo_active()
-            || key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return None;
+        use crate::commands::BloomAction as Action;
+        let action = self.bloom_input()?.action(key)?;
+        if key.kind == crate::KeyEventKind::Repeat && !matches!(action, Action::Petal(_)) {
+            return Some(Ok(Outcome::default()));
         }
-        let repeat = key.kind == KeyEventKind::Repeat;
-        if self.workspace.view().pattern_compose.tuplet_split_prompt {
-            return match key.code {
-                KeyCode::Char(c @ '2'..='5') => Some(if repeat {
-                    Ok(Outcome::default())
-                } else {
-                    self.suspend_follow();
-                    self.apply_phrase_tuplet_split(c as u8 - b'0')
-                }),
-                KeyCode::Char('/' | 'c' | 'C') => {
-                    if !repeat {
-                        self.workspace
-                            .view_mut()
-                            .pattern_compose
-                            .tuplet_split_prompt = false;
-                        self.status = "Cancelled tuplet split".into();
-                    }
-                    Some(Ok(Outcome::default()))
-                }
-                _ => None,
-            };
-        }
-
-        let KeyCode::Char(c) = key.code else {
-            return None;
-        };
-        match c {
-            'w' | 'e' | 'r' | 't' | 's' | 'd' | 'f' | 'g' | 'a' | 'x' => {
-                self.suspend_follow();
-                Some(self.apply_compose_petal_char(c))
-            }
-            '1'..='4' | '.' => {
-                if !repeat {
-                    self.set_compose_duration_key(c);
-                }
-                Some(Ok(Outcome::default()))
-            }
-            '/' => {
-                if !repeat {
-                    let _ = self.toggle_tuplet_split_prompt();
-                }
-                Some(Ok(Outcome::default()))
-            }
-            '=' => Some(if repeat {
+        Some(match action {
+            Action::Duration(ticks) => {
+                self.workspace.set_bloom_duration(ticks);
+                self.report_compose_duration();
                 Ok(Outcome::default())
-            } else {
+            }
+            Action::Dotted => {
+                self.workspace.toggle_bloom_dot();
+                self.report_compose_duration();
+                Ok(Outcome::default())
+            }
+            Action::BeginTuplet => Ok(self.toggle_tuplet_split_prompt()),
+            Action::CancelTuplet => {
+                self.workspace.cancel_tuplet();
+                self.feedback.show("Cancelled tuplet split".into());
+                Ok(Outcome::default())
+            }
+            Action::Close => self.toggle_phrase_bloom_halo(Some(false)),
+            Action::Petal(index) => {
+                self.suspend_follow();
+                self.apply_compose_petal_by_index(index)
+            }
+            Action::Split(divisor) => {
+                self.suspend_follow();
+                self.apply_phrase_tuplet_split(divisor)
+            }
+            Action::Tie => {
                 self.suspend_follow();
                 self.apply_phrase_tie_merge()
-            }),
-            'z' | 'Z' => Some(if repeat {
-                Ok(Outcome::default())
-            } else {
+            }
+            Action::Voicing => {
                 self.suspend_follow();
                 self.cycle_phrase_chord_voicing()
-            }),
-            'P' => Some(if repeat {
-                Ok(Outcome::default())
-            } else {
+            }
+            Action::Triad(op) => {
                 self.suspend_follow();
-                self.apply_phrase_plr(NeoRiemannianOp::Parallel)
-            }),
-            'L' => Some(if repeat {
-                Ok(Outcome::default())
-            } else {
-                self.suspend_follow();
-                self.apply_phrase_plr(NeoRiemannianOp::Leittonwechsel)
-            }),
-            'R' => Some(if repeat {
-                Ok(Outcome::default())
-            } else {
-                self.suspend_follow();
-                self.apply_phrase_plr(NeoRiemannianOp::Relative)
-            }),
-            'c' | 'C' => Some(if repeat {
-                Ok(Outcome::default())
-            } else {
-                self.toggle_phrase_bloom_halo(Some(false))
-            }),
-            _ => None,
-        }
+                self.apply_phrase_plr(op)
+            }
+        })
     }
 
-    /// Handle `1..4` (`1/16`, `1/8`, `1/4`, `1/2`) duration preset or `.` dotted multiplier
-    /// inside `Phrase Bloom` Compose Mode.
-    pub fn set_compose_duration_key(&mut self, ch: char) -> bool {
-        match ch {
-            '1' => {
-                self.workspace.view_mut().pattern_compose.base_dur_ticks =
-                    COMPOSE_DUR_SIXTEENTH_TICKS
-            }
-            '2' => {
-                self.workspace.view_mut().pattern_compose.base_dur_ticks = COMPOSE_DUR_EIGHTH_TICKS
-            }
-            '3' => {
-                self.workspace.view_mut().pattern_compose.base_dur_ticks = COMPOSE_DUR_QUARTER_TICKS
-            }
-            '4' => {
-                self.workspace.view_mut().pattern_compose.base_dur_ticks = COMPOSE_DUR_HALF_TICKS
-            }
-            '.' => {
-                self.workspace.view_mut().pattern_compose.dotted =
-                    !self.workspace.view().pattern_compose.dotted;
-            }
-            _ => return false,
-        }
-        let eff = self.workspace.view().pattern_compose.effective_dur_ticks();
+    fn report_compose_duration(&mut self) {
+        let eff = self.workspace.bloom().effective_dur_ticks();
         let lbl = format_tick_duration(eff);
-        let dot = if self.workspace.view().pattern_compose.dotted {
+        let dot = if self.workspace.bloom().dotted() {
             " (dotted)"
         } else {
             ""
         };
-        self.status = format!("Compose Duration: {lbl}{dot} ({eff}t)");
-        true
+        self.feedback
+            .show(format!("Compose Duration: {lbl}{dot} ({eff}t)"));
     }
 
     /// Execute one of the polar continuation petals inside `Phrase Bloom` Compose Mode.
     pub fn apply_compose_petal_by_index(&mut self, idx: usize) -> Result<Outcome> {
         let Some(spec) = COMPOSE_PETAL_SPECS.get(idx).copied() else {
-            return Ok(Outcome::default());
-        };
-        self.apply_compose_petal_char(spec.key)
-    }
-
-    /// Execute one of the polar continuation petals by character tag.
-    pub fn apply_compose_petal_char(&mut self, ch: char) -> Result<Outcome> {
-        let Some(spec) = COMPOSE_PETAL_SPECS.into_iter().find(|s| s.key == ch) else {
             return Ok(Outcome::default());
         };
         let (period, events) = self.collect_editable_phrase_events()?;
@@ -689,17 +600,10 @@ impl App {
         let scale_vec = scale.to_vec();
         let kit_keys = self.active_kit_zone_keys();
 
-        let fallback_midi = if let Some(keys) = kit_keys.as_deref() {
-            if keys.contains(&self.workspace.view().pattern_compose.cursor_midi) {
-                self.workspace.view().pattern_compose.cursor_midi
-            } else {
-                keys[0]
-            }
-        } else if self.workspace.view().pattern_compose.cursor_midi == 60 && root_midi != 60 {
-            root_midi
-        } else {
-            self.workspace.view().pattern_compose.cursor_midi
-        };
+        let fallback_midi = self
+            .workspace
+            .bloom()
+            .anchor_pitch(root_midi, kit_keys.as_deref());
 
         let (write_start, anchor_pitches, anchor_vel) = if let Some(idx) = anchor_idx {
             let ev = &events[idx];
@@ -725,17 +629,12 @@ impl App {
             (cursor_tick, vec![fallback_midi], DEFAULT_VELOCITY)
         };
 
-        let dur = self
-            .workspace
-            .view()
-            .pattern_compose
-            .effective_dur_ticks()
-            .clamp(
-                MIN_PHRASE_DUR_TICKS,
-                total_ticks
-                    .saturating_sub(write_start)
-                    .max(MIN_PHRASE_DUR_TICKS),
-            );
+        let dur = self.workspace.bloom().effective_dur_ticks().clamp(
+            MIN_PHRASE_DUR_TICKS,
+            total_ticks
+                .saturating_sub(write_start)
+                .max(MIN_PHRASE_DUR_TICKS),
+        );
         let dur_lbl = format_tick_duration(dur);
 
         let Some(degree_delta) = spec.degree_delta else {
@@ -779,7 +678,7 @@ impl App {
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
 
         self.focus_material_voice(write_step as usize, 0);
-        self.workspace.view_mut().pattern_compose.cursor_midi = primary_midi;
+        self.workspace.remember_bloom_pitch(primary_midi);
         self.workspace.set_sub_ticks(write_start % TICKS_PER_STEP);
 
         let mut out = self.commit_editable_phrase_events(
@@ -795,10 +694,7 @@ impl App {
     /// Subdivide the focused note/chord span into `divisor` (`2..=5`) equal rational sub-spans,
     /// stepping single-note pitches diatonically in scale (or repeating chord voicings).
     pub fn apply_phrase_tuplet_split(&mut self, divisor: u8) -> Result<Outcome> {
-        self.workspace
-            .view_mut()
-            .pattern_compose
-            .tuplet_split_prompt = false;
+        self.workspace.cancel_tuplet();
         if !(2..=5).contains(&divisor) {
             return Ok(Outcome::default());
         }
@@ -806,7 +702,8 @@ impl App {
         let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
         let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
         let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.status = "No note at cursor to split into tuplet".into();
+            self.feedback
+                .show("No note at cursor to split into tuplet".into());
             return Ok(Outcome::default());
         };
 
@@ -824,7 +721,9 @@ impl App {
         };
         let n = u32::from(divisor);
         if span_ticks < MIN_PHRASE_DUR_TICKS.saturating_mul(n) {
-            self.status = format!("Span too short ({span_ticks}t) to split into ÷{divisor}");
+            self.feedback.show(format!(
+                "Span too short ({span_ticks}t) to split into ÷{divisor}"
+            ));
             return Ok(Outcome::default());
         }
 
@@ -915,11 +814,12 @@ impl App {
         let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
         let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
         let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.status = "No note at cursor to tie".into();
+            self.feedback.show("No note at cursor to tie".into());
             return Ok(Outcome::default());
         };
         if idx + 1 >= events.len() {
-            self.status = "At end of phrase — nothing right to tie".into();
+            self.feedback
+                .show("At end of phrase — nothing right to tie".into());
             return Ok(Outcome::default());
         }
 
@@ -991,13 +891,7 @@ impl App {
         let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
         let (key_root, scale) = self.editing_key();
         let scale_vec = scale.to_vec();
-        let fallback_midi =
-            if self.workspace.view().pattern_compose.cursor_midi == 60 && key_root != 60 {
-                key_root
-            } else {
-                self.workspace.view().pattern_compose.cursor_midi
-            };
-
+        let fallback_midi = self.workspace.bloom().anchor_pitch(key_root, None);
         let (voiced_pitches, vel) = if let Some(idx) =
             find_focused_event_index(&events, cursor_tick)
         {
@@ -1023,7 +917,7 @@ impl App {
             let next_pitches =
                 build_voiced_pitches(&[fallback_midi], fallback_midi, key_root, &scale_vec, op);
             let (step, offset) = tick_to_step_offset(cursor_tick, period);
-            let gate = ticks_to_gate(self.workspace.view().pattern_compose.effective_dur_ticks());
+            let gate = ticks_to_gate(self.workspace.bloom().effective_dur_ticks());
             let new_ev = self.build_note_event_from_midis(
                 step,
                 offset,
@@ -1040,7 +934,7 @@ impl App {
         let preview =
             format_pitches_preview_in_key(&voiced_pitches, key_prefers_flats(v_root, v_scale));
         if let Some(&first_m) = voiced_pitches.first() {
-            self.workspace.view_mut().pattern_compose.cursor_midi = first_m;
+            self.workspace.remember_bloom_pitch(first_m);
         }
         self.clamp_note_voice();
         let mut out = self.commit_editable_phrase_events(
@@ -1062,10 +956,10 @@ impl App {
         let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
         let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
         let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.status = format!(
+            self.feedback.show(format!(
                 "No note or chord at cursor for Tonnetz {}",
                 op.short_label()
-            );
+            ));
             return Ok(Outcome::default());
         };
 
@@ -1075,7 +969,8 @@ impl App {
         let cur_pitches = expand_note_event_midi_pitches(&events[idx], key_root, &scale_vec);
         let before_lbl = format_pitches_preview_in_key(&cur_pitches, prefers_flats);
         let Some(transformed) = transform_midi_chord_plr(&cur_pitches, op) else {
-            self.status = "Unable to apply P/L/R to current pitch set".into();
+            self.feedback
+                .show("This pitch set cannot take a triad transformation".into());
             return Ok(Outcome::default());
         };
         let after_lbl = format_pitches_preview_in_key(&transformed, prefers_flats);
@@ -1094,7 +989,7 @@ impl App {
         events[idx] = replacement;
 
         if let Some(&first_m) = transformed.first() {
-            self.workspace.view_mut().pattern_compose.cursor_midi = first_m;
+            self.workspace.remember_bloom_pitch(first_m);
         }
         self.clamp_note_voice();
         let mut out = self.commit_editable_phrase_events(
@@ -1119,10 +1014,7 @@ impl App {
         cursor: usize,
         period: usize,
     ) -> Option<ComposeContinuationView> {
-        let compose_on = self.overlays.is_empty()
-            && self.input.workspace_mode != crate::state::WorkspaceMode::Jam
-            && self.workspace.view().pattern_compose.active;
-        if !compose_on {
+        if !self.is_compose_halo_active() {
             return None;
         }
         let editable = match scope {
@@ -1154,11 +1046,7 @@ impl App {
         }
         .unwrap_or_default();
 
-        let sub_ticks = self
-            .workspace
-            .view()
-            .pattern_compose
-            .sub_ticks_for(Some(node_id), cursor);
+        let sub_ticks = self.workspace.bloom().sub_ticks_for(Some(node_id), cursor);
         let target_offset = sub_ticks as f32 / TICKS_PER_STEP as f32;
         let focused_ev = step_events.iter().min_by(|a, b| {
             (a.offset - target_offset)
@@ -1166,17 +1054,10 @@ impl App {
                 .total_cmp(&(b.offset - target_offset).abs())
         });
 
-        let fallback_midi = if let Some(keys) = kit_keys.as_deref() {
-            if keys.contains(&self.workspace.view().pattern_compose.cursor_midi) {
-                self.workspace.view().pattern_compose.cursor_midi
-            } else {
-                keys[0]
-            }
-        } else if self.workspace.view().pattern_compose.cursor_midi == 60 && root_midi != 60 {
-            root_midi
-        } else {
-            self.workspace.view().pattern_compose.cursor_midi
-        };
+        let fallback_midi = self
+            .workspace
+            .bloom()
+            .anchor_pitch(root_midi, kit_keys.as_deref());
 
         let (anchor_offset, anchor_pitches) = if let Some(ev) = focused_ev {
             let mut p = expand_note_event_midi_pitches(ev, root_midi, &scale_vec);
@@ -1194,12 +1075,11 @@ impl App {
         let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
         let dur_ticks = self
             .workspace
-            .view()
-            .pattern_compose
+            .bloom()
             .effective_dur_ticks()
             .clamp(MIN_PHRASE_DUR_TICKS, total_ticks.max(MIN_PHRASE_DUR_TICKS));
         let mut dur_label = format_tick_duration(dur_ticks);
-        if self.workspace.view().pattern_compose.dotted && !dur_label.ends_with('.') {
+        if self.workspace.bloom().dotted() && !dur_label.ends_with('.') {
             dur_label.push('.');
         }
 
@@ -1238,7 +1118,7 @@ impl App {
             anchor_midi,
             dur_ticks,
             dur_label,
-            dotted: self.workspace.view().pattern_compose.dotted,
+            dotted: self.workspace.bloom().dotted(),
             petals,
         })
     }
@@ -1254,7 +1134,7 @@ impl App {
         min_midi: &mut u8,
         max_midi: &mut u8,
     ) -> Vec<GhostNoteView> {
-        if !self.workspace.view().pattern_compose.ghosts_visible || page_steps == 0 {
+        if page_steps == 0 {
             return Vec::new();
         }
         let project = self.doc.project();

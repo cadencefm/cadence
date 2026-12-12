@@ -1,10 +1,10 @@
 //! Unified Devices Deck (`G` Go Pie / `Ctrl+D` — `Audio | MIDI` tabs), hardware audio interface
 //! configuration, recovery actions, edge-triggered audio health alerts, and audio panic/restart.
+use crate::preferences::InputEdit;
 use crate::*;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioDeviceInfo, AudioHealth, AudioInputMode, AudioInventory,
-    InputMonitorMode, MAX_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_LATENCY_TRIM_MS, STANDARD_BUFFER_SIZES,
-    STANDARD_SAMPLE_RATES,
+    InputMonitorMode, STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
 };
 
 cadence_core::define_choice_enum! {
@@ -153,14 +153,14 @@ impl App {
     /// Report a transition once, leaving later user feedback intact.
     pub fn observe_audio_health(&mut self, health: &AudioHealth) {
         if let Some(alert) = self.capture.observe_health(health) {
-            self.status = alert.into();
+            self.feedback.show(alert.into());
         }
     }
 
     /// Resolve the active output [`AudioDeviceInfo`] matching user selection, active OS device, or default.
     pub(crate) fn active_output_device_info(&self) -> Option<&AudioDeviceInfo> {
         let outputs = &self.capture.devices().inventory.outputs;
-        if let Some(pref) = self.config.audio_output_device.as_deref() {
+        if let Some(pref) = self.config().audio_output_device.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == pref) {
                 return Some(dev);
             }
@@ -178,7 +178,7 @@ impl App {
 
     /// Effective sample rate in Hz used for computing buffer latency estimates in UI & pickers.
     pub(crate) fn effective_audio_sample_rate(&self, snapshot_sample_rate: u32) -> u32 {
-        if let Some(sr) = self.config.audio_sample_rate.filter(|&r| r > 0) {
+        if let Some(sr) = self.config().audio_sample_rate.filter(|&r| r > 0) {
             return sr;
         }
         if snapshot_sample_rate > 0 {
@@ -202,7 +202,7 @@ impl App {
             .filter(|d| !d.supported_sample_rates.is_empty())
             .map(|d| d.supported_sample_rates.clone())
             .unwrap_or_else(|| STANDARD_SAMPLE_RATES.to_vec());
-        if let Some(cur) = self.config.audio_sample_rate {
+        if let Some(cur) = self.config().audio_sample_rate {
             if !rates.contains(&cur) {
                 rates.push(cur);
             }
@@ -226,7 +226,7 @@ impl App {
         if sizes.is_empty() {
             sizes = STANDARD_BUFFER_SIZES.to_vec();
         }
-        if let Some(cur) = self.config.audio_buffer_size {
+        if let Some(cur) = self.config().audio_buffer_size {
             if !sizes.contains(&cur) {
                 sizes.push(cur);
             }
@@ -238,8 +238,8 @@ impl App {
 
     pub(crate) fn select_devices_tab(&mut self, tab: DevicesTab) {
         self.capture.select_devices_tab(tab);
-        self.workspace.set_control_cursor(0);
-        self.status = format!("Devices · {}", tab.label());
+        self.set_control_cursor(0);
+        self.feedback.show(format!("Devices · {}", tab.label()));
     }
 
     /// Open the unified Devices deck directly on `tab`.
@@ -249,88 +249,55 @@ impl App {
     }
 
     pub(crate) fn set_audio_output_choice(&mut self, next: Option<String>) -> Outcome {
-        self.config.audio_output_device = next.clone();
+        self.preferences.audio_output(next.clone());
         self.maybe_persist_config();
         self.capture.output_changed();
-        self.status = match &next {
+        self.feedback.show(match &next {
             Some(name) => format!("Audio Output → {name}"),
             None => "Audio Output → System Default".into(),
+        });
+        Outcome {
+            audio_reconfigure: Some(self.config().audio_stream_request()),
+            ..Outcome::default()
+        }
+    }
+
+    pub(crate) fn configure_audio_input(
+        &mut self,
+        edits: impl IntoIterator<Item = InputEdit>,
+    ) -> Result<Outcome> {
+        let Some(update) = self.preferences.configure_input(edits)? else {
+            return Ok(Outcome::default());
         };
-        Outcome {
-            audio_reconfigure: Some(self.config.audio_stream_request()),
-            ..Outcome::default()
+        self.maybe_persist_config();
+        if update.device_changed {
+            self.capture.input_changed();
         }
-    }
-
-    pub(crate) fn set_audio_input_choice(&mut self, next: Option<String>) -> Outcome {
-        self.config.audio_input_device = next.clone();
-        self.maybe_persist_config();
-        self.capture.input_changed();
-        self.status = match &next {
-            Some(name) => format!("Audio Input → {name}"),
-            None => "Audio Input → None (input stream closed)".into(),
-        };
-        Outcome {
-            audio_input_reconfigure: Some(self.config.audio_input_request()),
+        self.feedback.show(update.message);
+        Ok(Outcome {
+            audio_input_reconfigure: update.reconfigure,
             ..Outcome::default()
-        }
+        })
     }
 
-    pub(crate) fn set_audio_input_mode_choice(&mut self, next: AudioInputMode) -> Outcome {
-        self.config.audio_input_mode = next;
+    pub(crate) fn set_audio_sample_rate_choice(&mut self, next: Option<u32>) -> Result<Outcome> {
+        self.preferences.sample_rate(next)?;
         self.maybe_persist_config();
-        self.status = format!("Audio Input Mode → {}", next.label());
-        Outcome {
-            audio_input_reconfigure: Some(self.config.audio_input_request()),
-            ..Outcome::default()
-        }
-    }
-
-    pub(crate) fn set_audio_input_monitor_choice(&mut self, next: InputMonitorMode) -> Outcome {
-        self.config.audio_input_monitor = next;
-        self.maybe_persist_config();
-        self.status = format!("Input Monitor → {}", next.label());
-        Outcome {
-            audio_input_reconfigure: Some(self.config.audio_input_request()),
-            ..Outcome::default()
-        }
-    }
-
-    pub(crate) fn set_audio_latency_trim_ms(&mut self, next_ms: f32) -> Outcome {
-        let clamped = if next_ms.is_finite() {
-            next_ms.clamp(MIN_AUDIO_LATENCY_TRIM_MS, MAX_AUDIO_LATENCY_TRIM_MS)
-        } else {
-            0.0
-        };
-        // Round to 0.5 ms cleanly to avoid float drift on repeated nudges.
-        let rounded = (clamped * 2.0).round() * 0.5;
-        self.config.audio_input_latency_ms = if rounded.abs() < 1e-4 { 0.0 } else { rounded };
-        self.maybe_persist_config();
-        self.status = format!(
-            "Recording Latency Trim → {:+.1} ms",
-            self.config.audio_input_latency_ms
-        );
-        Outcome::default()
-    }
-
-    pub(crate) fn set_audio_sample_rate_choice(&mut self, next: Option<u32>) -> Outcome {
-        self.config.audio_sample_rate = next;
-        self.maybe_persist_config();
-        self.status = match next {
+        self.feedback.show(match next {
             Some(sr) => format!("Audio Sample Rate → {}", format_sample_rate(sr)),
             None => "Audio Sample Rate → Auto (Device)".into(),
-        };
-        Outcome {
-            audio_reconfigure: Some(self.config.audio_stream_request()),
+        });
+        Ok(Outcome {
+            audio_reconfigure: Some(self.config().audio_stream_request()),
             ..Outcome::default()
-        }
+        })
     }
 
-    pub(crate) fn set_audio_buffer_size_choice(&mut self, next: Option<u32>) -> Outcome {
-        self.config.audio_buffer_size = next;
+    pub(crate) fn set_audio_buffer_size_choice(&mut self, next: Option<u32>) -> Result<Outcome> {
+        self.preferences.buffer_size(next)?;
         self.maybe_persist_config();
         let sr = self.effective_audio_sample_rate(0);
-        self.status = match next {
+        self.feedback.show(match next {
             Some(frames) => {
                 format!("Audio Buffer Size → {}", format_buffer_latency(frames, sr))
             }
@@ -338,11 +305,11 @@ impl App {
                 "Audio Buffer Size → Auto ({})",
                 format_buffer_latency(default_auto_buffer_frames(sr), sr)
             ),
-        };
-        Outcome {
-            audio_reconfigure: Some(self.config.audio_stream_request()),
+        });
+        Ok(Outcome {
+            audio_reconfigure: Some(self.config().audio_stream_request()),
             ..Outcome::default()
-        }
+        })
     }
 
     /// Immediately silence all ringing voices & FX tails at the current step and clear overload latches.
@@ -359,14 +326,14 @@ impl App {
             out.recording_command = Some(command);
         }
         out.transport.push(TransportIntent::Reset { step });
-        self.status =
-            "Audio Panic · silenced all voices & FX tails · overload latch cleared".into();
+        self.feedback
+            .show("Audio Panic · silenced all voices & FX tails · overload latch cleared".into());
         Ok(out)
     }
 
     pub(crate) fn apply_restart_audio(&mut self) -> Result<Outcome> {
         self.capture.restart_audio();
-        self.status = "Restarting audio engine stream…".into();
+        self.feedback.show("Restarting audio engine stream…".into());
         Ok(Outcome {
             audio_restart: true,
             ..Outcome::default()
@@ -374,7 +341,8 @@ impl App {
     }
 
     pub(crate) fn apply_rescan_audio(&mut self) -> Result<Outcome> {
-        self.status = "Rescanning OS audio & MIDI devices…".into();
+        self.feedback
+            .show("Rescanning OS audio & MIDI devices…".into());
         Ok(Outcome {
             audio_rescan: true,
             midi_rescan: true,
@@ -386,14 +354,16 @@ impl App {
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
         match self.capture.selected_audio_row() {
             AudioDeckRow::Output => Ok(self.set_audio_output_choice(None)),
-            AudioDeckRow::Input => Ok(self.set_audio_input_choice(None)),
-            AudioDeckRow::InputMode => Ok(self.set_audio_input_mode_choice(AudioInputMode::Stereo)),
-            AudioDeckRow::InputMonitor => {
-                Ok(self.set_audio_input_monitor_choice(InputMonitorMode::Off))
+            AudioDeckRow::Input => self.configure_audio_input([InputEdit::Device(None)]),
+            AudioDeckRow::InputMode => {
+                self.configure_audio_input([InputEdit::Mode(AudioInputMode::Stereo)])
             }
-            AudioDeckRow::LatencyTrim => Ok(self.set_audio_latency_trim_ms(0.0)),
-            AudioDeckRow::SampleRate => Ok(self.set_audio_sample_rate_choice(None)),
-            AudioDeckRow::BufferSize => Ok(self.set_audio_buffer_size_choice(None)),
+            AudioDeckRow::InputMonitor => {
+                self.configure_audio_input([InputEdit::Monitor(InputMonitorMode::Off)])
+            }
+            AudioDeckRow::LatencyTrim => self.configure_audio_input([InputEdit::Latency(0.0)]),
+            AudioDeckRow::SampleRate => self.set_audio_sample_rate_choice(None),
+            AudioDeckRow::BufferSize => self.set_audio_buffer_size_choice(None),
             AudioDeckRow::AudioPanic | AudioDeckRow::RestartAudio | AudioDeckRow::RescanDevices => {
                 Ok(Outcome::default())
             }
@@ -406,12 +376,12 @@ impl App {
             AudioDeckRow::Output => self.open_audio_output_picker(),
             AudioDeckRow::Input => self.open_audio_input_picker(),
             AudioDeckRow::InputMode => {
-                let next = self.config.audio_input_mode.cycle(1);
-                Ok(self.set_audio_input_mode_choice(next))
+                let next = self.config().audio_input_mode.cycle(1);
+                self.configure_audio_input([InputEdit::Mode(next)])
             }
             AudioDeckRow::InputMonitor => {
-                let next = self.config.audio_input_monitor.cycle(1);
-                Ok(self.set_audio_input_monitor_choice(next))
+                let next = self.config().audio_input_monitor.cycle(1);
+                self.configure_audio_input([InputEdit::Monitor(next)])
             }
             AudioDeckRow::LatencyTrim => self.begin_audio_latency_trim_value_input(),
             AudioDeckRow::SampleRate => self.open_audio_sample_rate_picker(),

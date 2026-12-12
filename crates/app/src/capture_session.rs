@@ -14,5 +14,6 @@ pub use midi::MidiState;
 pub(crate) struct CaptureSession {
     devices: AudioDevicesState,
     recording: RecordingState,
+    recording_failure: Option<String>,
     midi: MidiState,
 }

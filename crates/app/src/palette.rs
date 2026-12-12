@@ -273,18 +273,13 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 impl App {
     /// Open the Fuzzy Action Palette (`` ` `` or `Cmd/Ctrl+K`), optionally pre-populated with `initial`.
     pub(crate) fn open_palette(&mut self, initial: String) {
-        self.status.clear();
-        self.input.count = None;
+        self.feedback.clear();
+
         let palette = PaletteState::new(self.build_palette_entries(), initial);
         self.overlays.open_palette(Box::new(palette));
     }
 
     fn focused_live_value_target(&self) -> Option<ParamRef> {
-        if let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) {
-            if self.session.performance().live_value(addr).is_some() {
-                return Some(addr);
-            }
-        }
         if let Some(addr) = self.focused_param_address() {
             if self.session.performance().live_value(addr).is_some() {
                 return Some(addr);
@@ -573,20 +568,16 @@ impl App {
             PaletteAction::SilenceLaneAtCursor,
         );
         let fold_detail = self
-            .selected_lane()
-            .and_then(|id| self.lane(id))
-            .and_then(|lane| {
-                self.lane_racks(lane).into_iter().find_map(|rack_id| {
-                    let count = self.shared_rack_lanes(rack_id).len();
-                    (count >= 2).then(|| {
-                        let rack_name = self.rack(rack_id).map_or("Rack", |r| r.name.as_str());
-                        if self.workspace.arrange().folded_racks.contains(&rack_id) {
-                            format!("Unfold {rack_name} ({count} shared lanes)")
-                        } else {
-                            format!("Fold {count} lanes sharing {rack_name} into one row")
-                        }
-                    })
-                })
+            .arrange_ui()
+            .shared_lanes(self.project())
+            .map(|(rack_id, lanes)| {
+                let count = lanes.len();
+                let name = self.rack(rack_id).map_or("Rack", |r| r.name.as_str());
+                if self.arrange_ui().folded_racks.contains(&rack_id) {
+                    format!("Unfold {name} ({count} shared lanes)")
+                } else {
+                    format!("Fold {count} lanes sharing {name} into one row")
+                }
             })
             .unwrap_or_else(|| {
                 "Collapse or expand Arrange lanes sharing the same Sound Rack".into()
@@ -807,7 +798,7 @@ impl App {
             "Cycle Top-Bar Stereo Meter",
             format!(
                 "Currently {} · cycle Auto (Output hidden) / Always / Off",
-                self.config.top_bar_meter.label()
+                self.config().top_bar_meter.label()
             ),
             "cycle top bar stereo meter compact final chrome output hidden",
             PaletteAction::CycleTopBarMeter,
@@ -816,7 +807,7 @@ impl App {
             &mut entries,
             "VIEW",
             "Toggle Arrange Lane Meters",
-            if self.config.show_arrange_lane_meters {
+            if self.config().show_arrange_lane_meters {
                 "Currently visible · hide vertical per-lane meter pills in Arrange"
             } else {
                 "Currently hidden · show vertical per-lane meter pills in Arrange"
@@ -824,7 +815,7 @@ impl App {
             "toggle arrange lane meters vertical gutter level monitoring",
             PaletteAction::ToggleArrangeLaneMeters,
         );
-        let default_scale_lbl = cadence_core::music::named_scale(&self.config.default_scale)
+        let default_scale_lbl = cadence_core::music::named_scale(&self.config().default_scale)
             .map(|s| scale_label(&s))
             .unwrap_or("Natural Minor");
         push(
@@ -930,7 +921,7 @@ impl App {
                         &mut entries,
                         "SECTION",
                         format!("Make This Block This {}'s Own", sec.name),
-                        "Edits then stay on this instance only; Scope or x reverts to every instance",
+                        "Edits then stay on this instance only; Revert to share with every instance",
                         format!("own vary override instance block {}", sec.name),
                         PaletteAction::OwnSectionBlock,
                     );
@@ -1196,9 +1187,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::ALT) {
             return Ok(Outcome::default());
         }
-        if key.code == KeyCode::Esc {
+        if key.code == crate::commands::dialog::CANCEL {
             self.overlays.take_palette();
-            self.status = "Action Palette closed".into();
+            self.feedback.show("Action Palette closed".into());
             return Ok(Outcome::default());
         }
 
@@ -1224,15 +1215,15 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Down | KeyCode::Tab => {
+            crate::commands::dialog::NEXT | crate::commands::dialog::ADVANCE => {
                 self.move_palette_cursor(1);
                 Ok(Outcome::default())
             }
-            KeyCode::Up | KeyCode::BackTab => {
+            crate::commands::dialog::PREVIOUS | crate::commands::dialog::BACK => {
                 self.move_palette_cursor(-1);
                 Ok(Outcome::default())
             }
-            KeyCode::Enter => {
+            crate::commands::dialog::ACCEPT => {
                 if repeat {
                     return Ok(Outcome::default());
                 }
@@ -1265,7 +1256,7 @@ impl App {
         let Some(&index) = state.matches.get(state.list.cursor) else {
             let q = state.list.query.trim();
             if !q.is_empty() {
-                self.status = format!("No matching action for '{q}'");
+                self.feedback.show(format!("No matching action for '{q}'"));
             }
             return Ok(Outcome::default());
         };
@@ -1369,7 +1360,7 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            Op::GoDeck(kind) => self.focus_docked_deck(kind),
+            Op::GoDeck(kind) => self.open_deck(kind),
             Op::GoDevices(tab) => {
                 self.open_devices_deck(tab);
                 self.normalize_focus();
@@ -1378,7 +1369,7 @@ impl App {
             Op::AudioPanic => self.apply_audio_panic(),
             Op::RestartAudio => self.apply_restart_audio(),
             Op::RescanAudio => self.apply_rescan_audio(),
-            Op::ToggleOutputMonitor => self.set_monitor_visible(!self.monitor_visible()),
+            Op::ToggleOutputMonitor => self.toggle_output_monitor(),
             Op::KeepFocusedOverride => {
                 if self.take_focused() {
                     self.keep_take_selection()
@@ -1507,9 +1498,9 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::SetTheme(theme) => {
-                self.config.theme = theme;
+                self.preferences.theme(theme);
                 self.maybe_persist_config();
-                self.status = format!("Theme → {}", theme.label());
+                self.feedback.show(format!("Theme → {}", theme.label()));
                 Ok(Outcome::default())
             }
             Op::OpenHelp => {
@@ -1585,7 +1576,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::ToggleArrangeLaneMeters => {
-                self.set_arrange_lane_meters_visible(!self.config.show_arrange_lane_meters);
+                self.set_arrange_lane_meters_visible(!self.config().show_arrange_lane_meters);
                 Ok(Outcome::default())
             }
             PaletteAction::JumpSection(id) => {
@@ -1597,8 +1588,7 @@ impl App {
             }
             PaletteAction::LoopSection(id) => {
                 if let Some(placed) = self.next_instance_of(id) {
-                    self.workspace.arrange_mut().step = placed.start_step;
-                    self.select_at_cursor();
+                    self.move_score_cursor(None, placed.start_step);
                     return self.loop_section_at_cursor();
                 }
                 Ok(Outcome::default())

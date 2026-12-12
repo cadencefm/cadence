@@ -113,10 +113,10 @@ impl App {
     }
 
     pub(crate) fn clear_meters(&mut self, rack: Option<RackRef>) -> Outcome {
-        self.status = match rack {
+        self.feedback.show(match rack {
             Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
             None => "Cleared all peak/clip holds".into(),
-        };
+        });
         Outcome {
             clear_mixer_meters: Some(rack),
             ..Outcome::default()
@@ -125,10 +125,10 @@ impl App {
 
     pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Result<Outcome> {
         self.set_output_visible(visible)?;
-        self.status = format!(
+        self.feedback.show(format!(
             "Output monitor {}",
             if visible { "shown" } else { "hidden" }
-        );
+        ));
         Ok(Outcome::default())
     }
 

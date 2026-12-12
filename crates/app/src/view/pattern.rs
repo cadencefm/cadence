@@ -997,7 +997,12 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
-                    let node_rack = self.node_rack_id(node.id, scope);
+                    let node_rack = self.workspace.material_rack_destination(
+                        project,
+                        node.id,
+                        scope,
+                        Some(&state.material),
+                    );
                     let kit_layout =
                         node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
                     let zone_labels = node_rack
@@ -1008,7 +1013,7 @@ impl App {
                             st.chord_symbol = None;
                         }
                     }
-                    let ghost_notes = if zone_labels.is_empty() {
+                    let ghost_notes = if state.bloom.ghosts_visible() && zone_labels.is_empty() {
                         self.collect_sibling_ghost_notes(
                             node.id,
                             scope,
@@ -1020,9 +1025,13 @@ impl App {
                     } else {
                         Vec::new()
                     };
-                    let compose_halo = self.build_pattern_compose_halo(
-                        node.id, scope, page_start, page_steps, cursor, length,
-                    );
+                    let compose_halo = if focused {
+                        self.build_pattern_compose_halo(
+                            node.id, scope, page_start, page_steps, cursor, length,
+                        )
+                    } else {
+                        None
+                    };
                     if let Some(ref halo) = compose_halo {
                         min_midi = min_midi.min(halo.anchor_midi);
                         max_midi = max_midi.max(halo.anchor_midi);
@@ -1037,13 +1046,13 @@ impl App {
                         .position
                         .locked_range(node.id, scope)
                         .unwrap_or(natural_pitch_range);
-                    let tuplet_split_prompt = compose_halo.is_some()
-                        && self.workspace.view().pattern_compose.tuplet_split_prompt;
+                    let tuplet_split_prompt =
+                        compose_halo.is_some() && state.bloom.choosing_tuplet();
                     PatternContentView::Notes {
                         steps,
                         sub_notes,
                         ghost_notes,
-                        ghosts_visible: self.workspace.view().pattern_compose.ghosts_visible,
+                        ghosts_visible: state.bloom.ghosts_visible(),
                         compose_halo,
                         tuplet_split_prompt,
                         pitch_range,
@@ -1234,7 +1243,7 @@ impl App {
         }
         let node_rack = self.node_rack_id(node_id, scope);
         let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-        if kit_layout.is_none() {
+        if kit_layout.is_none() && self.workspace.bloom().ghosts_visible() {
             let _ = self.collect_sibling_ghost_notes(
                 node_id,
                 scope,

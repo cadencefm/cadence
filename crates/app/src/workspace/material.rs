@@ -7,6 +7,21 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+impl crate::layout::MaterialRackState {
+    /// Only a playable placement can host local step exceptions.
+    pub(crate) fn step_scope(&self, project: &Project) -> EditScope {
+        let visit = self.occurrence.and_then(|at| at.visit);
+        self.edit_scope
+            .local_placement()
+            .filter(|&id| {
+                project
+                    .block(id, visit)
+                    .is_some_and(|b| b.as_play().is_some())
+            })
+            .map_or(EditScope::Definition, EditScope::Placement)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MaterialPosition {
     step: usize,
@@ -185,7 +200,7 @@ impl Workspace {
     }
 
     fn selection_mut(&mut self) -> &mut PatternSelection {
-        let node = self.selection.node();
+        let node = self.subject.node();
         let scope = self.pattern_scope();
         let selection = Arc::make_mut(&mut self.pattern_state_mut().position.selection);
         selection.sync_context(node, scope);
@@ -195,7 +210,7 @@ impl Workspace {
     pub(crate) fn sync_pattern_selection(&mut self) {
         if !self
             .pattern_selection()
-            .matches_context(self.selection.node(), self.pattern_scope())
+            .matches_context(self.subject.node(), self.pattern_scope())
         {
             self.selection_mut();
         }
@@ -212,7 +227,7 @@ impl Workspace {
     /// Scoped edits can create a replacement node for this same gesture.
     pub(crate) fn retain_drag_selection(&mut self, mut selection: PatternSelection) {
         if selection.scope == Some(self.pattern_scope()) {
-            selection.node_id = self.selection.node();
+            selection.node_id = self.subject.node();
             self.pattern_state_mut().position.selection = Arc::new(selection);
         }
     }
@@ -246,7 +261,7 @@ impl Workspace {
 
     pub(crate) fn select_source(&mut self, project: &Project, source: usize) {
         let count = self
-            .selection
+            .subject
             .node()
             .and_then(|n| project.node(n))
             .map_or(0, |n| n.body.source_ids().count());
@@ -362,7 +377,7 @@ impl Workspace {
         project: &Project,
         range: MaterialRange,
     ) -> Option<String> {
-        let node = self.selection.node()?;
+        let node = self.subject.node()?;
         let ctx = self.material_context(project);
         let last = ctx.length().saturating_sub(1);
         let cursor = self.pattern_state().position.step;

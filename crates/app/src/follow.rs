@@ -1,7 +1,7 @@
 //! Session viewport following never changes the musical editing coordinates.
 use super::{App, EditScope, KeyEvent};
-use cadence_core::follow::{arrange_page, FollowMode, FollowPage, PageOrigin};
-use cadence_core::material::{Edit, Id, Project, MAX_BARS};
+use cadence_core::follow::{FollowMode, FollowPage, PageOrigin};
+use cadence_core::material::{Edit, Id, Project};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
 
 impl App {
@@ -13,7 +13,7 @@ impl App {
         self.session.projection(observed_step)
     }
 
-    fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
+    pub(crate) fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
         if let Some(aud) = self.session.performance().audition.filter(|a| a.solo) {
             return PlaybackClock::Audition {
                 node: aud.node,
@@ -116,69 +116,30 @@ impl App {
         observed_step: u64,
         visible_bars: usize,
     ) -> FollowPage {
-        let prev = score.viewport_start_step;
-        let project = self.doc.project();
-        let bar_map = project.bar_map();
-        if !self.session.follow().active() && !score.viewport_follow_cursor {
-            let song_bars = project.bars.get();
-            let vis_bars = visible_bars.clamp(1, MAX_BARS).min(song_bars);
-            let song_steps = project.arrangement_steps().max(1);
-            if self.workspace.arrange().view == crate::ArrangeView::Placements {
-                let start_bar = bar_map
-                    .bar_at_step(prev as u64)
-                    .bar
-                    .min(song_bars.saturating_sub(vis_bars));
-                let start_step = bar_map.bar_start(start_bar) as usize;
-                let end_bar = (start_bar + vis_bars).min(song_bars);
-                let end_step = if end_bar >= song_bars {
-                    song_steps
-                } else {
-                    bar_map.bar_start(end_bar) as usize
-                };
-                return FollowPage {
-                    start: start_step.min(song_steps.saturating_sub(1)),
-                    count: end_step.saturating_sub(start_step).max(1),
-                    anchor: None,
-                    origin: PageOrigin::Editing,
-                };
-            }
-            let default_spb = project.time_signature.steps_per_bar().max(1);
-            let approx_count = (vis_bars * default_spb).min(song_steps).max(1);
-            let max_start = song_steps.saturating_sub(approx_count);
-            let start = prev.min(max_start);
-            return FollowPage {
-                start,
-                count: approx_count,
-                anchor: None,
-                origin: PageOrigin::Editing,
-            };
-        }
-        arrange_page(
-            self.session.follow().mode(),
+        score.page(
+            self.doc.project(),
+            self.follow_mode(),
             self.playback_clock(observed_step),
-            self.workspace.arrange().step as usize,
-            Some(prev),
-            visible_bars.clamp(1, MAX_BARS),
-            project.bars.get(),
-            &bar_map,
+            visible_bars,
         )
-        .expect("validated project and observed integer transport")
     }
 
     /// Commit the Arrange horizontal scrolloff anchor from current cursor/follow state (`&mut self`).
     pub(crate) fn sync_arrange_viewport(&mut self) {
         let visible_bars = self.arrange_visible_bars();
         let page = self.arrange_view_page(self.session.transport().step, visible_bars);
-        self.workspace.score_state_mut().viewport_start_step = page.start;
+        self.workspace.align_score_page(page.start);
     }
 
     pub(super) fn describe_follow(&mut self) {
-        self.status = match self.session.follow().mode() {
-            FollowMode::Off => "Follow off · viewport uses editing position",
-            FollowMode::Active => "Follow on · viewport tracks playhead",
-            FollowMode::Suspended => "Follow suspended at playhead",
-        }
-        .into();
+        self.feedback.show(
+            match self.session.follow().mode() {
+                FollowMode::Off => "Follow off · viewport uses editing position",
+                FollowMode::Active => "Follow on · viewport tracks playhead",
+                FollowMode::Suspended => "Follow suspended at playhead",
+            }
+            .into(),
+        );
     }
 
     /// Seed the target deck's editing cursor from the current playhead position
@@ -201,9 +162,7 @@ impl App {
                     } else {
                         heard
                     };
-                    self.workspace.arrange_mut().step =
-                        snapped.min(horizon.saturating_sub(1) as u32);
-                    self.select_at_cursor();
+                    self.move_score_cursor(None, snapped.min(horizon.saturating_sub(1) as u32));
                 }
             }
             crate::layout::DeckKind::Pattern => {
@@ -252,9 +211,7 @@ impl App {
     /// Re-engage cursor-following strictly for any deck whose explicit cursor/selection moved
     /// via a keyboard or pointer-click command (leaving wheel-panned decks stationary).
     pub(crate) fn sync_follow_after_cursor_change(&mut self, before: &CursorFollowSnapshot) {
-        let voice_rack_active = self.active_voice_rack_id().is_some();
-        self.workspace
-            .follow_changed_cursors(&before.workspace, voice_rack_active);
+        self.workspace.follow_changed_cursors(&before.workspace);
         if self.session.takes().cursor_bar != before.take_bar {
             self.session.set_take_scroll(None);
         }
@@ -262,28 +219,11 @@ impl App {
     }
 
     pub(crate) fn reset_active_overlay_scroll_for_key(&mut self, key: KeyEvent) {
-        use crate::keys::KeyCode;
-        use crate::state::ActiveOverlay;
-        if matches!(key.code, KeyCode::Esc) {
-            return;
-        }
-        match self.overlays.top_mut() {
-            Some(ActiveOverlay::Settings) => {
-                self.overlays.settings.follow_cursor();
+        if key.code != crate::commands::dialog::CANCEL {
+            self.overlays.follow_cursor();
+            if self.is_arrangement_inspection() {
+                self.workspace.scroll_inspection(None);
             }
-            Some(ActiveOverlay::SongProperties(sp)) => {
-                sp.scroll_offset = None;
-            }
-            Some(ActiveOverlay::FileHub(hub)) => {
-                hub.scroll_offset = None;
-            }
-            Some(ActiveOverlay::Palette(pal)) => {
-                pal.list.scroll_offset = None;
-            }
-            Some(ActiveOverlay::ArrangementInspect) => {
-                self.workspace.arrange_mut().inspect_scroll_offset = None;
-            }
-            _ => {}
         }
     }
 }

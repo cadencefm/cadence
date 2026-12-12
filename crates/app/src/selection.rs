@@ -5,7 +5,7 @@ use crate::editing::{
     insert_voice_into_step_events, remove_midis_from_step_events, step_voices_sorted_in_key,
 };
 use crate::workspace::{MaterialPick, MaterialRange};
-use cadence_core::material::{PlayedKind, MAX_BARS};
+use cadence_core::material::MAX_BARS;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 fn apply_sheet_edit_to_staging(staging: &mut Project, edit: &Edit) -> Result<()> {
@@ -110,31 +110,7 @@ impl PatternSelection {
     }
 }
 
-/// Active multi-placement / cell box selection state on the Arrange deck.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ArrangeSelection {
-    /// Selected playable/silence block IDs across lanes.
-    pub selected_placements: BTreeSet<Id>,
-    /// Active visible-row range `(start_row, end_row)` inclusive in `ArrangeDeckView.lanes`.
-    pub box_rows: Option<(usize, usize)>,
-    /// Active song-step range `(start_step, end_step)` inclusive.
-    pub box_steps: Option<(u32, u32)>,
-    /// Anchor `(row_idx, step)` for `Shift + Left-Click` range extension.
-    pub anchor: Option<(usize, u32)>,
-}
-
-impl ArrangeSelection {
-    #[inline]
-    pub fn has_multi_selection(&self) -> bool {
-        !self.selected_placements.is_empty() || self.box_rows.is_some() || self.box_steps.is_some()
-    }
-
-    pub fn clear_multi(&mut self) {
-        self.selected_placements.clear();
-        self.box_rows = None;
-        self.box_steps = None;
-    }
-}
+pub use crate::workspace::ArrangeSelection;
 
 impl App {
     /// Marquee and anchor belonging to the active Material Rack.
@@ -160,10 +136,11 @@ impl App {
 
     #[inline]
     pub fn has_arrange_multi_selection(&self) -> bool {
-        self.workspace
-            .view()
-            .arrange_selection
-            .has_multi_selection()
+        self.arrange_selection().has_multi_selection()
+    }
+
+    pub fn arrange_selection(&self) -> &ArrangeSelection {
+        self.arrange_ui().selection()
     }
 
     pub fn clear_pattern_multi_selection(&mut self) {
@@ -171,7 +148,7 @@ impl App {
     }
 
     pub fn clear_arrange_multi_selection(&mut self) {
-        self.workspace.view_mut().arrange_selection.clear_multi();
+        self.workspace.clear_score_range();
     }
 
     pub(crate) fn pick_material(&mut self, step: usize, pick: MaterialPick) -> Result<Outcome> {
@@ -185,102 +162,19 @@ impl App {
             .workspace
             .select_material_range(self.doc.project(), range)
         {
-            self.status = message;
+            self.feedback.show(message);
         }
     }
 
-    /// Record a plain cell/placement click on Arrange, collapsing any prior multi-selection.
-    pub(crate) fn set_arrange_click_target(&mut self, lane_id: Option<Id>, step: u32) {
-        self.workspace.view_mut().arrange_selection.clear_multi();
-        let groups = self.arrange_visible_groups();
-        let row_idx = lane_id
-            .or(self.selected_lane())
-            .and_then(|lid| groups.iter().position(|g| g.lane_ids.contains(&lid)))
-            .unwrap_or(0);
-        self.workspace.view_mut().arrange_selection.anchor = Some((row_idx, step));
-    }
-
-    /// Select all placements intersecting visible rows `start_row..=end_row` and `start_step..=end_step`.
-    pub(crate) fn select_arrange_box(
-        &mut self,
-        start_row: usize,
-        end_row: usize,
-        start_step: u32,
-        end_step: u32,
-    ) {
-        let groups = self.arrange_visible_groups();
-        if groups.is_empty() {
-            return;
+    pub(crate) fn select_score_range(&mut self, range: workspace::ScoreRange) {
+        let previous = self.selected_node();
+        if let Some(count) = self.workspace.select_score_range(self.doc.project(), range) {
+            self.finish_score_selection(previous);
+            self.feedback.show(format!(
+                "Selected {count} placement{}",
+                if count == 1 { "" } else { "s" }
+            ));
         }
-        let max_row = groups.len() - 1;
-        let r0 = start_row.min(end_row).min(max_row);
-        let r1 = start_row.max(end_row).min(max_row);
-        let s0 = start_step.min(end_step);
-        let s1 = start_step.max(end_step);
-
-        let sheets = self.doc.project().sheets();
-        let mut selected = BTreeSet::new();
-        let mut first_hit: Option<(Id, Id, u32)> = None;
-        for group in &groups[r0..=r1] {
-            for &lane_id in &group.lane_ids {
-                for played in sheets.lane(lane_id) {
-                    let block_start = played.from;
-                    let block_end = played.until;
-                    if block_start <= s1 && block_end > s0 {
-                        let id = played.id();
-                        selected.insert(id);
-                        if first_hit.is_none() {
-                            first_hit = Some((lane_id, id, block_start));
-                        }
-                    }
-                }
-            }
-        }
-
-        let count = selected.len();
-        self.workspace
-            .view_mut()
-            .arrange_selection
-            .selected_placements = selected;
-        self.workspace.view_mut().arrange_selection.box_rows = Some((r0, r1));
-        self.workspace.view_mut().arrange_selection.box_steps = Some((s0, s1));
-        if let Some((lane_id, pid, bstart)) = first_hit {
-            self.workspace.focus_block(lane_id, pid, None);
-            self.workspace.arrange_mut().step = bstart;
-        } else if let Some(group) = groups.get(r0) {
-            self.workspace.select_lane(Some(group.primary_lane_id));
-            self.workspace.arrange_mut().step = s0;
-        }
-        self.status = format!(
-            "Selected {count} placement{}",
-            if count == 1 { "" } else { "s" }
-        );
-    }
-
-    /// Extend Arrange box selection from the current anchor/cursor to `(lane_id, start_step..=end_step)`.
-    pub(crate) fn extend_arrange_selection(&mut self, lane_id: Id, start_step: u32, end_step: u32) {
-        let groups = self.arrange_visible_groups();
-        if groups.is_empty() {
-            return;
-        }
-        let target_row = groups
-            .iter()
-            .position(|g| g.lane_ids.contains(&lane_id))
-            .unwrap_or(0);
-        let cur_row = self
-            .selected_lane()
-            .and_then(|lid| groups.iter().position(|g| g.lane_ids.contains(&lid)))
-            .unwrap_or(target_row);
-        let anchor = self
-            .workspace
-            .view()
-            .arrange_selection
-            .anchor
-            .unwrap_or((cur_row, self.workspace.arrange().step));
-        self.workspace.view_mut().arrange_selection.anchor = Some(anchor);
-        let s0 = anchor.1.min(start_step).min(end_step);
-        let s1 = anchor.1.max(start_step).max(end_step);
-        self.select_arrange_box(anchor.0, target_row, s0, s1);
     }
 
     /// Visually select all notes/steps in the focused Pattern node (`Cmd/Ctrl+A`).
@@ -292,12 +186,7 @@ impl App {
 
     /// Visually select all placements in the current Arrange view (`Cmd/Ctrl+A`).
     pub(crate) fn select_all_arrange_visual(&mut self) {
-        let groups = self.arrange_visible_groups();
-        if groups.is_empty() {
-            return;
-        }
-        let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
-        self.select_arrange_box(0, groups.len() - 1, 0, max_step);
+        self.select_score_range(workspace::ScoreRange::All);
     }
 
     /// Build a 2D pitch-filtered `NotesBox` clipboard payload from the active Pattern `Notes` selection.
@@ -354,40 +243,18 @@ impl App {
     /// Build a multi-lane `Placements` clipboard payload from the active Arrange selection.
     pub(crate) fn build_selected_placements_clip(&self) -> Result<(u32, Vec<CopiedPlacementItem>)> {
         let project = self.doc.project();
-        let selected = &self.workspace.view().arrange_selection.selected_placements;
-        ensure!(!selected.is_empty(), "Select one or more placements first");
-
-        let mut raw: Vec<(usize, u32, Placement)> = Vec::new();
-        let sheets = project.sheets();
-        let mut seen = HashSet::new();
-        for (lane_idx, lane) in project.lanes.iter().enumerate() {
-            for played in sheets.lane(lane.id) {
-                if let PlayedKind::Play(p) = &played.kind {
-                    if selected.contains(&p.id) && seen.insert(p.id) {
-                        let mut cloned = p.as_ref().clone();
-                        cloned.start_step = played.from as i32;
-                        cloned.length_steps = played.until.saturating_sub(played.from);
-                        raw.push((lane_idx, played.from, cloned));
-                    }
-                }
-            }
-        }
-        if raw.is_empty() {
-            for &id in selected {
-                if let Some(block) = self.block(id) {
-                    if let (Some(lane_idx), Some(play)) = (
-                        project.lanes.iter().position(|l| l.id == block.lane),
-                        block.as_play(),
-                    ) {
-                        let mut cloned = play.clone();
-                        let bstart = block.start_step().max(0) as u32;
-                        cloned.start_step = block.start_step();
-                        cloned.length_steps = block.length_steps();
-                        raw.push((lane_idx, bstart, cloned));
-                    }
-                }
-            }
-        }
+        let raw: Vec<_> = self
+            .arrange_selection()
+            .blocks(project)
+            .filter_map(|block| {
+                let lane = project.lanes.iter().position(|l| l.id == block.lane)?;
+                let start = block.start_step().max(0) as u32;
+                let BlockKind::Play { placement, .. } = block.kind else {
+                    return None;
+                };
+                Some((lane, start, placement))
+            })
+            .collect();
         ensure!(
             !raw.is_empty(),
             "Select at least one playable placement to copy"
@@ -424,7 +291,7 @@ impl App {
             let selected = self.workspace.pattern_selection().selected_notes.clone();
             if selected.is_empty() {
                 self.clear_pattern_multi_selection();
-                self.status = "Cleared empty note selection".into();
+                self.feedback.show("Cleared empty note selection".into());
                 return Ok(Outcome::default());
             }
             let mut by_step: BTreeMap<usize, BTreeSet<u8>> = BTreeMap::new();
@@ -480,7 +347,8 @@ impl App {
                     .collect();
                 self.clear_pattern_multi_selection();
                 if edits.is_empty() {
-                    self.status = "Selected rhythm steps already clear".into();
+                    self.feedback
+                        .show("Selected rhythm steps already clear".into());
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
@@ -507,7 +375,8 @@ impl App {
                     .collect();
                 self.clear_pattern_multi_selection();
                 if edits.is_empty() {
-                    self.status = "No value breakpoints inside selected span".into();
+                    self.feedback
+                        .show("No value breakpoints inside selected span".into());
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
@@ -838,17 +707,14 @@ impl App {
     /// Delete all placements in the active Arrange multi-selection in 1 atomic undo commit.
     pub(crate) fn delete_arrange_multi_selection(&mut self) -> Result<Outcome> {
         let ids: Vec<Id> = self
-            .workspace
-            .view()
-            .arrange_selection
-            .selected_placements
-            .iter()
-            .copied()
-            .filter(|&id| self.block(id).is_some())
+            .arrange_selection()
+            .blocks(self.project())
+            .map(|block| block.id())
             .collect();
         self.clear_arrange_multi_selection();
         if ids.is_empty() {
-            self.status = "Cleared empty arrangement selection".into();
+            self.feedback
+                .show("Cleared empty arrangement selection".into());
             return Ok(Outcome::default());
         }
         let count = ids.len();
@@ -872,17 +738,16 @@ impl App {
     pub(crate) fn duplicate_arrange_multi_selection(&mut self) -> Result<Outcome> {
         let (span_steps, items) = self.build_selected_placements_clip()?;
         let project = self.doc.project();
-        let selected = &self.workspace.view().arrange_selection.selected_placements;
         let mut min_lane = usize::MAX;
         let mut min_step = u32::MAX;
-        for &id in selected {
-            if let Some(block) = self.block(id) {
-                if block.as_play().is_some() {
-                    if let Some(li) = project.lanes.iter().position(|l| l.id == block.lane) {
-                        min_lane = min_lane.min(li);
-                        min_step = min_step.min(block.start_step().max(0) as u32);
-                    }
-                }
+        for block in self
+            .arrange_selection()
+            .blocks(project)
+            .filter(|b| b.as_play().is_some())
+        {
+            if let Some(li) = project.lanes.iter().position(|l| l.id == block.lane) {
+                min_lane = min_lane.min(li);
+                min_step = min_step.min(block.start_step().max(0) as u32);
             }
         }
         ensure!(
@@ -981,18 +846,12 @@ impl App {
             ),
         )?;
 
-        self.workspace
-            .view_mut()
-            .arrange_selection
-            .selected_placements = new_selected;
-        if min_step <= max_step {
-            self.workspace.view_mut().arrange_selection.box_steps =
-                Some((min_step, max_step.saturating_sub(1)));
-        }
-        if let Some((lid, pid, s)) = first_pair {
-            self.workspace.focus_block(lid, pid, None);
-            self.workspace.arrange_mut().step = s;
-        }
+        self.workspace.focus_written_range(
+            self.doc.project(),
+            Some(new_selected),
+            (min_step, max_step),
+            first_pair,
+        );
         Ok(out)
     }
 
@@ -1022,6 +881,10 @@ impl App {
             .map(|(_, _, s)| i64::from(*s))
             .min()
             .unwrap_or(0);
+        ensure!(
+            max_l < lane_ids.len() as isize,
+            "The selected lane is no longer available"
+        );
         let clamped_dl = delta_lane.clamp(-min_l, (lane_ids.len() as isize - 1) - max_l);
         let clamped_ds = delta_steps.max(-min_s);
 
@@ -1030,7 +893,10 @@ impl App {
             let anchor_step = min_s as u32;
             let mut copied = Vec::with_capacity(items.len());
             for &(pid, orig_lane, orig_step) in items {
-                if let Some(block) = self.block(pid) {
+                if let Some(block) =
+                    self.arrange_selection()
+                        .block_at(self.project(), pid, orig_step)
+                {
                     if let Some(play) = block.as_play() {
                         let mut pl = play.clone();
                         pl.length_steps = block.length_steps();
@@ -1056,12 +922,10 @@ impl App {
         let mut max_dst_end = 0u32;
 
         for &(pid, orig_lane, orig_step) in items {
-            let view_inst = staging
-                .instance_at(u64::from(orig_step))
-                .map(|(inst, _)| inst.id);
-            let Some(block) = staging.block(pid, view_inst) else {
-                continue;
-            };
+            let block = self
+                .arrange_selection()
+                .block_at(&staging, pid, orig_step)
+                .context("The selected occurrence is no longer available")?;
             let dst_lane_idx = (orig_lane as isize + clamped_dl) as usize;
             let dst_lane = lane_ids[dst_lane_idx];
             let dst_start = (i64::from(orig_step) + clamped_ds).max(0);
@@ -1117,14 +981,12 @@ impl App {
             Some(key) => self.commit_coalesced(edits, label, key, true)?,
             None => self.commit(edits, label)?,
         };
-        if min_dst_step <= max_dst_end {
-            self.workspace.view_mut().arrange_selection.box_steps =
-                Some((min_dst_step, max_dst_end.saturating_sub(1)));
-        }
-        if let Some((lid, pid, s)) = first_moved {
-            self.workspace.focus_block(lid, pid, None);
-            self.workspace.arrange_mut().step = s;
-        }
+        self.workspace.focus_written_range(
+            self.doc.project(),
+            None,
+            (min_dst_step, max_dst_end),
+            first_moved,
+        );
         Ok(out)
     }
 }

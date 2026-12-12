@@ -1170,7 +1170,7 @@ impl WorkflowDraft {
         if key.kind == KeyEventKind::Release {
             return WorkflowOutcome::Continue;
         }
-        if key.code == KeyCode::Esc {
+        if key.code == crate::commands::dialog::CANCEL {
             if self.input.searching || (is_picker(self.field) && !self.input.query.is_empty()) {
                 self.input.clear_search();
                 self.ensure_reference(project, self.field);
@@ -1178,21 +1178,25 @@ impl WorkflowDraft {
             }
             return WorkflowOutcome::Cancel;
         }
-        if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Enter | KeyCode::BackTab)
+        if key.kind == KeyEventKind::Repeat
+            && matches!(
+                key.code,
+                crate::commands::dialog::ACCEPT | crate::commands::dialog::BACK
+            )
         {
             return WorkflowOutcome::Continue;
         }
-        if key.code == KeyCode::BackTab {
+        if key.code == crate::commands::dialog::BACK {
             self.previous(project);
             return WorkflowOutcome::Continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Enter => return self.commit_defaults(project),
+                crate::commands::COMMIT_ENTRY => return self.commit_defaults(project),
                 KeyCode::Char('f') if self.field == DraftField::SampleFolder => {
                     return WorkflowOutcome::BrowseFolder;
                 }
-                KeyCode::Char('u') => {
+                crate::commands::CLEAR_TEXT => {
                     let field = self.field;
                     if is_picker(field) {
                         self.input.begin_search();
@@ -1211,7 +1215,7 @@ impl WorkflowDraft {
         if is_picker(self.field) {
             if self.input.searching {
                 match key.code {
-                    KeyCode::Enter | KeyCode::Tab => {
+                    crate::commands::dialog::ACCEPT | crate::commands::dialog::ADVANCE => {
                         self.input.searching = false;
                         return WorkflowOutcome::Continue;
                     }
@@ -1219,11 +1223,11 @@ impl WorkflowDraft {
                     KeyCode::Backspace => {
                         self.input.query.pop();
                     }
-                    KeyCode::Up => {
+                    crate::commands::dialog::PREVIOUS => {
                         self.move_choice(project, -1);
                         return WorkflowOutcome::Continue;
                     }
-                    KeyCode::Down => {
+                    crate::commands::dialog::NEXT => {
                         self.move_choice(project, 1);
                         return WorkflowOutcome::Continue;
                     }
@@ -1234,17 +1238,17 @@ impl WorkflowDraft {
                 return WorkflowOutcome::Continue;
             }
             match key.code {
-                KeyCode::Char('/') => {
+                crate::commands::dialog::FILTER => {
                     self.input.begin_search();
                 }
-                KeyCode::Down => self.move_choice(project, 1),
-                KeyCode::Up => self.move_choice(project, -1),
+                crate::commands::dialog::NEXT => self.move_choice(project, 1),
+                crate::commands::dialog::PREVIOUS => self.move_choice(project, -1),
                 KeyCode::Char('A') if self.field == DraftField::Preset => {
                     return WorkflowOutcome::AuditionPreset(
                         self.sound().and_then(|s| s.preset.clone()),
                     )
                 }
-                KeyCode::Enter => return self.advance(project),
+                crate::commands::dialog::ACCEPT => return self.advance(project),
                 KeyCode::Backspace => self.previous(project),
                 KeyCode::Char(c) if key.kind != KeyEventKind::Repeat => {
                     if let Some(candidate) = self
@@ -1262,7 +1266,7 @@ impl WorkflowDraft {
             return WorkflowOutcome::Continue;
         }
         match key.code {
-            KeyCode::Enter => self.advance(project),
+            crate::commands::dialog::ACCEPT => self.advance(project),
             KeyCode::Backspace => {
                 let field = self.field;
                 if let Some((text, input)) = self.text_and_input_mut() {
@@ -2091,7 +2095,9 @@ mod tests {
         );
 
         let summary = draft.view(&project).summary;
-        assert!(summary.contains("jump with Alt+1–0"));
+        assert!(summary.contains(&crate::commands::performance::sections(
+            crate::KeyModifiers::ALT
+        )));
         assert!(summary.contains("128 BPM"));
         assert!(summary.contains("straight"));
         assert!(summary.contains("7/8"));

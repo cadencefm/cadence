@@ -298,7 +298,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .iter()
         .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
         .expect("Cutoff control on pinned rack deck");
-    a.select_control(cutoff_idx);
+    a.set_control_cursor(cutoff_idx);
     a.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("2.4khz"),

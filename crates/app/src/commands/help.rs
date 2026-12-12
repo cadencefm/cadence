@@ -1,14 +1,15 @@
 //! Searchable reference. Bound actions use the same dispatch tables and tagged
 //! petals as the palette. Pointer gestures and modal grammars have their own prose.
 use super::bindings::{HELP_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS};
-use super::shortcuts::{chords, key_label, modal_key, ShortcutIndex};
+use super::performance::{self, JamVerb as Jam, LiveVerb as Live};
+use super::shortcuts::{chords, clear_text_hint, modal_hint, ShortcutIndex};
 use super::{
     ChordContext, ChordVerb as C, HelpVerb, NormalVerb as N, OverlaySubMode, PropertyVerb,
     SettingsVerb, TransportCommand as Transport,
 };
 use crate::layout::{DeckKind, WorkspacePreset};
 use crate::view::{HelpEntry, HelpTab};
-use crate::RadialCommand as R;
+use crate::{KeyModifiers, RadialCommand as R};
 
 fn row(tab: HelpTab, category: &'static str, keys: String, summary: &'static str) -> HelpEntry {
     HelpEntry {
@@ -21,33 +22,48 @@ fn row(tab: HelpTab, category: &'static str, keys: String, summary: &'static str
 
 impl ShortcutIndex {
     pub(crate) fn help_entries(&self) -> Vec<HelpEntry> {
+        use super::dialog::DialogAction;
         use HelpTab::*;
+        let accept = DialogAction::Accept.label();
+        let cancel = DialogAction::Cancel.label();
+        let filter = DialogAction::Filter.label();
+        let cycle = DialogAction::cycle();
+        let picker_rows = DialogAction::rows();
+        let finder = super::browser::system_dialog_hint();
         let key = |verb| self.key(verb).unwrap_or_default();
         let chord = |verb| self.chord(verb).unwrap_or_default();
         let path = |command| self.path(command).unwrap_or_default();
         let deck = |kind| path(R::GoDeck(kind));
         let transport = |command| path(R::Transport(command));
         let modal = |context, verb| chords(context, verb).next().unwrap_or_default();
-        let settings = |verb| modal_key(SETTINGS_BINDINGS, OverlaySubMode::Browse, verb);
-        let property = |verb| modal_key(PROPERTY_BINDINGS, OverlaySubMode::Browse, verb);
+        let settings =
+            |verb| modal_hint(SETTINGS_BINDINGS, OverlaySubMode::Browse, verb).unwrap_or_default();
+        let property =
+            |verb| modal_hint(PROPERTY_BINDINGS, OverlaySubMode::Browse, verb).unwrap_or_default();
         let aliases = |verb| {
             chords(ChordContext::Workspace, verb)
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
 
-        let score = key(N::FocusArrange);
-        let material = key(N::FocusPattern);
-        let sound = key(N::FocusRack);
-        let mixer = key(N::FocusMixer);
-        let sample = key(N::FocusSample);
+        let bloom = self
+            .bloom_hints()
+            .into_iter()
+            .map(|(key, action)| format!("{key} {action}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let score = key(N::FocusDeck(DeckKind::Arrange));
+        let material = key(N::FocusDeck(DeckKind::Pattern));
+        let sound = key(N::FocusDeck(DeckKind::Rack));
+        let mixer = key(N::FocusDeck(DeckKind::Mixer));
+        let sample = key(N::FocusDeck(DeckKind::Sample));
         let target = key(N::OpenTargetPie);
-        let go = key(N::OpenGoPie);
+        let go = key(N::OpenLeader(crate::RadialLeader::Go));
         let play = key(N::TogglePlay);
         let play_from = key(N::PlayFromTarget);
-        let transport_pie = key(N::OpenTransportPie);
-        let layout = key(N::OpenLayoutPie);
-        let lens = key(N::OpenLensPie);
+        let transport_pie = key(N::OpenLeader(crate::RadialLeader::Transport));
+        let layout = key(N::OpenLeader(crate::RadialLeader::Window));
+        let lens = key(N::OpenLeader(crate::RadialLeader::Lens));
         let mute = key(N::MuteOrBypass);
         let solo = key(N::SoloTarget);
         let exact = key(N::ExactValueEntry);
@@ -106,10 +122,10 @@ impl ShortcutIndex {
                     key(N::CycleFocusNext), key(N::CycleFocusPrev)),
                 "In Studio, jump straight to a lens or cycle tiles. The Go pie also opens Bank, Macros, Take, Graph, Devices and Output."),
             row(Navigate, "PALETTE",
-                format!("{palette} · {} · ↑/↓ · Tab · Enter · Esc", aliases(C::OpenPalette)),
+                format!("{palette} · {} · {cycle} · {accept} · {cancel}", aliases(C::OpenPalette)),
                 "Search the Action Palette for an action, lens, workflow, effect, section, node, lane, channel, macro or modulation."),
             row(Navigate, "CURSOR PIES",
-                format!("{target} target/bind · {go} go · {transport_pie} transport · {layout} layout/zoom · {lens} lens · Right-Hold · Esc"),
+                format!("{target} target/bind · {go} go · {transport_pie} transport · {layout} layout/zoom · {lens} lens · Right-Hold · {cancel}"),
                 "Hold a pie key or the right mouse button, aim at a sector and release. Return to the center to cancel. Drag sculpt sliders with the left button."),
             row(Navigate, "MOUSE & GESTURES",
                 "Left-Click/Drag/Double-Click · Shift+Drag 10× fine · Alt+Click reset · Alt+Drag dup · Middle-Drag pan · Middle-Click · Right-Hold ray · Wheel · Shift+Wheel · Cmd/Ctrl+Wheel · Alt+Wheel · Pinch".into(),
@@ -129,8 +145,8 @@ impl ShortcutIndex {
             row(Navigate, "WORKSPACE PRESETS", presets,
                 "Choose a complete workspace layout from the Layout pie. The direct number keys switch lenses."),
             row(Navigate, "SEARCH",
-                format!("{} Bank · {} Help · {} filter · Enter · Esc · {}", key(N::OpenSearch),
-                    key(N::OpenHelp), modal_key(HELP_BINDINGS, (), HelpVerb::StartSearch), key_label(super::CLEAR_TEXT, crate::KeyModifiers::CONTROL)),
+                format!("{} Bank · {} Help · {} filter · {accept} · {cancel} · {}", key(N::OpenSearch),
+                    key(N::OpenHelp), modal_hint(HELP_BINDINGS, (), HelpVerb::StartSearch).unwrap_or_default(), clear_text_hint()),
                 "Filter in Bank, browsers, File Hub, pickers and Help. Enter applies. Escape clears the filter, then closes."),
             row(Navigate, "GRAPH",
                 format!("{} · Click/{open} open · {create} add link · {exact} edit · {rename} route · {delete}/{clear} unlink · {lens} lens · {fit} fit", deck(DeckKind::Graph)),
@@ -139,7 +155,7 @@ impl ShortcutIndex {
                 format!("{score} · Drag move/trim · Alt+Drag dup · Click section · {duplicate} dup · {mute}/{solo} mute/solo · {rename} edit · {delete}/{clear} del · {lens} lens · {fit} fit"),
                 "Drag placements across bars and lanes. Select a section to inspect its loops in Orbit."),
             row(Compose, "PHRASE BLOOM",
-                format!("{material} · {create} or Middle-Click · W/E/R/T ↑ · S/D/F/G ↓ · A repeat · X rest · 1–4/. duration · /2–5 tuplet · Z voicing · Shift+P/L/R · Esc"),
+                format!("{material} · {create} or Middle-Click · {bloom} · {cancel}"),
                 "On editable Notes, continue by step, skip, fifth or octave. Phrase Bloom takes over these Studio keys until you close it."),
             row(Compose, "PIANO ROLL",
                 format!("{material} · Click toggle/select · Shift+Drag select group · Drag move/trim · Double-Click/{delete} del · {target}/Right-Click Note Sculpt · {audition} audition"),
@@ -181,7 +197,7 @@ impl ShortcutIndex {
                 format!("{sound} → {lens} (Patchbay/Zones) · Drag port to patch · {duplicate} patch · Drag cable knob · Drag zone box · {create}/{duplicate}/{delete} zone · {browse} sample"),
                 "Patch audio and control signals, including delayed feedback, or map zones by key and velocity."),
             row(SoundFx, "PRESETS",
-                format!("{palette} → Browse Rack Presets · ←/→ category · ↑/↓ preview · / filter · Enter load · Esc restore"),
+                format!("{palette} → Browse Rack Presets · ←/→ category · {picker_rows} preview · {filter} filter · {accept} load · {cancel} restore"),
                 "Preview templates and saved synth, drum, sampler and modular rack presets before committing."),
             row(SoundFx, "MIXER & FX",
                 format!("{mixer} · Drag fader/pan/send · {mute}/{solo} mute/solo · {create} add FX/send/duck · {reset} unity · {exact} exact · Right-Click/{target} Bind Pie"),
@@ -197,7 +213,7 @@ impl ShortcutIndex {
                 format!("{play} · {play_from} play from target · {} loop · {transport_pie} pie", key(N::ToggleSongLoop)),
                 "Control playback, loop bounds, take arming, audio capture, bounce and live timing."),
             row(LiveJam, "STAGING",
-                format!("Alt+Enter · {undo} pop · Esc"),
+                format!("{} · {undo} pop · {}",Live::Stage.label(),cancel),
                 "Stage synchronized launches, mutes, solos and section jumps. Choose Fire or Discard in the Stage pie."),
             row(LiveJam, "MACROS",
                 format!("{} · Drag dials and range bars · {create} bind · {exact} exact · {reset} reset · {rename} rename · {target}/Right-Click Bind Pie", deck(DeckKind::Macros)),
@@ -209,13 +225,16 @@ impl ShortcutIndex {
                 format!("{} (Bank) · Click/{open} launch · {create} add · {mute}/{solo} mute/solo · {delete} release · {audition} audition", deck(DeckKind::Bank)),
                 "Launch parts by lane, inspect an orbit or trigger a section jump."),
             row(LiveJam, "JAM & ALT LAYER",
-                format!("{jam} · {} · 1–0 sections · q–p lanes · z–, piano · </> oct · Alt+1–0 · Alt+q–p · Alt+m/s/x/c · Alt+Enter", path(R::EnterJam)),
+                format!("{jam} · {} · {} sections · {} lanes · {} piano · {} oct · {} · {} · {} · {}",
+                    path(R::EnterJam),performance::sections(KeyModifiers::NONE),performance::lanes(KeyModifiers::NONE),performance::notes(),Jam::octave_keys(),
+                    performance::sections(KeyModifiers::ALT),performance::lanes(KeyModifiers::ALT),
+                    Live::group(&[Live::Mute,Live::Solo,Live::Release,Live::Keep]),Live::Stage.label()),
                 "Play the keyboard in Jam. Use the Alt layer in Studio to jump sections, override lanes or keep changes."),
             row(LiveJam, "TAKE DECK",
-                format!("{} · {} arm take · Click bar · {open}/Alt+c keep range · {save}/{save_as} save · {delete}/{clear} clear/discard", deck(DeckKind::Take), transport(Transport::ToggleTakeArmed)),
+                format!("{} · {} arm take · Click bar · {open}/{} keep range · {save}/{save_as} save · {delete}/{clear} clear/discard", deck(DeckKind::Take), transport(Transport::ToggleTakeArmed),Live::Keep.label()),
                 "Record live launches, mutes, section jumps and edits for selective Keep into Score."),
             row(FilesCli, "FILE HUB",
-                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–5 · / filter · F Finder", chord(C::OpenExport)),
+                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::OpenExport),crate::FileHubTab::ALL.len()),
                 "Quick Open · Browse · Save (Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems"),
             row(FilesCli, "SONG PROPS",
                 format!("{} · {} · Click cycle/edit · {}/{} adjust · Alt-Click/{} reset · {} undo",

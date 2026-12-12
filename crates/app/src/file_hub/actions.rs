@@ -19,26 +19,21 @@ impl App {
             resolved = self.assets.sample_paths();
             (self.doc.project(), &resolved)
         };
-        let report = self.io.save_portable_bundle(
-            project,
-            self.doc.flags(),
-            self.doc.asset_base(),
-            &self.assets.library,
-            paths,
-            target_dir,
-        )?;
+        let report =
+            self.assets
+                .save_bundle(self.io.as_ref(), &self.doc, project, paths, target_dir)?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
         } else {
             format!(" ({} missing)", report.missing_samples.len())
         };
-        self.status = format!(
+        self.feedback.show(format!(
             "Bundled → {} ({} sample{}{})",
             report.project_path.display(),
             report.samples_copied,
             if report.samples_copied == 1 { "" } else { "s" },
             missing_note
-        );
+        ));
         self.note_project_success(&report.project_path);
         Ok(report)
     }
@@ -126,9 +121,10 @@ impl App {
             .collect();
         self.io.save_midi_profile(path, &prof)?;
         self.activate_midi_profile(Some(prof));
-        self.config.midi_profile_path = Some(path.to_path_buf());
+        self.preferences.profile_path(path);
         self.maybe_persist_config();
-        self.status = format!("Saved MIDI profile → {}", path.display());
+        self.feedback
+            .show(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
     }
 
@@ -136,13 +132,13 @@ impl App {
     /// persisting `config.midi_profile_path` cleanly for future sessions.
     pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let prof = self.io.load_midi_profile(path)?;
-        self.status = format!(
+        self.feedback.show(format!(
             "Loaded MIDI profile '{}' ({} bindings)",
             prof.name,
             prof.mappings.len()
-        );
+        ));
         self.activate_midi_profile(Some(prof));
-        self.config.midi_profile_path = Some(path.to_path_buf());
+        self.preferences.profile_path(path);
         self.maybe_persist_config();
         Ok(Outcome {
             midi_feedback: self.force_midi_feedback_sync(),
@@ -298,14 +294,14 @@ impl App {
             self.open_rack(RackRef::Rack(rack_id))?;
         }
         let missing_count = self.assets.missing_in_rack(rack_id);
-        self.status = if missing_count > 0 {
+        self.feedback.show(if missing_count > 0 {
             format!(
                 "Loaded preset {preset_name} into {rack_name} ({missing_count} missing sample{} — check Assets)",
                 if missing_count == 1 { "" } else { "s" }
             )
         } else {
             format!("Loaded preset {preset_name} into {rack_name}")
-        };
+        });
         Ok(out)
     }
 
@@ -392,7 +388,7 @@ impl App {
                 ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
             },
         };
-        self.status = "Opening native OS file dialog…".into();
+        self.feedback.show("Opening native OS file dialog…".into());
         Outcome {
             file_dialog: Some(req),
             ..Outcome::default()
@@ -526,9 +522,7 @@ impl App {
                     hub.editing_field = Some(hub.export_dest.clone());
                 } else {
                     hub.editing_export = true;
-                    self.status =
-                        "FILES · EDIT · ←/→ cycle option · ↑/↓ row · Enter render · Esc browse"
-                            .into();
+                    self.feedback.show("File Hub · Edit export options".into());
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
@@ -559,7 +553,8 @@ impl App {
                         hub.export_custom_bars,
                         hub.export_sample_rate,
                     )?;
-                    self.status = format!("Rendering → {}…", export.path.display());
+                    self.feedback
+                        .show(format!("Rendering → {}…", export.path.display()));
                     return Ok(Outcome {
                         export: Some(export),
                         ..Outcome::default()

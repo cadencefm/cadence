@@ -188,25 +188,25 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["g", "e", "1"]).unwrap();
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 7 })
         .unwrap();
-    assert_eq!(app.view_state().macro_cursor, 7);
+    assert_eq!(app.macro_ui().slot(), 7);
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
         .unwrap();
-    assert_eq!(app.view_state().macro_cursor, 0);
-    assert_eq!(app.view_state().macro_binding_cursor, None);
+    assert_eq!(app.macro_ui().slot(), 0);
+    assert_eq!(app.macro_ui().binding(), None);
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
         index: 0,
         binding: 2,
     })
     .unwrap();
-    assert_eq!(app.view_state().macro_binding_cursor, Some(2));
+    assert_eq!(app.macro_ui().binding(), Some(2));
     app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Macros,
         delta_x: 0.0,
         delta_y: -1.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().macro_binding_cursor, Some(2));
-    assert_eq!(app.view_state().macro_binding_scroll, Some(1));
+    assert_eq!(app.macro_ui().binding(), Some(2));
+    assert_eq!(app.macro_ui().binding_scroll(), Some(1));
 
     // 4. Song Properties: End / PgUp / PgDn + Enter ValueInput on Late Tolerance + printable title guard.
     app.press_keys(["Ctrl+i"]).unwrap();
@@ -364,7 +364,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     app.set_arrange_cursor(None, app.project().instances_of(sec.id)[0].start_step);
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
-    let prompt = app.confirm_detail().unwrap();
+    let (_, prompt) = app.confirm_prompt().unwrap();
     assert!(
         prompt.contains(&sec.name),
         "Section confirm must name the section, got: {prompt}"
@@ -396,7 +396,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     app.open_effect(delay_id).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
-    let fx_prompt = app.confirm_detail().unwrap();
+    let (_, fx_prompt) = app.confirm_prompt().unwrap();
     assert!(
         fx_prompt.contains("1 macro binding"),
         "Effect confirm must report dependent macro bindings, got: {fx_prompt}"
@@ -552,15 +552,24 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         "Rhythm hints must NOT fall through to Notes hints: {rhy_hints:?}"
     );
 
-    // 2. Staging hints (`Alt+Enter` enters live staging: `Alt+Enter` fire, `Cmd/Ctrl+Z` pop, `Esc` discard).
+    // Empty staging exits directly. Staged changes require a finish decision.
     app.press_keys(["Alt+Enter"]).unwrap();
     let stage_hints = app.hints();
-    assert!(stage_hints
+    let finish = stage_hints
         .iter()
-        .any(|(k, d)| k == "Alt+Enter" && d == "fire"));
-    assert!(stage_hints
+        .find(|(_, label)| label == "finish staging")
+        .map(|(keys, _)| keys.as_str())
+        .expect("staging finish command");
+    assert_eq!(finish, "Alt+Enter");
+    assert!(app.staging().is_some());
+    app.press_keys([finish]).unwrap();
+    assert!(app.staging().is_none());
+    app.press_keys([finish]).unwrap();
+    let undo = stage_hints
         .iter()
-        .any(|(k, d)| k == "Cmd/Ctrl+Z" && d == "pop"));
+        .find(|(_, label)| label == "pop")
+        .map(|(keys, _)| cadence_app::parse_key_stroke(keys).unwrap());
+    assert_eq!(undo, Some(cadence_app::parse_key_stroke("Ctrl+z").unwrap()));
     assert!(stage_hints
         .iter()
         .any(|(k, d)| k == "Esc" && d == "discard"));

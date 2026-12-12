@@ -590,17 +590,18 @@ impl App {
 
         if summary.len() == 1 {
             let (node_name, lane_name, b0, b1) = &summary[0];
-            self.status = if in_song && self.session.performance().playing {
-                format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
-            } else {
-                format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
-            };
+            self.feedback
+                .show(if in_song && self.session.performance().playing {
+                    format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
+                } else {
+                    format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
+                });
             if lifted > 0 {
-                self.status
-                    .push_str(" · as this section instance's own, over what its section plays");
+                self.feedback
+                    .append(" · as this section instance's own, over what its section plays");
             }
         } else {
-            self.status = format!(
+            self.feedback.show(format!(
                 "Kept {} lane overrides in one edit{}",
                 summary.len(),
                 if in_song && self.session.performance().playing {
@@ -608,7 +609,7 @@ impl App {
                 } else {
                     ""
                 }
-            );
+            ));
         }
         Ok(out)
     }
@@ -620,7 +621,8 @@ impl App {
             return false;
         }
         if let Err(error) = self.refresh_audio() {
-            self.status = format!("Kept passage audio update failed · {error:#}");
+            self.feedback
+                .show(format!("Kept passage audio update failed · {error:#}"));
         }
         true
     }
@@ -966,14 +968,14 @@ impl App {
             .filter(|e| matches!(e, Edit::PutNode { .. }))
             .count();
         let out = self.commit_transaction(edits)?;
-        self.status = if forks > 0 {
+        self.feedback.show(if forks > 0 {
             format!(
                 "Kept take bars {start_bar}–{clamped_end} (forked {forks} mid-take definition{})",
                 if forks == 1 { "" } else { "s" }
             )
         } else {
             format!("Kept take bars {start_bar}–{clamped_end} into arrangement")
-        };
+        });
         Ok(out)
     }
 }

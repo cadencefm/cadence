@@ -114,7 +114,8 @@ impl ScoreOp {
             Self::SeekArrangeStep { step } => {
                 let max_step = app.doc.project().arrangement_steps().saturating_sub(1) as u32;
                 let clamped = step.min(max_step);
-                app.set_arrange_click_target(None, clamped);
+                app.workspace
+                    .anchor_score_selection(app.doc.project(), None, clamped);
                 app.set_arrange_cursor(None, clamped);
                 app.cue_song(clamped as usize, app.session.performance().playing)
             }
@@ -143,7 +144,7 @@ impl ScoreOp {
                         .bar_at_step(u64::from(start_step))
                         .bar
                         + 1;
-                    app.status = format!("Section '{name}' · bar {bar}");
+                    app.feedback.show(format!("Section '{name}' · bar {bar}"));
                 }
                 Ok(Outcome::default())
             }
@@ -181,13 +182,13 @@ impl ScoreOp {
                         .bar
                         + 1;
                     if instances.len() > 1 {
-                        app.status = format!(
+                        app.feedback.show(format!(
                             "Section '{name}' pass {}/{} · bar {bar}",
                             next_idx + 1,
                             instances.len()
-                        );
+                        ));
                     } else {
-                        app.status = format!("Section '{name}' · bar {bar}");
+                        app.feedback.show(format!("Section '{name}' · bar {bar}"));
                     }
                 }
                 Ok(Outcome::default())
@@ -225,18 +226,16 @@ impl ScoreOp {
                 Ok(out)
             }
             Self::ToggleScoreCompare => {
-                let s = app.workspace.score_state_mut();
-                s.compare_transform = !s.compare_transform;
-                let on = s.compare_transform;
-                app.status = if on {
+                let on = app.workspace.toggle_score_compare();
+                app.feedback.show(if on {
                     "Score Compare ON (input vs output)".into()
                 } else {
                     "Score Compare OFF".into()
-                };
+                });
                 Ok(Outcome::default())
             }
             Self::SetScoreInlineFocus(focus) => {
-                app.workspace.score_state_mut().inline_focus = focus;
+                app.workspace.set_score_inline(focus);
                 Ok(Outcome::default())
             }
             Self::CyclePlacementPhase { placement_id } => app.nudge_score_control(
@@ -277,12 +276,16 @@ impl ScoreOp {
                     lane: lane_id,
                     slot: cadence_core::params::VoiceSlotParam::Transpose,
                 };
-                app.nudge_param(addr, delta, false, app.input.drag.is_active())
+                app.nudge_param(addr, delta, false, app.input.drag().is_active())
             }
             Self::SelectArrangeLane { lane_id } => {
                 if app.lane(lane_id).is_some() {
                     app.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
-                    app.set_arrange_click_target(Some(lane_id), app.workspace.arrange().step);
+                    app.workspace.anchor_score_selection(
+                        app.doc.project(),
+                        Some(lane_id),
+                        app.workspace.arrange().step,
+                    );
                     app.workspace.select_lane(Some(lane_id));
                     app.select_at_cursor();
                 }
@@ -307,7 +310,6 @@ impl ScoreOp {
                 placement_id,
                 start_step,
             } => {
-                app.set_arrange_click_target(Some(lane_id), start_step);
                 app.select_arrange_placement(lane_id, placement_id, start_step);
                 Ok(Outcome::default())
             }
@@ -316,8 +318,9 @@ impl ScoreOp {
                 placement_id,
                 start_step,
             } => {
-                app.select_arrange_placement(lane_id, placement_id, start_step);
-                app.open_score_material(lane_id, start_step)?;
+                if app.select_arrange_placement(lane_id, placement_id, start_step) {
+                    app.open_score_material(lane_id, start_step)?;
+                }
                 Ok(Outcome::default())
             }
             Self::DuplicateArrangePlacement {
@@ -332,7 +335,10 @@ impl ScoreOp {
                 end_step,
             } => {
                 app.suspend_follow();
-                app.select_arrange_box(start_row, end_row, start_step, end_step);
+                app.select_score_range(crate::workspace::ScoreRange::Box {
+                    rows: (start_row, end_row),
+                    steps: (start_step, end_step),
+                });
                 Ok(Outcome::default())
             }
             Self::ExtendArrangeSelection {
@@ -341,7 +347,10 @@ impl ScoreOp {
                 end_step,
             } => {
                 app.suspend_follow();
-                app.extend_arrange_selection(lane_id, start_step, end_step);
+                app.select_score_range(crate::workspace::ScoreRange::Extend {
+                    lane: lane_id,
+                    steps: (start_step, end_step),
+                });
                 Ok(Outcome::default())
             }
             Self::DuplicateArrangePlacementsGroup {
@@ -355,33 +364,13 @@ impl ScoreOp {
                 start_step,
                 open,
             } => {
-                app.workspace.select_lane(Some(lane_id));
-                app.workspace.select_placement(Some(placement_id));
-                app.set_arrange_cursor(Some(lane_id), start_step);
-                app.workspace.score_state_mut().inline_focus =
-                    crate::layout::ScoreInlineFocus::Placement(placement_id);
-                if let Some(block) = app.block(placement_id) {
-                    if let Some(play) = block.as_play() {
-                        let node_id = play.node;
-                        app.workspace.select_node(Some(node_id));
-                        if open {
-                            app.open_placement(placement_id)?;
-                        } else {
-                            app.sync_view();
-                        }
-                    } else {
-                        app.sync_view();
-                    }
+                if app.select_arrange_placement(lane_id, placement_id, start_step) && open {
+                    app.open_score_material(lane_id, start_step)?;
                 }
                 Ok(Outcome::default())
             }
             Self::OpenOrbitLens { instance_id } => {
-                let target_inst = instance_id.or_else(|| app.active_orbit_instance_id());
-                if let Some(inst) = target_inst {
-                    app.open_section_detail(inst, true);
-                } else {
-                    app.show_detail(Detail::Orbit(None));
-                }
+                app.open_orbit(instance_id);
                 Ok(Outcome::default())
             }
         }

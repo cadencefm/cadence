@@ -80,7 +80,7 @@ impl Draft {
                 ),
             };
         if self.field == DraftField::Name && self.requires_bank_name(project) {
-            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · Enter / Cmd/Ctrl+Enter accepts default".into();
+            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · accept the suggested name or type a new one".into();
         } else if self.field == DraftField::Name && self.allows_unnamed(project) {
             summary = "Leave blank to keep inline (unnamed) or enter a name to show in Bank".into();
         } else if self.field == DraftField::ControlTarget {
@@ -96,11 +96,11 @@ impl Draft {
         if self.field.is_reference() && candidates.is_empty() {
             summary = if self.input.query.is_empty() {
                 format!(
-                    "No compatible {}. Esc returns to create material first.",
+                    "No compatible {}. Create compatible material first.",
                     self.field.label().to_lowercase()
                 )
             } else {
-                "No matching sources. Esc clears the filter; choose only a visible result.".into()
+                "No matching sources. Clear the filter to see more choices.".into()
             };
         }
         DraftView {

@@ -612,7 +612,7 @@ fn value_entry_keeps_home_global_and_blocks_unrelated_musical_history() {
 }
 
 #[test]
-fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
+fn stopping_preserves_direct_lens_and_step_navigation() {
     let mut a = app();
     add_init_lane(&mut a, "One");
     a.press_keys(["4"]).unwrap();
@@ -631,13 +631,13 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
         } else {
             a.apply(Action::Stop).unwrap();
         }
-        assert_eq!(a.pending_count(), None);
+        assert!(!a.playing());
+        assert_eq!(a.workspace(), cadence_app::Workspace::Mixer);
     }
     harmony(&mut a);
     a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
         .unwrap();
     assert_eq!(a.cursor(), 24);
-    assert_eq!(a.pending_count(), None);
 }
 
 #[test]
@@ -652,7 +652,6 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
     .unwrap();
     assert!(!a.is_value_input());
     assert!(!a.is_authoring());
-    assert_eq!(a.pending_count(), None);
     assert_eq!(a.mode_name(), "STUDIO");
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.project(), &before);

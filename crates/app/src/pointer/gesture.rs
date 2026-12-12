@@ -16,16 +16,16 @@ impl PointerDragSession {
         self.committed.unwrap_or_default()
     }
 
-    pub(super) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.committed = Some(0);
     }
 
-    pub(super) fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         self.committed = None;
     }
 
-    pub(super) fn observe(&mut self, before: u64, after: u64) {
+    pub(crate) fn observe(&mut self, before: u64, after: u64) {
         if let Some(count) = &mut self.committed {
             *count = count.saturating_add(after.saturating_sub(before) as usize);
         }

@@ -34,12 +34,7 @@ impl HelpUiState {
         active
     }
 
-    pub(crate) fn prepare(
-        &mut self,
-        entries: Vec<HelpEntry>,
-        tab: Option<HelpTab>,
-        scroll: usize,
-    ) -> usize {
+    fn prepare(&mut self, entries: Vec<HelpEntry>, tab: Option<HelpTab>, scroll: usize) -> usize {
         self.entries = entries;
         self.clear_search();
         if let Some(index) = tab.and_then(|t| HelpTab::ALL.iter().position(|choice| *choice == t)) {
@@ -83,6 +78,28 @@ impl HelpUiState {
 }
 
 impl OverlayStack {
+    pub(crate) fn prepare_help(
+        &mut self,
+        entries: Vec<HelpEntry>,
+        tab: Option<HelpTab>,
+        scroll: usize,
+    ) -> usize {
+        self.help.prepare(entries, tab, scroll)
+    }
+
+    pub(crate) fn close_help(&mut self) {
+        if matches!(
+            self.top(),
+            Some(super::ActiveOverlay::Card {
+                kind: super::OverlayCard::Help,
+                ..
+            })
+        ) {
+            self.help.clear_search();
+            self.pop();
+        }
+    }
+
     pub(crate) fn begin_help_search(&mut self) {
         self.help.filter.begin_search(&self.help.query);
         self.scroll_card_to(0);

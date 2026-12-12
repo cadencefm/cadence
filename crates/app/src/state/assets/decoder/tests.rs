@@ -1,4 +1,7 @@
 use super::*;
+use crate::browser::BrowserTarget;
+use crate::{App, Project};
+use cadence_core::sampler::SampleLibrary;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -58,10 +61,10 @@ fn assert_failed_without_edit(app: &App, text: &str) {
     assert!(app.is_sample_browser());
     assert!(!app.browser_busy());
     assert!(!app.browser_accept_pending());
-    let state = app.overlays.browser().unwrap();
-    assert!(!state.audition_when_ready);
-    assert!(state.sample.is_none());
-    assert!(state
+    assert!(!app.has_pending_or_active_audition());
+    let view = app.browser_view().unwrap();
+    assert!(view.sample.is_none());
+    assert!(view
         .error
         .as_ref()
         .is_some_and(|error| error.contains(text)));
@@ -73,7 +76,7 @@ fn assert_failed_without_edit(app: &App, text: &str) {
 fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
     let (_folder, mut app) = fixture();
     let panic_once = AtomicBool::new(true);
-    app.assets.browser_loader = Some(
+    app.assets.decoder.worker = Some(
         BrowserLoader::with_decoder(move |job| {
             assert!(
                 !panic_once.swap(false, Ordering::Relaxed),
@@ -85,7 +88,7 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
         .unwrap(),
     );
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
-    app.press_keys(["p", "Enter"]).unwrap();
+    app.press_keys(["A", "Enter"]).unwrap();
     settle(&mut app);
     assert_failed_without_edit(&app, "failed unexpectedly");
     app.press_keys(["r"]).unwrap();
@@ -100,19 +103,25 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
-    app.assets.browser_loader = Some(BrowserLoader {
+    app.assets.decoder.worker = Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
     });
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
-    app.press_keys(["p", "Enter"]).unwrap();
-    assert!(app.overlays.browser().unwrap().submitted);
+    app.press_keys(["A", "Enter"]).unwrap();
+    assert!(matches!(
+        app.assets.decoder.selection,
+        Selection::Decoding {
+            submitted: true,
+            ..
+        }
+    ));
     drop(jobs);
     drop(results);
     app.poll_browser_updates().unwrap();
     assert_failed_without_edit(&app, "disconnected");
-    assert!(app.assets.browser_loader.is_none());
+    assert!(app.assets.decoder.worker.is_none());
     app.press_keys(["r"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
@@ -126,7 +135,7 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
     let (results, rx) = mpsc::sync_channel(1);
     drop(jobs);
     drop(results);
-    app.assets.browser_loader = Some(BrowserLoader {
+    app.assets.decoder.worker = Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
@@ -137,4 +146,44 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
     assert!(app.browser_view().unwrap().error.is_none());
+}
+
+#[test]
+fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
+    let (_folder, mut app) = fixture();
+    let (tx, jobs) = mpsc::sync_channel(1);
+    let (results, rx) = mpsc::sync_channel(1);
+    app.assets.decoder.worker = Some(BrowserLoader {
+        tx,
+        rx,
+        active: Arc::new(AtomicU64::new(0)),
+    });
+    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    let obsolete = jobs.try_recv().unwrap();
+    app.press_keys(["Enter", "Esc", "Ctrl+b"]).unwrap();
+    let current = jobs.try_recv().unwrap();
+    assert_eq!(obsolete.path, current.path);
+    assert_ne!(obsolete.token, current.token);
+    app.press_keys(["A"]).unwrap();
+    let sample = app.io.load_sample_file(&current.path, None).unwrap();
+    results
+        .send(BrowserResult {
+            job: obsolete,
+            result: Ok(Arc::clone(&sample)),
+        })
+        .unwrap();
+    assert!(app.poll_browser_updates().unwrap().audition.is_none());
+    assert!(app.browser_busy());
+    assert!(app.assets.prepared_sample().is_none());
+    app.press_keys(["/", "t", "Enter"]).unwrap();
+    results
+        .send(BrowserResult {
+            job: current,
+            result: Ok(sample),
+        })
+        .unwrap();
+    assert!(app.poll_browser_updates().unwrap().audition.is_none());
+    assert!(app.assets.prepared_sample().is_some());
+    assert!(!app.has_pending_or_active_audition());
+    assert!(!app.dirty());
 }

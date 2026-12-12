@@ -51,7 +51,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     // Toggle Phase from Song -> Restart (`Down<Enter>`), then enter offset `4<Enter>`.
     app.press_keys(["Down", "Enter", "4", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
-    let edited_slot = app.view_state().bank_launch_idx;
+    let edited_slot = app.bank_ui().slot_index();
     let entry = app.project().lanes[0].launch[edited_slot];
     assert_eq!(entry.phase, PhaseMode::Restart);
     assert_eq!(entry.offset_steps, 4);

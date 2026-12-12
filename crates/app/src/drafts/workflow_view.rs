@@ -255,10 +255,11 @@ impl WorkflowDraft {
                     format!(" · {}", extras.join(" · "))
                 };
                 format!(
-                    "Section {} · start {} · length {}{suffix} · jump with Alt+1–0",
+                    "Section {} · start {} · length {}{suffix} · jump with {}",
                     self.name,
                     self.start_text().unwrap_or("1"),
-                    self.duration_text().unwrap_or("1")
+                    self.duration_text().unwrap_or("1"),
+                    crate::commands::performance::sections(crate::KeyModifiers::ALT)
                 )
             }
             WorkflowKind::BusRack => {

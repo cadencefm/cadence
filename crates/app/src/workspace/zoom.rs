@@ -12,7 +12,7 @@ const SAMPLE_KEYBOARD_FACTOR: f32 = 1.5;
 const ZOOM_TARGETS: &str = "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay";
 
 #[derive(Debug, Clone, Copy)]
-enum Zoom {
+pub(super) enum Zoom {
     In,
     Out,
     Scale(f32, Option<TimeAnchor>),
@@ -21,7 +21,7 @@ enum Zoom {
 }
 
 impl Zoom {
-    fn factor(self, step: f32) -> f32 {
+    pub(super) fn factor(self, step: f32) -> f32 {
         match self {
             Self::In => step,
             Self::Out => step.recip(),
@@ -40,10 +40,11 @@ struct Span {
 }
 
 impl Span {
+    const SCORE_BARS: usize = 16;
     fn score(bars: usize, limit: usize) -> Self {
         Self {
             min: 1,
-            base: bars.min(16).min(limit),
+            base: bars.min(Self::SCORE_BARS).min(limit),
             max: limit,
         }
     }
@@ -106,6 +107,16 @@ fn zoom_label(lens: &str, percent: f32, visible: usize, unit: &str, full: Option
     match full {
         Some(name) => format!("{lens} zoom {percent} · full {name} ({visible} {unit})"),
         None => format!("{lens} zoom {percent} · {visible} {unit}"),
+    }
+}
+
+impl layout::ScoreLensState {
+    pub(crate) fn visible_bars(&self, bars: usize, limit: usize) -> usize {
+        Span::score(bars, limit).visible(self.zoom)
+    }
+
+    pub(crate) fn effective_zoom(bars: usize, visible: usize) -> f32 {
+        bars.clamp(1, Span::SCORE_BARS) as f32 / visible.max(1) as f32
     }
 }
 
@@ -210,16 +221,6 @@ impl App {
         self.change_zoom(deck, tile, Zoom::Reset);
     }
 
-    fn patchbay_viewport_mut(
-        &mut self,
-        tile: Option<layout::TileId>,
-    ) -> Option<&mut crate::RackUiState> {
-        let (_, ui) = self
-            .workspace
-            .voice_viewport_mut(self.doc.project(), tile)?;
-        (ui.tab == crate::RackTab::Patchbay).then_some(ui)
-    }
-
     pub(crate) fn pattern_viewport_context(
         &self,
         tile: Option<layout::TileId>,
@@ -266,28 +267,29 @@ impl App {
             DeckKind::Arrange => {
                 let song_bars = self.project().bars.get();
                 let span = Span::score(song_bars, self.arrange_max_visible_bars());
-                let viewport = self.workspace.score_at_mut(tile);
+                let mode = self.follow_mode();
+                let clock = self.playback_clock(self.session.transport().step);
+                let Some(viewport) = self.workspace.score_at_mut(tile) else {
+                    return;
+                };
                 viewport.zoom = span.apply(viewport.zoom, change);
                 if reset {
                     viewport.v_zoom = 1.0;
                 }
                 viewport.page_steps = None;
                 let visible = span.visible(viewport.zoom);
-                let page = self.score_page(
-                    self.workspace.score_at(tile),
-                    self.session.transport().step,
-                    visible,
-                );
-                self.workspace.score_at_mut(tile).viewport_start_step = page.start;
+                viewport.viewport_start_step = viewport
+                    .page(self.doc.project(), mode, clock, visible)
+                    .start;
                 let pct = layout::ScoreLensState::effective_zoom(song_bars, visible) * 100.;
                 let unit = if visible == 1 { "bar" } else { "bars" };
-                self.status = zoom_label(
+                self.feedback.show(zoom_label(
                     "Score",
                     pct,
                     visible,
                     unit,
                     (visible == song_bars).then_some("song"),
-                );
+                ));
             }
             DeckKind::Pattern => {
                 let length = self.pattern_viewport_context(tile).2;
@@ -320,78 +322,49 @@ impl App {
                 }
                 let pct = 100.0 * span.base as f32 / visible as f32;
                 let unit = if visible == 1 { "step" } else { "steps" };
-                self.status = zoom_label(
+                self.feedback.show(zoom_label(
                     "Material Rack",
                     pct,
                     visible,
                     unit,
                     (visible == length).then_some("pattern"),
-                );
+                ));
             }
             DeckKind::Sample => {
                 let frames = self
                     .sample_target_at(tile)
                     .and_then(|(rack, zone, module)| self.loaded_sample_for(rack, zone, module))
                     .map_or(0, |sample| sample.frames);
-                let sample = self.workspace.sample_at_mut(tile);
-                if reset {
-                    sample.zoom = 1.0;
-                    sample.v_zoom = 1.0;
-                    sample.view_start_frame = 0;
+                let change = if reset {
+                    super::SampleZoom::Fit
                 } else {
-                    sample.zoom = state::scaled_zoom(
-                        sample.zoom,
-                        change.factor(SAMPLE_KEYBOARD_FACTOR),
-                        crate::sample_deck::SAMPLE_ZOOM_MIN,
-                        crate::sample_deck::SAMPLE_ZOOM_MAX,
-                    );
-                    let (_, visible) = crate::sample_deck::sample_deck_window_with_follow(
-                        None,
+                    super::SampleZoom::Scale {
+                        factor: change.factor(SAMPLE_KEYBOARD_FACTOR),
                         frames,
-                        sample.zoom,
-                        0,
-                    );
-                    sample.view_start_frame = sample
-                        .cursor_frame
-                        .saturating_sub(visible / 2)
-                        .min(frames.saturating_sub(visible));
+                    }
+                };
+                if let Some(zoom) = self.workspace.zoom_sample(tile, change) {
+                    self.feedback.show(format!("Sample zoom {zoom:.1}×"));
                 }
-                self.status = format!("Sample zoom {:.1}×", sample.zoom);
             }
             DeckKind::Graph => {
-                let page = self.workspace.graph_at_mut(tile).current_mut();
-                if reset {
-                    page.reset_viewport();
-                } else {
-                    page.zoom_horizontal(change.factor(WHEEL_ZOOM_BASE_FACTOR));
+                if let Some(zoom) = self.workspace.zoom_graph_horizontal(tile, change) {
+                    self.feedback
+                        .show(format!("Graph horizontal zoom {:.0}%", zoom * 100.0));
                 }
-                self.status = format!(
-                    "Graph horizontal zoom {:.0}%",
-                    page.viewport().horizontal * 100.0
-                );
             }
             DeckKind::Rack => {
-                if let Some(ui) = self.patchbay_viewport_mut(tile) {
-                    if reset {
-                        ui.patchbay_zoom = 1.0;
-                        ui.patchbay_v_zoom = 1.0;
-                        ui.patchbay_col_scroll = None;
-                        ui.patchbay_row_scroll = None;
-                    } else {
-                        ui.patchbay_zoom = state::scaled_zoom(
-                            ui.patchbay_zoom,
-                            change.factor(WHEEL_ZOOM_BASE_FACTOR),
-                            state::GRAPH_ZOOM_MIN,
-                            state::GRAPH_ZOOM_MAX,
-                        );
-                    }
-                    self.status =
-                        format!("Patchbay horizontal zoom {:.0}%", ui.patchbay_zoom * 100.0);
-                } else {
-                    self.status = ZOOM_TARGETS.into();
+                if let Some(zoom) = self
+                    .workspace
+                    .zoom_patchbay(self.doc.project(), tile, change)
+                {
+                    self.feedback
+                        .show(format!("Patchbay horizontal zoom {:.0}%", zoom * 100.0));
+                } else if tile.is_none() {
+                    self.feedback.show(ZOOM_TARGETS.into());
                 }
             }
-            _ => self.status = ZOOM_TARGETS.into(),
+            _ => self.feedback.show(ZOOM_TARGETS.into()),
         }
     }
 
@@ -412,14 +385,18 @@ impl App {
         }
         match deck {
             DeckKind::Arrange => {
+                let Some(viewport) = self.workspace.score_at_mut(tile) else {
+                    return;
+                };
                 let next = state::scaled_zoom(
-                    self.workspace.score_at(tile).v_zoom,
+                    viewport.v_zoom,
                     factor,
                     state::ARRANGE_V_ZOOM_MIN,
                     state::ARRANGE_V_ZOOM_MAX,
                 );
-                self.workspace.score_at_mut(tile).v_zoom = next;
-                self.status = format!("Score vertical zoom {:.0}%", next * 100.0);
+                viewport.v_zoom = next;
+                self.feedback
+                    .show(format!("Score vertical zoom {:.0}%", next * 100.0));
             }
             DeckKind::Pattern => {
                 let next = state::scaled_zoom(
@@ -436,41 +413,37 @@ impl App {
                     viewport.pattern_pitch_scroll = 0;
                     viewport.position.clear_pitch_lock();
                 }
-                self.status = format!("Material Rack vertical zoom {:.0}%", next * 100.0);
+                self.feedback
+                    .show(format!("Material Rack vertical zoom {:.0}%", next * 100.0));
             }
             DeckKind::Sample => {
-                let next = state::scaled_zoom(
-                    self.workspace.sample_at(tile).v_zoom,
-                    factor,
-                    state::SAMPLE_V_ZOOM_MIN,
-                    state::SAMPLE_V_ZOOM_MAX,
-                );
-                self.workspace.sample_at_mut(tile).v_zoom = next;
-                self.status = format!("Sample amplitude zoom {:.2}×", next);
+                if let Some(next) = self
+                    .workspace
+                    .zoom_sample(tile, super::SampleZoom::Amplitude(factor))
+                {
+                    self.feedback
+                        .show(format!("Sample amplitude zoom {next:.2}×"));
+                }
             }
             DeckKind::Graph => {
-                let zoom = self
-                    .workspace
-                    .graph_at_mut(tile)
-                    .current_mut()
-                    .zoom_vertical(factor);
-                self.status = format!("Graph vertical zoom {:.0}%", zoom * 100.0);
+                if let Some(zoom) = self.workspace.zoom_graph_vertical(tile, factor) {
+                    self.feedback
+                        .show(format!("Graph vertical zoom {:.0}%", zoom * 100.0));
+                }
             }
             DeckKind::Rack => {
-                if let Some(ui) = self.patchbay_viewport_mut(tile) {
-                    let next = state::scaled_zoom(
-                        ui.patchbay_v_zoom,
-                        factor,
-                        state::GRAPH_V_ZOOM_MIN,
-                        state::GRAPH_V_ZOOM_MAX,
-                    );
-                    ui.patchbay_v_zoom = next;
-                    self.status = format!("Patchbay vertical zoom {:.0}%", next * 100.0);
+                if let Some(zoom) =
+                    self.workspace
+                        .zoom_patchbay_vertical(self.doc.project(), tile, factor)
+                {
+                    self.feedback
+                        .show(format!("Patchbay vertical zoom {:.0}%", zoom * 100.0));
                 }
             }
             _ => {
-                self.status =
-                    "Vertical zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay".into();
+                self.feedback.show(
+                    "Vertical zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay".into(),
+                );
             }
         }
     }

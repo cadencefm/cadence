@@ -599,10 +599,7 @@ impl App {
                 target_index: last + 1,
             });
         }
-        let out = self.commit(
-            edits,
-            format!("Created lane {name} · one transaction · Space plays"),
-        )?;
+        let out = self.commit(edits, format!("Created lane {name}"))?;
         self.show_workspace(Workspace::Arrange);
         self.select_placement(placement_id)?;
         Ok(out)
@@ -729,18 +726,14 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Chain { node: n, .. } if n == node))
         {
-            self.workspace.set_control_cursor(row);
+            self.set_control_cursor(row);
         }
     }
 
     /// Keep the Composition Graph's cursor on `target` after a chain change alters columns.
     pub(crate) fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
-        for (col, rows) in self.composition_columns().iter().enumerate() {
-            if let Some(row) = rows.iter().position(|&t| t == target) {
-                self.workspace.graph_mut().reveal_composition(col, row);
-                return;
-            }
-        }
+        self.workspace
+            .reveal_composition_target(self.doc.project(), target);
     }
 
     pub(crate) fn apply_wrap(
@@ -997,8 +990,7 @@ impl App {
             self.doc
                 .project()
                 .extract_rhythm(source, id, Some(resolved_name.clone()))?;
-        let label =
-            format!("Extracted rhythm '{resolved_name}' from '{source_name}' · Cmd/Ctrl+Z undoes");
+        let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
@@ -1017,8 +1009,7 @@ impl App {
             self.doc
                 .project()
                 .extract_contour(source, id, Some(resolved_name.clone()))?;
-        let label =
-            format!("Extracted contour '{resolved_name}' from '{source_name}' · Cmd/Ctrl+Z undoes");
+        let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
@@ -1169,7 +1160,7 @@ impl App {
                 .bar
                 + 1,
             if has_local {
-                " · what it played of its own went with it · Cmd/Ctrl+Z undoes"
+                " · what it played of its own went with it"
             } else {
                 ""
             }
@@ -1584,7 +1575,8 @@ impl App {
         self.set_placement_context(id)?;
         self.show_workspace(Workspace::Pattern);
         self.workspace.begin_material(EditScope::Placement(id));
-        self.status = "Placement-relative exceptions · shared sources remain linked".into();
+        self.feedback
+            .show("Placement-relative exceptions · shared sources remain linked".into());
         Ok(Outcome::default())
     }
 
@@ -1661,15 +1653,9 @@ impl App {
             let rel_start = start_step as i32 - inst.start_step as i32;
             let added = toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
             let label = if added {
-                format!(
-                    "Silenced {} in this {sec_name} · Cmd/Ctrl+Z undoes",
-                    lane_obj.name
-                )
+                format!("Silenced {} in this {sec_name}", lane_obj.name)
             } else {
-                format!(
-                    "Removed silence on {} in this {sec_name} · Cmd/Ctrl+Z undoes",
-                    lane_obj.name
-                )
+                format!("Removed silence on {} in this {sec_name}", lane_obj.name)
             };
             (Edit::PutInstance { instance: inst }, label)
         } else if let Some(sec_id) = section {
@@ -1684,15 +1670,9 @@ impl App {
             let added = toggle_or_insert(&mut sec.items, rel_start, &mut next_id);
             let sec_name = sec.name.clone();
             let label = if added {
-                format!(
-                    "Silenced {} in every {sec_name} · Cmd/Ctrl+Z undoes",
-                    lane_obj.name
-                )
+                format!("Silenced {} in every {sec_name}", lane_obj.name)
             } else {
-                format!(
-                    "Removed silence on {} in every {sec_name} · Cmd/Ctrl+Z undoes",
-                    lane_obj.name
-                )
+                format!("Removed silence on {} in every {sec_name}", lane_obj.name)
             };
             (Edit::PutSection { section: sec }, label)
         } else if let Some((inst_ref, sec_ref)) = project
@@ -1722,7 +1702,7 @@ impl App {
                 let mut inst = inst_ref.clone();
                 inst.overrides.retain(|item| !matches_silence(item));
                 let label = format!(
-                    "Removed silence on {} in this {} · Cmd/Ctrl+Z undoes",
+                    "Removed silence on {} in this {}",
                     lane_obj.name, sec_ref.name
                 );
                 (Edit::PutInstance { instance: inst }, label)
@@ -1730,17 +1710,14 @@ impl App {
                 let mut sec = sec_ref.clone();
                 sec.items.retain(|item| !matches_silence(item));
                 let label = format!(
-                    "Removed silence on {} in every {} · Cmd/Ctrl+Z undoes",
+                    "Removed silence on {} in every {}",
                     lane_obj.name, sec_ref.name
                 );
                 (Edit::PutSection { section: sec }, label)
             } else {
                 let mut inst = inst_ref.clone();
                 toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
-                let label = format!(
-                    "Silenced {} in this {} · Cmd/Ctrl+Z undoes",
-                    lane_obj.name, sec_ref.name
-                );
+                let label = format!("Silenced {} in this {}", lane_obj.name, sec_ref.name);
                 (Edit::PutInstance { instance: inst }, label)
             }
         } else {
@@ -1758,10 +1735,7 @@ impl App {
                 lane_obj.name,
                 bar
             );
-            let label = format!(
-                "Silenced {} at bar {bar} · Cmd/Ctrl+Z undoes",
-                lane_obj.name
-            );
+            let label = format!("Silenced {} at bar {bar}", lane_obj.name);
             (
                 Edit::PutLane {
                     lane: Lane {
@@ -2005,10 +1979,7 @@ impl App {
             vec![Edit::ReorderLane { lane, target_index }],
             format!("Moved lane '{lane_name}' to row {}", target_index + 1),
         )?;
-        self.workspace.select_lane(Some(lane));
-        if let Some(idx) = self.doc.project().lanes.iter().position(|l| l.id == lane) {
-            self.workspace.view_mut().bank_lane_idx = idx;
-        }
+        self.workspace.bank_lane_reordered(self.doc.project(), lane);
         Ok(out)
     }
 
@@ -2073,7 +2044,7 @@ impl App {
     pub(crate) fn request_delete_node(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.node_delete_summary(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteNode(id));
-        self.status = format!("{msg} y confirm · Esc cancel");
+        self.feedback.show(msg);
         Ok(Outcome::default())
     }
 
@@ -2162,9 +2133,9 @@ impl App {
 
         let extra = impact.ordered_nodes.len().saturating_sub(1) + impact.placements;
         let label = if extra > 0 {
-            format!("Deleted node '{node_name}' (+{extra} dependent items) · Cmd/Ctrl+Z undoes")
+            format!("Deleted node '{node_name}' (+{extra} dependent items)")
         } else {
-            format!("Deleted node '{node_name}' · Cmd/Ctrl+Z undoes")
+            format!("Deleted node '{node_name}'")
         };
         let out = self.commit(edits, label)?;
         if self
@@ -2214,7 +2185,7 @@ impl App {
     pub(crate) fn request_delete_lane(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.lane_delete_summary(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteLane(id));
-        self.status = format!("{msg} y confirm · Esc cancel");
+        self.feedback.show(msg);
         Ok(Outcome::default())
     }
 
@@ -2229,19 +2200,8 @@ impl App {
             }
         }
         edits.push(Edit::RemoveLane { id });
-        let out = self.commit(
-            edits,
-            format!("Deleted lane '{lane_name}' · Cmd/Ctrl+Z undoes"),
-        )?;
-        let lanes = &self.doc.project().lanes;
-        if lanes.is_empty() {
-            self.workspace.select_lane(None);
-            self.workspace.view_mut().bank_lane_idx = 0;
-        } else {
-            let next_idx = old_idx.min(lanes.len() - 1);
-            self.workspace.select_lane(Some(lanes[next_idx].id));
-            self.workspace.view_mut().bank_lane_idx = next_idx;
-        }
+        let out = self.commit(edits, format!("Deleted lane '{lane_name}'"))?;
+        self.workspace.bank_lane_at(self.doc.project(), old_idx);
         self.normalize_focus();
         self.select_at_cursor();
         Ok(out)
@@ -2249,8 +2209,8 @@ impl App {
 
     pub(crate) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let label = match self.block(id) {
-            Some(block) => format!("Removed {} · Cmd/Ctrl+Z undoes", self.block_label(&block)),
-            None => "Removed placement · Cmd/Ctrl+Z undoes".into(),
+            Some(block) => format!("Removed {}", self.block_label(&block)),
+            None => "Removed placement".into(),
         };
         let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
         self.normalize_focus();
@@ -2270,7 +2230,7 @@ impl App {
             .clone();
         self.commit(
             vec![Edit::RemoveModulation { id }],
-            format!("Deleted modulation '{name}' · Cmd/Ctrl+Z undoes"),
+            format!("Deleted modulation '{name}'"),
         )
     }
 
@@ -2286,7 +2246,7 @@ impl App {
             .clone();
         self.commit(
             vec![Edit::RemoveDuck { id }],
-            format!("Deleted duck '{name}' · Cmd/Ctrl+Z undoes"),
+            format!("Deleted duck '{name}'"),
         )
     }
 

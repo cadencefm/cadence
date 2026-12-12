@@ -488,8 +488,8 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     ])
     .unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state().macro_cursor, 0);
-    assert_eq!(app.view_state().macro_binding_cursor, Some(1));
+    assert_eq!(app.macro_ui().slot(), 0);
+    assert_eq!(app.macro_ui().binding(), Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
     app.open_deck(DeckKind::Graph).unwrap();

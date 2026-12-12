@@ -698,7 +698,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == bd_cutoff_addr))
         .expect("Cutoff control on BD Filter Panel");
-    app.select_control(cutoff_idx);
+    app.set_control_cursor(cutoff_idx);
     // Live modulated readout in RackLensView reflects Macro 1 on BD Cutoff!
     let fv_inst = app.frame_view(&snap, "test");
     let rack_deck = fv_inst
@@ -903,7 +903,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == drive_addr))
         .expect("Drive control on BD Filter Panel");
-    app.select_control(drive_idx);
+    app.set_control_cursor(drive_idx);
 
     // Undo coalescing on continuous pointer drag: 4 drag updates => ONE undo step!
     let read_drive = |app: &App| {
@@ -1285,7 +1285,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .iter()
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Rack");
-    app.select_control(send_row);
+    app.set_control_cursor(send_row);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.value_input_view().unwrap().subtitle.contains("SEND"));

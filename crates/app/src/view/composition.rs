@@ -525,22 +525,19 @@ fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> 
     harmonies
 }
 
-impl App {
+impl CompositionTarget {
     /// The Composition Graph's columns: visible sources (`SOURCES`), one column per stage of
     /// visible transforms (`STAGE 1..N`), `LANES`, and `RACKS`. Rows follow lane order;
     /// what no lane reaches comes last.
-    pub(crate) fn composition_columns(&self) -> Vec<Vec<CompositionTarget>> {
-        let sheets = self.project().sheets();
-        let pointers = self.project().pointer_counts();
-        self.composition_columns_with(&sheets, &pointers)
+    pub(crate) fn columns(project: &Project) -> Vec<Vec<Self>> {
+        Self::columns_with(project, &project.sheets(), &project.pointer_counts())
     }
 
-    fn composition_columns_with(
-        &self,
+    fn columns_with(
+        project: &Project,
         sheets: &Sheets<'_>,
         pointers: &HashMap<Id, usize>,
-    ) -> Vec<Vec<CompositionTarget>> {
-        let project = self.project();
+    ) -> Vec<Vec<Self>> {
         let visible_ids: Vec<Id> = project
             .nodes
             .iter()
@@ -624,10 +621,12 @@ impl App {
         columns.extend([lanes, racks]);
         columns
     }
+}
 
+impl App {
     /// The node under the Composition Graph's cursor.
     pub(crate) fn selected_composition_target(&self) -> Option<CompositionTarget> {
-        let columns = self.composition_columns();
+        let columns = CompositionTarget::columns(self.project());
         let (col, row) = self.workspace.graph().composition().resolve(&columns);
         columns.get(col)?.get(row).copied()
     }
@@ -685,12 +684,7 @@ impl App {
         &self,
         raw_columns: &[Vec<CompositionTarget>],
     ) -> Option<(usize, usize)> {
-        let find_target = |needle: CompositionTarget| -> Option<(usize, usize)> {
-            raw_columns
-                .iter()
-                .enumerate()
-                .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
-        };
+        let find_target = |needle| crate::workspace::GraphPage::locate(raw_columns, needle);
         let focused_kind = self.layout().focused().map(|d| d.kind);
         let primary = match focused_kind {
             Some(crate::layout::DeckKind::Pattern) => self
@@ -722,12 +716,12 @@ impl App {
     pub(super) fn build_composition_view(
         &self,
         follow_selection: bool,
-        page: &crate::layout::GraphPage,
+        page: &crate::workspace::GraphPage,
     ) -> CompositionDeckView {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
-        let raw_columns = self.composition_columns_with(&sheets, &pointers);
+        let raw_columns = CompositionTarget::columns_with(self.project(), &sheets, &pointers);
         let stages = raw_columns.len().saturating_sub(3);
         let mut titles = vec!["SOURCES".to_string()];
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));

@@ -31,7 +31,6 @@ impl App {
     }
 
     pub(crate) fn apply_stop(&mut self) -> Result<Outcome> {
-        self.input.count = None;
         self.stop_pending_browser_audition();
         if self.radial().and_then(|r| r.leader()).is_some_and(|l| {
             matches!(
@@ -75,9 +74,9 @@ impl App {
                 .bar_at_step(u64::from(start))
                 .bar
                 + 1;
-            self.status = format!(
-                "Paused at loop start (bar {start_bar}) · Home again for song start · Space resumes"
-            );
+            self.feedback.show(format!(
+                "Paused at loop start (bar {start_bar}) · stop again to return to song start"
+            ));
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step: now });
@@ -94,7 +93,7 @@ impl App {
             self.session.rewind_song(self.end_rule());
             self.sync_flags_from_live()?;
             self.refresh_audio()?;
-            self.status = "Stopped · song start · Space resumes".into();
+            self.feedback.show("Stopped · song start".into());
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step: 0 });
@@ -107,7 +106,8 @@ impl App {
         if self.is_solo_auditioning() {
             self.session.seek(0);
             self.refresh_audio()?;
-            self.status = "Restarted audition · play/pause preserved".into();
+            self.feedback
+                .show("Restarted audition · play/pause preserved".into());
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: 0 });
             return Ok(out);
@@ -120,7 +120,8 @@ impl App {
         self.session.replace_timeline(seg, "restart");
         self.session.seek(now);
         self.refresh_audio()?;
-        self.status = "Restarted active loop · play/pause preserved".into();
+        self.feedback
+            .show("Restarted active loop · play/pause preserved".into());
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
         Ok(out)
@@ -145,7 +146,8 @@ impl App {
         let landed = self.session.land_due();
         self.describe_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label, pending_id);
+        self.feedback
+            .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -206,9 +208,9 @@ mod tests {
             .iter()
             .any(|t| matches!(t, TransportIntent::Seek { .. })));
         assert!(
-            via_cue_bar.status.contains("003.1.1"),
+            via_cue_bar.status().contains("003.1.1"),
             "unexpected status: {}",
-            via_cue_bar.status
+            via_cue_bar.status()
         );
 
         let mut via_cue_song =
@@ -236,7 +238,7 @@ mod tests {
             via_cue_bar.song_step_heard(),
             via_cue_song.song_step_heard()
         );
-        assert_eq!(via_cue_bar.status, via_cue_song.status);
+        assert_eq!(via_cue_bar.status(), via_cue_song.status());
         assert_eq!(bar_out.transport, song_out.transport);
     }
 }

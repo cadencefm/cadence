@@ -17,6 +17,9 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
     app.apply(Action::SetMonitor { visible: true }).unwrap();
     let output = app.layout().find_kind(DeckKind::Output).unwrap();
     assert_eq!(app.layout().focus(), before);
+    app.open_deck(DeckKind::Output).unwrap();
+    assert_eq!(app.layout().find_kind(DeckKind::Output), Some(output));
+    assert_eq!(app.layout().focus(), before);
     assert!(app.layout().is_pinned(output));
 
     app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(output))
@@ -87,11 +90,11 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
 
     // Sample H & V zoom
     app.zoom_deck_horizontal(DeckKind::Sample, 500.0);
-    assert!((app.workspace.sample().zoom - crate::sample_deck::SAMPLE_ZOOM_MAX).abs() < 1e-6);
+    assert!((app.workspace.sample().zoom() - crate::SampleDeckUiState::MAX_ZOOM).abs() < 1e-6);
     app.zoom_deck_vertical(DeckKind::Sample, 20.0);
-    assert!((app.workspace.sample().v_zoom - crate::state::SAMPLE_V_ZOOM_MAX).abs() < 1e-6);
+    assert!((app.workspace.sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MAX).abs() < 1e-6);
     app.zoom_deck_vertical(DeckKind::Sample, 0.01);
-    assert!((app.workspace.sample().v_zoom - crate::state::SAMPLE_V_ZOOM_MIN).abs() < 1e-6);
+    assert!((app.workspace.sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MIN).abs() < 1e-6);
 
     app.split_tile(
         app.layout().focus(),
@@ -149,7 +152,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
     let fv_reset = app.frame_view(&AudioSnapshot::default(), "ready");
     assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
     assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
-    assert!((app.workspace.sample().zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.sample().zoom() - 1.0).abs() < 1e-6);
     assert!((score_view(&fv_reset).vertical_zoom - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.pattern_v - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.sample_v - 1.0).abs() < 1e-6);
@@ -683,12 +686,12 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
 
     app.apply_pointer_op(SampleOp::SetSampleCursor { frame: 512 })
         .unwrap();
-    assert_eq!(app.workspace.sample().cursor_frame, 512);
+    assert_eq!(app.workspace.sample().cursor_frame(), 512);
 
     app.apply_pointer_op(SampleOp::SelectSampleToolbar(2))
         .unwrap();
     assert_eq!(
-        app.workspace.sample().toolbar_field,
+        app.workspace.sample().toolbar_field(),
         SampleToolbarField::MinGap
     );
 
@@ -742,7 +745,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     .unwrap();
     app.apply_pointer_op(SampleOp::SelectSampleSlice { index: 1 })
         .unwrap();
-    assert_eq!(app.workspace.sample().cursor_frame, 400);
+    assert_eq!(app.workspace.sample().cursor_frame(), 400);
 
     app.begin_pointer_drag();
     for f in [450usize, 520, 600] {
@@ -773,7 +776,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         slot_idx: 0,
     })
     .unwrap();
-    assert_eq!(app.workspace.view().bank_lane_idx, 0);
+    assert_eq!(app.bank_ui().lane_index(), 0);
     app.apply_pointer_op(PerformanceOp::SelectBankMaterial {
         index: 0,
         open: true,
@@ -795,7 +798,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     app.apply_pointer_op(PerformanceOp::SelectMacro { index: 1 })
         .unwrap();
-    assert_eq!(app.workspace.view().macro_cursor, 1);
+    assert_eq!(app.macro_ui().slot(), 1);
     app.begin_pointer_drag();
     for v in [0.2f32, 0.5, 0.9] {
         app.apply_pointer_op(DragOp::SetMacroValue { index: 1, value: v })
@@ -810,7 +813,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         binding: 0,
     })
     .unwrap();
-    assert_eq!(app.workspace.view().macro_binding_cursor, Some(0));
+    assert_eq!(app.macro_ui().binding(), Some(0));
 
     // Signal & Composition Graphs select, cable select, & open
     app.apply_pointer_op(GraphOp::SelectGraphNode {
@@ -823,7 +826,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.workspace.graph().signal().position().0, 2);
     app.apply_pointer_op(GraphOp::SelectSignalCable { index: 0 })
         .unwrap();
-    assert!(app.status.contains("cable"));
+    assert!(app.status().contains("cable"));
     app.apply_pointer_op(GraphOp::SelectCompositionNode {
         col: 0,
         row: 0,
@@ -873,7 +876,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         activate: false,
     })
     .unwrap();
-    assert_eq!(app.overlays.settings.cursor(), 4);
+    assert_eq!(app.overlays.settings().cursor(), 4);
     app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
     assert!(!app.show_settings());
 
@@ -936,7 +939,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(app.command_line().is_none());
 
     // ScrollDeck on Arrange, Mixer, Graph pans viewports strictly without mutating selection!
-    app.workspace.score_state_mut().zoom = 2.0;
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
     let step_before = app.workspace.arrange().step;
     let lane_before = app.selected_lane();
     app.apply_pointer_op(ViewportOp::ScrollDeck {
@@ -1112,7 +1115,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert_eq!(app.mode_name(), "RADIAL");
 
     // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.
-    app.workspace.score_state_mut().zoom = 1.0;
+    app.reset_deck_zoom(DeckKind::Arrange);
     let step_before = app.workspace.arrange().step;
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
@@ -1131,10 +1134,10 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     app.apply_pointer_op(OverlayOp::CloseRadial).unwrap();
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
-    app.workspace.score_state_mut().v_zoom = f32::NAN;
+    app.zoom_deck_vertical(DeckKind::Arrange, f32::NAN);
     app.zoom_deck_vertical(DeckKind::Pattern, f32::INFINITY);
     app.workspace.pan_material(None, 0, 16, 0, 0, 5);
-    app.workspace.rack_ui_mut().patchbay_zoom = 1.6;
+    app.zoom_deck_horizontal(DeckKind::Rack, 1.6);
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     assert!(score_view(&fv).vertical_zoom.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
@@ -1266,8 +1269,8 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
 fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified() {
     let mut app = demo_app();
     // Scroll Arrange viewport forward to bar 17 while playhead stays at bar 1 (step 0).
-    app.workspace.arrange_mut().step = 16 * 16;
-    app.workspace.score_state_mut().zoom = 2.0;
+    app.set_arrange_cursor(None, 16 * 16);
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
     let fv = app.frame_view(&AudioSnapshot::default(), "");
     let arr = fv
         .decks

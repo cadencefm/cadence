@@ -267,9 +267,7 @@ enum ParsedValueOp {
         slice_index: usize,
         label: Option<String>,
     },
-    SampleToolbarSensitivity(f32),
-    SampleToolbarMinGap(f32),
-    SampleToolbarGridDivisions(usize),
+    SampleToolbar(crate::workspace::SampleSetting),
     RenameEntity {
         entity: EntityRef,
         name: String,
@@ -433,9 +431,9 @@ impl App {
             error: None,
         };
         self.refresh_value_input_validation(&mut state);
-        self.input.count = None;
+
         self.overlays.open_value_input(Box::new(state));
-        self.status = status;
+        self.feedback.show(status);
         Ok(self.release_held())
     }
 
@@ -469,7 +467,7 @@ impl App {
                 current_display: format!("{:.3}", value.value),
             },
             initial,
-            "Exact value · Enter commits · Esc cancels".into(),
+            "Exact value".into(),
         )
     }
 
@@ -480,7 +478,7 @@ impl App {
     ) -> Result<Outcome> {
         let (title, subtitle, current_display) = self.param_value_input_meta(address);
         let units_hint = self.param_units_hint(address);
-        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
+        let status = format!("Exact {title} ({units_hint})");
         self.open_value_input_state(
             ValueInputTarget::Param { address },
             ValueInputPrompt {
@@ -511,7 +509,7 @@ impl App {
             .rack(rack)
             .and_then(|r| {
                 let voice = r.voice_patch()?;
-                let idx = self.active_zone_index(voice);
+                let idx = self.active_zone_index(rack, voice);
                 let z = voice.zones.get(idx)?;
                 let cur = match field {
                     ZoneControl::Name => z.name.clone(),
@@ -531,7 +529,7 @@ impl App {
                 ))
             })
             .unwrap_or_else(|| (field.label().into(), "ZONE".into(), "—".into()));
-        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
+        let status = format!("Exact {title} ({units_hint})");
         self.open_value_input_state(
             ValueInputTarget::ZoneField { rack, field },
             ValueInputPrompt {
@@ -567,7 +565,7 @@ impl App {
             .context("Duck missing")?;
         let title = format!("{} Depth", d.name);
         let cur = format!("{:.0}%", d.depth * 100.0);
-        let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
+        let status = format!("Exact {title} (0–100%)");
         self.open_value_input_state(
             ValueInputTarget::DuckDepth { duck },
             ValueInputPrompt {
@@ -596,7 +594,7 @@ impl App {
         let title = format!("{} Recovery", d.name);
         let cur = format!("{:.0}ms", d.recovery_ms);
         let status = format!(
-            "Exact {title} ({cur}) · {:.0}..{:.0}ms · Enter applies · Esc cancels",
+            "Exact {title} ({cur}) · {:.0}..{:.0}ms",
             cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
             cadence_core::mixer::DUCK_RECOVERY_MAX_MS
         );
@@ -629,12 +627,12 @@ impl App {
             Some(sec) => (
                 format!("bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"),
                 format!(
-                    "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec}) · Enter applies · Esc cancels"
+                    "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec})"
                 ),
             ),
             None => (
                 format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
-                "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
+                "Exact placement start (bar e.g. 2, or step e.g. 17s)"
                     .into(),
             ),
         };
@@ -671,8 +669,7 @@ impl App {
                 current_display: format!("{current_length} steps"),
             },
             initial,
-            "Exact placement length (bars e.g. 4, or steps e.g. 24s) · Enter applies · Esc cancels"
-                .into(),
+            "Exact placement length (bars e.g. 4, or steps e.g. 24s)".into(),
         )
     }
 
@@ -698,7 +695,7 @@ impl App {
                 current_display: format!("{current_offset:+} steps"),
             },
             initial,
-            "Exact placement offset (steps) · Enter applies · Esc cancels".into(),
+            "Exact placement offset (steps)".into(),
         )
     }
 
@@ -715,9 +712,7 @@ impl App {
         let current = self.format_param(pin.address, self.score_pin_native(pin)?);
         let units_hint = self.param_units_hint(pin.address);
         let title = format!("{owner} · {}", self.param_label(pin.address));
-        let status = format!(
-            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
-        );
+        let status = format!("Pin {title} ({units_hint}, or 'clear' to unpin)");
         self.open_value_input_state(
             ValueInputTarget::Pin(pin),
             ValueInputPrompt {
@@ -745,12 +740,12 @@ impl App {
                 current_display: format!("Bar {current_bar}"),
             },
             String::new(),
-            format!("Cue playback to bar (1..{max_bars}) · Enter cues · Esc cancels"),
+            format!("Cue playback to bar (1..{max_bars})"),
         )
     }
 
     pub(crate) fn begin_audio_latency_trim_value_input(&mut self) -> Result<Outcome> {
-        let current_ms = self.config.audio_input_latency_ms;
+        let current_ms = self.config().audio_input_latency_ms;
         self.open_value_input_state(
             ValueInputTarget::AudioLatencyTrim,
             ValueInputPrompt {
@@ -760,7 +755,7 @@ impl App {
                 current_display: format!("{current_ms:+.1} ms"),
             },
             String::new(),
-            "Manual recording latency trim (-250..+250 ms) · Enter applies · Esc cancels".into(),
+            "Manual recording latency trim (-250..+250 ms)".into(),
         )
     }
 
@@ -772,7 +767,7 @@ impl App {
         let events = self.current_notes()?;
         ensure!(
             !events.is_empty(),
-            "Empty step · press o or i to add a note first"
+            "Empty step · add a note before editing its offset"
         );
         let voices = self.current_step_voices();
         let current_offset = voices
@@ -787,7 +782,7 @@ impl App {
                 current_display: crate::editing::format_sub_step_offset(current_offset),
             },
             String::new(),
-            "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4) · Enter applies · Esc cancels".into(),
+            "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4)".into(),
         )
     }
 
@@ -805,7 +800,7 @@ impl App {
         );
         let Some((_, _, current_display)) = self.read_note_sculpt_field(node_id, step, field)
         else {
-            self.status = "Empty step · add a note first".into();
+            self.feedback.show("Empty step · add a note first".into());
             return Ok(Outcome::default());
         };
         let units_hint = match field {
@@ -814,7 +809,7 @@ impl App {
             NoteSculptField::Probability => "0%..100% or 0..1 (e.g. 75%, 0.5)",
         };
         let title = field.label().to_string();
-        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
+        let status = format!("Exact {title} ({units_hint})");
         self.open_value_input_state(
             ValueInputTarget::NoteSculpt { step, field },
             ValueInputPrompt {
@@ -855,7 +850,7 @@ impl App {
                 ),
             },
             initial,
-            "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4) · Enter applies · Esc cancels".into(),
+            "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4)".into(),
         )
     }
 
@@ -884,9 +879,7 @@ impl App {
                 current_display,
             },
             initial,
-            format!(
-                "{section_name} time signature (e.g. 7/8, 6/8, 3/4, or 'clear' to inherit) · Enter applies · Esc cancels"
-            ),
+            format!("{section_name} time signature (e.g. 7/8, 6/8, 3/4, or 'clear' to inherit)"),
         )
     }
 
@@ -901,7 +894,7 @@ impl App {
                 current_display: format!("{} (MIDI {current_root})", note_name(current_root)),
             },
             initial,
-            "Exact key root (e.g. D4, F#3, 62) · Enter applies · Esc cancels".into(),
+            "Exact key root (e.g. D4, F#3, 62)".into(),
         )
     }
 
@@ -916,7 +909,7 @@ impl App {
                 current_display: format!("{current_bars} bars"),
             },
             initial,
-            format!("Exact song length (1–{MAX_BARS} bars) · Enter applies · Esc cancels"),
+            format!("Exact song length (1–{MAX_BARS} bars)"),
         )
     }
 
@@ -924,7 +917,7 @@ impl App {
         &mut self,
         initial: String,
     ) -> Result<Outcome> {
-        let current_bpm = self.config.default_bpm;
+        let current_bpm = self.config().default_bpm;
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultBpm,
             ValueInputPrompt {
@@ -934,7 +927,7 @@ impl App {
                 current_display: format!("{current_bpm:.0} BPM"),
             },
             initial,
-            "Exact default tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
+            "Exact default tempo (20–300 BPM)".into(),
         )
     }
 
@@ -942,7 +935,7 @@ impl App {
         &mut self,
         initial: String,
     ) -> Result<Outcome> {
-        let current_root = self.config.default_root_midi;
+        let current_root = self.config().default_root_midi;
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultRoot,
             ValueInputPrompt {
@@ -952,7 +945,7 @@ impl App {
                 current_display: format!("{} (MIDI {current_root})", note_name(current_root)),
             },
             initial,
-            "Exact default root (C1–C6 or MIDI 24–84) · Enter applies · Esc cancels".into(),
+            "Exact default root (C1–C6 or MIDI 24–84)".into(),
         )
     }
 
@@ -971,7 +964,7 @@ impl App {
             },
             initial,
             format!(
-                "Exact late tolerance (0–{} steps) · Enter applies · Esc cancels",
+                "Exact late tolerance (0–{} steps)",
                 cadence_core::material::MAX_LATE_TOLERANCE
             ),
         )
@@ -997,8 +990,7 @@ impl App {
                 current_display: source_summary,
             },
             initial,
-            "Save Filter Groove · type name (Ctrl+u clears) · Enter saves to bank · Esc cancels"
-                .into(),
+            "Save Filter Groove · name the groove or specify a bank slot".into(),
         )
     }
 
@@ -1027,12 +1019,10 @@ impl App {
         let default_display =
             cadence_core::rack::format_cable_amount(to_kind, to_port, default_amount);
         let units_hint = match to_port {
-            InPort::PitchCv => "semitones (e.g. +12st, -24st) · Enter accepts default",
-            InPort::In => "level (0..2 or 0%..200%) · Enter accepts default",
-            InPort::Cv => "attenuverter (-200%..+200% or octaves) · Enter accepts default",
-            InPort::FmIn | InPort::PwCv | InPort::TrigIn => {
-                "depth (-100%..+100%) · Enter accepts default"
-            }
+            InPort::PitchCv => "semitones (e.g. +12st, -24st)",
+            InPort::In => "level (0..2 or 0%..200%)",
+            InPort::Cv => "attenuverter (-200%..+200% or octaves)",
+            InPort::FmIn | InPort::PwCv | InPort::TrigIn => "depth (-100%..+100%)",
         };
         let title = format!("Patch {from_name} → {to_name}.{}", to_port.slug());
         let subtitle = format!("PATCHBAY CABLE · {}", rack_obj.name);
@@ -1053,7 +1043,7 @@ impl App {
                 current_display: format!("default {default_display}"),
             },
             String::new(),
-            format!("{title} ({default_display}) · type amount or Enter for default · Esc cancels"),
+            format!("{title} · leave the amount blank to use {default_display}"),
         )
     }
 
@@ -1090,7 +1080,7 @@ impl App {
                 current_display: current_label.clone(),
             },
             String::new(),
-            format!("Rename Quick Pin '{current_label}' · Enter applies · Esc cancels"),
+            format!("Rename Quick Pin '{current_label}'"),
         )
     }
 
@@ -1130,7 +1120,8 @@ impl App {
                 )
             }
             EntityRef::Macro(index) => {
-                self.workspace.view_mut().macro_cursor = usize::from(index);
+                self.workspace
+                    .focus_macro(self.doc.project(), usize::from(index), None);
                 let cur = project
                     .macro_control(index)
                     .map(|m| m.name.clone())
@@ -1213,7 +1204,7 @@ impl App {
                 current_display: current_name.clone(),
             },
             current_name.clone(),
-            format!("Rename {kind_label} '{current_name}' · Enter applies · Esc cancels"),
+            format!("Rename {kind_label} '{current_name}'"),
         )
     }
 
@@ -1734,22 +1725,34 @@ impl App {
                         let norm = parse_percent(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{:.0}%", norm * 100.0)),
-                            op: ParsedValueOp::SampleToolbarSensitivity(norm),
+                            op: ParsedValueOp::SampleToolbar(
+                                crate::workspace::SampleSetting::Sensitivity(norm),
+                            ),
                         })
                     }
                     SampleToolbarField::MinGap => {
                         let v = parse_transient_gap(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{v:.0}ms")),
-                            op: ParsedValueOp::SampleToolbarMinGap(v),
+                            op: ParsedValueOp::SampleToolbar(
+                                crate::workspace::SampleSetting::MinGap(v),
+                            ),
                         })
                     }
                     SampleToolbarField::GridDivisions => {
-                        let n: usize = trimmed.parse().context("Enter integer 2..32")?;
-                        ensure!((2..=32).contains(&n), "Grid divisions must be 2..32");
+                        let n: usize = trimmed.parse().context("Enter a whole number of slices")?;
+                        let range = crate::workspace::GRID_DIVISIONS;
+                        ensure!(
+                            range.contains(&n),
+                            "Grid divisions must be {}..{}",
+                            range.start(),
+                            range.end()
+                        );
                         Ok(ParsedValueInput {
                             preview: Some(format!("{n} slices")),
-                            op: ParsedValueOp::SampleToolbarGridDivisions(n),
+                            op: ParsedValueOp::SampleToolbar(
+                                crate::workspace::SampleSetting::GridDivisions(n),
+                            ),
                         })
                     }
                     _ => keep(None),
@@ -1842,19 +1845,20 @@ impl App {
     }
 
     pub(super) fn handle_value_input(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key.code == KeyCode::Esc
+        if key.code == crate::commands::dialog::CANCEL
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
             self.overlays.take_value_input();
-            self.status = "Value entry cancelled".into();
+            self.feedback.show("Value entry cancelled".into());
             return Ok(Outcome::default());
         }
         if key.modifiers.contains(KeyModifiers::ALT)
-            || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u'))
+            || (key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.code != crate::commands::CLEAR_TEXT)
         {
             return Ok(Outcome::default());
         }
-        if key.code == KeyCode::Enter {
+        if key.code == crate::commands::dialog::ACCEPT {
             if key.kind == KeyEventKind::Repeat {
                 return Ok(Outcome::default());
             }
@@ -1875,7 +1879,7 @@ impl App {
                         v.error = Some(message.clone());
                         v.live_preview = None;
                     }
-                    self.status = message;
+                    self.feedback.show(message);
                     Ok(Outcome::default())
                 }
             };
@@ -1890,7 +1894,7 @@ impl App {
         };
         let mut mutated = false;
         match key.code {
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 state.text.clear();
                 state.select_all = false;
                 mutated = true;
@@ -1937,7 +1941,7 @@ impl App {
         match op {
             ParsedValueOp::KeepCurrent(status) => {
                 if let Some(msg) = status {
-                    self.status = msg;
+                    self.feedback.show(msg);
                 }
                 Ok(Outcome::default())
             }
@@ -1958,11 +1962,11 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.commit_material_edit(edit.clone())?;
-                if !outcome.changed {
-                    self.workspace.last_edit = Some(vec![edit]);
-                }
-                self.status = format!("Value committed at step {} / offset {step}", step + 1);
+                let outcome = self.commit_material_edit(edit)?;
+                self.feedback.show(format!(
+                    "Value committed at step {} / offset {step}",
+                    step + 1
+                ));
                 Ok(outcome)
             }
             ParsedValueOp::NoteOffset(offset) => self.set_selected_voice_offset(offset),
@@ -2022,7 +2026,7 @@ impl App {
             } => {
                 let block = self.block(placement).context("Placement missing")?;
                 if start_step == block.start_step() {
-                    self.status = "Kept current placement start".into();
+                    self.feedback.show("Kept current placement start".into());
                     return Ok(Outcome::default());
                 }
                 let length = i64::from(block.length_steps());
@@ -2030,7 +2034,7 @@ impl App {
             }
             ParsedValueOp::PlacementLength { placement, resize } => {
                 if resize == 0 {
-                    self.status = "Kept current placement length".into();
+                    self.feedback.show("Kept current placement length".into());
                     return Ok(Outcome::default());
                 }
                 self.reshape_placement(placement, 0, resize, false)
@@ -2040,7 +2044,9 @@ impl App {
             }
             ParsedValueOp::Pin { pin, value } => self.set_score_pin(pin, value, None),
             ParsedValueOp::CueBar(bar) => self.apply_cue_bar(bar - 1),
-            ParsedValueOp::AudioLatencyTrim(ms) => Ok(self.set_audio_latency_trim_ms(ms)),
+            ParsedValueOp::AudioLatencyTrim(ms) => {
+                self.configure_audio_input([crate::preferences::InputEdit::Latency(ms)])
+            }
             ParsedValueOp::SongTimeSignature(time_signature) => {
                 self.apply_set_time_signature(time_signature)
             }
@@ -2062,15 +2068,11 @@ impl App {
                 format!("Arrangement length → {bars} bars"),
             ),
             ParsedValueOp::SettingsDefaultBpm(bpm) => {
-                self.config.default_bpm = bpm;
-                self.overlays.settings.mark_changed();
-                self.status = format!("Default new-song BPM: {:.0}", self.config.default_bpm);
+                self.feedback.show(self.preferences.default_bpm(bpm)?);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SettingsDefaultRoot(midi) => {
-                self.config.default_root_midi = midi;
-                self.overlays.settings.mark_changed();
-                self.status = format!("Default new-song key: {}", note_name(midi));
+                self.feedback.show(self.preferences.default_root(midi)?);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SettingsLateTolerance(steps) => {
@@ -2132,19 +2134,9 @@ impl App {
                 slices[slice_index].label = label;
                 self.apply_set_sampler_slices(rack, zone, module, slices)
             }
-            ParsedValueOp::SampleToolbarSensitivity(norm) => {
-                self.workspace.sample_mut().sensitivity = norm;
-                self.status = format!("Transient sensitivity → {:.0}%", norm * 100.0);
-                Ok(Outcome::default())
-            }
-            ParsedValueOp::SampleToolbarMinGap(v) => {
-                self.workspace.sample_mut().min_gap_ms = v;
-                self.status = format!("Transient min gap → {v:.0}ms");
-                Ok(Outcome::default())
-            }
-            ParsedValueOp::SampleToolbarGridDivisions(n) => {
-                self.workspace.sample_mut().grid_divisions = n;
-                self.status = format!("Grid divisions → {n}");
+            ParsedValueOp::SampleToolbar(value) => {
+                self.feedback
+                    .show(self.workspace.apply_sample_setting(value));
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
@@ -2205,10 +2197,7 @@ impl App {
                 current_display,
             },
             current_label,
-            format!(
-                "Rename Slice {} · Enter applies · Esc cancels",
-                slice_index + 1
-            ),
+            format!("Rename Slice {}", slice_index + 1),
         )
     }
 
@@ -2218,16 +2207,20 @@ impl App {
     ) -> Result<Outcome> {
         let (current_display, units_hint) = match field {
             SampleToolbarField::Sensitivity => (
-                format!("{:.0}%", self.workspace.sample().sensitivity * 100.0),
+                format!("{:.0}%", self.workspace.sample().sensitivity() * 100.0),
                 "0–100% (e.g. 60, 60%, or 0.6)".to_owned(),
             ),
             SampleToolbarField::MinGap => (
-                format!("{:.0}ms", self.workspace.sample().min_gap_ms),
+                format!("{:.0}ms", self.workspace.sample().min_gap_ms()),
                 format!("{MIN_TRANSIENT_GAP_MS}–{MAX_TRANSIENT_GAP_MS} ms (refractory gap)"),
             ),
             SampleToolbarField::GridDivisions => (
-                format!("{}", self.workspace.sample().grid_divisions),
-                "2..32 equal divisions".to_owned(),
+                format!("{}", self.workspace.sample().grid_divisions()),
+                format!(
+                    "{}..{} equal divisions",
+                    crate::workspace::GRID_DIVISIONS.start(),
+                    crate::workspace::GRID_DIVISIONS.end()
+                ),
             ),
             _ => (String::new(), "Value".to_owned()),
         };
@@ -2240,14 +2233,15 @@ impl App {
                 current_display,
             },
             String::new(),
-            format!("Exact {} · Enter applies · Esc cancels", field.label()),
+            format!("Exact {}", field.label()),
         )
     }
 
     pub(super) fn delete_value_point(&mut self) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
         if !point.authored {
-            self.status = "This is a held/interpolated value, not an authored point".into();
+            self.feedback
+                .show("This is a held/interpolated value, not an authored point".into());
             return Ok(Outcome::default());
         }
         ensure!(
@@ -2346,7 +2340,11 @@ mod tests {
 
         // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
         app.begin_macro_value_input(0, String::new()).unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        assert!(
+            app.status().contains("(0–100%)"),
+            "status: {}",
+            app.status()
+        );
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         let mac_val = app.doc.project().macro_control(0).unwrap().value;
@@ -2359,7 +2357,11 @@ mod tests {
         };
         app.begin_param_value_input(send_addr, String::new())
             .unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        assert!(
+            app.status().contains("(0–100%)"),
+            "status: {}",
+            app.status()
+        );
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!((app.read_param_normalized(send_addr).unwrap() - 0.60).abs() < 1e-6);
@@ -2367,7 +2369,11 @@ mod tests {
         // 3. DuckDepth: bare "60" -> 0.60.
         app.begin_duck_depth_value_input(duck_id, String::new())
             .unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        assert!(
+            app.status().contains("(0–100%)"),
+            "status: {}",
+            app.status()
+        );
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         let depth = app
@@ -2398,12 +2404,20 @@ mod tests {
         // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
         app.begin_zone_field_value_input(rack_id, ZoneControl::LowVel, String::new())
             .unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        assert!(
+            app.status().contains("(0–100%)"),
+            "status: {}",
+            app.status()
+        );
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         app.begin_zone_field_value_input(rack_id, ZoneControl::HighVel, String::new())
             .unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        assert!(
+            app.status().contains("(0–100%)"),
+            "status: {}",
+            app.status()
+        );
         app.press_keys([KeyStep::text("85"), KeyStep::stroke("Enter")])
             .unwrap();
         let zone = &app.voice_patch(rack_id).unwrap().zones[0];
@@ -2415,7 +2429,7 @@ mod tests {
             .unwrap();
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert!((app.workspace.sample().sensitivity - 0.60).abs() < 1e-6);
+        assert!((app.workspace.sample().sensitivity() - 0.60).abs() < 1e-6);
     }
 
     #[test]
@@ -2628,8 +2642,8 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
 
-        // 2. Committing a NodeValue input with `from_here` armed preserves the forked `last_edit`
-        //    instead of clobbering `last_edit` back to the pre-fork node ID.
+        // A from-here edit belongs to the new branch and is undone as a unit.
+        let before = app.project().clone();
         let val_node_id = app
             .doc
             .project()
@@ -2650,7 +2664,7 @@ mod tests {
             })
             .expect("demo placed Values(Degrees) node")
             .id;
-        app.workspace.arrange_mut().step = 16;
+        app.set_arrange_cursor(None, 16);
         app.select_node(val_node_id).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         app.set_cursor(0);
@@ -2663,18 +2677,12 @@ mod tests {
             forked_id, val_node_id,
             "from_here must fork the Values node"
         );
-        let recorded_edits = app
-            .workspace
-            .last_edit
-            .as_ref()
-            .expect("last_edit recorded");
         assert!(
-            recorded_edits.iter().any(|e| matches!(
-                e,
-                Edit::SetValue { node, .. } if *node == forked_id
-            )),
-            "last_edit must retain the forked node edit instead of clobbering to pre-fork node: {recorded_edits:?}"
+            matches!(app.resolve_node(forked_id,0).unwrap(), NodeValue::Value(value) if value==3.0)
         );
+        assert_eq!(app.node(val_node_id), before.node(val_node_id));
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &before);
     }
 
     #[test]

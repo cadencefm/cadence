@@ -665,8 +665,8 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     app.set_control_cursor(mac_idx);
     app.press_keys(["Enter"]).unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state().macro_cursor, 1);
-    assert_eq!(app.view_state().macro_binding_cursor, Some(0));
+    assert_eq!(app.macro_ui().slot(), 1);
+    assert_eq!(app.macro_ui().binding(), Some(0));
 
     // `G → e → s` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
     app.open_effect(delay_id).unwrap();
@@ -763,8 +763,8 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
 
     app.press_keys(["Enter"]).unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state().macro_cursor, 2);
-    assert_eq!(app.view_state().macro_binding_cursor, Some(1));
+    assert_eq!(app.macro_ui().slot(), 2);
+    assert_eq!(app.macro_ui().binding(), Some(1));
 
     app.apply(Action::SelectRack {
         rack: RackRef::Rack(lead_rack),
@@ -796,7 +796,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
         .unwrap();
     assert!(app.macros_focused());
-    assert_eq!(app.view_state().macro_cursor, 0);
+    assert_eq!(app.macro_ui().slot(), 0);
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = app.picker_view().expect("Macros links picker");

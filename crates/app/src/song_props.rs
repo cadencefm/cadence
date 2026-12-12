@@ -93,9 +93,9 @@ impl App {
         };
         if edit_title && initial_row == SongPropRow::Title {
             state.title_buf = Some(self.doc.project().title.to_string());
-            self.status = "Rename Song".into();
+            self.feedback.show("Rename Song".into());
         } else {
-            self.status = "Song Properties".into();
+            self.feedback.show("Song Properties".into());
         }
         self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
@@ -234,7 +234,7 @@ impl App {
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Boundary for live launches & cues (Click to cycle · c pick Cycle)",
+                        "Boundary for live launches & cues (Click to cycle)",
                     ),
                     SongPropRow::EditTiming => (
                         "Edit Timing",
@@ -540,11 +540,11 @@ impl App {
             .and_then(|sp| sp.title_buf.take())
         {
             match key.code {
-                KeyCode::Esc => {
-                    self.status = "Song rename cancelled".into();
+                crate::commands::dialog::CANCEL => {
+                    self.feedback.show("Song rename cancelled".into());
                     return Ok(Outcome::default());
                 }
-                KeyCode::Enter if !repeat => {
+                crate::commands::dialog::ACCEPT if !repeat => {
                     let trimmed =
                         match drafts::form::validate_printable_name("Song title", &buf, 120) {
                             Ok(valid) => valid,
@@ -552,7 +552,7 @@ impl App {
                                 if let Some(sp) = self.overlays.song_props_mut() {
                                     sp.title_buf = Some(buf);
                                 }
-                                self.status = format!("{err:#}");
+                                self.feedback.show(format!("{err:#}"));
                                 return Ok(Outcome::default());
                             }
                         };
@@ -564,7 +564,7 @@ impl App {
                     )?;
                     return Ok(out);
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.clear();
                 }
                 KeyCode::Backspace => {
@@ -595,16 +595,16 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        if key.code == KeyCode::Esc {
+        if key.code == crate::commands::dialog::CANCEL {
             if let Some(sp) = self.overlays.song_props_mut() {
                 if sp.editing_values {
                     sp.editing_values = false;
-                    self.status = "Song Properties · browse mode".into();
+                    self.feedback.show("Song Properties · browse mode".into());
                     return Ok(Outcome::default());
                 }
             }
-            self.close_modal();
-            self.status = "Closed Song Properties".into();
+            self.overlays.close_song_properties();
+            self.feedback.show("Closed Song Properties".into());
             return Ok(Outcome::default());
         }
 
@@ -661,7 +661,7 @@ impl App {
                 if let Some(sp) = self.overlays.song_props_mut() {
                     sp.title_buf = Some(title);
                 }
-                self.status = "Rename Song".into();
+                self.feedback.show("Rename Song".into());
                 Ok(Outcome::default())
             }
             SongPropRow::Tempo => self.begin_song_bpm_value_input(String::new()),

@@ -51,6 +51,7 @@ mod devices;
 mod document;
 pub mod drafts;
 mod editing;
+mod feedback;
 mod file_hub;
 mod follow;
 mod groove_browser;
@@ -71,6 +72,7 @@ mod perform;
 pub mod phrase_bloom;
 mod picker;
 pub mod pointer;
+mod preferences;
 mod preset_browser;
 mod preview;
 mod preview_browser;
@@ -87,6 +89,7 @@ mod value_editor;
 mod verbs;
 pub mod view;
 mod workspace;
+pub use workspace::{ArrangeUiState, BankUiState};
 mod zones;
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
@@ -111,6 +114,7 @@ pub use host_io::{
     find_import_format_by_ext, find_import_format_for_path, DirEntryInfo, FileMetadataSummary,
     HostIo, ImportFormatSpec, ImportedProject, MemoryHostIo,
 };
+pub use input::responder::PieBinding;
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use layout::{
@@ -141,13 +145,12 @@ pub use recording::{
 };
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
 pub use state::{
-    ArrangeUiState, AssetCatalogs, HelpUiState, RackUiState, SampleDeckUiState, SampleToolbarField,
-    SettingsUiState, TakeSession, ViewState,
+    AssetCatalogs, HelpUiState, SampleToolbarField, SettingsUiState, TakeSession, ViewState,
 };
 pub use transport::Transport;
 pub use value_editor::{ValueCursorView, ValueInputView};
 pub use view::HelpTab;
-pub use workspace::{FocusContext, HoverContext};
+pub use workspace::{FocusContext, HoverContext, MacroUiState, RackUiState, SampleDeckUiState};
 pub use zones::ZoneControl;
 
 use browser::BrowserTarget;
@@ -405,24 +408,18 @@ impl Outcome {
 
 use state::{SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
 
+/// Public session facade. Each field owns its transitions behind a module boundary.
 pub struct App {
-    // ── Core Document, I/O, Input, Workspace & Active Modal ──
     doc: Document,
     io: Arc<dyn HostIo>,
     input: Input,
-    pub(crate) workspace: WorkspaceController,
-    pub(crate) overlays: OverlayStack,
-
-    // ── Session Infrastructure & Persisted Global Preferences ──
-    /// Persisted preferences validated at load and activation.
-    pub(crate) config: cadence_core::config::UserConfig,
-
-    // ── Encapsulated Live Session & Hardware Capture Sub-Controllers ──
-    pub(crate) session: LiveSession,
-    pub(crate) capture: CaptureSession,
-    pub(crate) status: String,
-
-    pub(crate) assets: AssetCatalogs,
+    workspace: WorkspaceController,
+    overlays: OverlayStack,
+    preferences: preferences::Preferences,
+    session: LiveSession,
+    capture: CaptureSession,
+    feedback: feedback::Feedback,
+    assets: AssetCatalogs,
 }
 
 impl App {
@@ -474,13 +471,13 @@ impl App {
             Some(dir) => PathBuf::from(dir),
             None => io.current_dir()?,
         };
-        let default_config = cadence_core::config::UserConfig::default();
+        let preferences = preferences::Preferences::default();
         let assets = AssetCatalogs::discover(
             library,
             io.as_ref(),
             &save_path,
             &asset_base,
-            &default_config,
+            preferences.get(),
         );
         let groove_bank = assets.filter_grooves().compiled_bank();
         let doc = Document::new(
@@ -501,10 +498,10 @@ impl App {
             input: Input::default(),
             workspace,
             overlays: OverlayStack::default(),
-            session: LiveSession::new(live, audio_score, default_config.auto_record_takes),
-            config: default_config,
+            session: LiveSession::new(live, audio_score, preferences.get().auto_record_takes),
+            preferences,
             capture: CaptureSession::default(),
-            status: String::new(),
+            feedback: Default::default(),
             assets,
         };
         app.sync_loaded_samples();
@@ -539,28 +536,21 @@ impl App {
         self.sync_mixer_scroll();
     }
 
-    /// Update the status banner message from the host/frontend without mutating `App::status` directly.
+    /// Publish a transient message from the host.
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = msg.into();
+        self.feedback.show(msg.into());
     }
 
-    /// Current status banner text.
     pub fn status(&self) -> &str {
-        &self.status
+        self.feedback.status(&self.capture)
     }
 
-    /// Prepend a startup/host warning onto the active status banner cleanly.
     pub fn prepend_status_warning(&mut self, warning: impl Into<String>) {
-        let w = warning.into();
-        if self.status.is_empty() {
-            self.status = w;
-        } else {
-            self.status = format!("{w} · {}", self.status);
-        }
+        self.feedback.prepend_warning(warning.into());
     }
 
     pub fn config(&self) -> &cadence_core::config::UserConfig {
-        &self.config
+        self.preferences.get()
     }
 
     pub fn transport(&self) -> &Transport {
@@ -614,19 +604,15 @@ impl App {
     }
 
     pub fn settings_ui(&self) -> &SettingsUiState {
-        &self.overlays.settings
+        self.overlays.settings()
     }
 
     pub fn help_ui(&self) -> &HelpUiState {
-        &self.overlays.help
+        self.overlays.help()
     }
 
     pub fn rack_ui(&self) -> &RackUiState {
         self.workspace.rack_ui()
-    }
-
-    pub(crate) fn rack_ui_mut(&mut self) -> &mut RackUiState {
-        self.workspace.rack_ui_mut()
     }
 
     pub fn sample_ui(&self) -> &SampleDeckUiState {
@@ -678,18 +664,8 @@ impl App {
         self.sync_mixer_scroll();
     }
 
-    /// Resolve the active Voice Rack ID from `selected_rack` (if Voice), falling back to the
-    /// selected lane's target Rack or the project's first Voice Rack.
     pub fn selected_voice_rack_id(&self) -> Option<Id> {
-        if let RackRef::Rack(id) = self.selected_rack() {
-            if self.rack(id).is_some_and(Rack::is_voice) {
-                return Some(id);
-            }
-        }
-        self.selected_lane_object()
-            .map(|l| l.rack)
-            .filter(|&id| self.rack(id).is_some_and(Rack::is_voice))
-            .or_else(|| self.doc.project().voice_racks().next().map(|r| r.id))
+        self.workspace.selection().voice_rack(self.project())
     }
 
     pub fn cursor(&self) -> usize {
@@ -718,7 +694,8 @@ impl App {
     }
 
     pub fn set_control_cursor(&mut self, control_cursor: usize) {
-        self.workspace.set_control_cursor(control_cursor);
+        self.workspace
+            .focus_control(&self.control_descriptors(), control_cursor);
     }
 
     pub fn source_cursor(&self) -> usize {
@@ -775,10 +752,9 @@ impl App {
             .io
             .canonicalize(path)
             .unwrap_or_else(|_| path.to_path_buf());
-        self.config.record_recent_project_canonical(canonical);
-        self.overlays
-            .settings
-            .persist_if_enabled(self.io.as_ref(), &self.config)
+        self.preferences.record_recent(canonical);
+        self.preferences
+            .persist_if_enabled(self.io.as_ref())
             .context("Could not save recent project to config")
     }
 
@@ -841,10 +817,8 @@ impl App {
     }
     pub fn has_pending_or_active_audition(&self) -> bool {
         self.is_any_auditioning()
-            || self
-                .overlays
-                .browser()
-                .is_some_and(|b| b.audition_when_ready)
+            || (self.is_sample_browser()
+                && self.assets.pending_sample_action() == Some(state::SampleIntent::Audition))
     }
     pub fn is_solo_auditioning(&self) -> bool {
         self.session.performance().audition.is_some_and(|a| a.solo)
@@ -880,30 +854,8 @@ impl App {
         Ok(report.segments)
     }
 
-    pub(crate) fn load_library_sample(&mut self, locator: &str) -> Result<Arc<SampleData>> {
-        let io = Arc::clone(&self.io);
-        self.assets.library.load_with(
-            locator,
-            |p| io.is_file(p),
-            |p| io.canonicalize(p),
-            |p, lbl| io.load_sample_file(p, lbl),
-        )
-    }
-
-    pub(crate) fn reload_library_sample(&mut self, locator: &str) -> Result<Arc<SampleData>> {
-        let io = Arc::clone(&self.io);
-        self.assets.library.reload_with(
-            locator,
-            |p| io.is_file(p),
-            |p| io.canonicalize(p),
-            |p, lbl| io.load_sample_file(p, lbl),
-        )
-    }
-
     pub(crate) fn resolve_library_sample_path(&self, locator: &str) -> Option<PathBuf> {
-        self.assets
-            .library
-            .resolve_path_with(locator, |p| self.io.is_file(p))
+        self.assets.resolve_sample_path(self.io.as_ref(), locator)
     }
     pub fn sample_bank(&self) -> SampleBank {
         self.assets.bank()
@@ -966,9 +918,6 @@ impl App {
     pub fn is_value_input(&self) -> bool {
         self.overlays.value_input().is_some()
     }
-    pub fn pending_count(&self) -> Option<usize> {
-        self.input.count
-    }
     pub fn search_line(&self) -> Option<&str> {
         self.overlays
             .search_query()
@@ -989,13 +938,13 @@ impl App {
     #[inline]
     pub fn is_compose_halo_active(&self) -> bool {
         self.overlays.is_empty()
-            && self.input.workspace_mode == WorkspaceMode::Normal
-            && self.workspace.view().pattern_compose.active
+            && self.input.mode() == WorkspaceMode::Normal
+            && self.workspace.bloom().active()
             && self.normal_scope() == commands::NormalScope::PatternNotes
     }
     #[inline]
     pub fn is_normal(&self) -> bool {
-        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal
+        self.overlays.is_empty() && self.input.mode() == WorkspaceMode::Normal
     }
     #[inline]
     pub fn hovered_context(&self) -> Option<pointer::HoveredContext> {
@@ -1011,7 +960,7 @@ impl App {
     }
     #[inline]
     pub fn clear_hover_suppression(&mut self) {
-        self.workspace.view_mut().hover_suppressed_until_move = false;
+        self.workspace.allow_hover();
     }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
         match self.overlays.top() {
@@ -1019,7 +968,7 @@ impl App {
                 view::UiModeKind::Jam
             }
             Some(_) => view::UiModeKind::Overlay,
-            None => match self.input.workspace_mode {
+            None => match self.input.mode() {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => view::UiModeKind::Compose,
                 WorkspaceMode::Normal => view::UiModeKind::Normal,
                 WorkspaceMode::Jam => view::UiModeKind::Jam,
@@ -1154,9 +1103,9 @@ impl App {
                     .into(),
             ),
             ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
-            ConfirmAction::DeleteRack(_) => (
+            ConfirmAction::DeleteRack(id) => (
                 "DELETE RACK",
-                "y / Enter delete rack and update dependents · Esc cancel".into(),
+                self.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
             ),
             ConfirmAction::DeleteEffect(id) => (
                 "DELETE EFFECT",
@@ -1180,14 +1129,14 @@ impl App {
             ),
             ConfirmAction::DiscardTake => (
                 "DISCARD TAKE",
-                "y / Enter discard unsaved take and marks · Esc cancel".into(),
+                "Discard this unsaved take and its marks?".into(),
             ),
             ConfirmAction::ClearMidiMappings => {
-                let count = self.config.midi_mappings.len();
+                let count = self.config().midi_mappings.len();
                 (
                     "CLEAR USER MIDI MAPPINGS",
                     format!(
-                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain · y / Enter confirm · Esc cancel",
+                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
                         if count == 1 { "" } else { "s" }
                     ),
                 )
@@ -1196,34 +1145,25 @@ impl App {
                 let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
                 let detail = match (
                     self.midi().custom_profile(),
-                    self.config.midi_mappings.len(),
+                    self.config().midi_mappings.len(),
                 ) {
                     (Some(custom), 0) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' · y / Enter confirm · Esc cancel",
+                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
                         custom.name
                     ),
                     (Some(custom), n) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' and clears {n} user mapping{} · y / Enter confirm · Esc cancel",
+                        "Switch profile to {target_name}? Unloads custom profile '{}' and clears {n} user mapping{}.",
                         custom.name,
                         if n == 1 { "" } else { "s" }
                     ),
                     (None, n) => format!(
-                        "Switch profile to {target_name}? Clears {n} user mapping{} · y / Enter confirm · Esc cancel",
+                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
                         if n == 1 { "" } else { "s" }
                     ),
                 };
                 ("SWITCH MIDI PROFILE", detail)
             }
         })
-    }
-    pub fn confirm_detail(&self) -> Option<String> {
-        let action = self.overlays.confirm()?;
-        match action {
-            ConfirmAction::DeleteRack(id) => {
-                self.rack_delete_summary(*id).ok().map(|(_, detail)| detail)
-            }
-            _ => self.confirm_prompt().map(|(_, msg)| msg),
-        }
     }
     pub fn is_transport_prefix(&self) -> bool {
         self.radial()
@@ -1397,162 +1337,21 @@ impl App {
         self.reload_presets();
         let total = self.presets().entries().len();
         let grooves = self.filter_grooves().len();
-        self.status = format!(
+        self.feedback.show(format!(
             "Reloaded {total} Rack preset{} · {grooves} filter groove{}",
             if total == 1 { "" } else { "s" },
             if grooves == 1 { "" } else { "s" }
-        );
+        ));
         total
     }
 
     pub(crate) fn reload_sample_library_from_config(&mut self) {
-        self.assets.library =
-            self.io
-                .discover_samples(&[], Some(self.doc.save_path()), &self.config);
+        self.assets.rediscover_samples(
+            self.io.as_ref(),
+            self.doc.save_path(),
+            self.preferences.get(),
+        );
         self.sync_loaded_samples();
-    }
-
-    pub(crate) fn add_config_dir(&mut self, kind: SettingsDirKind, raw: String) -> Result<()> {
-        let trimmed = raw.trim().to_string();
-        ensure!(
-            !trimmed.is_empty() && trimmed.len() <= 512 && !trimmed.chars().any(char::is_control),
-            "Directory path must be 1..=512 printable characters"
-        );
-        let list = kind.paths_mut(&mut self.config);
-        if !list.iter().any(|d| d == &trimmed) {
-            list.push(trimmed.clone());
-        }
-        self.maybe_persist_config();
-        match kind {
-            SettingsDirKind::SampleDirs => {
-                self.reload_sample_library_from_config();
-                self.status = format!(
-                    "Added sample dir '{trimmed}' · {} sample{} indexed",
-                    self.assets.library.total_count(),
-                    if self.assets.library.total_count() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                );
-            }
-            SettingsDirKind::PresetDirs => {
-                let count = self.reload_presets_with_status();
-                self.status = format!("Added preset dir '{trimmed}' · {count} presets discovered");
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn remove_config_dir(&mut self, kind: SettingsDirKind, idx: usize) -> bool {
-        let paths = kind.paths_mut(&mut self.config);
-        if idx >= paths.len() {
-            return false;
-        }
-        let removed = paths.remove(idx);
-        self.maybe_persist_config();
-        self.overlays.settings.clamp(&self.config);
-        match kind {
-            SettingsDirKind::SampleDirs => {
-                self.reload_sample_library_from_config();
-                self.status = format!(
-                    "Removed sample dir '{removed}' · {} samples indexed",
-                    self.assets.library.total_count()
-                );
-            }
-            SettingsDirKind::PresetDirs => {
-                let count = self.reload_presets_with_status();
-                self.status =
-                    format!("Removed preset dir '{removed}' · {count} presets discovered");
-            }
-        }
-        true
-    }
-    /// Apply persisted global user preferences (called on startup and after Settings edits).
-    pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) -> Result<()> {
-        cfg.validate()?;
-        self.activate_config(cfg)?;
-        self.overlays.settings.preferences_loaded();
-        Ok(())
-    }
-
-    fn activate_config(&mut self, cfg: cadence_core::config::UserConfig) -> Result<()> {
-        use cadence_core::follow::FollowMode;
-        let prev_status = self.status.clone();
-        if cfg.default_preset != 1 {
-            self.apply_layout_preset(cfg.default_preset);
-        }
-        self.set_output_visible(cfg.show_output_monitor)?;
-        self.config = cfg;
-        let profile = self
-            .config
-            .midi_profile_path
-            .as_deref()
-            .and_then(|path| self.io.load_midi_profile(path).ok());
-        self.activate_midi_profile(profile);
-        self.refresh_catalogs(state::CatalogRefresh::Settings);
-        self.session
-            .enable_follow(self.config.default_follow == FollowMode::Active);
-        let _ = self.set_take_armed(self.config.auto_record_takes);
-        self.status = prev_status;
-        Ok(())
-    }
-
-    /// Control whether routine Settings/window updates auto-save `config.json`.
-    /// Disabled by the host when an existing `config.json` failed to parse on startup so
-    /// background state persistence never overwrites a user's recoverable file until explicit save.
-    pub fn set_config_persist_on_change(&mut self, persist: bool) {
-        self.overlays.settings.set_persist_on_change(persist);
-    }
-
-    pub(crate) fn cycle_top_bar_meter(&mut self, delta: i32) {
-        self.config.top_bar_meter = self.config.top_bar_meter.cycle(delta);
-        self.maybe_persist_config();
-        self.status = format!(
-            "Top-bar stereo meter → {}",
-            self.config.top_bar_meter.label()
-        );
-    }
-
-    pub(crate) fn set_arrange_lane_meters_visible(&mut self, visible: bool) {
-        self.config.show_arrange_lane_meters = visible;
-        self.maybe_persist_config();
-        self.status = format!("Score lane meters → {}", if visible { "On" } else { "Off" });
-    }
-
-    pub(crate) fn maybe_persist_config(&mut self) {
-        // Unsuccessful background saves keep the sheet dirty for explicit retry.
-        let _ = self
-            .overlays
-            .settings
-            .persist_if_enabled(self.io.as_ref(), &self.config);
-    }
-
-    /// Record and persist GUI window dimensions & maximized/fullscreen state cleanly on shutdown.
-    pub fn persist_window_state(
-        &mut self,
-        width: u32,
-        height: u32,
-        maximized: bool,
-        fullscreen: bool,
-    ) {
-        use cadence_core::config::{
-            MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-        };
-        let clamped_w = Some(width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH));
-        let clamped_h = Some(height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT));
-        let changed = self.config.window_width != clamped_w
-            || self.config.window_height != clamped_h
-            || self.config.window_maximized != maximized
-            || self.config.window_fullscreen != fullscreen;
-        if !changed {
-            return;
-        }
-        self.config.window_width = clamped_w;
-        self.config.window_height = clamped_h;
-        self.config.window_maximized = maximized;
-        self.config.window_fullscreen = fullscreen;
-        self.maybe_persist_config();
     }
 
     /// Clear all transient modal/overlay session state cleanly back to baseline.
@@ -1582,295 +1381,33 @@ impl App {
 
     /// Open a destructive confirmation modal on [`OverlayStack`].
     pub(crate) fn open_confirm_overlay(&mut self, action: ConfirmAction) {
-        self.input.count = None;
         self.overlays.open_confirm(action);
     }
 
-    /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix.
+    /// Present a sheet and its opening message together.
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
-        self.input.count = None;
         match &overlay {
-            ActiveOverlay::Properties(sheet) => self.status = sheet.mode_name().into(),
-            ActiveOverlay::Search { .. } => self.status = "Filter material".into(),
+            ActiveOverlay::Properties(sheet) => self.feedback.show(sheet.mode_name().into()),
+            ActiveOverlay::Search { .. } => self.feedback.show("Filter material".into()),
             _ => {}
         }
         self.overlays.open_sheet(overlay);
     }
 
     pub(crate) fn open_card_overlay(&mut self, kind: OverlayCard, scroll: usize) {
-        self.status = match kind {
-            OverlayCard::Help => "Help",
-            OverlayCard::Inspect => "Material dependencies",
-            OverlayCard::Assets => "Sample readiness",
-        }
-        .into();
+        self.feedback.show(
+            match kind {
+                OverlayCard::Help => "Help",
+                OverlayCard::Inspect => "Material dependencies",
+                OverlayCard::Assets => "Sample readiness",
+            }
+            .into(),
+        );
         self.open_sheet_overlay(ActiveOverlay::Card { kind, scroll });
     }
 
     pub(crate) fn open_help_overlay(&mut self) {
         self.open_help_view(None, 0);
-    }
-
-    /// Pop the top overlay frame from [`OverlayStack`].
-    pub(crate) fn close_modal(&mut self) {
-        self.overlays.pop();
-    }
-
-    /// Adjust the focused core row in the Settings modal live.
-    pub(crate) fn adjust_setting(&mut self, dir: isize, coarse: bool) -> Result<Outcome> {
-        use cadence_core::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
-        use cadence_core::dsp::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
-        use cadence_core::follow::FollowMode;
-        use cadence_core::music::{cycle_scale, named_scale, note_name, scale_label};
-        let step_sign = if dir >= 0 { 1isize } else { -1isize };
-        let Some(row) = self.overlays.settings.selected_core() else {
-            return Ok(Outcome::default());
-        };
-        let mut out = Outcome::default();
-        match row {
-            SettingsCoreRow::Theme => {
-                self.config.theme = self.config.theme.cycle(step_sign as i32);
-                self.status = format!("Theme: {} (previewing live)", self.config.theme.label());
-            }
-            SettingsCoreRow::FontFamily => {
-                self.config.font_family = self.config.font_family.cycle(step_sign as i32);
-                self.status = format!(
-                    "Font: {} (previewing live)",
-                    self.config.font_family.label()
-                );
-            }
-            SettingsCoreRow::UiScale => {
-                let delta = if coarse { 0.10 } else { 0.05 } * step_sign as f32;
-                let next = ((self.config.ui_scale + delta) * 20.0).round() / 20.0;
-                self.config.ui_scale = next.clamp(
-                    cadence_core::config::UI_SCALE_MIN,
-                    cadence_core::config::UI_SCALE_MAX,
-                );
-                self.status = format!(
-                    "UI Scale: {:.0}% (previewing live)",
-                    self.config.ui_scale * 100.0
-                );
-            }
-            SettingsCoreRow::Preset => {
-                let next =
-                    ((self.config.default_preset as isize - 1 + step_sign).rem_euclid(4) + 1) as u8;
-                self.config.default_preset = next;
-                self.apply_layout_preset(next);
-            }
-            SettingsCoreRow::Monitor => {
-                let visible = !self.monitor_visible();
-                out.merge(self.set_monitor_visible(visible)?);
-                self.config.show_output_monitor = visible;
-            }
-            SettingsCoreRow::TopBarMeter => {
-                self.config.top_bar_meter = self.config.top_bar_meter.cycle(step_sign as i32);
-                self.status = format!(
-                    "Top-bar stereo meter: {}",
-                    self.config.top_bar_meter.label()
-                );
-            }
-            SettingsCoreRow::ArrangeLaneMeters => {
-                self.config.show_arrange_lane_meters = !self.config.show_arrange_lane_meters;
-                self.status = format!(
-                    "Arrange lane meters: {}",
-                    if self.config.show_arrange_lane_meters {
-                        "on"
-                    } else {
-                        "hidden"
-                    }
-                );
-            }
-            SettingsCoreRow::Follow => {
-                let next = match self.config.default_follow {
-                    FollowMode::Off => FollowMode::Active,
-                    FollowMode::Active | FollowMode::Suspended => FollowMode::Off,
-                };
-                self.config.default_follow = next;
-                self.session.enable_follow(next == FollowMode::Active);
-                self.status = format!("Default follow: {}", next.label());
-            }
-            SettingsCoreRow::AutoRecord => {
-                self.config.auto_record_takes = !self.config.auto_record_takes;
-                out.merge(self.set_take_armed(self.config.auto_record_takes)?);
-                self.status = format!(
-                    "Auto-record takes: {} (live take {})",
-                    if self.config.auto_record_takes {
-                        "on"
-                    } else {
-                        "off"
-                    },
-                    if self.session.takes().armed {
-                        "armed"
-                    } else {
-                        "disarmed"
-                    }
-                );
-            }
-            SettingsCoreRow::DefaultBpm => {
-                let delta = step_sign as f64 * if coarse { 10.0 } else { 1.0 };
-                self.config.default_bpm =
-                    (self.config.default_bpm + delta).clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
-                self.status = format!("Default new-song BPM: {:.0}", self.config.default_bpm);
-            }
-            SettingsCoreRow::DefaultRoot => {
-                let delta = step_sign * if coarse { 12 } else { 1 };
-                self.config.default_root_midi = (self.config.default_root_midi as isize + delta)
-                    .clamp(
-                        isize::from(MIN_DEFAULT_ROOT_MIDI),
-                        isize::from(MAX_DEFAULT_ROOT_MIDI),
-                    ) as u8;
-                self.status = format!(
-                    "Default new-song key: {}",
-                    note_name(self.config.default_root_midi)
-                );
-            }
-            SettingsCoreRow::DefaultScale => {
-                let current = named_scale(&self.config.default_scale)
-                    .unwrap_or_else(|| vec![0, 2, 3, 5, 7, 8, 10]);
-                let hops = if coarse { 3 } else { 1 };
-                let mut cur = current;
-                let mut next_spec = cycle_scale(&cur, step_sign as i8);
-                for _ in 1..hops {
-                    cur = next_spec.intervals.to_vec();
-                    next_spec = cycle_scale(&cur, step_sign as i8);
-                }
-                self.config.default_scale = next_spec.id.to_string();
-                self.status = format!(
-                    "Default new-song scale: {}",
-                    scale_label(next_spec.intervals)
-                );
-            }
-            SettingsCoreRow::LaunchQuantize => {
-                return self.cycle_launch_boundary(step_sign);
-            }
-            SettingsCoreRow::EditTiming => {
-                return self.toggle_edit_timing();
-            }
-            SettingsCoreRow::LateTolerance => {
-                return self.adjust_late_tolerance(step_sign);
-            }
-        }
-        self.overlays.settings.mark_changed();
-        Ok(out)
-    }
-
-    /// Reset the currently focused core row in Settings back to its authoritative default (`0` or `Backspace`).
-    pub(crate) fn reset_focused_setting(&mut self) -> Result<Outcome> {
-        use cadence_core::follow::FollowMode;
-        use cadence_core::music::{named_scale, note_name, scale_label};
-        let Some(row) = self.overlays.settings.selected_core() else {
-            return Ok(Outcome::default());
-        };
-        let def = cadence_core::config::UserConfig::default();
-        let proj_def = Project::default();
-        let mut out = Outcome::default();
-        match row {
-            SettingsCoreRow::Theme => {
-                self.config.theme = def.theme;
-                self.status = format!("Reset Theme → {}", self.config.theme.label());
-            }
-            SettingsCoreRow::FontFamily => {
-                self.config.font_family = def.font_family;
-                self.status = format!("Reset Font → {}", self.config.font_family.label());
-            }
-            SettingsCoreRow::UiScale => {
-                self.config.ui_scale = def.ui_scale;
-                self.status = format!("Reset UI Scale → {:.0}%", self.config.ui_scale * 100.0);
-            }
-            SettingsCoreRow::Preset => {
-                self.config.default_preset = def.default_preset;
-                self.apply_layout_preset(def.default_preset);
-            }
-            SettingsCoreRow::Monitor => {
-                out.merge(self.set_monitor_visible(def.show_output_monitor)?);
-                self.config.show_output_monitor = def.show_output_monitor;
-                self.status = "Reset Output monitor → default".into();
-            }
-            SettingsCoreRow::TopBarMeter => {
-                self.config.top_bar_meter = def.top_bar_meter;
-                self.status = format!("Reset Top-bar stereo meter → {}", def.top_bar_meter.label());
-            }
-            SettingsCoreRow::ArrangeLaneMeters => {
-                self.config.show_arrange_lane_meters = def.show_arrange_lane_meters;
-                self.status = "Reset Score lane meters → Hidden".into();
-            }
-            SettingsCoreRow::Follow => {
-                self.config.default_follow = def.default_follow;
-                self.session
-                    .enable_follow(def.default_follow == FollowMode::Active);
-                self.status = format!("Reset Default follow → {}", def.default_follow.label());
-            }
-            SettingsCoreRow::AutoRecord => {
-                self.config.auto_record_takes = def.auto_record_takes;
-                out.merge(self.set_take_armed(def.auto_record_takes)?);
-                self.status = "Reset Auto-record takes → default".into();
-            }
-            SettingsCoreRow::DefaultBpm => {
-                self.config.default_bpm = def.default_bpm;
-                self.status = format!("Reset Default BPM → {:.0}", self.config.default_bpm);
-            }
-            SettingsCoreRow::DefaultRoot => {
-                self.config.default_root_midi = def.default_root_midi;
-                self.status = format!(
-                    "Reset Default key → {}",
-                    note_name(self.config.default_root_midi)
-                );
-            }
-            SettingsCoreRow::DefaultScale => {
-                self.config.default_scale = def.default_scale.clone();
-                let label = named_scale(&self.config.default_scale)
-                    .map(|s| scale_label(&s))
-                    .unwrap_or("Natural Minor");
-                self.status = format!("Reset Default scale → {label}");
-            }
-            SettingsCoreRow::LaunchQuantize => {
-                let mut timing = self.doc.project().timing;
-                timing.launch = proj_def.timing.launch;
-                let label = format!(
-                    "Reset Launch quantize → {}",
-                    timing.launch.label(self.doc.project())
-                );
-                return self.commit(vec![Edit::SetLiveTiming { timing }], label);
-            }
-            SettingsCoreRow::EditTiming => {
-                let mut timing = self.doc.project().timing;
-                timing.edits = proj_def.timing.edits;
-                return self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    "Reset Edit timing → default".into(),
-                );
-            }
-            SettingsCoreRow::LateTolerance => {
-                let mut timing = self.doc.project().timing;
-                timing.late_tolerance_steps = proj_def.timing.late_tolerance_steps;
-                let label = format!(
-                    "Reset Late tolerance → {} steps",
-                    timing.late_tolerance_steps
-                );
-                return self.commit(vec![Edit::SetLiveTiming { timing }], label);
-            }
-        }
-        self.overlays.settings.mark_changed();
-        Ok(out)
-    }
-
-    pub(crate) fn reset_config(&mut self) -> Result<()> {
-        let def = cadence_core::config::UserConfig::default();
-        self.activate_config(def)?;
-        self.reload_sample_library_from_config();
-        self.overlays.settings.mark_changed();
-        self.overlays.settings.clamp(&self.config);
-        self.status = "Settings reset to defaults · Ctrl+s saves config.json".into();
-        Ok(())
-    }
-
-    pub fn save_config(&mut self) -> Result<()> {
-        let path = self
-            .overlays
-            .settings
-            .save(self.io.as_ref(), &self.config)?;
-        self.status = format!("Saved settings to {}", path.display());
-        Ok(())
     }
 }
 fn matches_query(query: &str, text: &str) -> bool {
@@ -1971,17 +1508,6 @@ fn unique_name_bounded<'a>(
         }
     }
     format!("{clean} {}", taken.len() + 3)
-}
-
-fn move_id(current: Option<Id>, ids: &[Id], delta: isize) -> Option<Id> {
-    if ids.is_empty() {
-        None
-    } else {
-        let index = current
-            .and_then(|id| ids.iter().position(|&candidate| candidate == id))
-            .unwrap_or(0);
-        Some(ids[(index as isize + delta).clamp(0, ids.len() as isize - 1) as usize])
-    }
 }
 
 /// Shared URL/filename slugifier used by File Hub default paths and Bounce export filenames.

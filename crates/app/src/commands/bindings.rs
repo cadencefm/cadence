@@ -7,7 +7,7 @@ use super::{
     OverlayModeSet, OverlaySubMode, PropertyMove, PropertyVerb, ScopeSet, ScopedBinding,
     SettingsVerb, Unscoped,
 };
-use crate::{KeyCode, KeyEvent, KeyModifiers};
+use crate::{DeckKind, KeyCode, KeyEvent, KeyModifiers};
 
 const fn ch(c: char) -> KeyCode {
     KeyCode::Char(c)
@@ -27,7 +27,11 @@ const fn sbind<S: Copy, V: Copy>(
     }
 }
 
-const fn ubind<V: Copy>(key: KeyCode, verb: V, repeatable: bool) -> ScopedBinding<Unscoped, V> {
+pub(super) const fn ubind<V: Copy>(
+    key: KeyCode,
+    verb: V,
+    repeatable: bool,
+) -> ScopedBinding<Unscoped, V> {
     ScopedBinding {
         scope: Unscoped,
         key,
@@ -68,18 +72,63 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
     sbind(GLOBAL, ch('`'), NormalVerb::OpenPalette, false),
     sbind(GLOBAL, ch('?'), NormalVerb::OpenHelp, false),
     sbind(GLOBAL, ch('/'), NormalVerb::OpenSearch, false),
-    sbind(GLOBAL, ch('1'), NormalVerb::FocusArrange, false),
-    sbind(GLOBAL, ch('2'), NormalVerb::FocusPattern, false),
-    sbind(GLOBAL, ch('3'), NormalVerb::FocusRack, false),
-    sbind(GLOBAL, ch('4'), NormalVerb::FocusMixer, false),
-    sbind(GLOBAL, ch('5'), NormalVerb::FocusSample, false),
+    sbind(
+        GLOBAL,
+        ch('1'),
+        NormalVerb::FocusDeck(DeckKind::Arrange),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('2'),
+        NormalVerb::FocusDeck(DeckKind::Pattern),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('3'),
+        NormalVerb::FocusDeck(DeckKind::Rack),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('4'),
+        NormalVerb::FocusDeck(DeckKind::Mixer),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('5'),
+        NormalVerb::FocusDeck(DeckKind::Sample),
+        false,
+    ),
     sbind(GLOBAL, KeyCode::Tab, NormalVerb::CycleFocusNext, true),
     sbind(GLOBAL, KeyCode::BackTab, NormalVerb::CycleFocusPrev, true),
     sbind(GLOBAL, ch('q'), NormalVerb::OpenTargetPie, false),
-    sbind(GLOBAL, ch('g'), NormalVerb::OpenGoPie, false),
-    sbind(GLOBAL, ch('t'), NormalVerb::OpenTransportPie, false),
-    sbind(GLOBAL, ch('z'), NormalVerb::OpenLayoutPie, false),
-    sbind(GLOBAL, ch('v'), NormalVerb::OpenLensPie, false),
+    sbind(
+        GLOBAL,
+        ch('g'),
+        NormalVerb::OpenLeader(crate::RadialLeader::Go),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('t'),
+        NormalVerb::OpenLeader(crate::RadialLeader::Transport),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('z'),
+        NormalVerb::OpenLeader(crate::RadialLeader::Window),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('v'),
+        NormalVerb::OpenLeader(crate::RadialLeader::Lens),
+        false,
+    ),
     sbind(GLOBAL, ch('w'), NormalVerb::MuteOrBypass, false),
     sbind(GLOBAL, ch('s'), NormalVerb::SoloTarget, false),
     sbind(GLOBAL, ch('e'), NormalVerb::ExactValueEntry, false),
@@ -113,6 +162,114 @@ pub(crate) fn resolve_normal_binding(
         code => code,
     };
     resolve_scoped_binding(NORMAL_BINDINGS, (scope, shifted), code)
+}
+
+/// Armed Learn reserves its removal gestures before the ordinary Studio map.
+pub(crate) fn unlearns_midi(learning: bool, key: KeyEvent) -> bool {
+    learning
+        && key.kind != crate::KeyEventKind::Repeat
+        && matches!(key.code, KeyCode::Char('x' | 'X') | KeyCode::Backspace)
+}
+
+/// Phrase input has first refusal on Studio keys. The continuation petals
+/// carry their own bindings so mouse and keyboard use the same musical action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BloomMode {
+    Compose,
+    Tuplet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BloomAction {
+    Petal(usize),
+    Duration(u32),
+    Dotted,
+    BeginTuplet,
+    Split(u8),
+    CancelTuplet,
+    Tie,
+    Voicing,
+    Triad(cadence_core::music::NeoRiemannianOp),
+    Close,
+}
+
+const COMPOSE_KEYS: &[(char, BloomAction)] = {
+    use crate::phrase_bloom::{
+        COMPOSE_DUR_EIGHTH_TICKS, COMPOSE_DUR_HALF_TICKS, COMPOSE_DUR_QUARTER_TICKS,
+        COMPOSE_DUR_SIXTEENTH_TICKS,
+    };
+    use cadence_core::music::NeoRiemannianOp;
+    use BloomAction::*;
+    &[
+        ('1', Duration(COMPOSE_DUR_SIXTEENTH_TICKS)),
+        ('2', Duration(COMPOSE_DUR_EIGHTH_TICKS)),
+        ('3', Duration(COMPOSE_DUR_QUARTER_TICKS)),
+        ('4', Duration(COMPOSE_DUR_HALF_TICKS)),
+        ('.', Dotted),
+        ('/', BeginTuplet),
+        ('=', Tie),
+        ('z', Voicing),
+        ('Z', Voicing),
+        ('P', Triad(NeoRiemannianOp::Parallel)),
+        ('L', Triad(NeoRiemannianOp::Leittonwechsel)),
+        ('R', Triad(NeoRiemannianOp::Relative)),
+        ('c', Close),
+        ('C', Close),
+    ]
+};
+const TUPLET_KEYS: &[(char, BloomAction)] = {
+    use BloomAction::*;
+    &[
+        ('2', Split(2)),
+        ('3', Split(3)),
+        ('4', Split(4)),
+        ('5', Split(5)),
+        ('/', CancelTuplet),
+        ('c', CancelTuplet),
+        ('C', CancelTuplet),
+    ]
+};
+
+impl BloomMode {
+    pub(super) fn bindings(self) -> impl Iterator<Item = (char, BloomAction)> {
+        let keys = match self {
+            Self::Compose => COMPOSE_KEYS,
+            Self::Tuplet => TUPLET_KEYS,
+        };
+        crate::phrase_bloom::COMPOSE_PETAL_SPECS
+            .iter()
+            .enumerate()
+            .take(if self == Self::Compose {
+                crate::phrase_bloom::COMPOSE_PETAL_SPECS.len()
+            } else {
+                0
+            })
+            .map(|(index, spec)| (spec.key, BloomAction::Petal(index)))
+            .chain(keys.iter().copied())
+    }
+
+    pub(crate) fn action(self, key: KeyEvent) -> Option<BloomAction> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        let KeyCode::Char(c) = crate::normalize_shifted_key(key).code else {
+            return None;
+        };
+        self.bindings()
+            .find_map(|(ch, action)| (ch == c).then_some(action))
+    }
+}
+
+impl crate::App {
+    pub(crate) fn bloom_input(&self) -> Option<BloomMode> {
+        self.workspace
+            .bloom()
+            .mode()
+            .filter(|_| self.is_compose_halo_active())
+    }
 }
 
 // ============================================================================
@@ -355,13 +512,14 @@ pub(crate) fn normalize_chord_key(key: KeyEvent) -> (KeyCode, bool) {
 
 /// Text fields handle clear and commit before the scoped command map.
 pub(crate) const CLEAR_TEXT: KeyCode = ch('u');
+pub(crate) const COMMIT_ENTRY: KeyCode = KeyCode::Enter;
 
 impl KeyEvent {
     /// Translate the platform command key to the control chord used by Studio.
     /// Leave unassigned system shortcuts such as minimize and hide to the OS.
     pub fn with_command_modifier(mut self) -> Option<Self> {
         let (code, _) = normalize_chord_key(self);
-        if !matches!(code, KeyCode::Enter | CLEAR_TEXT)
+        if !matches!(code, COMMIT_ENTRY | CLEAR_TEXT)
             && !CHORD_BINDINGS.iter().any(|binding| binding.key == code)
         {
             return None;

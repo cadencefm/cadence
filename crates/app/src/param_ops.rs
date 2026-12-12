@@ -397,16 +397,16 @@ impl App {
             .map(|norm| self.format_param_normalized_value(address, norm));
         let drivers = labels.join(", ");
         Some(match live {
-            Some(val) => format!(" · driven by {drivers} ({val}) · G → E → 1 adjusts macro"),
-            None => format!(" · driven by {drivers} · G → E → 1 adjusts macro"),
+            Some(val) => format!(" · driven by {drivers} ({val}) · adjust in Macros"),
+            None => format!(" · driven by {drivers} · adjust in Macros"),
         })
     }
 
-    /// Append Macro-override context to `self.status` after writing a base parameter that is
+    /// Append Macro-override context to `self.status()` after writing a base parameter that is
     /// currently held by one or more Project Macros.
     pub(crate) fn append_macro_override_status(&mut self, address: ParamRef) {
         if let Some(suffix) = self.macro_override_status_suffix(address) {
-            self.status.push_str(&suffix);
+            self.feedback.append(&suffix);
         }
     }
 
@@ -416,7 +416,7 @@ impl App {
     /// Validates finiteness, clamps to `0.0..=1.0`, rides live values when `address` is driven
     /// by a direct curve or already ridden live, commits with optional Undo coalescing under
     /// `key` (`Some(k)` coalesces under `k`; `None` creates a distinct Undo step), and appends
-    /// Macro-override context to `self.status`.
+    /// Macro-override context to `self.status()`.
     pub(crate) fn set_param_normalized_with_key(
         &mut self,
         address: ParamRef,
@@ -425,7 +425,8 @@ impl App {
     ) -> Result<Outcome> {
         ensure!(norm.is_finite(), "Parameter value must be finite");
         if self.param_is_disabled_in_ui(address) {
-            self.status = "No sample loaded · assign a WAV first".into();
+            self.feedback
+                .show("No sample loaded · assign a WAV first".into());
             return Ok(Outcome::default());
         }
         let clamped = norm.clamp(0.0, 1.0);
@@ -502,11 +503,11 @@ impl App {
                 .then(|| self.macro_override_status_suffix(addr_b))
                 .flatten();
             if let Some(ref sa) = suffix_a {
-                self.status.push_str(sa);
+                self.feedback.append(sa);
             }
             if let Some(ref sb) = suffix_b {
                 if suffix_a.as_deref() != Some(sb.as_str()) {
-                    self.status.push_str(sb);
+                    self.feedback.append(sb);
                 }
             }
             out.merge(committed);
@@ -550,7 +551,8 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         if self.param_is_disabled_in_ui(address) {
-            self.status = "No sample loaded · assign a WAV first".into();
+            self.feedback
+                .show("No sample loaded · assign a WAV first".into());
             return Ok(Outcome::default());
         }
         // A parameter that a direct curve writes is ridden by hand: its written value is not heard.
@@ -978,9 +980,9 @@ mod tests {
         // Unbound parameter nudge reports no macro override hint.
         app.nudge_param(gain_addr, 1, false, false).unwrap();
         assert!(
-            !app.status.contains("driven by"),
+            !app.status().contains("driven by"),
             "unbound parameter should not report macro driver: {}",
-            app.status
+            app.status()
         );
 
         // Bind Cutoff to M1 "Acid Sweep" and set dial to 50%.
@@ -1016,11 +1018,11 @@ mod tests {
 
         app.nudge_param(cutoff_addr, 1, true, false).unwrap();
         assert!(
-            app.status.contains(&format!(
-                "driven by M1 Acid Sweep ({expected_live}) · G → E → 1 adjusts macro"
+            app.status().contains(&format!(
+                "driven by M1 Acid Sweep ({expected_live}) · adjust in Macros"
             )),
             "macro-bound nudge must explain overriding macro and live value, got: {}",
-            app.status
+            app.status()
         );
     }
 
@@ -1084,9 +1086,9 @@ mod tests {
         app.set_param_normalized_with_key(cutoff_addr, 0.4, None)
             .unwrap();
         assert!(
-            app.status.contains("driven by M1 Sweep"),
+            app.status().contains("driven by M1 Sweep"),
             "expected macro override status suffix, got: {}",
-            app.status
+            app.status()
         );
 
         // Directly modulated parameter rides its live value without mutating base project.

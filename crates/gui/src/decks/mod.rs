@@ -1061,7 +1061,8 @@ mod tests {
             .unwrap()
             .id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.open_sample_deck_view().unwrap();
+        app.open_deck(cadence_app::layout::DeckKind::Sample)
+            .unwrap();
         app.set_zoomed(true);
 
         let snap = AudioSnapshot::default();

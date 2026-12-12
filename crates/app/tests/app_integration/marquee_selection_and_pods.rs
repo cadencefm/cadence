@@ -343,9 +343,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         delta_y: 2.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().bank_section_scroll, 2);
-    assert_eq!(app.view_state().bank_lane_scroll, 0);
-    assert_eq!(app.view_state().bank_material_scroll, 0);
+    assert_eq!(app.bank_ui().section_scroll(), 2);
+    assert_eq!(app.bank_ui().lane_scroll(), 0);
+    assert_eq!(app.bank_ui().material_scroll(), 0);
 
     // Hover `Launch` sub-pane and scroll vertically + horizontally -> advances `bank_lane_scroll` & `bank_part_scroll`.
     hover_bank_pane(&mut app, BankPane::Launch);
@@ -355,9 +355,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         delta_y: 1.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().bank_lane_scroll, 1);
-    assert_eq!(app.view_state().bank_part_scroll, 2);
-    assert_eq!(app.view_state().bank_material_scroll, 0);
+    assert_eq!(app.bank_ui().lane_scroll(), 1);
+    assert_eq!(app.bank_ui().part_scroll(), 2);
+    assert_eq!(app.bank_ui().material_scroll(), 0);
 
     // Hover `Material` sub-pane and scroll -> advances `bank_material_scroll` without changing `selected_node` or `FollowMode`!
     hover_bank_pane(&mut app, BankPane::Material);
@@ -367,7 +367,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         delta_y: 3.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().bank_material_scroll, 3);
+    assert_eq!(app.bank_ui().material_scroll(), 3);
     assert_eq!(app.selected_node(), sel_node_before);
     assert_eq!(app.selected_lane(), sel_lane_before);
     assert_eq!(app.follow_mode(), FollowMode::Active);
@@ -767,13 +767,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
         end_step: 95,
     })
     .unwrap();
-    let intro_ids: Vec<u64> = app
-        .view_state()
-        .arrange_selection
-        .selected_placements
-        .iter()
-        .copied()
-        .collect();
+    let intro_ids: Vec<u64> = app.arrange_selection().ids().collect();
     assert!(
         intro_ids.len() >= 2,
         "marquee across rows 0..=1 in Intro must select >= 2 placements, got {intro_ids:?}"
@@ -877,12 +871,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     })
     .unwrap();
     assert_eq!(
-        app.view_state()
-            .arrange_selection
-            .selected_placements
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
+        app.arrange_selection().ids().collect::<Vec<_>>(),
         vec![pl_a_id, pl_b_id]
     );
     app.press_keys(["Ctrl+c"]).unwrap();
@@ -895,13 +884,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
         .unwrap();
     let before_pl_paste_snapshot = app.project().clone();
     app.press_keys(["Ctrl+v"]).unwrap();
-    let pasted_ids: Vec<u64> = app
-        .view_state()
-        .arrange_selection
-        .selected_placements
-        .iter()
-        .copied()
-        .collect();
+    let pasted_ids: Vec<u64> = app.arrange_selection().ids().collect();
     assert_eq!(pasted_ids.len(), 2);
     assert!(!pasted_ids.contains(&pl_a_id) && !pasted_ids.contains(&pl_b_id));
     let lane2 = app.project().lanes[2].id;
@@ -939,10 +922,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     app.apply_pointer_op(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 320 })
         .unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
-    assert_eq!(
-        app.view_state().arrange_selection.selected_placements.len(),
-        1
-    );
+    assert_eq!(app.arrange_selection().ids().len(), 1);
     app.apply(Action::Undo).unwrap();
 
     // `D` duplicates `[pl_a_id, pl_b_id]` immediately after their 32-step bounding span (`256 + 32 = 288`),

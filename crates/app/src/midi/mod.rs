@@ -123,7 +123,7 @@ impl App {
         if let Some(custom) = self.midi().custom_profile() {
             return custom.clone();
         }
-        MidiProfile::by_id(&self.config.midi_profile)
+        MidiProfile::by_id(&self.config().midi_profile)
     }
 
     /// Active feedback wire protocol from the current device profile.
@@ -134,25 +134,8 @@ impl App {
     /// Merged effective MIDI mappings: user-learned mappings take precedence over profile defaults.
     /// Returns `(mapping, is_user_mapping)`.
     pub fn effective_midi_mappings(&self) -> Vec<(MidiMapping, bool)> {
-        let mut out: Vec<(MidiMapping, bool)> = self
-            .config
-            .midi_mappings
-            .iter()
-            .cloned()
-            .map(|m| (m, true))
-            .collect();
-        let profile = self.active_midi_profile();
-        for pm in profile.mappings {
-            let shadowed = self
-                .config
-                .midi_mappings
-                .iter()
-                .any(|um| um.source == pm.source || um.target == pm.target);
-            if !shadowed {
-                out.push((pm, false));
-            }
-        }
-        out
+        self.preferences
+            .effective_mappings(self.active_midi_profile())
     }
 
     /// Update the discovered OS MIDI input/output port lists from the host bridge.
@@ -257,7 +240,7 @@ impl App {
                 _ => Outcome::default(),
             };
             self.capture
-                .push_midi_log(src_text, val_text, self.status.clone());
+                .push_midi_log(src_text, val_text, self.status().to_owned());
             self.sync_midi_feedback(&mut out);
             return Ok(out);
         }
@@ -303,7 +286,7 @@ impl App {
             let channel_ok = profile.pad_channel.is_none_or(|pc| pc == channel);
             if channel_ok {
                 if let Some(pad_idx) = profile.pad_notes.iter().position(|&n| n == note) {
-                    match self.config.midi_pad_mode {
+                    match self.config().midi_pad_mode {
                         MidiPadMode::Sections => {
                             let mut out = self.trigger_section_jump(pad_idx)?;
                             let sec_name = self
@@ -379,7 +362,7 @@ impl App {
                         }
                         Err(err) => {
                             let msg = format!("MIDI Rec skipped: {err:#}");
-                            self.status = msg.clone();
+                            self.feedback.show(msg.clone());
                             action = msg;
                         }
                     }

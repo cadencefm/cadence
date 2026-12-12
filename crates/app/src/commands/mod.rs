@@ -4,15 +4,20 @@
 //! shortcuts, key-repeat gating, follow-suspension semantics, `?` Help entries, and Action Palette.
 
 mod bindings;
+pub(crate) mod browser;
 mod catalog;
+pub(crate) mod dialog;
 mod help;
+pub(crate) mod performance;
 mod shortcuts;
+pub(crate) use bindings::{BloomAction, BloomMode};
+pub(crate) use shortcuts::{clear_text_hint, commit_entry_hint, ShortcutHint, ShortcutIndex};
 
 pub(crate) use bindings::{
     normalize_chord_key, resolve_chord_binding, resolve_confirm_binding,
     resolve_file_hub_export_binding, resolve_file_hub_save_binding, resolve_help_binding,
     resolve_inspect_binding, resolve_normal_binding, resolve_property_binding,
-    resolve_settings_binding, CLEAR_TEXT,
+    resolve_settings_binding, unlearns_midi, CLEAR_TEXT, COMMIT_ENTRY,
 };
 #[cfg(test)]
 pub(crate) use bindings::{
@@ -402,21 +407,13 @@ pub(crate) enum NormalVerb {
     OpenHelp,
     OpenSearch,
 
-    // ── Direct Deck Row (`1..5`) & Pane Cycle (`Tab` / `Shift+Tab`) ──
-    FocusArrange,
-    FocusPattern,
-    FocusRack,
-    FocusMixer,
-    FocusSample,
+    FocusDeck(crate::DeckKind),
     CycleFocusNext,
     CycleFocusPrev,
 
     // ── Cursor Pie Radials (`Q`, `G`, `T`, `Z`, `V`) ──
     OpenTargetPie,
-    OpenGoPie,
-    OpenTransportPie,
-    OpenLayoutPie,
-    OpenLensPie,
+    OpenLeader(crate::RadialLeader),
 
     // ── Hover-First Left-Hand Studio Verbs (`WASD` Cluster + `0` / `=`) ──
     MuteOrBypass,
@@ -599,6 +596,14 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             let ctx = self.chord_context();
             return resolve_chord_binding(ctx, key).map(|b| CommandIntent::Chord(b.verb));
+        }
+        if !self.is_normal()
+            || unlearns_midi(self.midi().learn_target().is_some(), key)
+            || self
+                .bloom_input()
+                .is_some_and(|mode| mode.action(key).is_some())
+        {
+            return None;
         }
         resolve_normal_binding(self.normal_scope(), key).map(|b| CommandIntent::Normal(b.verb))
     }

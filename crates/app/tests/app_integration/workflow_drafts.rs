@@ -808,6 +808,14 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
         "Voice Rack Add-to-mixer picker should advertise 1–4, got: {}",
         app.status()
     );
+    app.press_keys(["/", "s", "e", "n", "d"]).unwrap();
+    assert!(app.picker_searching());
+    assert!(!app.status().contains("1–4"));
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(app.picker_view().unwrap().items.len(), 1);
+    assert!(app.status().contains("1 / Enter"));
+    app.press_keys(["Esc"]).unwrap();
+    assert!(app.status().contains("1–4"));
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
@@ -827,7 +835,7 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     let draft = app.authoring_view().expect("ADD EFFECT workflow active");
     assert_eq!(draft.title, "ADD EFFECT");
     assert!(
-        !app.status().contains("Add to mixer"),
+        !app.status().contains("ADD TO MIXER"),
         "stale picker status leaked into workflow draft: {}",
         app.status()
     );

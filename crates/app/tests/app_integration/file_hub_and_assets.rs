@@ -317,7 +317,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     })
     .unwrap();
     app.set_config_persist_on_change(false);
-    assert!(!app.settings_ui().config_dirty());
+    assert!(!app.config_dirty());
 
     app.press_keys(["Ctrl+,"]).unwrap();
     let sample_add_row = app
@@ -361,7 +361,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     app.press_keys([KeyStep::text(&sample_dir_str), "Enter".into()])
         .unwrap();
     assert_eq!(app.config().sample_dirs, vec![sample_dir_str.clone()]);
-    assert!(app.settings_ui().config_dirty());
+    assert!(app.config_dirty());
 
     let preset_add_row = app
         .frame_view(&AudioSnapshot::default(), "mem")
@@ -391,7 +391,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         .expect("Settings save must write UserConfig via HostIo");
     assert_eq!(saved.sample_dirs, vec![sample_dir_str.clone()]);
     assert_eq!(saved.preset_dirs, vec![preset_dir_str.clone()]);
-    assert!(!app.settings_ui().config_dirty());
+    assert!(!app.config_dirty());
 
     // Removing a directory row via `x` updates config cleanly.
     let sample_entry_row = app
@@ -409,7 +409,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     .unwrap();
     app.press_keys(["x"]).unwrap();
     assert!(app.config().sample_dirs.is_empty());
-    assert!(app.settings_ui().config_dirty());
+    assert!(app.config_dirty());
 
     // Verify `discover_samples_with_config` & `discover_presets` scan configured dirs.
     let cfg = cadence_core::config::UserConfig {
@@ -1080,22 +1080,20 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     let expected_scale = cadence_core::music::named_scale(&app.config().default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
-    // `r` resets Settings to defaults and advertises `Ctrl+s` to save.
     app.press_keys(["r"]).unwrap();
+    let (save, _) = app
+        .hints()
+        .into_iter()
+        .find(|(_, action)| action == "save")
+        .expect("Settings save binding");
     assert!(
-        app.status().contains("Ctrl+s"),
-        "reset_config status must advertise Ctrl+s: {}",
+        app.status().contains(&save),
+        "Settings prompt must match {save}: {}",
         app.status()
     );
-    assert!(
-        !app.status().contains("press Enter or s"),
-        "reset_config status must advertise Ctrl+s rather than Enter/s: {}",
-        app.status()
-    );
-    // `Ctrl+s` saves config via HostIo cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(!app.settings_ui().config_dirty());
+    assert!(!app.config_dirty());
     app.press_keys(["Esc"]).unwrap();
 
     // 4. `WorkflowOutcome::BrowseFolder` emits `FileDialogRequest::PickWorkflowSampleFolder`

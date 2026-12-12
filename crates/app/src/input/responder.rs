@@ -38,6 +38,23 @@ pub(crate) enum ResponderDecision {
     Pass,
 }
 
+/// A key press resolved by the active Studio responder. The physical key
+/// identifies the corresponding release, while the leader determines the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieBinding {
+    key: char,
+    leader: Option<RadialLeader>,
+}
+
+impl PieBinding {
+    pub fn key(self) -> char {
+        self.key
+    }
+    pub fn leader(self) -> Option<RadialLeader> {
+        self.leader
+    }
+}
+
 impl App {
     /// Inspect which responder currently owns primary keyboard focus.
     pub fn active_responder(&self) -> ResponderId {
@@ -47,7 +64,7 @@ impl App {
             Some(_) if self.top_overlay_captures_text() => ResponderId::SheetTextCapture,
             Some(ActiveOverlay::Radial(_)) => ResponderId::Radial,
             Some(_) => ResponderId::ModalSheet,
-            None => match self.input.workspace_mode {
+            None => match self.input.mode() {
                 WorkspaceMode::Jam => ResponderId::Jam,
                 WorkspaceMode::Normal => ResponderId::ActiveDeck,
             },
@@ -69,32 +86,25 @@ impl App {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
-            }) => self.overlays.help.searching(),
-            Some(ActiveOverlay::Settings) => self.overlays.settings.editing().is_some(),
+            }) => self.overlays.help().searching(),
+            Some(ActiveOverlay::Settings) => self.overlays.settings().editing().is_some(),
             _ => false,
         }
     }
 
-    /// True when pressing a left-hand Pie key (`Q`, `G`, `T`, `Z`, `V`) in the GUI should bloom
-    /// a cursor-anchored Marking-Menu Pie immediately (`0ms`) instead of typing into an overlay
-    /// or `Phrase Bloom` halo.
-    pub fn can_open_workspace_pie_key(&self, pie_char: char) -> bool {
-        let lower = pie_char.to_ascii_lowercase();
-        if !matches!(lower, 'q' | 'g' | 't' | 'z' | 'v') {
-            return false;
-        }
-        if !self.overlays.is_empty() {
-            return false;
-        }
-        if self.input.workspace_mode != WorkspaceMode::Normal {
-            return false;
-        }
-        if self.is_compose_halo_active() && matches!(lower, 'g' | 't' | 'z') {
-            // In `Phrase Bloom` Compose Halo, `T`/`G` are Oct ↑/↓ and `Z` cycles chord voicing,
-            // while `Q` (Context Pie) and `V` (Lens Pie) remain active!
-            return false;
-        }
-        true
+    /// Native pointer capture is eligible only if the active keyboard mapping
+    /// would open a pie for this key.
+    pub fn workspace_pie_for_key(&self, pie_char: char) -> Option<PieBinding> {
+        use crate::commands::{CommandIntent, NormalVerb};
+        let key = pie_char.to_ascii_lowercase();
+        let command =
+            self.resolve_workspace_intent(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE))?;
+        let leader = match command {
+            CommandIntent::Normal(NormalVerb::OpenTargetPie) => None,
+            CommandIntent::Normal(NormalVerb::OpenLeader(leader)) => Some(leader),
+            _ => return None,
+        };
+        Some(PieBinding { key, leader })
     }
 
     pub(super) fn evaluate_responder_stack(
@@ -102,15 +112,10 @@ impl App {
         key: KeyEvent,
         sustain_notes: bool,
     ) -> Result<Outcome> {
-        // A card or sheet can leave a contextual prompt behind when popped.
-        // Radials restore the saved status themselves.
-        if key.code == KeyCode::Esc
-            && self
-                .overlays
-                .top()
-                .is_some_and(|top| !matches!(top, ActiveOverlay::Radial(_)))
-        {
-            self.status.clear();
+        if key.code == crate::commands::dialog::CANCEL {
+            if let Some(overlay) = self.overlays.top() {
+                self.feedback.dismissing(overlay);
+            }
         }
         for responder in RESPONDER_STACK {
             if let ResponderDecision::Consumed(res) =
@@ -131,7 +136,6 @@ impl App {
         // Emergency `Home` panic stop and `Cmd/Ctrl+Q` universal quit preempt all responders.
         if matches!(responder, ResponderId::Confirm) {
             if key.code == KeyCode::Home {
-                self.input.count = None;
                 return ResponderDecision::Consumed(if key.kind == KeyEventKind::Repeat {
                     Ok(Outcome::default())
                 } else {
@@ -168,10 +172,13 @@ impl App {
                 {
                     return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('n')) {
+                if matches!(
+                    key.code,
+                    crate::commands::dialog::CANCEL | KeyCode::Char('n')
+                ) {
                     if key.kind != KeyEventKind::Repeat {
                         self.overlays.take_confirm();
-                        self.status = "Cancelled".into();
+                        self.feedback.show("Cancelled".into());
                     }
                     return ResponderDecision::Consumed(Ok(self.release_held()));
                 }
@@ -213,13 +220,13 @@ impl App {
                         .and_then(|r| r.leader())
                         .is_some_and(|l| l == crate::radial::RadialLeader::Stage)
                 {
-                    if let Some(lane) = self.input.lane_layer.take() {
+                    if let Some(lane) = self.input.take_lane_layer() {
                         if let Some(result) = self.lane_layer_key(lane, key) {
                             return ResponderDecision::Consumed(result);
                         }
                     }
                 } else {
-                    self.input.lane_layer = None;
+                    self.input.take_lane_layer();
                 }
 
                 // 2. Global CUA `Cmd/Ctrl` & `Cmd/Ctrl+Shift` chords allowed in the current context.
@@ -260,7 +267,7 @@ impl App {
                     );
                 }
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    if self.input.workspace_mode == WorkspaceMode::Jam
+                    if self.input.mode() == WorkspaceMode::Jam
                         && matches!(key.code, KeyCode::Char('c' | 'C'))
                         && key.kind != KeyEventKind::Repeat
                     {
@@ -268,17 +275,17 @@ impl App {
                     }
                     return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
-                if self.input.workspace_mode != WorkspaceMode::Jam {
+                if self.input.mode() != WorkspaceMode::Jam {
                     return ResponderDecision::Pass;
                 }
                 ResponderDecision::Consumed(self.handle_jam(key, sustain_notes))
             }
 
             ResponderId::ActiveDeck => {
-                if self.input.workspace_mode != WorkspaceMode::Normal {
+                if self.input.mode() != WorkspaceMode::Normal {
                     return ResponderDecision::Pass;
                 }
-                if key.code == KeyCode::Esc {
+                if key.code == crate::commands::dialog::CANCEL {
                     return ResponderDecision::Consumed(self.handle_escape());
                 }
                 if let Some(res) = self.handle_phrase_bloom_key(key) {
@@ -307,7 +314,7 @@ impl App {
                 {
                     return Ok(Outcome::default());
                 }
-                if key.code == KeyCode::Esc {
+                if key.code == crate::commands::dialog::CANCEL {
                     return self.handle_escape();
                 }
                 self.handle_search_overlay(key)
@@ -317,26 +324,27 @@ impl App {
                 ..
             }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays.help.searching()
+                    && !(self.overlays.help().searching()
                         && crate::commands::normalize_chord_key(key)
                             == (crate::commands::CLEAR_TEXT, false))
                 {
                     return Ok(Outcome::default());
                 }
-                if !self.overlays.help.searching() && key.code == KeyCode::Esc {
+                if !self.overlays.help().searching() && key.code == crate::commands::dialog::CANCEL
+                {
                     return self.handle_escape();
                 }
                 self.handle_help_overlay(key)
             }
             Some(ActiveOverlay::Settings) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays.settings.editing().is_some()
+                    && !(self.overlays.settings().editing().is_some()
                         && crate::commands::normalize_chord_key(key)
                             == (crate::commands::CLEAR_TEXT, false))
                 {
                     return Ok(Outcome::default());
                 }
-                if key.code == KeyCode::Esc {
+                if key.code == crate::commands::dialog::CANCEL {
                     return self.handle_escape();
                 }
                 self.handle_settings_overlay(key)
@@ -348,7 +356,7 @@ impl App {
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     return Ok(Outcome::default());
                 }
-                if key.code == KeyCode::Esc {
+                if key.code == crate::commands::dialog::CANCEL {
                     return self.handle_escape();
                 }
                 self.handle_inspect_overlay(key)

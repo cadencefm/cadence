@@ -128,9 +128,10 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | **`CaptureSession`** | MIDI connection state per direction, held hardware notes and their original destinations, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
-| **`AssetCatalogs`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
-| **Input and gestures** | Key prefixes, repeat policy, text search, drag identity and coalescing boundaries. Every tile participates in the same focus, docking and maximize operations. Read-only content restricts editing the subject and leaves tile navigation intact. A press captures the source lens and subject. Release resolves the destination against the visible frame. |
-| **Session feedback** | Transient feedback follows the interaction that produced it. Persistent faults, recording state and active hardware identity are independent of this text. |
+| **`AssetCatalogs`** | Sample library, decode requests, waveform cache, preset catalog and groove bank. Only the current request may publish a result, audition it or complete a pending action. Cancellation, reload and project changes invalidate previous requests, including requests for the same path. Directory scans and path resolution use the injected host. Rebasing replaces only project-local roots. |
+| **`Preferences`** | Validated user configuration, settings adjustments and resets, MIDI mappings, pending writes and automatic save policy. The host persists a complete validated value. A failed write stays pending. The Settings overlay owns navigation and draft input. |
+| **`Input`** | Keyboard mode, held keys and their original destinations, Jam layers, accepted searches and gesture lifetime. A press captures the source tile and subject. Release resolves the destination against the visible frame. |
+| **`Feedback`** | Lifetime and restoration of transient messages, radial prompts and preview feedback. Capture owns hardware faults and recording state. Dismissing a prompt can reveal a fault but cannot clear it. |
 
 #### Designing a controller boundary
 
@@ -144,8 +145,11 @@ Each operation has one decision point. The input layer identifies the gesture an
 | Which viewport changes | Addressed lens | A tile and gesture. A graph page resolves its own cursor and bounds from the displayed topology. |
 | Whether an output meter belongs in the header | Chrome projection using layout visibility and the meter preference | An immutable layout and audio snapshot. Membership of the tile tree is a different query from visibility on screen. |
 | Which edit consumes an undo entry | Document | Typed edits and gesture identity. Only the document installs a prepared project and its matching compiled score. A growing kept passage may continue its own revision until a different edit intervenes. |
+| Which rack receives a material action | Workspace musical context | The initiating lens, stage and occurrence. An explicit placement identifies the lane. Only an unanchored graph needs to rank candidate readers. |
+| Which parameter an action addresses | Focused control resolver | An intent to inspect, automate or learn. Resolve the exact control first and apply the parameter descriptor's capabilities. A stale cable or sampler cannot become an unrelated module's control. |
+| Which lens opens | Workspace navigation | A lens kind or explicit subject. Direct keys, pointer, palette, host and radial routes request the same operation. Opening an existing monitor is idempotent. Toggling visibility is a distinct intent. |
+| Which shortcut to display | Command bindings | A typed action and its input context. The owner returns a formatted shortcut or no hint. Only this owner resolves precedence, modifiers, aliases and radial paths. |
 | Which sample becomes ready | Asset catalog | A decoded buffer and a complete module key. Readiness changes for that key only. Take export uses the same host loader without replacing the playing bank. |
-
 
 - Keep representation and mutation private to the owner. Expose named transitions that perform all related changes together. Restoring focus, for example, resolves a valid subject, updates the cursor, and invalidates only selections whose subject or scope changed.
 - Pass a shared borrow for queries and split disjoint mutable borrows for orchestration. Keep a draft or gesture local to its owner. A controller returns typed edits or effects for another owner to apply. It does not borrow its parent, use `Deref` to expose unrelated fields, or retain a second copy of authoritative state.
@@ -160,9 +164,15 @@ The host enumerates hardware away from the GUI and audio callback. Capture owns 
 - Each open tiled **Lens** **owns its own typed viewport, scroll, zoom, tab, edit scope, and selection state**. Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
 - Lenses expose a uniform **`FocusContext` / `HoverContext`** query carrying `(visit/occurrence, lane, entity: Option<EntityRef>, param: Option<ParamRef>, step, musical_scope)` so `Follow`/`Pin`, cross-highlighting (`Uses N`, `Compare`, `Trace step`), and global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`) compose cleanly without deck-specific switch ladders.
 
+#### Input and command ownership
+
+A binding maps an input gesture to a semantic action. The binding resolver also answers the inverse query for the current responder. A consumer requests the hint for a verb such as `FocusDeck(DeckKind::Pattern)`. It never needs the character, key code, modifier spelling or radial tag. Contextual hints omit intercepted actions. The palette resolves its invoking context before taking focus. Help names the context it documents. A missing binding yields no label.
+
+The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
+
 #### Occurrence, selection and hardware context
 
-A placement retains its identity across the audible segments created by Silence, pickup overlaps and conductor changes. A lens binds to an occurrence and a clock as well as a node. Graph navigation preserves this context. A pin freezes the inspection target. Edit scope determines the recipients. A gesture addresses the initiating tile and precise voice, including repeated pitches at different offsets. Group changes use one bounded delta across the selected voices and commit together.
+A placement retains its identity across the audible segments created by Silence, pickup overlaps and conductor changes. A lens binds to an occurrence and a clock as well as a node. Graph navigation preserves this context. A pin freezes the inspection target. Edit scope determines the recipients. Opening Sound Rack or Mixer from a pinned Material Rack follows that occurrence’s destination even when Score is on another use of the same source. A gesture addresses the initiating tile and precise voice, including repeated pitches at different offsets. Group changes use one bounded delta across the selected voices and commit together.
 
 A step query borrows the song and the musical context of the addressed Lens. Copying, transposing or moving a phrase resolves source and destination pitches at their respective steps, including across a conductor change. Reading an arbitrary step never moves the editing cursor. The Lens owns the bounded cursor, voice, source, marquee and pitch range locked for an edit. A change of subject or edit scope invalidates incompatible selection state.
 

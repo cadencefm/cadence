@@ -53,16 +53,10 @@ impl AuditionController {
         self.preview.as_ref()
     }
 
-    fn begin_preview(
-        &mut self,
-        target: PreviewAuditionTarget,
-        badge_label: String,
-        status_banner: String,
-    ) {
+    fn begin_preview(&mut self, target: PreviewAuditionTarget, badge_label: String) {
         self.preview = Some(PreviewAuditionState {
             target,
             badge_label,
-            status_banner,
             expected_generation: None,
             observed_by_engine: false,
             start_snapshot_generation: self.last_generation,
@@ -83,11 +77,12 @@ impl AuditionController {
         }
     }
 
-    /// Reconcile preview state with an incoming [`AudioSnapshot`], returning the status banner
-    /// of a completed preview if the engine has finished playing it.
-    fn observe_snapshot(&mut self, snapshot: &AudioSnapshot) -> Option<String> {
+    /// Report completion only for the preview that reached the audio engine.
+    fn observe_snapshot(&mut self, snapshot: &AudioSnapshot) -> bool {
         self.last_generation = snapshot.audition_generation;
-        let preview = self.preview.as_mut()?;
+        let Some(preview) = self.preview.as_mut() else {
+            return false;
+        };
         let expected_reached = match preview.expected_generation {
             Some(expected) => audition_gen_reached(snapshot.audition_generation, expected),
             None => snapshot.audition_generation != preview.start_snapshot_generation,
@@ -96,18 +91,16 @@ impl AuditionController {
             if preview.expected_generation.is_none() || expected_reached {
                 preview.observed_by_engine = true;
             }
-            return None;
+            return false;
         }
         let finished = match preview.expected_generation {
             Some(_) => expected_reached,
             None => preview.observed_by_engine || expected_reached,
         };
         if finished {
-            let banner = preview.status_banner.clone();
             self.preview = None;
-            return Some(banner);
         }
-        None
+        finished
     }
 }
 
@@ -294,10 +287,8 @@ impl LiveSession {
         &mut self,
         target: PreviewAuditionTarget,
         badge_label: String,
-        status_banner: String,
     ) {
-        self.audition
-            .begin_preview(target, badge_label, status_banner);
+        self.audition.begin_preview(target, badge_label);
     }
 
     #[inline]
@@ -316,7 +307,7 @@ impl LiveSession {
     }
 
     #[inline]
-    pub(crate) fn observe_audition_snapshot(&mut self, snapshot: &AudioSnapshot) -> Option<String> {
+    pub(crate) fn observe_audition_snapshot(&mut self, snapshot: &AudioSnapshot) -> bool {
         self.audition.observe_snapshot(snapshot)
     }
 

@@ -294,10 +294,8 @@ impl App {
         let project = self.project();
         let all = self.all_racks();
         let solo_audition = self.is_solo_auditioning();
-        let selected_index = all
-            .iter()
-            .position(|r| *r == self.selected_rack())
-            .unwrap_or(0);
+        let window = self.workspace.mixer_window(project, &all);
+        let selected_index = window.selected_index;
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
@@ -527,70 +525,6 @@ impl App {
             })
             .collect();
 
-        let valid_slots = self.mixer_slots_for(self.selected_rack());
-        let focused_slot = if valid_slots.contains(&self.workspace.view().mixer_slot) {
-            self.workspace.view().mixer_slot
-        } else {
-            crate::MixerSlot::Fader
-        };
-
-        // Smooth horizontal bank scroll (non-Master Racks live in `0..bank_len`, Master is last).
-        let has_master = racks.last().is_some_and(|r| r.role == MixerRole::Master);
-        let bank_len = if has_master {
-            racks.len().saturating_sub(1)
-        } else {
-            racks.len()
-        };
-        let selected_bank_idx = if !self.workspace.view().mixer_bank_follow_selection
-            || (has_master && selected_index >= bank_len)
-        {
-            None
-        } else {
-            Some(selected_index)
-        };
-        let bank_scroll = mixer_bank_scroll_window(
-            selected_bank_idx,
-            bank_len,
-            self.workspace.view().mixer_page_size.max(1),
-            self.workspace.view().mixer_scroll,
-        );
-
-        // Smooth vertical detail scroll (reset whenever switching selected Rack).
-        let prev_detail_scroll =
-            if self.workspace.view().mixer_detail_rack == Some(self.selected_rack()) {
-                self.workspace.view().mixer_detail_scroll
-            } else {
-                0
-            };
-        let detail_scroll = if let Some(sel_rack) = racks.get(selected_index) {
-            let has_out = !matches!(sel_rack.role, MixerRole::Master | MixerRole::Return);
-            let ins = sel_rack.chain.len();
-            let snd = sel_rack.sends.len();
-            let out = usize::from(has_out);
-            let total_rows = ins + snd + out + sel_rack.ducks.len();
-            let focused_row = if !self.workspace.view().mixer_detail_follow_selection {
-                None
-            } else {
-                match focused_slot {
-                    crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
-                    crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
-                    crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
-                    crate::MixerSlot::Output => has_out.then_some(ins + snd),
-                    crate::MixerSlot::Duck(i) => {
-                        (i < sel_rack.ducks.len()).then_some(ins + snd + out + i)
-                    }
-                }
-            };
-            mixer_detail_scroll_window(
-                focused_row,
-                total_rows,
-                self.workspace.view().mixer_detail_rows.max(1),
-                prev_detail_scroll,
-            )
-        } else {
-            0
-        };
-
         let hovered_rack = self.hovered_context().and_then(|h| match h.entity {
             Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => Some(rack),
             _ => None,
@@ -600,88 +534,16 @@ impl App {
             racks,
             selected_index,
             hovered_rack,
-            focused_slot,
-            bank_scroll,
-            detail_scroll,
+            focused_slot: window.slot,
+            bank_scroll: window.bank_scroll,
+            detail_scroll: window.detail_scroll,
             pending: snapshot.pending,
             solo_audition,
         }
     }
 
-    /// Commit Mixer horizontal bank scroll and vertical detail scroll anchors in `&mut self`.
     pub(crate) fn sync_mixer_scroll(&mut self) {
-        let all = self.all_racks();
-        if all.is_empty() {
-            self.workspace.view_mut().mixer_scroll = 0;
-            self.workspace.view_mut().mixer_detail_scroll = 0;
-            self.workspace.view_mut().mixer_detail_rack = None;
-            return;
-        }
-        let selected_index = all
-            .iter()
-            .position(|r| *r == self.selected_rack())
-            .unwrap_or(0);
-        let has_master = all.last() == Some(&RackRef::Master);
-        let bank_len = if has_master {
-            all.len().saturating_sub(1)
-        } else {
-            all.len()
-        };
-        let selected_bank_idx = if !self.workspace.view().mixer_bank_follow_selection
-            || (has_master && selected_index >= bank_len)
-        {
-            None
-        } else {
-            Some(selected_index)
-        };
-        self.workspace.view_mut().mixer_scroll = mixer_bank_scroll_window(
-            selected_bank_idx,
-            bank_len,
-            self.workspace.view().mixer_page_size.max(1),
-            self.workspace.view().mixer_scroll,
-        );
-        if self.workspace.view().mixer_detail_rack != Some(self.selected_rack()) {
-            self.workspace.view_mut().mixer_detail_rack = Some(self.selected_rack());
-            self.workspace.view_mut().mixer_detail_scroll = 0;
-            self.workspace.view_mut().mixer_detail_follow_selection = true;
-        }
-        let sel_rack = all[selected_index];
-        let ducks = self
-            .project()
-            .ducks
-            .iter()
-            .filter(|d| d.target == sel_rack)
-            .count();
-        let (has_out, ins, snd) = match sel_rack {
-            RackRef::Master => (false, self.project().master.chain.len(), 0usize),
-            RackRef::Rack(id) => match self.rack(id) {
-                Some(r) => (
-                    r.role().can_route_to_bus(),
-                    r.chain.len(),
-                    self.rack_send_targets(id).len(),
-                ),
-                None => (false, 0, 0),
-            },
-        };
-        let out = usize::from(has_out);
-        let total_rows = ins + snd + out + ducks;
-        let focused_row = if !self.workspace.view().mixer_detail_follow_selection {
-            None
-        } else {
-            match self.workspace.view().mixer_slot {
-                crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
-                crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
-                crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
-                crate::MixerSlot::Output => has_out.then_some(ins + snd),
-                crate::MixerSlot::Duck(i) => (i < ducks).then_some(ins + snd + out + i),
-            }
-        };
-        self.workspace.view_mut().mixer_detail_scroll = mixer_detail_scroll_window(
-            focused_row,
-            total_rows,
-            self.workspace.view().mixer_detail_rows.max(1),
-            self.workspace.view().mixer_detail_scroll,
-        );
+        self.workspace.sync_mixer(self.doc.project());
     }
 }
 
@@ -909,8 +771,9 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
         app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
-        app.workspace.view_mut().mixer_page_size = 5;
-        app.workspace.view_mut().mixer_detail_rows = 3;
+        app.set_viewport_metrics(640.0, 340.0);
+        assert_eq!(app.view_state().mixer_page_size, 5);
+        assert_eq!(app.view_state().mixer_detail_rows, 3);
         app.set_selected_rack(RackRef::Rack(r0_id));
 
         let snap = AudioSnapshot::default();

@@ -436,7 +436,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                 )
             })
             .expect("Cutoff control");
-        app.select_control(cutoff_idx);
+        app.set_control_cursor(cutoff_idx);
         let fv_inst_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_inst_edit.chrome.mode_kind, UiModeKind::Normal);
         render_checked(
@@ -609,7 +609,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             })
             .unwrap();
         take_app.set_rack_panel_slot(1);
-        take_app.select_control(0);
+        take_app.set_control_cursor(0);
         take_app
             .press_keys([
                 cadence_app::KeyStep::stroke("Enter"),

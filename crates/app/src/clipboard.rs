@@ -1,7 +1,5 @@
-//! Yank and paste: placements in Arrange; note steps, rhythm hits, and value
-//! breakpoints in Pattern (`[count]y` copies a span). `p` pastes at an empty
-//! cursor cell or after an occupied one; `P` overwrites at the cursor.
-//! Pasting is an ordinary atomic undoable edit.
+//! Clipboard operations on authored placements, notes, rhythm hits and values.
+//! A paste is one undoable edit. At an occupied cell it can advance or overwrite.
 use super::*;
 use crate::selection::{CopiedNoteVoice, CopiedPlacementItem};
 use std::collections::HashSet;
@@ -15,7 +13,7 @@ pub(super) enum Clip {
         span_steps: u32,
         items: Vec<CopiedPlacementItem>,
     },
-    /// One or more note steps (single step via `y`, span via `[count]y`), each holding sparse `NoteEvent`s.
+    /// One or more note steps, each holding sparse `NoteEvent`s.
     Notes(Vec<Vec<NoteEvent>>),
     /// 2D Pitch × Step box of selected note voices with `anchor_midi` for transposing pastes.
     NotesBox {
@@ -23,7 +21,7 @@ pub(super) enum Clip {
         anchor_midi: u8,
         voices: Vec<CopiedNoteVoice>,
     },
-    /// One or more rhythm hit states (single step via `y`, span via `[count]y`).
+    /// One or more rhythm hit states.
     Rhythm(Vec<bool>),
     /// One or more value breakpoints across `span` steps (`points` use relative offsets `0..span`).
     Values {
@@ -35,13 +33,9 @@ pub(super) enum Clip {
 
 fn format_notes_yank_status(start: usize, take: usize) -> String {
     if take == 1 {
-        format!("Copied step {} · Cmd/Ctrl+V pastes", start + 1)
+        format!("Copied step {}", start + 1)
     } else {
-        format!(
-            "Copied {take} note steps ({}–{}) · Cmd/Ctrl+V pastes",
-            start + 1,
-            start + take
-        )
+        format!("Copied {take} note steps ({}–{})", start + 1, start + take)
     }
 }
 
@@ -60,18 +54,19 @@ fn paste_start(
 }
 
 impl App {
+    fn copied(&mut self, message: String) {
+        self.feedback.show(message);
+        if let Some(paste) = self.shortcut_hint(crate::commands::ChordVerb::Paste) {
+            self.feedback.append(&format!(" · {paste} pastes"));
+        }
+    }
+
     pub(crate) fn cut_selection(&mut self) -> Result<Outcome> {
         self.sync_hovered_selection_for_action();
         if self.on_placements() && self.has_arrange_multi_selection() {
-            if !self
-                .workspace
-                .view()
-                .arrange_selection
-                .selected_placements
-                .is_empty()
-            {
+            if self.arrange_selection().has_placements() {
                 let (span_steps, items) = self.build_selected_placements_clip()?;
-                self.workspace.clipboard = Some(Clip::Placements { span_steps, items });
+                self.workspace.copy(Clip::Placements { span_steps, items });
             }
             return self.delete_arrange_multi_selection();
         }
@@ -92,46 +87,36 @@ impl App {
 
     pub(crate) fn copy_selection(&mut self) -> Result<Outcome> {
         self.sync_hovered_selection_for_action();
-        let explicit_count = self.input.count.take();
-        if explicit_count.is_none() {
-            if self.on_placements()
-                && !self
-                    .workspace
-                    .view()
-                    .arrange_selection
-                    .selected_placements
-                    .is_empty()
-            {
-                let (span_steps, items) = self.build_selected_placements_clip()?;
-                let count = items.len();
-                self.workspace.clipboard = Some(Clip::Placements { span_steps, items });
-                self.status = format!(
-                    "Copied {count} placement{} · Cmd/Ctrl+V pastes",
-                    if count == 1 { "" } else { "s" }
-                );
-                return Ok(Outcome::default());
-            }
-            if self.on_steps() && self.has_pattern_multi_selection() {
-                return self.copy_active_pattern_multi_selection();
-            }
+        if self.on_placements() && self.arrange_selection().has_placements() {
+            let (span_steps, items) = self.build_selected_placements_clip()?;
+            let count = items.len();
+            self.workspace.copy(Clip::Placements { span_steps, items });
+            self.copied(format!(
+                "Copied {count} placement{}",
+                if count == 1 { "" } else { "s" }
+            ));
+            return Ok(Outcome::default());
         }
-        self.yank(explicit_count.unwrap_or(1))
+        if self.on_steps() && self.has_pattern_multi_selection() {
+            return self.copy_active_pattern_multi_selection();
+        }
+        self.yank(1)
     }
 
     fn copy_active_pattern_multi_selection(&mut self) -> Result<Outcome> {
         if self.has_pattern_notes_multi_selection() {
             let (span, anchor_midi, voices) = self.build_selected_notes_box_clip()?;
             let count = voices.len();
-            self.workspace.clipboard = Some(Clip::NotesBox {
+            self.workspace.copy(Clip::NotesBox {
                 span,
                 anchor_midi,
                 voices,
             });
-            self.status = format!(
-                "Copied {count} note{} ({span} step{}) · Cmd/Ctrl+V pastes",
+            self.copied(format!(
+                "Copied {count} note{} ({span} step{})",
                 if count == 1 { "" } else { "s" },
                 if span == 1 { "" } else { "s" }
-            );
+            ));
             return Ok(Outcome::default());
         }
         if let Some((s0, s1)) = self.workspace.pattern_selection().step_range {
@@ -156,33 +141,28 @@ impl App {
             let total = self.current_take().map_or(0, |t| t.bars() as usize);
             if total > 0 {
                 self.session.select_take_range(0, total - 1, total);
-                self.status = format!("Selected all {total} take bars");
+                self.feedback
+                    .show(format!("Selected all {total} take bars"));
             }
             return Ok(Outcome::default());
         }
         if self.pattern_canvas_focused() {
             self.select_all_pattern_visual()?;
             if self.has_pattern_multi_selection() {
-                let saved_status = self.status.clone();
+                let saved_status = self.feedback.suspend();
                 let _ = self.copy_active_pattern_multi_selection();
-                self.status = saved_status;
+                self.feedback.restore(saved_status);
             }
             return Ok(Outcome::default());
         }
         if self.on_placements() {
             self.select_all_arrange_visual();
-            if !self
-                .workspace
-                .view()
-                .arrange_selection
-                .selected_placements
-                .is_empty()
-            {
-                let saved_status = self.status.clone();
+            if self.arrange_selection().has_placements() {
+                let saved_status = self.feedback.suspend();
                 if let Ok((span_steps, items)) = self.build_selected_placements_clip() {
-                    self.workspace.clipboard = Some(Clip::Placements { span_steps, items });
+                    self.workspace.copy(Clip::Placements { span_steps, items });
                 }
-                self.status = saved_status;
+                self.feedback.restore(saved_status);
             }
             return Ok(Outcome::default());
         }
@@ -206,13 +186,13 @@ impl App {
             let name = self
                 .node(placement.node)
                 .map_or_else(|| "placement".into(), Node::display_name);
-            self.workspace.clipboard = Some(Clip::Placement(placement.clone()));
-            self.status = format!("Copied {name} · Cmd/Ctrl+V pastes");
+            self.workspace.copy(Clip::Placement(placement.clone()));
+            self.copied(format!("Copied {name}"));
             return Ok(Outcome::default());
         }
         ensure!(
             self.on_steps(),
-            "Cmd/Ctrl+C copies a placement in Arrange or steps/hits/values in Pattern"
+            "Select a placement in Score or steps in the Material Rack to copy"
         );
         self.copy_steps(self.cursor(), span)
     }
@@ -234,8 +214,8 @@ impl App {
                     _ => bail!("Expected note step in placement scope"),
                 }
             }
-            self.workspace.clipboard = Some(Clip::Notes(steps));
-            self.status = format_notes_yank_status(start, take);
+            self.workspace.copy(Clip::Notes(steps));
+            self.copied(format_notes_yank_status(start, take));
             return Ok(Outcome::default());
         }
 
@@ -253,8 +233,8 @@ impl App {
                         _ => bail!("Expected note step"),
                     }
                 }
-                self.workspace.clipboard = Some(Clip::Notes(steps));
-                self.status = format_notes_yank_status(start, take);
+                self.workspace.copy(Clip::Notes(steps));
+                self.copied(format_notes_yank_status(start, take));
             }
             NodeType::Rhythm => {
                 let mut hits = Vec::with_capacity(take);
@@ -265,16 +245,16 @@ impl App {
                     }
                 }
                 let active_count = hits.iter().filter(|&&on| on).count();
-                self.workspace.clipboard = Some(Clip::Rhythm(hits));
-                self.status = if take == 1 {
+                self.workspace.copy(Clip::Rhythm(hits));
+                self.copied(if take == 1 {
                     format!(
-                        "Copied rhythm step {} ({}) · Cmd/Ctrl+V pastes",
+                        "Copied rhythm step {} ({})",
                         start + 1,
                         if active_count > 0 { "hit" } else { "rest" }
                     )
                 } else {
-                    format!("Copied {take} rhythm steps ({active_count} hits) · Cmd/Ctrl+V pastes")
-                };
+                    format!("Copied {take} rhythm steps ({active_count} hits)")
+                });
             }
             NodeType::Values(unit) => {
                 let span_u32 = take as u32;
@@ -318,19 +298,19 @@ impl App {
                     sampled
                 };
                 let count_pts = points.len();
-                self.workspace.clipboard = Some(Clip::Values {
+                self.workspace.copy(Clip::Values {
                     unit,
                     span: span_u32,
                     points,
                 });
-                self.status = if take == 1 {
-                    format!("Copied value at step {} · Cmd/Ctrl+V pastes", start + 1)
+                self.copied(if take == 1 {
+                    format!("Copied value at step {}", start + 1)
                 } else {
                     format!(
-                        "Copied {count_pts} value point{} ({take} steps) · Cmd/Ctrl+V pastes",
+                        "Copied {count_pts} value point{} ({take} steps)",
                         if count_pts == 1 { "" } else { "s" }
                     )
-                };
+                });
             }
         }
         Ok(Outcome::default())
@@ -339,9 +319,8 @@ impl App {
     pub(super) fn paste(&mut self, after: bool) -> Result<Outcome> {
         let clip = self
             .workspace
-            .clipboard
-            .clone()
-            .context("Nothing copied · Cmd/Ctrl+C copies a placement or steps/hits/values")?;
+            .copied_material()
+            .context("Nothing copied · copy a placement or material steps first")?;
         match clip {
             Clip::Placement(mut placement) => {
                 ensure!(self.on_placements(), "Paste placements in Arrange");
@@ -394,8 +373,7 @@ impl App {
                     )
                 };
                 let out = self.commit_material(edits, label)?;
-                self.workspace.arrange_mut().step = start;
-                self.select_at_cursor();
+                self.move_score_cursor(None, start);
                 Ok(out)
             }
             Clip::Placements { span_steps, items } => {
@@ -407,9 +385,9 @@ impl App {
                     .and_then(|lid| project.lanes.iter().position(|l| l.id == lid))
                     .unwrap_or(0);
                 let target_step = if after && self.has_arrange_multi_selection() {
-                    self.workspace.view().arrange_selection.box_steps.map_or(
+                    self.arrange_selection().bounds().map_or(
                         self.workspace.arrange().step.saturating_add(span_steps),
-                        |(s0, _)| s0.saturating_add(span_steps),
+                        |(_, (s0, _))| s0.saturating_add(span_steps),
                     )
                 } else {
                     self.workspace.arrange().step

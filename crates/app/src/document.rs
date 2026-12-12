@@ -826,7 +826,7 @@ impl App {
                 relative.to_string_lossy().replace('\\', "/")
             ))
         } else if !explicit_relative {
-            if let Some(label) = self.assets.library.catalog_label_for(&resolved) {
+            if let Some(label) = self.assets.sample_label(&resolved) {
                 Some(label)
             } else {
                 relative_path(parent, &resolved)
@@ -1462,7 +1462,7 @@ impl App {
                 .iter()
                 .position(|&(t, _)| t == target)
             {
-                self.workspace.view_mut().mixer_slot = MixerSlot::Send(new_idx);
+                self.set_mixer_slot(MixerSlot::Send(new_idx));
             }
         }
         if focused_detail_send {
@@ -1471,7 +1471,7 @@ impl App {
                 .iter()
                 .position(|c| matches!(c.target, ControlTarget::Param(a) if a == address))
             {
-                self.workspace.set_control_cursor(new_idx);
+                self.set_control_cursor(new_idx);
             }
         }
         Ok(out)
@@ -1513,18 +1513,20 @@ impl App {
         let previous = self.doc.project().clone();
         let prepared = self.doc.prepare(&edits)?;
         let next = &prepared.project;
+        let suspend =
+            follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits);
         let live = (next != self.doc.project())
             .then(|| {
                 self.session
-                    .prepare_song(&self.doc, next, edits.clone(), live_boundary, &label)
+                    .prepare_song(&self.doc, next, edits, live_boundary, &label)
             })
             .transpose()?;
         // Point entry returns to the edit cursor even when the value is unchanged.
-        if follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits) {
+        if suspend {
             self.suspend_follow();
         }
         let Some(live) = live else {
-            self.status = label;
+            self.feedback.show(label);
             return Ok(preview);
         };
         let samples_changed = sample_bindings_changed(&previous, next);
@@ -1533,12 +1535,11 @@ impl App {
         self.session.publish_song(live, &label);
         self.workspace
             .rebind_materials(&previous, self.doc.project());
-        self.workspace.last_edit = Some(edits);
         if samples_changed {
             self.sync_loaded_samples();
         }
         self.normalize_focus();
-        self.status = label;
+        self.feedback.show(label);
         let mut out = Outcome {
             changed: true,
             samples_changed,
@@ -1557,7 +1558,8 @@ impl App {
     /// releases held keyboard and MIDI notes, and stops transport/audition.
     pub fn shutdown(&mut self) -> Outcome {
         if let Err(error) = self.finish_active_take() {
-            self.status = format!("Take save error on exit: {error:#}");
+            self.feedback
+                .show(format!("Take save error on exit: {error:#}"));
         }
         let mut out = self.release_all_notes();
         self.session.set_playing(false);
@@ -1573,7 +1575,7 @@ impl App {
         self.end_pointer_drag();
         self.refresh_catalogs(state::CatalogRefresh::Project);
         if invalidate_cache {
-            self.assets.library.invalidate_decoded_cache();
+            self.assets.invalidate_samples();
         }
         self.sync_loaded_samples();
         self.session
@@ -1597,11 +1599,13 @@ impl App {
         let mut preview = self.cancel_active_preview_browser()?;
         self.session.end_growth();
         let Some(peeked) = self.doc.peek_step(step) else {
-            self.status = match step {
-                HistoryStep::Undo => "Nothing to undo",
-                HistoryStep::Redo => "Nothing to redo",
-            }
-            .into();
+            self.feedback.show(
+                match step {
+                    HistoryStep::Undo => "Nothing to undo",
+                    HistoryStep::Redo => "Nothing to redo",
+                }
+                .into(),
+            );
             return Ok(preview);
         };
         let boundary = peeked.identity() != self.doc.identity();
@@ -1614,11 +1618,13 @@ impl App {
             self.finish_active_take()?;
         }
         let (boundary_out, samples_changed) = self.restore_history(step)?;
-        self.status = match step {
-            HistoryStep::Undo => "Undid one musical transaction",
-            HistoryStep::Redo => "Redid one musical transaction",
-        }
-        .into();
+        self.feedback.show(
+            match step {
+                HistoryStep::Undo => "Undid one musical transaction",
+                HistoryStep::Redo => "Redid one musical transaction",
+            }
+            .into(),
+        );
         if let Some(mut replaced) = boundary_out {
             if cancel_rec.recording_command.is_some() {
                 replaced.recording_command = cancel_rec.recording_command;
@@ -1705,7 +1711,8 @@ impl App {
             self.select_at_cursor();
         }
         self.refresh_audio()?;
-        self.status = "Recovered unsaved changes · Ctrl+s saves to disk · u reverts".into();
+        self.feedback
+            .show("Recovered unsaved changes · Save to keep or undo to revert".into());
         Ok(())
     }
 
@@ -1728,12 +1735,14 @@ impl App {
         if cancel_rec.recording_command.is_some() {
             out.recording_command = cancel_rec.recording_command;
         }
-        self.status = if is_new {
-            "New material workspace"
-        } else {
-            "Opened retained definitions and relationships"
-        }
-        .into();
+        self.feedback.show(
+            if is_new {
+                "New material workspace"
+            } else {
+                "Opened retained definitions and relationships"
+            }
+            .into(),
+        );
         Ok(out)
     }
 }

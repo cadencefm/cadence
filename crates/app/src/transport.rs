@@ -59,7 +59,7 @@ impl App {
         let segment = Segment::new(now, song, None, self.end_rule());
         self.session.replace_timeline(segment, "song");
         self.refresh_audio()?;
-        self.status = "Playing the song".into();
+        self.feedback.show("Playing the song".into());
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -74,7 +74,7 @@ impl App {
         } else {
             Outcome::default()
         };
-        self.status = "Cleared loop points".into();
+        self.feedback.show("Cleared loop points".into());
         Ok(out)
     }
 
@@ -113,7 +113,7 @@ impl App {
             );
             self.session.replace_timeline(segment, "loop");
             self.refresh_audio()?;
-            self.status = label;
+            self.feedback.show(label);
             return Ok(Outcome {
                 changed: true,
                 ..Outcome::default()
@@ -131,7 +131,8 @@ impl App {
         let landed = self.session.land_due();
         self.describe_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label, pending_id);
+        self.feedback
+            .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -161,14 +162,14 @@ impl App {
 
     pub(super) fn set_end_rule(&mut self, end: EndRule) -> Result<Outcome> {
         self.commit_edit(Edit::SetEndRule { end })?;
-        self.status = format!(
+        self.feedback.show(format!(
             "At the end the song will {}",
             match end {
                 EndRule::Loop => "loop to the start",
                 EndRule::Stop => "stop",
                 EndRule::Continue => "keep playing",
             }
-        );
+        ));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()

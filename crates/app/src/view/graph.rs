@@ -236,19 +236,20 @@ fn target_matches_param_dst(project: &Project, target: GraphTarget, address: Par
     }
 }
 
-impl App {
+impl GraphTarget {
     /// Return the ordered columns of `GraphTarget`s (5 columns normally, 6 with `MACROS` when configured).
-    pub(crate) fn graph_target_columns(&self) -> Vec<Vec<GraphTarget>> {
-        let project = self.project();
-        let pointers = project.pointer_counts();
+    pub(crate) fn columns(project: &Project) -> Vec<Vec<Self>> {
+        Self::columns_with(project, &project.pointer_counts())
+    }
+
+    fn columns_with(project: &Project, pointers: &HashMap<Id, usize>) -> Vec<Vec<Self>> {
         let mut sources = Vec::new();
         let mut derived = Vec::new();
         for node in &project.nodes {
-            if !is_visible_node(project, &pointers, node.id) {
+            if !is_visible_node(project, pointers, node.id) {
                 continue;
             }
-            let (visible_inputs, _) = visible_upstream_inputs(project, &pointers, node.id);
-            if visible_inputs.is_empty() && node.body.sources().is_empty() {
+            if node.body.main_source().is_none() {
                 sources.push(GraphTarget::Node(node.id));
             } else {
                 derived.push(GraphTarget::Node(node.id));
@@ -287,9 +288,11 @@ impl App {
             vec![sources, derived, lanes, macros, voice_racks, buses_master]
         }
     }
+}
 
+impl App {
     pub(crate) fn selected_graph_target(&self) -> Option<GraphTarget> {
-        let cols = self.graph_target_columns();
+        let cols = GraphTarget::columns(self.project());
         let (col, row) = self.workspace.graph().signal().resolve(&cols);
         cols.get(col)?.get(row).copied()
     }
@@ -320,7 +323,7 @@ impl App {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
-        let raw_cols = self.graph_target_columns();
+        let raw_cols = GraphTarget::columns_with(project, &pointers);
 
         // Map every GraphTarget -> (col, row, color_index).
         let mut pos_map: HashMap<GraphTarget, (usize, usize, usize)> = HashMap::new();
@@ -512,25 +515,14 @@ impl App {
     /// Seed both Signal Graph and Composition Graph cursors from the currently active global selection
     /// (so entering `Song Map` immediately illuminates the active signal/material chain).
     pub(crate) fn sync_graph_cursors_from_selection(&mut self, tile: crate::layout::TileId) {
-        let sig_cols = self.graph_target_columns();
-        if let Some((c, r)) = self.resolve_signal_follow_cell(&sig_cols) {
-            self.workspace.graph_at_mut(Some(tile)).reveal_signal(c, r);
-        }
-        let comp_cols = self.composition_columns();
-        if let Some((c, r)) = self.resolve_composition_follow_cell(&comp_cols) {
-            self.workspace
-                .graph_at_mut(Some(tile))
-                .reveal_composition(c, r);
-        }
+        let signal = self.resolve_signal_follow_cell(&GraphTarget::columns(self.project()));
+        let composition = self
+            .resolve_composition_follow_cell(&super::CompositionTarget::columns(self.project()));
+        self.workspace.seed_graph_cursors(tile, signal, composition);
     }
 
     fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
-        let find_target = |needle: GraphTarget| -> Option<(usize, usize)> {
-            raw_cols
-                .iter()
-                .enumerate()
-                .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
-        };
+        let find_target = |needle| crate::workspace::GraphPage::locate(raw_cols, needle);
         let focused_kind = self.layout().focused().map(|d| d.kind);
         let primary = match focused_kind {
             Some(crate::layout::DeckKind::Pattern) => self
@@ -544,7 +536,7 @@ impl App {
                 _ => None,
             },
             Some(crate::layout::DeckKind::Macros) => {
-                find_target(GraphTarget::Macro(self.workspace.view().macro_cursor as u8))
+                find_target(GraphTarget::Macro(self.macro_ui().slot()))
             }
             Some(crate::layout::DeckKind::Arrange) => self
                 .selected_lane()
@@ -567,7 +559,7 @@ impl App {
         &self,
         snapshot: &AudioSnapshot,
         follow_selection: bool,
-        page: &crate::layout::GraphPage,
+        page: &crate::workspace::GraphPage,
     ) -> GraphDeckView {
         let project = self.project();
         let SignalGraphTopology {

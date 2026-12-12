@@ -1,7 +1,7 @@
 //! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
 mod assets;
 pub use assets::AssetCatalogs;
-pub(crate) use assets::{CatalogRefresh, ZoneSamples};
+pub(crate) use assets::{CatalogRefresh, SampleIntent, SampleRequest, ZoneSamples};
 mod help;
 mod settings;
 pub(crate) use help::HelpAction;
@@ -10,15 +10,11 @@ pub use settings::SettingsUiState;
 pub(crate) use settings::{SettingsAction, SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
 
 use crate::{
-    arrangement, browser, file_hub, groove_browser, overrides, palette, picker, preset_browser,
-    radial, song_props, value_editor, ArrangeView, ConfirmAction, MixerSlot, Navigation,
-    PropertySheet, RackTab, WorkflowDraft,
+    browser, file_hub, groove_browser, overrides, palette, picker, preset_browser, radial,
+    song_props, value_editor, ConfirmAction, MixerSlot, Navigation, PropertySheet, WorkflowDraft,
 };
-use cadence_core::arrangement_view::EventKey;
-use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 /// Minimum and maximum vertical row-height zoom for the Arrange deck.
@@ -115,8 +111,8 @@ impl ActiveOverlay {
 pub(crate) struct OverlayStack {
     stack: Vec<ActiveOverlay>,
     pending_confirm: Option<ConfirmAction>,
-    pub(crate) settings: SettingsUiState,
-    pub(crate) help: HelpUiState,
+    settings: SettingsUiState,
+    help: HelpUiState,
 }
 
 /// Modal handlers may only borrow or consume their own topmost frame.
@@ -149,7 +145,97 @@ macro_rules! boxed_overlay {
     };
 }
 
+/// An overlay can finish locally or require a coordinated session operation.
+pub(crate) enum Dismissal {
+    Done,
+    CancelPreview,
+    CloseBrowser,
+    RestoreWorkflow,
+    RestoreSearch,
+    StopAudition,
+    RestorePrompt,
+    ReleaseNotes,
+}
+
 impl OverlayStack {
+    pub(crate) fn dismiss(&mut self) -> Dismissal {
+        use ActiveOverlay::*;
+        match self.top() {
+            None => return Dismissal::Done,
+            Some(PresetBrowser(_) | GrooveBrowser(_)) => return Dismissal::CancelPreview,
+            Some(Browser(_)) => return Dismissal::CloseBrowser,
+            Some(Properties(_)) => return Dismissal::RestoreWorkflow,
+            Some(Search { .. }) => return Dismissal::RestoreSearch,
+            Some(Picker(_)) => {
+                self.take_picker();
+                return Dismissal::StopAudition;
+            }
+            Some(Radial(_)) => {
+                self.close_radial();
+                return Dismissal::RestorePrompt;
+            }
+            Some(FileHub(_)) => self.clear_pending_confirm(),
+            Some(Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
+                self.help.clear_search();
+            }
+            Some(Settings) => {
+                self.settings.clear_editing();
+            }
+            Some(Confirm(_) | ArrangementInspect) => {
+                self.pop();
+                return Dismissal::ReleaseNotes;
+            }
+            Some(Card { .. } | SongProperties(_) | Palette(_) | ValueInput(_)) => {}
+        }
+        self.pop();
+        Dismissal::Done
+    }
+
+    pub(crate) fn follow_cursor(&mut self) {
+        match self.top_mut() {
+            Some(ActiveOverlay::Settings) => self.settings.follow_cursor(),
+            Some(ActiveOverlay::SongProperties(sheet)) => sheet.scroll_offset = None,
+            Some(ActiveOverlay::FileHub(hub)) => hub.scroll_offset = None,
+            Some(ActiveOverlay::Palette(palette)) => palette.list.scroll_offset = None,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn edit_search(&mut self, key: crate::KeyEvent) -> crate::input::SearchInput {
+        match self.top_mut() {
+            Some(ActiveOverlay::Search { query, .. }) => query.edit(key),
+            _ => crate::input::SearchInput::Ignore,
+        }
+    }
+
+    pub(crate) fn close_properties(&mut self) {
+        self.stack
+            .pop_if(|sheet| matches!(sheet, ActiveOverlay::Properties(_)));
+    }
+
+    pub(crate) fn close_song_properties(&mut self) {
+        self.stack
+            .pop_if(|sheet| matches!(sheet, ActiveOverlay::SongProperties(_)));
+    }
+
+    pub(crate) fn close_inspection(&mut self) {
+        self.stack
+            .pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
+    }
+
+    pub(crate) fn close_file_hub(&mut self) {
+        if self.take_file_hub().is_some() {
+            self.clear_pending_confirm();
+        }
+    }
+
+    pub(crate) fn help(&self) -> &HelpUiState {
+        &self.help
+    }
+
     boxed_overlay!(Picker, picker::Picker, picker, picker_mut, take_picker);
     boxed_overlay!(
         Browser,
@@ -232,12 +318,12 @@ impl OverlayStack {
     }
 
     #[inline]
-    pub(crate) fn top_mut(&mut self) -> Option<&mut ActiveOverlay> {
+    fn top_mut(&mut self) -> Option<&mut ActiveOverlay> {
         self.stack.last_mut()
     }
 
     #[inline]
-    pub(crate) fn pop(&mut self) -> Option<ActiveOverlay> {
+    fn pop(&mut self) -> Option<ActiveOverlay> {
         self.stack.pop()
     }
 
@@ -281,11 +367,12 @@ impl OverlayStack {
     }
 
     /// Open or re-anchor a Capsule Radial (`;`, `Right-Click`, `g`, `t`, `z`, `v`, `Stage`, `Interpolation`).
-    pub(crate) fn open_radial(&mut self, radial_overlay: ActiveOverlay) {
+    pub(crate) fn open_radial(&mut self, radial_overlay: radial::RadialMenuState) {
         if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
             self.stack.pop();
         }
-        self.stack.push(radial_overlay);
+        self.stack
+            .push(ActiveOverlay::Radial(Box::new(radial_overlay)));
     }
 
     pub(crate) fn close_radial(&mut self) {
@@ -441,12 +528,11 @@ impl OverlayStack {
         }
     }
 
-    /// Find `FileHubState` anywhere on the stack (e.g. when `PresetBrowser` or `Confirm` is stacked).
-    pub(crate) fn any_file_hub_mut(&mut self) -> Option<&mut file_hub::FileHubState> {
-        self.stack.iter_mut().rev().find_map(|o| match o {
-            ActiveOverlay::FileHub(h) => Some(&mut **h),
+    pub(crate) fn finish_file_hub(&mut self, dispatch: file_hub::FileHubDispatch) {
+        dispatch.restore(self.stack.iter_mut().filter_map(|frame| match frame {
+            ActiveOverlay::FileHub(hub) => Some(hub.as_mut()),
             _ => None,
-        })
+        }));
     }
 
     pub(crate) fn song_props(&self) -> Option<&song_props::SongPropertiesState> {
@@ -682,251 +768,9 @@ impl SampleToolbarField {
     }
 }
 
-/// Dedicated Sample / Waveform deck (`gw`) viewport, slicing analysis parameters, and edit cursor.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SampleDeckUiState {
-    pub cursor_frame: usize,
-    /// Horizontal waveform zoom (`1.0` = full sample, up to `128.0` = fine sample inspection).
-    pub zoom: f32,
-    /// Vertical waveform amplitude magnification (`0.5..=4.0`, default `1.0`).
-    pub v_zoom: f32,
-    /// Leftmost visible frame index for smooth horizontal scrolloff.
-    pub view_start_frame: usize,
-    /// True when `view_start_frame` clamps around `cursor_frame`; `false` during free viewport pan.
-    pub view_follow_cursor: bool,
-    /// Transient detector sensitivity (`0.0..=1.0`, higher detects softer hits).
-    pub sensitivity: f32,
-    /// Refractory gap in milliseconds, bounded by the transient detector.
-    pub min_gap_ms: f32,
-    /// Equal-grid slice count (`2..=32`).
-    pub grid_divisions: usize,
-    /// Snap new/adjusted crop, loop, and slice boundaries to nearest zero-crossing.
-    pub snap_zero: bool,
-    /// Active bottom-toolbar control (`j`/`k` cycles).
-    pub toolbar_field: SampleToolbarField,
-    /// Last projected `(rack, zone, module)` target so switching targets resets zoom/cursor cleanly.
-    pub last_target: Option<(Id, u16, u16)>,
-}
-
-impl Default for SampleDeckUiState {
-    fn default() -> Self {
-        Self {
-            cursor_frame: 0,
-            zoom: 1.0,
-            v_zoom: 1.0,
-            view_start_frame: 0,
-            view_follow_cursor: true,
-            sensitivity: 0.55,
-            min_gap_ms: 50.0,
-            grid_divisions: 8,
-            snap_zero: true,
-            toolbar_field: SampleToolbarField::Cursor,
-            last_target: None,
-        }
-    }
-}
-
-/// Sound Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection/zoom.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RackUiState {
-    chain_focus: crate::RackChainFocus,
-    pub tab: RackTab,
-    pub panel_slot: usize,
-    pub strip_scroll: usize,
-    pub zone_cursor: usize,
-    /// Multi-zone kits on `Panel`: show Zone Macro Card Grid instead of the active Zone's Macro Circuit.
-    pub kit_grid: bool,
-    pub patchbay_col: usize,
-    pub patchbay_row: usize,
-    pub patchbay_col_scroll: Option<usize>,
-    pub patchbay_row_scroll: Option<usize>,
-    pub patchbay_cable_id: Option<u16>,
-    pub patchbay_zoom: f32,
-    pub patchbay_v_zoom: f32,
-}
-
-impl RackUiState {
-    pub(crate) fn chain_focus(&self) -> crate::RackChainFocus {
-        self.chain_focus
-    }
-
-    pub(crate) fn select_tab(&mut self, tab: RackTab) {
-        self.tab = tab;
-        self.chain_focus = crate::RackChainFocus::Overview;
-    }
-
-    pub(crate) fn select_panel_slot(&mut self, slot: usize) {
-        self.panel_slot = slot;
-        self.kit_grid = false;
-        self.chain_focus = crate::RackChainFocus::Overview;
-    }
-
-    pub(crate) fn select_chain_stage(
-        &mut self,
-        rack: &cadence_core::mixer::Rack,
-        stage: crate::RackChainFocus,
-    ) -> bool {
-        if !stage.belongs_to(rack) {
-            return false;
-        }
-        self.chain_focus = stage;
-        true
-    }
-
-    pub(crate) fn repair_chain_stage(&mut self, rack: &cadence_core::mixer::Rack) -> bool {
-        if self.chain_focus.belongs_to(rack) {
-            return false;
-        }
-        self.chain_focus = crate::RackChainFocus::Overview;
-        true
-    }
-
-    pub(crate) fn reset_for_retarget(&mut self) {
-        self.chain_focus = crate::RackChainFocus::Overview;
-        self.panel_slot = 0;
-        self.strip_scroll = 0;
-        self.zone_cursor = 0;
-        self.patchbay_cable_id = None;
-        self.patchbay_col_scroll = None;
-        self.patchbay_row_scroll = None;
-    }
-}
-
-impl Default for RackUiState {
-    fn default() -> Self {
-        Self {
-            chain_focus: crate::RackChainFocus::Overview,
-            tab: RackTab::default(),
-            panel_slot: 0,
-            strip_scroll: 0,
-            zone_cursor: 0,
-            kit_grid: false,
-            patchbay_col: 0,
-            patchbay_row: 0,
-            patchbay_col_scroll: None,
-            patchbay_row_scroll: None,
-            patchbay_cable_id: None,
-            patchbay_zoom: 1.0,
-            patchbay_v_zoom: 1.0,
-        }
-    }
-}
-
-/// Revision-keyed memoization cache for 16-bin Arrange placement micro-density envelopes.
-#[derive(Default)]
-pub(crate) struct PlacementDensityCache {
-    pub revision: Option<u64>,
-    pub entries: HashMap<(Id, u32), crate::view::PlacementDensityBins>,
-}
-
-/// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
-pub struct ArrangeUiState {
-    pub view: ArrangeView,
-    pub step: u32,
-    pub event: Option<EventKey>,
-    /// Parked pitch-bank anchor; observed transport never changes it.
-    pub pitch_anchor: Option<u8>,
-    pub(crate) pitch_lane: Option<Id>,
-    pub(crate) source_cursor: usize,
-    /// Decoupled scroll offset inside `ArrangementInspect` (`EventInspection`).
-    pub inspect_scroll_offset: Option<usize>,
-    /// Shared Voice Racks whose multiple Arrange lanes are currently folded into one row.
-    pub folded_racks: BTreeSet<Id>,
-    pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
-    pub(crate) density_cache: RefCell<PlacementDensityCache>,
-}
-
-impl ArrangeUiState {
-    pub(crate) fn new(selected_lane: Option<Id>) -> Self {
-        Self {
-            view: ArrangeView::Placements,
-            step: 0,
-            event: None,
-            pitch_anchor: None,
-            pitch_lane: selected_lane,
-            source_cursor: 0,
-            inspect_scroll_offset: None,
-            folded_racks: BTreeSet::new(),
-            inspection_cache: RefCell::new(None),
-            density_cache: RefCell::new(PlacementDensityCache::default()),
-        }
-    }
-}
-
-/// Persistent `Phrase Bloom` Compose Halo & Piano Roll state on Pattern `Notes`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PatternComposeState {
-    /// True when the persistent `Phrase Bloom` 10-petal Compose Halo is active on Pattern `Notes`,
-    /// staying live across note clicks, velocity-stem drags, and lane/material switches until `Esc`.
-    pub active: bool,
-    /// Base duration in `960 PPQ` rational ticks (`240` = 1/16, `480` = 1/8, `320` = 1/12T, `960` = 1/4).
-    pub base_dur_ticks: u32,
-    /// Dotted duration multiplier (`× 3 / 2`).
-    pub dotted: bool,
-    /// Active floating `/` Tuplet Subdivision Prompt (`2..=5`).
-    pub tuplet_split_prompt: bool,
-    /// Render pitched ghost capsules from concurrent sibling lanes behind foreground notes.
-    pub ghosts_visible: bool,
-    /// Remembered MIDI pitch anchor (`0..=127`) when chaining across rests or empty steps.
-    pub cursor_midi: u8,
-    /// Fractional sub-step tick offset (`0..240`) anchored to `sub_tick_anchor`.
-    pub sub_tick_offset: u32,
-    /// `(selected_node, cursor_step)` for which `sub_tick_offset` is valid.
-    pub sub_tick_anchor: Option<(Option<Id>, usize)>,
-}
-
-impl Default for PatternComposeState {
-    fn default() -> Self {
-        Self {
-            active: false,
-            base_dur_ticks: cadence_core::music::TICKS_PER_STEP,
-            dotted: false,
-            tuplet_split_prompt: false,
-            ghosts_visible: true,
-            cursor_midi: 60,
-            sub_tick_offset: 0,
-            sub_tick_anchor: None,
-        }
-    }
-}
-
-impl PatternComposeState {
-    #[inline]
-    pub fn effective_dur_ticks(&self) -> u32 {
-        if self.dotted {
-            (self.base_dur_ticks.saturating_mul(3)) / 2
-        } else {
-            self.base_dur_ticks
-        }
-    }
-
-    #[inline]
-    pub fn sub_ticks_for(&self, node: Option<Id>, step: usize) -> u32 {
-        if self.sub_tick_anchor == Some((node, step)) {
-            self.sub_tick_offset
-                .min(cadence_core::music::TICKS_PER_STEP - 1)
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    pub fn set_sub_ticks(&mut self, node: Option<Id>, step: usize, sub_ticks: u32) {
-        if sub_ticks == 0 {
-            self.sub_tick_offset = 0;
-            self.sub_tick_anchor = None;
-        } else {
-            self.sub_tick_offset = sub_ticks.min(cadence_core::music::TICKS_PER_STEP - 1);
-            self.sub_tick_anchor = Some((node, step));
-        }
-    }
-}
-
 /// Deck-level view/cursor/zoom parameters and workspace chrome visibility flags.
 #[derive(Clone, Debug)]
 pub struct ViewState {
-    /// Persistent `Phrase Bloom` Compose Halo & Piano Roll visual state on Pattern `Notes`.
-    pub pattern_compose: PatternComposeState,
     /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
     pub mixer_slot: MixerSlot,
     /// Number of scrollable bank channel strips visible in the current Mixer viewport, supplied by the frontend.
@@ -945,49 +789,16 @@ pub struct ViewState {
     pub mixer_hovered_chip_scroll: Option<(RackRef, usize)>,
     /// Last rack whose Mixer detail stack was synced, so switching racks resets detail scroll cleanly.
     pub mixer_detail_rack: Option<RackRef>,
-    /// Remembers whether the last direct Bank focus/search targeted Material (`true`) vs Launch (`false`)
-    /// solely as a fallback when no pointer cursor hovers a specific Bank sub-pane.
-    pub bank_material_active: bool,
-    pub bank_lane_idx: usize,
-    pub bank_launch_idx: usize,
-    /// Top visible row index in `BANK · SECTIONS` when sections overflow multiple rows.
-    pub bank_section_scroll: usize,
-    pub bank_section_follow_active: bool,
-    /// Leftmost visible part card offset in `BANK · LAUNCH` during horizontal pan.
-    pub bank_part_scroll: usize,
-    pub bank_part_follow_selection: bool,
-    /// Stable top visible row index in `BANK · MATERIAL` (never recentered on mouse click).
-    pub bank_material_scroll: usize,
-    /// True when keyboard cursor movement should edge-scroll `bank_material_scroll` to keep selection visible.
-    pub bank_material_follow_selection: bool,
-    /// Stable top visible lane row index in `BANK · LAUNCH` (never recentered on mouse click).
-    pub bank_lane_scroll: usize,
-    /// True when keyboard cursor movement should edge-scroll `bank_lane_scroll` to keep selection visible.
-    pub bank_lane_follow_selection: bool,
-    /// Visible row capacities reported by the active Bank pane geometry for jump-free wheel clamping.
-    pub bank_lane_rows: Option<usize>,
-    pub bank_material_rows: Option<usize>,
-    /// Selected macro slot (`0..8`) in the Project Macros Deck.
-    pub macro_cursor: usize,
-    /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
-    pub macro_binding_cursor: Option<usize>,
-    /// Decoupled horizontal Macro strip scroll offset (`None` follows `macro_cursor`).
-    pub macro_strip_scroll: Option<usize>,
-    /// Decoupled vertical Macro bindings list scroll offset (`None` follows `macro_binding_cursor`).
-    pub macro_binding_scroll: Option<usize>,
     /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
     pub hovered: Option<crate::pointer::HoveredContext>,
     /// Suppresses stale cross-deck pointer hover after an explicit deck/pane focus switch (`1..5`, `Tab`, `G` Pie)
     /// until the mouse cursor physically moves again (`PointerEvent::Move`) or clicks.
     pub hover_suppressed_until_move: bool,
-    /// Multi-placement / cell box selection state on the Arrange deck.
-    pub arrange_selection: crate::selection::ArrangeSelection,
 }
 
 impl Default for ViewState {
     fn default() -> Self {
         Self {
-            pattern_compose: PatternComposeState::default(),
             mixer_slot: MixerSlot::Fader,
             mixer_page_size: 4,
             mixer_detail_rows: 3,
@@ -997,26 +808,8 @@ impl Default for ViewState {
             mixer_detail_follow_selection: true,
             mixer_hovered_chip_scroll: None,
             mixer_detail_rack: None,
-            bank_material_active: false,
-            bank_lane_idx: 0,
-            bank_launch_idx: 0,
-            bank_section_scroll: 0,
-            bank_section_follow_active: true,
-            bank_part_scroll: 0,
-            bank_part_follow_selection: true,
-            bank_material_scroll: 0,
-            bank_material_follow_selection: true,
-            bank_lane_scroll: 0,
-            bank_lane_follow_selection: true,
-            bank_lane_rows: None,
-            bank_material_rows: None,
-            macro_cursor: 0,
-            macro_binding_cursor: None,
-            macro_strip_scroll: None,
-            macro_binding_scroll: None,
             hovered: None,
             hover_suppressed_until_move: false,
-            arrange_selection: crate::selection::ArrangeSelection::default(),
         }
     }
 }

@@ -139,7 +139,7 @@ impl App {
         timing.launch = boundary;
         let label = boundary.label(self.doc.project());
         let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.status = format!("Launch quantize → {label}");
+        self.feedback.show(format!("Launch quantize → {label}"));
         Ok(out)
     }
 
@@ -162,7 +162,7 @@ impl App {
             EditTiming::Launch => "Follow Launch Quantize",
         };
         let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.status = format!("Live edit timing → {label}");
+        self.feedback.show(format!("Live edit timing → {label}"));
         Ok(out)
     }
 
@@ -172,10 +172,10 @@ impl App {
         let next = (timing.late_tolerance_steps as isize + delta).clamp(0, max) as u32;
         timing.late_tolerance_steps = next;
         let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.status = format!(
+        self.feedback.show(format!(
             "Late boundary tolerance → {next} step{}",
             if next == 1 { "" } else { "s" }
-        );
+        ));
         Ok(out)
     }
 
@@ -203,11 +203,11 @@ impl App {
         }
         let labels: Vec<_> = landed.iter().map(|l| l.label.clone()).collect();
         let landed_at = landed.last().map_or(0, |l| l.at);
-        self.status = format!(
+        self.feedback.show(format!(
             "Landed at {} · {}",
             self.transport_step_position_label(landed_at),
             summarize_change_labels(&labels)
-        );
+        ));
     }
 
     /// Propagate a live-flag change. Lane mutes/solos land on the boundary when
@@ -259,15 +259,15 @@ impl App {
     fn set_live_flags(&mut self, next: LiveFlags, label: String) -> Result<Outcome> {
         let previous = self.doc.flags().clone();
         if !self.doc.set_flags(next)? {
-            self.status = label;
+            self.feedback.show(label);
             return Ok(Outcome::default());
         }
         let boundary = self.doc.project().timing.launch;
         let pending_id = self.live_flags_changed(&previous, boundary, &label)?;
-        self.status = match pending_id {
+        self.feedback.show(match pending_id {
             Some(id) => self.describe_landing(&label, id),
             None => label,
-        };
+        });
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -320,7 +320,7 @@ impl App {
             .map(|l| l.id)
             .collect();
         if lanes.is_empty() {
-            self.status = label.into();
+            self.feedback.show(label.into());
             return Ok(Outcome::default());
         }
         if self.session.is_staging() {
@@ -390,12 +390,13 @@ impl App {
             );
         }
         if value.is_none() && self.session.performance().live_value(target).is_none() {
-            self.status = "That parameter has no live value".into();
+            self.feedback
+                .show("That parameter has no live value".into());
             return Ok(Outcome::default());
         }
         self.session.ride(target, value, label.clone());
         self.refresh_audio()?;
-        self.status = label;
+        self.feedback.show(label);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -420,11 +421,12 @@ impl App {
             None => match self.release_live_value(target, &name)? {
                 Some(released) => Ok(released),
                 None => {
-                    self.status = if self.doc.project().driver(target).is_some() {
-                        format!("{name} already follows its curve")
-                    } else {
-                        format!("{name} has no live value")
-                    };
+                    self.feedback
+                        .show(if self.doc.project().driver(target).is_some() {
+                            format!("{name} already follows its curve")
+                        } else {
+                            format!("{name} has no live value")
+                        });
                     Ok(Outcome::default())
                 }
             },
@@ -441,7 +443,7 @@ impl App {
             .map(|(target, _)| *target)
             .collect();
         if targets.is_empty() {
-            self.status = "No live values to release".into();
+            self.feedback.show("No live values to release".into());
             return Ok(Outcome::default());
         }
         let count = targets.len();
@@ -449,10 +451,10 @@ impl App {
             self.session.ride(target, None, String::new());
         }
         self.refresh_audio()?;
-        self.status = format!(
+        self.feedback.show(format!(
             "Released {count} live value{} · written/driven values play again",
             if count == 1 { "" } else { "s" }
-        );
+        ));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -480,7 +482,7 @@ impl App {
     pub(crate) fn keep_all_live_values(&mut self, flatten: bool) -> Result<Outcome> {
         let entries: Vec<(ParamRef, f32)> = self.session.performance().live_values().to_vec();
         if entries.is_empty() {
-            self.status = "No live values to keep".into();
+            self.feedback.show("No live values to keep".into());
             return Ok(Outcome::default());
         }
         self.keep_live_value_entries(entries, flatten)
@@ -638,7 +640,7 @@ impl App {
             }
         }
         self.refresh_audio()?;
-        self.status = summary;
+        self.feedback.show(summary);
         Ok(out)
     }
 
@@ -657,11 +659,8 @@ impl App {
         self.doc.project().validate_address(target)?;
         let formatted = self.format_param_normalized_value(target, value);
         let label = match self.driven_now(target) {
-            Some(driven) => format!(
-                "{name} live at {formatted} over {} · 0 releases",
-                driven.curve
-            ),
-            None => format!("{name} live at {formatted} · 0 releases"),
+            Some(driven) => format!("{name} live at {formatted} over {}", driven.curve),
+            None => format!("{name} live at {formatted}"),
         };
         self.set_live_value(target, Some(value), label)
     }
@@ -781,7 +780,8 @@ impl App {
         let landed = self.session.land_due();
         self.describe_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label, pending_id);
+        self.feedback
+            .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -802,7 +802,7 @@ impl App {
                 .next()
                 .is_some();
         if !has_override {
-            self.status = format!("{name} has no override");
+            self.feedback.show(format!("{name} has no override"));
             return Ok(Outcome::default());
         }
         let at = self.session.performance().boundary(
@@ -815,7 +815,8 @@ impl App {
         let landed = self.session.land_due();
         self.describe_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label, pending_id);
+        self.feedback
+            .show(self.describe_landing(&label, pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -841,7 +842,7 @@ impl App {
                 .map(|l| l.id)
                 .collect();
             if lanes.is_empty() {
-                self.status = "No overrides active".into();
+                self.feedback.show("No overrides active".into());
                 return Ok(Outcome::default());
             }
             let mut out = Outcome::default();
@@ -858,7 +859,7 @@ impl App {
                 .iter()
                 .any(|p| matches!(p.change, Change::Launch { .. } | Change::Release { .. }));
         if !has_overrides {
-            self.status = "No overrides active".into();
+            self.feedback.show("No overrides active".into());
             return Ok(Outcome::default());
         }
         let at = self.session.performance().boundary(
@@ -871,7 +872,8 @@ impl App {
         let landed = self.session.land_due();
         self.describe_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing("Release all", pending_id);
+        self.feedback
+            .show(self.describe_landing("Release all", pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -907,24 +909,25 @@ impl App {
             .last_launch(lane)
             .filter(|e| self.node(e.node).is_some())
             .or_else(|| self.lane(lane).and_then(|l| l.launch.first().copied()))
-            .context("This lane has no launch slots; add one in Bank (G → W)")?;
+            .context("This lane has no launch slots · add one in the Launchpad")?;
         self.launch(lane, entry, at)
     }
 
     pub(super) fn cancel_pending(&mut self, all: bool) -> Result<Outcome> {
         let Some((labels, had_flags)) = self.session.cancel_pending(all) else {
-            self.status = if self.live().pending.is_empty() {
+            self.feedback.show(if self.live().pending.is_empty() {
                 "Nothing pending".into()
             } else {
-                "Pending song edits stay; use Cmd/Ctrl+Z to undo them".into()
-            };
+                "Pending song edits stay · use Undo to remove them".into()
+            });
             return Ok(Outcome::default());
         };
         if had_flags {
             self.sync_flags_from_live()?;
         }
         self.refresh_audio()?;
-        self.status = format!("Cancelled {}", summarize_change_labels(&labels));
+        self.feedback
+            .show(format!("Cancelled {}", summarize_change_labels(&labels)));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -1019,15 +1022,14 @@ impl App {
         self.describe_landed(landed);
         if !self.session.performance().playing {
             if let Some(start_step) = landed_section_start {
-                self.workspace.arrange_mut().step = start_step;
-                self.select_at_cursor();
+                self.move_score_cursor(None, start_step);
                 self.session.seek(at);
                 out.transport
                     .push(cadence_core::runtime::TransportIntent::Seek { step: at });
             }
         }
         self.refresh_audio()?;
-        self.status = if self.session.performance().playing {
+        self.feedback.show(if self.session.performance().playing {
             let bar_map = self.project().bar_map();
             format!(
                 "The staged change lands at {} (in {} beats)",
@@ -1036,7 +1038,7 @@ impl App {
             )
         } else {
             "Applied the staged change".into()
-        };
+        });
         out.changed = true;
         Ok(out)
     }
@@ -1048,25 +1050,23 @@ impl App {
     pub(super) fn start_staging(&mut self) -> Result<Outcome> {
         ensure!(
             !self.session.is_staging(),
-            "Already staging · Alt+Enter fires · Cmd/Ctrl+Z pops · Esc discards"
+            "Already staging · fire or discard the staged changes first"
         );
         self.session.start_staging();
-        self.status =
-            "Staging · launches, releases, mutes, solos & sections collect · S fires · Esc discards"
-                .into();
+        self.feedback.show(
+            "Staging · launches, releases, mutes, solos and section changes will land together"
+                .into(),
+        );
         Ok(Outcome::default())
     }
 
-    /// `S` key in Normal mode (in Jam mode `s` plays C# and `Alt+Enter` manages staging):
-    /// - First `S`: enters staging.
-    /// - Second `S`: fires all staged changes atomically if non-empty,
-    ///   or exits staging cleanly with status `"Exited staging"` if empty.
+    /// Start staging, fire a pending group, or exit an empty group.
     pub(super) fn toggle_stage_key(&mut self) -> Result<Outcome> {
         match self.session.staging() {
             None => self.start_staging(),
             Some([]) => {
                 let out = self.finish_staging(StageChoice::Discard)?;
-                self.status = "Exited staging".into();
+                self.feedback.show("Exited staging".into());
                 Ok(out)
             }
             Some(_) => self.finish_staging(StageChoice::Fire),
@@ -1077,16 +1077,13 @@ impl App {
     pub(super) fn pop_staged(&mut self) -> Result<Outcome> {
         let Some((popped, remaining)) = self.session.pop_staged() else {
             if self.session.is_staging() {
-                self.status = "Nothing staged to undo".into();
+                self.feedback.show("Nothing staged to undo".into());
             }
             return Ok(Outcome::default());
         };
         let label = popped.label(self.doc.project());
-        self.status = if remaining == 0 {
-            format!("Unstaged {label} · 0 staged · Alt+Enter or Esc exits")
-        } else {
-            format!("Unstaged {label} · {remaining} staged · Alt+Enter fires · Esc discards")
-        };
+        self.feedback
+            .show(format!("Unstaged {label} · {remaining} staged"));
         Ok(Outcome::default())
     }
 
@@ -1136,10 +1133,10 @@ impl App {
     fn stage(&mut self, change: StagedChange) -> Result<Outcome> {
         let label = change.label(self.doc.project());
         let count = self.session.stage(change).context("Not staging")?;
-        self.status = format!(
-            "Staged {label} · {count} change{} · Alt+Enter fires · Cmd/Ctrl+Z pops · Esc discards",
+        self.feedback.show(format!(
+            "Staged {label} · {count} change{} ready to fire",
             if count == 1 { "" } else { "s" }
-        );
+        ));
         Ok(Outcome::default())
     }
 
@@ -1148,15 +1145,15 @@ impl App {
         let changes = self.session.take_staging().context("Not staging")?;
         match choice {
             StageChoice::Discard => {
-                self.status = format!(
+                self.feedback.show(format!(
                     "Discarded {} staged change{}",
                     changes.len(),
                     if changes.len() == 1 { "" } else { "s" }
-                );
+                ));
                 Ok(Outcome::default())
             }
             _ if changes.is_empty() => {
-                self.status = "Nothing was staged".into();
+                self.feedback.show("Nothing was staged".into());
                 Ok(Outcome::default())
             }
             StageChoice::Fire => {
@@ -1199,15 +1196,18 @@ impl App {
         if armed {
             if self.session.performance().playing && !self.is_solo_auditioning() {
                 self.ensure_take_open()?;
-                self.status = "Take recording started · T → R → T disarms & seals".into();
+                self.feedback
+                    .show("Take recording started · disarm to finish".into());
             } else {
-                self.status = "Take armed · Space starts recording · T → R → T disarms".into();
+                self.feedback
+                    .show("Take armed · start playback to record".into());
             }
         } else if self.session.takes().active.is_some() {
             self.finish_active_take()?;
-            self.status = "Take disarmed & sealed · G → E → 3 views take".into();
+            self.feedback
+                .show("Take disarmed & sealed · open Take to review".into());
         } else {
-            self.status = "Take disarmed".into();
+            self.feedback.show("Take disarmed".into());
         }
         Ok(Outcome::default())
     }
@@ -1215,16 +1215,16 @@ impl App {
     /// Interactive `X` in Take deck: confirm before discarding an unsaved take with events.
     pub(crate) fn request_discard_take(&mut self) -> Result<Outcome> {
         let Some(take) = self.current_take() else {
-            self.status = "No take to discard".into();
+            self.feedback.show("No take to discard".into());
             return Ok(Outcome::default());
         };
         if !self.session.takes().saved && !take.events.is_empty() {
             self.open_confirm_overlay(super::ConfirmAction::DiscardTake);
-            self.status = format!(
-                "Discard unsaved take ({} event{})? y/Enter confirm · Esc cancel",
+            self.feedback.show(format!(
+                "Discard unsaved take ({} event{})?",
                 take.events.len(),
                 if take.events.len() == 1 { "" } else { "s" }
-            );
+            ));
             return Ok(Outcome::default());
         }
         self.discard_take_action()
@@ -1233,11 +1233,12 @@ impl App {
     /// Clear any active/loaded take, sealed path, visual anchor, and range marks,
     /// removing unkept session take journal files via `HostIo::remove_file`.
     pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
-        self.status = if self.session.discard_take(self.io.as_ref()) {
-            "Discarded take".into()
-        } else {
-            "No take to discard".into()
-        };
+        self.feedback
+            .show(if self.session.discard_take(self.io.as_ref()) {
+                "Discarded take".into()
+            } else {
+                "No take to discard".into()
+            });
         Ok(Outcome::default())
     }
 
@@ -1274,12 +1275,12 @@ impl App {
         };
         let take = self.save_take(&target)?;
         self.session.mark_take_saved();
-        self.status = format!(
+        self.feedback.show(format!(
             "Saved take: {} bars, {} changes → {}",
             take.bars(),
             take.events.len(),
             target.display()
-        );
+        ));
         Ok(Outcome::default())
     }
 
@@ -1296,8 +1297,8 @@ impl App {
     pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
         if self.has_unsaved_take_events() {
             self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
-            self.status =
-                "Unsaved take · s save take & load · y / Enter discard & load · Esc cancel".into();
+            self.feedback
+                .show("Save or discard the current take before loading another".into());
             return Ok(Outcome::default());
         }
         let out = self.load_take_action(path)?;
@@ -1325,10 +1326,10 @@ impl App {
         let events = take.events.len();
         self.session.load_take(take, Some(resolved.clone()));
         self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take));
-        self.status = format!(
-            "Loaded take: {bars} bars, {events} changes ← {} · v mark · k keep",
+        self.feedback.show(format!(
+            "Loaded take · {bars} bars, {events} changes ← {} · mark a range to keep",
             resolved.display()
-        );
+        ));
         Ok(Outcome::default())
     }
 
@@ -1740,7 +1741,7 @@ mod tests {
         .unwrap();
         assert!(cutoff_lane(&app).iter().all(|v| (v - 0.3).abs() < 1e-6));
         assert_eq!(app.session.performance().live_value(target), Some(0.3));
-        assert!(app.status.contains("live at 30%"), "{}", app.status);
+        assert!(app.status().contains("live at 30%"), "{}", app.status());
 
         // The song is untouched: nothing was written and there is nothing to undo.
         assert_eq!(app.revision(), revision);
@@ -1990,7 +1991,7 @@ mod tests {
             at: Some(Boundary::Bars { count: 2 }),
         })
         .unwrap();
-        assert!(app.status.contains("lands at"), "{}", app.status);
+        assert!(app.status().contains("lands at"), "{}", app.status());
         assert_eq!(app.session.performance().pending.len(), 1);
 
         // Trigger a Bar launch on lane1: late tolerance snaps it to step 16 (< next_step = 18),
@@ -2002,9 +2003,9 @@ mod tests {
         })
         .unwrap();
         assert!(
-            !app.status.contains("lands at"),
+            !app.status().contains("lands at"),
             "immediate landing must not report earlier unrelated pending item: {}",
-            app.status
+            app.status()
         );
         assert_eq!(app.session.performance().pending.len(), 1);
     }
@@ -2028,15 +2029,15 @@ mod tests {
         })
         .unwrap();
         assert!(
-            app.status.contains("lands at 137.1.1"),
+            app.status().contains("lands at 137.1.1"),
             "pending loop should report song position 137.1.1, got: {}",
-            app.status
+            app.status()
         );
         app.advance(5);
         assert!(
-            app.status.contains("Landed at 137.1.1 · Looping bars 137–144"),
+            app.status().contains("Landed at 137.1.1 · Looping bars 137–144"),
             "landed loop must report song bar 137.1.1 (not raw elapsed transport bar 035.1.1), got: {}",
-            app.status
+            app.status()
         );
         assert_eq!(app.song_step_heard() / 16 + 1, 137);
 
@@ -2048,15 +2049,15 @@ mod tests {
         })
         .unwrap();
         assert!(
-            app.status.contains("lands at 138.1.1"),
+            app.status().contains("lands at 138.1.1"),
             "pending launch inside loop should report 138.1.1, got: {}",
-            app.status
+            app.status()
         );
         app.advance(16);
         assert!(
-            app.status.contains("Landed at 138.1.1"),
+            app.status().contains("Landed at 138.1.1"),
             "landed launch inside loop must report song position 138.1.1, got: {}",
-            app.status
+            app.status()
         );
 
         // Late-tolerance snap right after cueing mid-bar to bar 137 clamps to segment start
@@ -2077,7 +2078,7 @@ mod tests {
             change: Change::ReleaseAll,
             label: "release all".into(),
         }]);
-        assert_eq!(app.status, "Landed at 137.1.1 · release all");
+        assert_eq!(app.status(), "Landed at 137.1.1 · release all");
     }
 
     #[test]
@@ -2095,26 +2096,26 @@ mod tests {
 
         app.describe_landed(make_batch(3));
         assert_eq!(
-            app.status,
+            app.status(),
             "Landed at 002.1.1 · Edit step 1 · Edit step 2 · Edit step 3"
         );
 
         app.describe_landed(make_batch(4));
         assert_eq!(
-            app.status,
+            app.status(),
             "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +2 more"
         );
 
         app.describe_landed(make_batch(16));
         assert_eq!(
-            app.status,
+            app.status(),
             "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +14 more"
         );
         assert!(
-            app.status.len() < 80,
+            app.status().len() < 80,
             "summarized landed status must stay compact, got {} chars: {}",
-            app.status.len(),
-            app.status
+            app.status().len(),
+            app.status()
         );
     }
 }

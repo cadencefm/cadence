@@ -1065,10 +1065,10 @@ mod tests {
             for (stroke, expected) in [
                 ("`", NormalVerb::OpenPalette),
                 ("q", NormalVerb::OpenTargetPie),
-                ("g", NormalVerb::OpenGoPie),
-                ("t", NormalVerb::OpenTransportPie),
-                ("z", NormalVerb::OpenLayoutPie),
-                ("v", NormalVerb::OpenLensPie),
+                ("g", NormalVerb::OpenLeader(crate::RadialLeader::Go)),
+                ("t", NormalVerb::OpenLeader(crate::RadialLeader::Transport)),
+                ("z", NormalVerb::OpenLeader(crate::RadialLeader::Window)),
+                ("v", NormalVerb::OpenLeader(crate::RadialLeader::Lens)),
                 ("e", NormalVerb::ExactValueEntry),
                 ("0", NormalVerb::ResetDefault),
                 ("d", NormalVerb::DuplicateOrDerive),
@@ -1182,7 +1182,7 @@ mod tests {
             let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
-        app.workspace.graph_mut().set_mode(GraphMode::Composition);
+        app.set_graph_mode(GraphMode::Composition);
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",

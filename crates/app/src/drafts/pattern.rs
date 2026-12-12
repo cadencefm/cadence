@@ -985,7 +985,7 @@ impl Draft {
         if key.kind == KeyEventKind::Release {
             return DraftOutcome::Continue;
         }
-        if key.code == KeyCode::Esc {
+        if key.code == crate::commands::dialog::CANCEL {
             if self.field.is_reference() && (self.input.searching || !self.input.query.is_empty()) {
                 self.input.clear_search();
                 self.ensure_reference(project, self.field);
@@ -994,19 +994,21 @@ impl Draft {
             return DraftOutcome::Cancel;
         }
         if key.kind == KeyEventKind::Repeat
-            && (matches!(key.code, KeyCode::Enter | KeyCode::BackTab)
-                || self.field.is_choice() && matches!(key.code, KeyCode::Char(_)))
+            && (matches!(
+                key.code,
+                crate::commands::dialog::ACCEPT | crate::commands::dialog::BACK
+            ) || self.field.is_choice() && matches!(key.code, KeyCode::Char(_)))
         {
             return DraftOutcome::Continue;
         }
-        if key.code == KeyCode::BackTab {
+        if key.code == crate::commands::dialog::BACK {
             self.previous(project);
             return DraftOutcome::Continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Enter => return self.commit_defaults(project),
-                KeyCode::Char('u') => {
+                crate::commands::COMMIT_ENTRY => return self.commit_defaults(project),
+                crate::commands::CLEAR_TEXT => {
                     let field = self.field;
                     if field.is_reference() {
                         self.input.begin_search();
@@ -1028,8 +1030,10 @@ impl Draft {
                 .selected_option(self.field)
                 .map_or(0, |(index, _)| index);
             let selected = match key.code {
-                KeyCode::Down => options.get(current + 1).or_else(|| options.last()),
-                KeyCode::Up => options.get(current.saturating_sub(1)),
+                crate::commands::dialog::NEXT => {
+                    options.get(current + 1).or_else(|| options.last())
+                }
+                crate::commands::dialog::PREVIOUS => options.get(current.saturating_sub(1)),
                 KeyCode::Char(c) => options
                     .iter()
                     .find(|option| option.key.eq_ignore_ascii_case(&c)),
@@ -1043,7 +1047,7 @@ impl Draft {
                 }
             }
             return match key.code {
-                KeyCode::Enter => self.advance(project),
+                crate::commands::dialog::ACCEPT => self.advance(project),
                 KeyCode::Backspace => {
                     self.previous(project);
                     DraftOutcome::Continue
@@ -1053,7 +1057,7 @@ impl Draft {
         }
         if self.field.is_reference() {
             match key.code {
-                KeyCode::Char('/') if !self.input.searching => {
+                crate::commands::dialog::FILTER if !self.input.searching => {
                     self.input.begin_search();
                 }
                 KeyCode::Char('x')
@@ -1062,8 +1066,8 @@ impl Draft {
                     self.links.extra_nodes.pop();
                     self.input.error = None;
                 }
-                KeyCode::Down => self.move_reference(project, 1),
-                KeyCode::Up => self.move_reference(project, -1),
+                crate::commands::dialog::NEXT => self.move_reference(project, 1),
+                crate::commands::dialog::PREVIOUS => self.move_reference(project, -1),
                 KeyCode::Char(c) if self.input.searching && !c.is_control() => {
                     self.input.push_query_char(c);
                     self.ensure_reference(project, self.field);
@@ -1074,17 +1078,19 @@ impl Draft {
                     self.ensure_reference(project, self.field);
                     self.input.error = None;
                 }
-                KeyCode::Enter | KeyCode::Tab if self.input.searching => {
+                crate::commands::dialog::ACCEPT | crate::commands::dialog::ADVANCE
+                    if self.input.searching =>
+                {
                     self.input.searching = false;
                 }
                 KeyCode::Backspace => self.previous(project),
-                KeyCode::Enter => return self.advance(project),
+                crate::commands::dialog::ACCEPT => return self.advance(project),
                 _ => {}
             }
             return DraftOutcome::Continue;
         }
         match key.code {
-            KeyCode::Enter => self.advance(project),
+            crate::commands::dialog::ACCEPT => self.advance(project),
             KeyCode::Backspace => {
                 let field = self.field;
                 if let Some((text, input)) = self.text_and_input_mut() {
@@ -1391,7 +1397,7 @@ impl Draft {
             let detail = if self.links.extra_nodes.is_empty() {
                 format!("Accept 2 nodes · pick a node below to append up to {MAX_COMBINE_INPUTS}")
             } else {
-                "Accept nodes · pick below to append · x removes last extra".into()
+                "Accept nodes · pick below to append".into()
             };
             if matches_q(&label, &detail) {
                 out.push(DraftCandidate {

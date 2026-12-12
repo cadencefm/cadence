@@ -1755,7 +1755,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let ctrls = app.control_descriptors_for(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
-    app.workspace.set_control_cursor(0);
+    app.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1794,7 +1794,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let dctrls = app.control_descriptors_for(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
-    app.workspace.set_control_cursor(0);
+    app.set_control_cursor(0);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1902,12 +1902,12 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         assert_eq!(app.arrange_visible_bars(), song_bars);
         assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
         assert!(
-            app.status.contains("100%")
+            app.status().contains("100%")
                 && app
-                    .status
+                    .status()
                     .contains(&format!("full song ({song_bars} bars)")),
             "unexpected full-song zoom status on {song_bars} bars: {}",
-            app.status
+            app.status()
         );
 
         let mut prev_bars = song_bars;
@@ -1938,7 +1938,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         }
         assert_eq!(prev_bars, song_bars);
         assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
-        assert!(app.status.contains("100%") && app.status.contains("full song"));
+        assert!(app.status().contains("100%") && app.status().contains("full song"));
     }
 
     // 2. Long 80-bar and 128-bar songs: zoom out past 64 bars cleanly with accurate status and page_steps.
@@ -1982,10 +1982,10 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             .expect("arrange deck");
         assert_eq!(arrange.page_steps, expect_max * 16);
         assert_eq!(
-            app.status.contains("full song"),
+            app.status().contains("full song"),
             expect_full,
             "status={}",
-            app.status
+            app.status()
         );
     }
 
@@ -2008,9 +2008,9 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert_eq!(app.pattern_visible_steps(8), 8);
     assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!(
-        app.status.contains("100%") && app.status.contains("full pattern (8 steps)"),
+        app.status().contains("100%") && app.status().contains("full pattern (8 steps)"),
         "unexpected 8-step full pattern status: {}",
-        app.status
+        app.status()
     );
 
     let mut prev_steps = 8;
@@ -2039,7 +2039,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
     app.toggle_tile_pin(tile).unwrap();
-    app.workspace.score_state_mut().zoom = 2.0;
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
     app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
     for deck in [
         DeckKind::Mixer,
@@ -2067,10 +2067,10 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
-            app.status
+            app.status()
                 .contains("Arrange, Pattern, Sample, Graph, or Patchbay"),
             "focus {deck:?} must report zoom hint, got {}",
-            app.status
+            app.status()
         );
     }
 
@@ -2088,8 +2088,8 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
 
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.workspace.rack_ui_mut().tab = crate::RackTab::Patchbay;
-    app.workspace.rack_ui_mut().patchbay_v_zoom = 1.4;
+    app.set_rack_tab(crate::RackTab::Patchbay);
+    app.zoom_deck_vertical(DeckKind::Rack, 1.4);
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.workspace.rack_ui().patchbay_zoom > 1.0);
@@ -2110,7 +2110,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(app.arrange_page_steps(), 160);
 
     // Cursor on bar 11 (step 160): viewport clamps back to bar 3 (step 32), showing bars 3..=12 full width.
-    app.workspace.arrange_mut().step = 160;
+    app.set_arrange_cursor(None, 160);
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     let arrange = fv
         .decks
@@ -2154,7 +2154,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
     app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
-    app.workspace.score_state_mut().zoom = 2.0;
+    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
     assert_eq!(app.arrange_visible_bars(), 8);
 
     // 1. Walk cursor forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
@@ -2329,7 +2329,7 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     // Palette / helpers toggle Always/Off meter and Arrange lane meters cleanly.
     app.cycle_top_bar_meter(1);
     assert_eq!(
-        app.config.top_bar_meter,
+        app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Always
     );
     assert!(
@@ -2339,7 +2339,7 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     );
     app.cycle_top_bar_meter(1);
     assert_eq!(
-        app.config.top_bar_meter,
+        app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Off
     );
     app.apply(crate::Action::SetMonitor { visible: false })
@@ -2732,7 +2732,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
 
     let mut app = App::new_in_memory(project, "ctrl-bounds.json".into()).unwrap();
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.workspace.rack_ui_mut().tab = RackTab::Panel;
+    app.set_rack_tab(RackTab::Panel);
     app.focus_rack_module_panel(rack_id, filter_id);
 
     let cutoff_addr = ParamRef::Module {
@@ -3217,7 +3217,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     assert_ne!(left.4, right.4);
     for tile in [first, second, first] {
         app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
-        assert!(!app.sample_ui().view_follow_cursor);
+        assert!(!app.sample_ui().view_follow_cursor());
         for (id, expected) in [(first, &left), (second, &right)] {
             let current = window(&app, id);
             assert_eq!(&current, expected);
@@ -3463,7 +3463,7 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
 
     let mut app = App::new_in_memory(project, "rack-atten.json".into()).unwrap();
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.workspace.rack_ui_mut().tab = RackTab::Panel;
+    app.set_rack_tab(RackTab::Panel);
     let snap = AudioSnapshot {
         playing: true,
         absolute_step: 4,
@@ -3592,15 +3592,20 @@ fn placement_density_bins_and_host_viewport_setters() {
         mixer_detail_visible_rows_for_height(540.0)
     );
     app.set_status("Audio ready");
-    assert_eq!(app.status, "Audio ready");
+    assert_eq!(app.status(), "Audio ready");
 }
 
 #[test]
 fn header_device_readout_uses_only_observed_output_metadata() {
     let mut app = demo_app();
-    app.config.audio_sample_rate = Some(96_000);
-    app.config.audio_buffer_size = Some(512);
-    app.config.audio_output_device = Some("Preferred".into());
+    app.apply_config(cadence_core::config::UserConfig {
+        audio_sample_rate: Some(96_000),
+        audio_buffer_size: Some(512),
+        audio_output_device: Some("Preferred".into()),
+        ..app.config().clone()
+    })
+    .unwrap();
+
     let diagnostics = "wgpu · ctl /tmp/cadence.sock · not device information";
     let mut snapshot = AudioSnapshot::default();
     let chrome = app.frame_view(&snapshot, diagnostics).chrome;

@@ -152,7 +152,7 @@ impl App {
     pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let msg = self.effect_delete_summary(device)?;
         self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
-        self.status = format!("{msg} y confirm · Esc cancel");
+        self.feedback.show(msg);
         Ok(Outcome::default())
     }
 
@@ -521,7 +521,7 @@ impl App {
         }
     }
 
-    pub(crate) fn rack_delete_summary(&self, id: Id) -> Result<(String, String)> {
+    pub(crate) fn rack_delete_summary(&self, id: Id) -> Result<String> {
         let project = self.doc.project();
         let rack = project.rack(id).context("Rack missing")?;
         let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
@@ -620,17 +620,17 @@ impl App {
         let role_label = rack.role().label();
         let detail = if deps.is_empty() {
             format!(
-                "Delete {role_label} Rack '{}'?\nNo dependent lanes or routing · undoable with u.",
+                "Delete {role_label} Rack '{}'?\nNo dependent lanes or routing.",
                 rack.name
             )
         } else {
             format!(
-                "Delete {role_label} Rack '{}'?\nAlso cleans up/reroutes {} · undoable with u.",
+                "Delete {role_label} Rack '{}'?\nAlso cleans up/reroutes {}.",
                 rack.name,
                 deps.join(", ")
             )
         };
-        Ok((rack.name.clone(), detail))
+        Ok(detail)
     }
 
     pub(crate) fn apply_set_filter_env_source(
@@ -664,15 +664,15 @@ impl App {
             ),
         };
         let out = self.commit(vec![edit], label.clone())?;
-        self.status = label;
+        self.feedback.show(label);
         Ok(out)
     }
 
     pub(crate) fn request_delete_rack(&mut self, id: Id) -> Result<Outcome> {
-        let (name, detail) = self.rack_delete_summary(id)?;
+        let detail = self.rack_delete_summary(id)?;
         let single_line = detail.replace('\n', " · ");
         self.open_confirm_overlay(ConfirmAction::DeleteRack(id));
-        self.status = format!("{single_line} · y/Enter confirm · Esc cancel ({name})");
+        self.feedback.show(single_line);
         Ok(Outcome::default())
     }
 
@@ -739,14 +739,14 @@ impl App {
 
         let label = if !lane_ids.is_empty() {
             format!(
-                "Deleted Rack '{rack_name}' ({} lane{} removed) · Cmd/Ctrl+Z undoes",
+                "Deleted Rack '{rack_name}' ({} lane{} removed)",
                 lane_ids.len(),
                 if lane_ids.len() == 1 { "" } else { "s" }
             )
         } else if rerouted > 0 {
             format!("Deleted Rack '{rack_name}' ({rerouted} rerouted)")
         } else {
-            format!("Deleted Rack '{rack_name}' · Cmd/Ctrl+Z undoes")
+            format!("Deleted Rack '{rack_name}'")
         };
 
         let was_viewing_deleted = self.detail() == Detail::Rack(RackRef::Rack(id))
@@ -773,10 +773,6 @@ impl App {
             self.workspace.select_rack(next_rack);
         }
         if was_viewing_deleted {
-            self.workspace.rack_ui_mut().zone_cursor = 0;
-            self.workspace.rack_ui_mut().panel_slot = 0;
-            self.workspace.rack_ui_mut().patchbay_cable_id = None;
-            self.workspace.set_control_cursor(0);
             self.workspace.select_rack(next_rack);
             self.show_detail(Detail::Rack(next_rack));
         }

@@ -55,19 +55,8 @@ impl App {
     pub(super) fn build_macros_view(&self, snapshot: &AudioSnapshot) -> MacrosDeckView {
         let project = self.project();
         let query_time = self.live_query_time(snapshot);
-        let selected_index = self
-            .workspace
-            .view()
-            .macro_cursor
-            .min(MAX_PROJECT_MACROS - 1);
-        let selected_binding_count = project
-            .macro_control(selected_index as u8)
-            .map_or(0, |m| m.bindings.len());
-        let selected_binding = self
-            .workspace
-            .view()
-            .macro_binding_cursor
-            .filter(|&b| b < selected_binding_count);
+        let selected_index = usize::from(self.macro_ui().slot());
+        let selected_binding = self.macro_ui().binding();
         let mut active_count = 0usize;
         let mut total_bindings = 0usize;
         let mut slots = Vec::with_capacity(MAX_PROJECT_MACROS);

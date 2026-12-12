@@ -654,6 +654,7 @@ pub enum RadialCommand {
 
     // ── Global Leader Commands (`g`, `t`, `z`, `v`, Stage, Interpolation) ──
     GoDeck(DeckKind),
+    ToggleOutputMonitor,
     EnterJam,
     OpenFileHub,
     OpenLinksMenu,
@@ -949,8 +950,6 @@ pub struct RadialMenuState {
     pub target: RadialTarget,
     pub origin: RadialOrigin,
     pub stack: Vec<RadialRing>,
-    pub(crate) saved_status: String,
-    pub(crate) transient_prompt: String,
 }
 
 impl RadialMenuState {

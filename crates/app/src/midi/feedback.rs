@@ -336,7 +336,7 @@ impl App {
                 }
             }
         }
-        if let Some(zone) = voice.zones.get(self.active_zone_index(voice)) {
+        if let Some(zone) = voice.zones.get(self.active_zone_index(id, voice)) {
             for m in &zone.modules {
                 for &param in m.kind.tag().params() {
                     let ip = InstrumentParam::Module {
@@ -427,7 +427,7 @@ impl App {
             .performance()
             .pending_timeline()
             .and_then(|(_, seg)| self.section_starting_at(seg.song));
-        std::array::from_fn(|i| match self.config.midi_pad_mode {
+        std::array::from_fn(|i| match self.config().midi_pad_mode {
             MidiPadMode::Sections => {
                 if let Some(sec) = self.doc.project().sections.get(i) {
                     let is_active = active_sec == Some(i);

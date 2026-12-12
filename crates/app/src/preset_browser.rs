@@ -50,7 +50,7 @@ pub(crate) struct PresetBrowserItem {
 #[derive(Clone, Debug)]
 pub(crate) struct OriginalPresetState {
     pub patch: RackPatch,
-    pub rack_ui: RackUiState,
+    pub rack_ui: crate::workspace::RackCheckpoint,
 }
 
 #[derive(Clone, Debug)]
@@ -344,7 +344,8 @@ impl App {
     pub(crate) fn open_preset_browser(&mut self) -> Result<Outcome> {
         let mut out = self.cancel_active_preview_browser()?;
         let Some(rack_id) = self.active_voice_rack_id() else {
-            self.status = "Select a Voice Rack first · 3 opens Sound Rack".into();
+            self.feedback
+                .show("Select a Voice Rack before browsing presets".into());
             return Ok(out);
         };
         let rack = self
@@ -359,7 +360,7 @@ impl App {
             self,
             OriginalPresetState {
                 patch: original_patch.clone(),
-                rack_ui: *self.rack_ui_for(rack_id),
+                rack_ui: self.workspace.rack_checkpoint(rack_id),
             },
         );
 
@@ -378,17 +379,18 @@ impl App {
             list: FilterPicker::new(all_entries, initial_cursor),
         })));
         out.merge(self.apply_preset_browser_preview()?);
-        self.status = format!("Presets · {rack_name}");
+        self.feedback.show(format!("Presets · {rack_name}"));
         Ok(out)
     }
 
     /// Open the File Hub Save tab pre-focused on row 3 (`Save Active Rack Preset`).
     pub(crate) fn open_save_preset_flow(&mut self) {
         self.open_file_hub(FileHubTab::Save);
-        if let Some(hub) = self.overlays.any_file_hub_mut() {
+        if let Some(hub) = self.overlays.file_hub_mut() {
             hub.cursor = 3;
         }
-        self.status = "Save Rack Preset · Enter saves · e edits path · F Finder · Esc back".into();
+        self.feedback
+            .show("Save Rack Preset · choose a destination".into());
     }
 
     /// Audition a musical note or focused zone on `rack_id`.
@@ -403,7 +405,8 @@ impl App {
         let zone = match voice.zones.as_slice() {
             [zone] => zone,
             [] => {
-                self.status = format!("{} has no zones to audition", rack.name);
+                self.feedback
+                    .show(format!("{} has no zones to audition", rack.name));
                 return Ok(Outcome::default());
             }
             [_, _, ..] => return self.audition_focused_zone(rack_id),
@@ -413,10 +416,10 @@ impl App {
             state::ZoneSamples::Optional => self.doc.project().root_midi.clamp(36, 72),
             state::ZoneSamples::Ready => zone.root_midi,
             state::ZoneSamples::Missing => {
-                self.status = format!(
-                    "{} has no loaded sample · Cmd/Ctrl+B opens Sample Browser",
+                self.feedback.show(format!(
+                    "{} has no loaded sample · choose a file in the Sample Browser",
                     rack.name
-                );
+                ));
                 return Ok(Outcome::default());
             }
         };
@@ -470,17 +473,14 @@ impl App {
                 if samples_changed {
                     self.sync_loaded_samples();
                 }
-                {
-                    let ui = self.rack_ui_mut();
-                    ui.zone_cursor = target_patch.clamp_zone_index(ui.zone_cursor);
-                }
-                self.clamp_rack_state(&target_patch);
+                self.workspace
+                    .preview_rack_patch(base.state.rack_ui, &target_patch);
                 self.refresh_audio()?;
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.session.record_preview(is_original, target_name.clone());
                 }
                 if let Some(name) = target_name {
-                    self.status = format!("Previewing '{name}'");
+                    self.feedback.show(format!("Previewing '{name}'"));
                 }
                 let mut out = Outcome {
                     changed: true,
@@ -497,7 +497,7 @@ impl App {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.session.record_error(msg.clone());
                 }
-                self.status = format!("Preview unavailable: {msg}");
+                self.feedback.show(format!("Preview unavailable: {msg}"));
                 Ok(Outcome::default())
             }
         }
@@ -509,13 +509,16 @@ impl App {
     pub(crate) fn restore_preset_preview(&mut self, pb: PresetBrowserState) -> Result<Outcome> {
         let previous = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        *self.rack_ui_mut() = orig.rack_ui;
+        self.workspace.restore_rack_preview(orig.rack_ui);
         let samples_changed = document::sample_bindings_changed(&previous, self.doc.project());
         if samples_changed {
             self.sync_loaded_samples();
         }
         self.refresh_audio()?;
-        self.status = format!("Preset preview cancelled · restored {}", pb.rack_name);
+        self.feedback.show(format!(
+            "Preset preview cancelled · restored {}",
+            pb.rack_name
+        ));
         let mut out = Outcome {
             changed: true,
             samples_changed,
@@ -534,12 +537,13 @@ impl App {
         };
         let Some(selected) = pb.selected_item().cloned() else {
             self.open_sheet_overlay(ActiveOverlay::PresetBrowser(pb));
-            self.status = "No matching preset · Esc clears filter".into();
+            self.feedback
+                .show("No matching preset · try a different filter".into());
             return Ok(Outcome::default());
         };
         let prev_preview = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        *self.rack_ui_mut() = orig.rack_ui;
+        self.workspace.restore_rack_preview(orig.rack_ui);
 
         if selected.preset.patch == orig.patch {
             let samples_changed =
@@ -548,7 +552,8 @@ impl App {
                 self.sync_loaded_samples();
             }
             self.refresh_audio()?;
-            self.status = format!("Kept current patch on {}", pb.rack_name);
+            self.feedback
+                .show(format!("Kept current patch on {}", pb.rack_name));
             let mut out = Outcome {
                 changed: true,
                 samples_changed,
@@ -580,7 +585,7 @@ impl App {
         match list_outcome {
             FilterListKeyOutcome::Ignored => return Ok(Outcome::default()),
             FilterListKeyOutcome::SearchStarted => {
-                self.status = "Filtering presets".into();
+                self.feedback.show("Filtering presets".into());
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.apply_preset_browser_preview(),
@@ -592,26 +597,23 @@ impl App {
             FilterListKeyOutcome::Unhandled => {}
         }
 
-        let repeat = key.kind == KeyEventKind::Repeat;
-        match key.code {
-            KeyCode::Left | KeyCode::BackTab => {
+        use crate::commands::browser::PresetVerb;
+        match PresetVerb::resolve(key) {
+            Some(direction @ (PresetVerb::PreviousCategory | PresetVerb::NextCategory)) => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     let len = PRESET_CATEGORIES.len();
-                    pb.category_idx = (pb.category_idx + len - 1) % len;
+                    let delta = if direction == PresetVerb::PreviousCategory {
+                        len - 1
+                    } else {
+                        1
+                    };
+                    pb.category_idx = (pb.category_idx + delta) % len;
                     pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
                 self.apply_preset_browser_preview()
             }
-            KeyCode::Right | KeyCode::Tab => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.category_idx = (pb.category_idx + 1) % PRESET_CATEGORIES.len();
-                    pb.list.cursor = 0;
-                    pb.clamp_cursor();
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::Char('R') if !repeat => {
+            Some(PresetVerb::Reload) => {
                 let prev_selected_id = self
                     .overlays
                     .preset_browser()
@@ -632,14 +634,12 @@ impl App {
                     pb.clamp_cursor();
                 }
                 let out = self.apply_preset_browser_preview()?;
-                self.status = format!(
-                    "Reloaded {count} presets · ↑/↓ preview · s save · Enter load · Esc restore"
-                );
+                self.feedback.show(format!("Reloaded {count} presets"));
                 Ok(out)
             }
-            KeyCode::Char('s') if !repeat => self.activate_browser_action(BrowserAction::Save),
-            KeyCode::Char('A') if !repeat => self.activate_browser_action(BrowserAction::Audition),
-            _ => Ok(Outcome::default()),
+            Some(PresetVerb::Save) => self.activate_browser_action(BrowserAction::Save),
+            Some(PresetVerb::Audition) => self.activate_browser_action(BrowserAction::Audition),
+            None => Ok(Outcome::default()),
         }
     }
 

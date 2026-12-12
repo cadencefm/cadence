@@ -201,8 +201,28 @@ pub struct FileHubEntry {
     pub preset_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+/// A dispatch temporarily owns the active hub while its command can change
+/// the stack. Only the matching suspended frame may receive the result.
+pub(crate) struct FileHubDispatch {
+    token: Arc<()>,
+    hub: FileHubState,
+}
+
+impl FileHubDispatch {
+    pub(crate) fn restore<'a>(self, mut hubs: impl Iterator<Item = &'a mut FileHubState>) {
+        if let Some(slot) = hubs.find(|hub| {
+            hub.pending
+                .as_ref()
+                .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+        }) {
+            *slot = self.hub;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct FileHubState {
+    pending: Option<Arc<()>>,
     pub tab: FileHubTab,
     pub dir: PathBuf,
     pub entries: Vec<FileHubEntry>,
@@ -226,6 +246,16 @@ pub(crate) struct FileHubState {
 }
 
 impl FileHubState {
+    fn begin_dispatch(&mut self) -> Option<FileHubDispatch> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let token = Arc::new(());
+        let hub = std::mem::take(self);
+        self.pending = Some(Arc::clone(&token));
+        Some(FileHubDispatch { token, hub })
+    }
+
     pub(crate) fn row_count(&self) -> usize {
         match self.tab {
             FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => self.entries.len(),
@@ -283,7 +313,7 @@ impl App {
             .display()
             .to_string();
         let midi_profile_path = self
-            .config
+            .config()
             .midi_profile_path
             .as_ref()
             .map(|p| p.display().to_string())
@@ -301,6 +331,7 @@ impl App {
         let export_custom_bars = self.doc.project().bars.get() as u32;
 
         let mut state = FileHubState {
+            pending: None,
             tab,
             dir,
             entries: Vec::new(),
@@ -328,14 +359,14 @@ impl App {
             self.warm_file_hub_preview(&mut state);
         }
         self.open_sheet_overlay(ActiveOverlay::FileHub(Box::new(state)));
-        self.status = format!("File Hub · {}", tab.label());
+        self.feedback.show(format!("File Hub · {}", tab.label()));
     }
 
     /// Switch active File Hub tab cleanly, clearing any search filter and setting
     /// the initial cursor (`Browse` lands on the first child entry rather than `..`).
     pub(super) fn switch_file_hub_tab(&mut self, hub: &mut FileHubState, tab: FileHubTab) {
         hub.tab = tab;
-        self.status = format!("File Hub · {}", tab.label());
+        self.feedback.show(format!("File Hub · {}", tab.label()));
         hub.query.clear();
         hub.input.finish_search();
         hub.editing_export = false;
@@ -364,7 +395,8 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.status = "File Hub · Load Take · Enter opens · F native Finder · Esc close".into();
+        self.feedback
+            .show("File Hub · Choose a take to load".into());
     }
 
     /// Open File Hub on the Save tab pre-positioned on `Save Active Live Take`.
@@ -373,7 +405,8 @@ impl App {
         if let Some(hub) = self.overlays.file_hub_mut() {
             hub.cursor = 5;
         }
-        self.status = "File Hub · Save Take As · Click or Enter write · F Finder".into();
+        self.feedback
+            .show("File Hub · Save Take As · Click or Enter write · F Finder".into());
     }
 
     /// Open File Hub on the Import tab focused on discovered Filter Groove Banks when present.
@@ -390,9 +423,8 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.status =
-            "File Hub · Load Filter Groove Bank (.json) · Enter loads · F native Finder · Esc close"
-                .into();
+        self.feedback
+            .show("File Hub · Choose a filter groove bank (.json)".into());
     }
 
     /// Open File Hub on the Import tab focused on `.midi.json` custom profiles when present.
@@ -409,9 +441,8 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.status =
-            "File Hub · Load MIDI Profile (.midi.json) · Enter loads · F native Finder · Esc close"
-                .into();
+        self.feedback
+            .show("File Hub · Choose a MIDI profile (.midi.json)".into());
     }
 
     /// Open File Hub on the Save tab pre-positioned on `Save Active MIDI Profile`.
@@ -420,25 +451,24 @@ impl App {
         if let Some(hub) = self.overlays.file_hub_mut() {
             hub.cursor = 4;
         }
-        self.status =
-            "File Hub · Save Active MIDI Profile · Click or Enter write · F Finder".into();
+        self.feedback
+            .show("File Hub · Save Active MIDI Profile · Click or Enter write · F Finder".into());
     }
 
     pub fn record_export_summary(&mut self, summary: ExportSummary) {
-        self.status = self.session.record_export(summary);
+        self.feedback.show(self.session.record_export(summary));
     }
 
     pub(crate) fn handle_file_hub(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(slot) = self.overlays.file_hub_mut() else {
+        let Some(mut dispatch) = self
+            .overlays
+            .file_hub_mut()
+            .and_then(FileHubState::begin_dispatch)
+        else {
             return Ok(Outcome::default());
         };
-        let mut hub = std::mem::take(slot);
-        let result = self.handle_file_hub_inner(&mut hub, key);
-        // Restore FileHub state onto its active stack slot (including when Confirm is stacked on top
-        // or when an inner operation returns Err); if FileHub was explicitly popped, drop `hub`.
-        if let Some(slot) = self.overlays.any_file_hub_mut() {
-            *slot = hub;
-        }
+        let result = self.handle_file_hub_inner(&mut dispatch.hub, key);
+        self.overlays.finish_file_hub(dispatch);
         result
     }
 
@@ -459,7 +489,8 @@ impl App {
                         (FileHubTab::Export, 3) => hub.export_dest = buf,
                         _ => {}
                     }
-                    self.status = "Path updated · press Enter again to run".into();
+                    self.feedback
+                        .show("Path updated · confirm to continue".into());
                     return Ok(Outcome::default());
                 }
                 KeyCode::Backspace => {
@@ -467,7 +498,7 @@ impl App {
                     hub.editing_field = Some(buf);
                     return Ok(Outcome::default());
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.clear();
                     hub.editing_field = Some(buf);
                     return Ok(Outcome::default());
@@ -530,10 +561,10 @@ impl App {
         if hub.tab == FileHubTab::Export && hub.editing_export {
             if key.code == KeyCode::Esc {
                 hub.editing_export = false;
-                self.status = "File Hub · Export browse".into();
+                self.feedback.show("File Hub · Export browse".into());
                 return Ok(Outcome::default());
             }
-            if key.code == KeyCode::Char(' ') && key.kind != KeyEventKind::Repeat {
+            if key.code == crate::commands::browser::PLAY && key.kind != KeyEventKind::Repeat {
                 return self.apply_play(!self.session.performance().playing);
             }
             return self.handle_file_hub_export_key(hub, key);
@@ -544,11 +575,10 @@ impl App {
         let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
-                self.overlays.clear_pending_confirm();
-                self.close_modal();
+                self.overlays.close_file_hub();
                 return Ok(Outcome::default());
             }
-            KeyCode::Char(' ') if key.kind != KeyEventKind::Repeat => {
+            crate::commands::browser::PLAY if key.kind != KeyEventKind::Repeat => {
                 return self.apply_play(!self.session.performance().playing);
             }
             KeyCode::Char('0') => {
@@ -579,22 +609,23 @@ impl App {
                 }
                 return Ok(Outcome::default());
             }
-            KeyCode::Tab => {
+            crate::commands::dialog::ADVANCE => {
                 let next = hub.tab.cycle(1);
                 self.switch_file_hub_tab(hub, next);
                 return Ok(Outcome::default());
             }
-            KeyCode::BackTab => {
+            crate::commands::dialog::BACK => {
                 let prev = hub.tab.cycle(-1);
                 self.switch_file_hub_tab(hub, prev);
                 return Ok(Outcome::default());
             }
-            KeyCode::Char(c @ '1'..='5') => {
-                let next = FileHubTab::ALL[(c as u8 - b'1') as usize];
-                self.switch_file_hub_tab(hub, next);
-                return Ok(Outcome::default());
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(&next) = FileHubTab::ALL.get(usize::from(c as u8 - b'1')) {
+                    self.switch_file_hub_tab(hub, next);
+                    return Ok(Outcome::default());
+                }
             }
-            KeyCode::Char('F') => {
+            crate::commands::browser::SYSTEM_DIALOG => {
                 return Ok(self.request_file_hub_dialog(hub));
             }
             _ => {}
@@ -615,6 +646,35 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Project;
+
+    #[test]
+    fn hub_dispatch_follows_the_origin_through_confirmation_and_replacement() {
+        let mut app = App::new_in_memory(Project::demo(), "dispatch.json".into()).unwrap();
+        app.open_file_hub(FileHubTab::Save);
+        let mut edit = app
+            .overlays
+            .file_hub_mut()
+            .unwrap()
+            .begin_dispatch()
+            .unwrap();
+        edit.hub.cursor = 3;
+        app.open_confirm_overlay(ConfirmAction::Quit);
+        app.overlays.finish_file_hub(edit);
+        assert!(app.overlays.file_hub().is_none());
+        app.overlays.take_confirm();
+        assert_eq!(app.overlays.file_hub().unwrap().cursor, 3);
+
+        let stale = app
+            .overlays
+            .file_hub_mut()
+            .unwrap()
+            .begin_dispatch()
+            .unwrap();
+        app.overlays.close_file_hub();
+        app.open_file_hub(FileHubTab::Save);
+        app.overlays.finish_file_hub(stale);
+        assert_eq!(app.overlays.file_hub().unwrap().cursor, 0);
+    }
 
     #[test]
     fn numeric_tab_shortcuts_refresh_status_and_leave_active_filter_text_intact() {
@@ -677,7 +737,7 @@ mod tests {
         })
         .unwrap();
         assert!(io.saved_document(bundle_dir.join("project.json")).is_some());
-        assert!(!app.config.recent_projects.is_empty());
+        assert!(!app.config().recent_projects.is_empty());
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
         let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");
@@ -859,7 +919,7 @@ mod tests {
             app.overlays.file_hub().is_none(),
             "FileHub must auto-close after loading a valid .midi.json"
         );
-        assert!(app.status.contains("Studio Rig"));
+        assert!(app.status().contains("Studio Rig"));
         assert_eq!(
             app.midi().custom_profile().map(|p| p.name.as_str()),
             Some("Studio Rig")
@@ -943,7 +1003,11 @@ mod tests {
             Arc::clone(&io) as Arc<dyn HostIo> as Arc<dyn HostIo>,
         )
         .unwrap();
-        app.config.recent_projects = recent_paths;
+        app.apply_config(cadence_core::config::UserConfig {
+            recent_projects: recent_paths,
+            ..app.config().clone()
+        })
+        .unwrap();
 
         // 1. `Ctrl+f` opens Quick Open: zero directory clutter, capped at 8 RECENT entries.
         app.press_keys(["Ctrl+f"]).unwrap();

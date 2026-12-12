@@ -1,11 +1,10 @@
 //! The material bank uses the accepted filter until a Search overlay stages a new one.
 use super::*;
-use crate::state::ActiveOverlay;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MaterialQuery(String);
 
-enum SearchInput {
+pub(crate) enum SearchInput {
     Accept,
     Move(isize),
     Filter,
@@ -35,15 +34,17 @@ impl MaterialQuery {
             .collect()
     }
 
-    fn edit(&mut self, key: KeyEvent) -> SearchInput {
+    pub(crate) fn edit(&mut self, key: KeyEvent) -> SearchInput {
         match key.code {
-            KeyCode::Enter => return SearchInput::Accept,
-            KeyCode::Up => return SearchInput::Move(-1),
-            KeyCode::Down => return SearchInput::Move(1),
+            crate::commands::dialog::ACCEPT => return SearchInput::Accept,
+            crate::commands::dialog::PREVIOUS => return SearchInput::Move(-1),
+            crate::commands::dialog::NEXT => return SearchInput::Move(1),
             KeyCode::Backspace => {
                 self.0.pop();
             }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.0.clear(),
+            crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.0.clear()
+            }
             KeyCode::Char(c)
                 if !c.is_control()
                     && !key
@@ -59,13 +60,9 @@ impl MaterialQuery {
     }
 }
 
-impl Input {
-    pub(crate) fn set_material_query(&mut self, query: String) {
-        self.material_query = MaterialQuery(query);
-    }
-
-    pub(crate) fn clear_material_query(&mut self) {
-        self.material_query.0.clear();
+impl From<String> for MaterialQuery {
+    fn from(query: String) -> Self {
+        Self(query)
     }
 }
 
@@ -77,10 +74,7 @@ impl App {
     }
 
     pub(super) fn handle_search_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(ActiveOverlay::Search { query, .. }) = self.overlays.top_mut() else {
-            return Ok(Outcome::default());
-        };
-        match query.edit(key) {
+        match self.overlays.edit_search(key) {
             SearchInput::Accept => {
                 if let Some((accepted, origin)) = self.overlays.take_search() {
                     self.input.accept_material_query(accepted);
@@ -89,8 +83,7 @@ impl App {
             }
             SearchInput::Move(delta) => self.move_selection(delta),
             SearchInput::Filter => {
-                self.workspace.view_mut().bank_material_scroll = 0;
-                self.workspace.view_mut().bank_material_follow_selection = true;
+                self.workspace.reset_bank_filter();
                 let visible = self.visible_nodes();
                 if !visible
                     .iter()

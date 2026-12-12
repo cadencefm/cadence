@@ -199,7 +199,8 @@ impl App {
             }
             None => {
                 if macro_control.bindings.is_empty() {
-                    self.status = format!("M{} has no bindings", usize::from(index) + 1);
+                    self.feedback
+                        .show(format!("M{} has no bindings", usize::from(index) + 1));
                     return Ok(Outcome::default());
                 }
                 macro_control.bindings.clear();
@@ -219,7 +220,8 @@ impl App {
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
         );
         if self.doc.project().macro_control(index).is_none() {
-            self.status = format!("Macro {} is already empty", usize::from(index) + 1);
+            self.feedback
+                .show(format!("Macro {} is already empty", usize::from(index) + 1));
             return Ok(Outcome::default());
         }
         let project = self.doc.project();
@@ -271,32 +273,14 @@ impl App {
             .any(|m| m.bindings.iter().any(|b| b.target == address))
     }
 
-    /// Clamp `self.workspace.view().macro_binding_cursor` cleanly to the selected macro's bindings.
     pub(crate) fn clamp_macro_binding_cursor(&mut self) {
-        self.workspace.view_mut().macro_cursor = self
-            .workspace
-            .view()
-            .macro_cursor
-            .min(MAX_PROJECT_MACROS - 1);
-        let count = self
-            .doc
-            .project()
-            .macro_control(self.workspace.view().macro_cursor as u8)
-            .map_or(0, |m| m.bindings.len());
-        self.workspace.view_mut().macro_binding_cursor =
-            self.workspace.view().macro_binding_cursor.and_then(|idx| {
-                if count == 0 {
-                    None
-                } else {
-                    Some(idx.min(count - 1))
-                }
-            });
+        self.workspace.repair_macro_focus(self.doc.project());
     }
 
     pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.workspace.view().macro_cursor as u8;
-        if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
+        let slot = self.macro_ui().slot();
+        if let Some(b_idx) = self.macro_ui().binding() {
             self.jump_to_macro_binding_target(slot, b_idx)
         } else {
             self.begin_macro_value_input(slot, String::new())
@@ -305,17 +289,16 @@ impl App {
 
     pub(crate) fn invert_macro_focused(&mut self) -> Option<Result<Outcome>> {
         self.clamp_macro_binding_cursor();
-        let slot = self.workspace.view().macro_cursor as u8;
-        self.workspace
-            .view()
-            .macro_binding_cursor
+        let slot = self.macro_ui().slot();
+        self.macro_ui()
+            .binding()
             .map(|b_idx| self.invert_macro_binding(slot, b_idx))
     }
 
     pub(crate) fn delete_or_clear_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.workspace.view().macro_cursor as u8;
-        if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
+        let slot = self.macro_ui().slot();
+        if let Some(b_idx) = self.macro_ui().binding() {
             let res = self.apply_unbind_macro(slot, Some(b_idx));
             self.clamp_macro_binding_cursor();
             return res;
@@ -327,7 +310,8 @@ impl App {
                 self.apply_clear_macro(slot)
             }
         } else {
-            self.status = format!("M{} is already empty", usize::from(slot) + 1);
+            self.feedback
+                .show(format!("M{} is already empty", usize::from(slot) + 1));
             Ok(Outcome::default())
         }
     }
@@ -379,8 +363,8 @@ impl App {
     /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.workspace.view().macro_cursor as u8;
-        match self.workspace.view().macro_binding_cursor {
+        let slot = self.macro_ui().slot();
+        match self.macro_ui().binding() {
             None => {
                 let name = format!("M{}", usize::from(slot) + 1);
                 if let Some(released) =
@@ -389,7 +373,7 @@ impl App {
                     return Ok(released);
                 }
                 if self.doc.project().macro_control(slot).is_none() {
-                    self.status = format!("{name} is already at 0%");
+                    self.feedback.show(format!("{name} is already at 0%"));
                     return Ok(Outcome::default());
                 }
                 self.apply_macro_nudge(slot, 0.0, false)
@@ -421,7 +405,7 @@ impl App {
 
     pub(crate) fn macro_slot_status(&self, index: u8) -> String {
         if let Some(mac) = self.doc.project().macro_control(index) {
-            if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
+            if let Some(b_idx) = self.macro_ui().binding() {
                 if let Some(b) = mac.bindings.get(b_idx) {
                     let (_, tname) = self.format_macro_target(b.target);
                     return format!(
@@ -437,14 +421,12 @@ impl App {
             // What is heard: a live value, the curve's value now, or the written value.
             let target = ParamRef::Macro { index };
             let position = match self.driven_now(target) {
-                Some(driven) if driven.live => format!(
-                    "live {:.0}% over {} · 0 releases",
-                    driven.value * 100.0,
-                    driven.curve
-                ),
+                Some(driven) if driven.live => {
+                    format!("live {:.0}% over {}", driven.value * 100.0, driven.curve)
+                }
                 Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
                 None => match self.session.performance().live_value(target) {
-                    Some(v) => format!("live {:.0}% · 0 releases", v * 100.0),
+                    Some(v) => format!("live {:.0}%", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),
                 },
             };
@@ -457,7 +439,7 @@ impl App {
             )
         } else {
             format!(
-                "M{} (unassigned) · Drag adjust · Q/R-Click bind pie · R rename · E exact",
+                "M{} (unassigned) · bind a parameter to control it here",
                 usize::from(index) + 1
             )
         }

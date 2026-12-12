@@ -540,123 +540,39 @@ impl PointerController {
         Some(req)
     }
 
-    /// Bloom a Left-Hand Key-Hold Cursor Pie (`Q`, `G`, `T`, `Z`, `V`) immediately (`0ms`) at
-    /// `cursor_pos` (falling back to `fallback_pos`) and arm the Marking-Menu ray so cursor flick
-    /// + `KeyEventKind::Release` fires the highlighted sector in **0 clicks** (while `< 18px` tap
-    ///   parks the pie open for clicking or `[tag]` taps).
+    /// Open the bound menu at the pointer and retain its trigger through release.
     pub fn begin_key_pie(
         &mut self,
-        pie_char: char,
-        app: &mut App,
-        frame: &FrameView,
-        hits: &HitMap,
-        fallback_pos: [f32; 2],
-    ) -> PointerResult {
-        self.begin_key_pie_at(Instant::now(), pie_char, app, frame, hits, fallback_pos)
-    }
-
-    pub fn begin_key_pie_at(
-        &mut self,
-        _now: Instant,
-        pie_char: char,
+        pie: cadence_app::PieBinding,
         app: &mut App,
         frame: &FrameView,
         hits: &HitMap,
         fallback_pos: [f32; 2],
     ) -> PointerResult {
         self.cancel_active_drag(app);
-        let lower = pie_char.to_ascii_lowercase();
         let [x, y] = self.cursor_pos.unwrap_or(fallback_pos);
         let mut outcome = Outcome::default();
         let mut redraw = true;
         let mut radial_req = None;
 
         let cross_deck_suppressed = frame.interaction.hover_suppressed;
-        if lower == 'q' {
-            if let Some(entry) = self
-                .cursor_pos
-                .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
-                .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
-                .filter(|e| {
-                    !cross_deck_suppressed
-                        || resolve_tile_at(x, y, e.target, frame, hits) == Some(frame.focused)
-                })
-            {
-                self.focus_and_select_entity(
-                    x,
-                    y,
-                    entry.target,
-                    entry.bounds,
-                    frame,
-                    hits,
-                    app,
-                    &mut outcome,
-                    &mut redraw,
-                );
-                let tile = resolve_tile_at(x, y, entry.target, frame, hits);
-                let rad_target =
-                    radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)
-                        .unwrap_or(frame.interaction.focus);
-                apply_op(
-                    app,
-                    OverlayOp::OpenRadial {
-                        target: rad_target,
-                        anchor_x: x,
-                        anchor_y: y,
-                    },
-                    &mut outcome,
-                    &mut redraw,
-                );
-                let req = RadialRequest {
-                    target: entry.target,
-                    anchor_x: x,
-                    anchor_y: y,
-                };
-                self.last_radial_request = Some(req);
-                radial_req = Some(req);
-            } else {
-                let target = frame.interaction.focus;
-                apply_op(
-                    app,
-                    OverlayOp::OpenRadial {
-                        target,
-                        anchor_x: x,
-                        anchor_y: y,
-                    },
-                    &mut outcome,
-                    &mut redraw,
-                );
-            }
-        } else {
-            let leader = match lower {
-                'g' => cadence_app::RadialLeader::Go,
-                't' => cadence_app::RadialLeader::Transport,
-                'z' => cadence_app::RadialLeader::Window,
-                'v' => {
-                    // For `V` (Deck Lens Pie), hover-focus the deck under the cursor first unless
-                    // cross-deck hover was explicitly suppressed by `1..5`, `Tab`, or `G` Go Pie.
-                    if !cross_deck_suppressed {
-                        if let Some([cx, cy]) = self.cursor_pos {
-                            if let Some(entry) = hits.hit_test(cx, cy).copied() {
-                                if let Some(tile) =
-                                    resolve_tile_at(cx, cy, entry.target, frame, hits)
-                                {
-                                    if tile != frame.focused {
-                                        apply_op(
-                                            app,
-                                            WorkspaceOp::FocusTile(tile),
-                                            &mut outcome,
-                                            &mut redraw,
-                                        );
-                                    }
-                                }
+        if let Some(leader) = pie.leader() {
+            if leader == cadence_app::RadialLeader::Lens && !cross_deck_suppressed {
+                if let Some([cx, cy]) = self.cursor_pos {
+                    if let Some(entry) = hits.hit_test(cx, cy).copied() {
+                        if let Some(tile) = resolve_tile_at(cx, cy, entry.target, frame, hits) {
+                            if tile != frame.focused {
+                                apply_op(
+                                    app,
+                                    WorkspaceOp::FocusTile(tile),
+                                    &mut outcome,
+                                    &mut redraw,
+                                );
                             }
                         }
                     }
-                    cadence_app::RadialLeader::Lens
                 }
-                _ => return self.idle_result(frame, false),
-            };
+            }
             apply_op(
                 app,
                 OverlayOp::OpenRadial {
@@ -667,10 +583,62 @@ impl PointerController {
                 &mut outcome,
                 &mut redraw,
             );
+        } else if let Some(entry) = self
+            .cursor_pos
+            .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
+            .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
+            .filter(|e| {
+                !cross_deck_suppressed
+                    || resolve_tile_at(x, y, e.target, frame, hits) == Some(frame.focused)
+            })
+        {
+            self.focus_and_select_entity(
+                x,
+                y,
+                entry.target,
+                entry.bounds,
+                frame,
+                hits,
+                app,
+                &mut outcome,
+                &mut redraw,
+            );
+            let tile = resolve_tile_at(x, y, entry.target, frame, hits);
+            let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)
+                .unwrap_or(frame.interaction.focus);
+            apply_op(
+                app,
+                OverlayOp::OpenRadial {
+                    target: rad_target,
+                    anchor_x: x,
+                    anchor_y: y,
+                },
+                &mut outcome,
+                &mut redraw,
+            );
+            let req = RadialRequest {
+                target: entry.target,
+                anchor_x: x,
+                anchor_y: y,
+            };
+            self.last_radial_request = Some(req);
+            radial_req = Some(req);
+        } else {
+            let target = frame.interaction.focus;
+            apply_op(
+                app,
+                OverlayOp::OpenRadial {
+                    target,
+                    anchor_x: x,
+                    anchor_y: y,
+                },
+                &mut outcome,
+                &mut redraw,
+            );
         }
 
         self.right_ray = Some(RadialRayGesture::Aiming {
-            trigger: RayTrigger::PieKey(lower),
+            trigger: RayTrigger::PieKey(pie.key()),
             center: [x, y],
             current: [x, y],
             aimed_petal: None,

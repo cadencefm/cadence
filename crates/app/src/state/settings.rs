@@ -1,13 +1,10 @@
-//! Settings owns row navigation, directory entry and the config save policy.
+//! Settings owns row navigation and directory entry.
 //! Device discovery, song timing and layout changes stay with their controllers.
 use crate::commands::{
     resolve_property_binding, resolve_settings_binding, OverlaySubMode, PropertyVerb, SettingsVerb,
 };
-use crate::{
-    FileDialogRequest, HostIo, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PropertySheet,
-};
+use crate::{FileDialogRequest, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PropertySheet};
 use cadence_core::config::UserConfig;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsDirKind {
@@ -96,8 +93,6 @@ pub struct SettingsUiState {
     cursor: usize,
     scroll_offset: Option<usize>,
     editing: Option<(SettingsDirKind, String)>,
-    config_dirty: bool,
-    persist_on_change: bool,
 }
 
 pub(crate) enum SettingsAction {
@@ -138,12 +133,59 @@ impl SettingsDirKind {
     }
 }
 
+impl super::OverlayStack {
+    pub(crate) fn settings(&self) -> &SettingsUiState {
+        &self.settings
+    }
+
+    pub(crate) fn open_settings(&mut self, row: SettingsCoreRow) {
+        self.settings.open(row);
+        self.open_sheet(super::ActiveOverlay::Settings);
+    }
+
+    pub(crate) fn select_setting(
+        &mut self,
+        config: &UserConfig,
+        row: usize,
+    ) -> Option<SettingsRowTarget> {
+        if !matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
+            return None;
+        }
+        self.settings.select(config, row)
+    }
+
+    pub(crate) fn handle_settings_key(
+        &mut self,
+        config: &UserConfig,
+        key: KeyEvent,
+    ) -> SettingsAction {
+        if !matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
+            return SettingsAction::Handled;
+        }
+        self.settings.handle_key(config, key)
+    }
+
+    pub(crate) fn edit_directory(&mut self, kind: SettingsDirKind) {
+        if matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
+            self.settings.begin_directory(kind);
+        }
+    }
+
+    pub(crate) fn finish_directory(&mut self) -> bool {
+        self.settings.clear_editing()
+    }
+
+    pub(crate) fn scroll_settings(&mut self, config: &UserConfig, delta: isize) {
+        self.settings.scroll(config, delta);
+    }
+    pub(crate) fn repair_settings(&mut self, config: &UserConfig) {
+        self.settings.clamp(config);
+    }
+}
+
 impl SettingsUiState {
     pub fn cursor(&self) -> usize {
         self.cursor
-    }
-    pub fn config_dirty(&self) -> bool {
-        self.config_dirty
     }
     pub fn scroll_offset(&self) -> Option<usize> {
         self.scroll_offset
@@ -222,13 +264,15 @@ impl SettingsUiState {
         use SettingsRowTarget::{AddDir, Core, DirEntry};
         if let Some((kind, text)) = &mut self.editing {
             match key.code {
-                KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                crate::commands::dialog::ACCEPT if key.kind == KeyEventKind::Press => {
                     return Action::Submit(*kind, text.clone())
                 }
                 KeyCode::Backspace => {
                     text.pop();
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+                crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    text.clear()
+                }
                 KeyCode::Char(c)
                     if !c.is_control()
                         && !key
@@ -290,136 +334,5 @@ impl SettingsUiState {
             (PropertyVerb::ResetRow, Core(_)) => Action::ResetRow,
             _ => Action::Handled,
         }
-    }
-
-    pub(crate) fn preferences_loaded(&mut self) {
-        self.config_dirty = false;
-        self.persist_on_change = true;
-    }
-
-    pub(crate) fn set_persist_on_change(&mut self, enabled: bool) {
-        self.persist_on_change = enabled;
-    }
-    pub(crate) fn mark_changed(&mut self) {
-        self.config_dirty = true;
-    }
-
-    /// Keep a failed automatic save pending. A manual save propagates the
-    /// HostIo error so the user can correct the destination.
-    pub(crate) fn persist_if_enabled(
-        &mut self,
-        io: &dyn HostIo,
-        config: &UserConfig,
-    ) -> anyhow::Result<()> {
-        self.mark_changed();
-        if self.persist_on_change {
-            self.save(io, config)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn save(&mut self, io: &dyn HostIo, config: &UserConfig) -> anyhow::Result<PathBuf> {
-        let path = io.save_user_config(config)?;
-        self.config_dirty = false;
-        Ok(path)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{App, MemoryHostIo, Project};
-    use std::sync::Arc;
-
-    #[test]
-    fn failed_automatic_save_stays_dirty_until_a_valid_manual_save() {
-        let io = MemoryHostIo::default();
-        let mut settings = SettingsUiState::default();
-        settings.preferences_loaded();
-        let invalid = UserConfig {
-            default_preset: 0,
-            ..UserConfig::default()
-        };
-        assert!(settings.persist_if_enabled(&io, &invalid).is_err());
-        assert!(settings.config_dirty());
-        assert!(settings.save(&io, &invalid).is_err());
-        assert!(settings.config_dirty());
-        settings.save(&io, &UserConfig::default()).unwrap();
-        assert!(!settings.config_dirty());
-        assert!(io.saved_config().is_some());
-    }
-
-    #[test]
-    fn recent_projects_follow_host_paths_and_the_manual_save_policy() {
-        let io = Arc::new(MemoryHostIo::new("/virtual"));
-        let mut app =
-            App::new_with_host_io(Project::demo(), "session.json".into(), io.clone()).unwrap();
-        app.apply_config(UserConfig::default()).unwrap();
-        app.set_config_persist_on_change(false);
-        app.record_recent_project(std::path::Path::new("songs/first.json"))
-            .unwrap();
-        app.record_recent_project(std::path::Path::new("second.json"))
-            .unwrap();
-        app.record_recent_project(std::path::Path::new("./songs/first.json"))
-            .unwrap();
-        assert!(io.saved_config().is_none());
-        assert!(app.settings_ui().config_dirty());
-        assert_eq!(
-            app.config().recent_projects,
-            [
-                PathBuf::from("/virtual/songs/first.json"),
-                PathBuf::from("/virtual/second.json"),
-            ]
-        );
-        app.save_config().unwrap();
-        assert_eq!(
-            io.saved_config().unwrap().recent_projects,
-            app.config().recent_projects
-        );
-        app.set_config_persist_on_change(true);
-        app.record_recent_project(std::path::Path::new("third.json"))
-            .unwrap();
-        assert_eq!(
-            io.saved_config().unwrap().recent_projects[0],
-            PathBuf::from("/virtual/third.json")
-        );
-        assert!(!app.settings_ui().config_dirty());
-    }
-
-    #[test]
-    fn invalid_preferences_cannot_change_the_workspace_or_enable_persistence() {
-        let io = Arc::new(MemoryHostIo::new("/virtual"));
-        let mut app =
-            App::new_with_host_io(Project::demo(), "session.json".into(), io.clone()).unwrap();
-        app.set_config_persist_on_change(false);
-        let original = app.config().clone();
-        let visible = app.monitor_visible();
-        let invalid = UserConfig {
-            ui_scale: f32::NAN,
-            show_output_monitor: !visible,
-            ..original.clone()
-        };
-        assert!(app.apply_config(invalid).is_err());
-        assert_eq!(app.config(), &original);
-        assert_eq!(app.monitor_visible(), visible);
-        app.record_recent_project(std::path::Path::new("recovered.json"))
-            .unwrap();
-        assert!(io.saved_config().is_none());
-    }
-
-    #[test]
-    fn resetting_preferences_preserves_the_hosts_manual_save_policy() {
-        let io = Arc::new(MemoryHostIo::default());
-        let mut app =
-            App::new_with_host_io(Project::demo(), "manual.json".into(), io.clone()).unwrap();
-        app.apply_config(UserConfig::default()).unwrap();
-        app.set_config_persist_on_change(false);
-        app.reset_config().unwrap();
-        app.persist_window_state(1230, 812, false, false);
-        assert!(app.settings_ui().config_dirty());
-        assert!(io.saved_config().is_none());
-        app.save_config().unwrap();
-        assert!(!app.settings_ui().config_dirty());
-        assert_eq!(io.saved_config().unwrap().window_width, Some(1230));
     }
 }

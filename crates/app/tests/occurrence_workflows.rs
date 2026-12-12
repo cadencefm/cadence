@@ -273,6 +273,25 @@ fn score_focus_is_independent_of_pinned_material_rack() {
         (focus.visit, focus.placement, focus.lane),
         (Some(40), Some(100), Some(20))
     );
+
+    // The chord feeds both lanes. Opening Mixer from its pinned upstream
+    // editor must reveal the arp's rack, even with Score on the pad.
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: None,
+    })
+    .unwrap();
+    assert_eq!(app.focus_context().lane, Some(21));
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(
+        app.detail_rack(),
+        Some(cadence_core::mixer::RackRef::Rack(11))
+    );
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(tile))
+        .unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
+    assert_eq!(app.selected_rack(), cadence_core::mixer::RackRef::Rack(11));
 }
 #[test]
 fn time_scale_trace_includes_the_contributing_source_step() {
@@ -393,6 +412,60 @@ fn mixer_view_in_second_visit() {
     let compiled_pan = OutParam::Pan.denormalize(compiled.mixer.automations[0].points[32].value);
     assert_eq!(master.effective_pan.unwrap(), compiled_pan);
 }
+#[test]
+fn palette_opens_orbit_on_the_selected_repeat() {
+    use cadence_app::KeyStep;
+    let mut app = two_visit_app();
+    app.set_arrange_cursor(Some(21), 36);
+    app.press_keys([
+        KeyStep::stroke("`"),
+        KeyStep::text("Open Orbit"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.layout().focused().unwrap().target,
+        cadence_app::layout::Target::Orbit(Some(41))
+    );
+}
+
+#[test]
+fn reopening_material_from_score_after_orbit_restores_the_clicked_step() {
+    let mut app = two_visit_app();
+    app.open_deck(DeckKind::Orbit).unwrap();
+    assert!(app.layout().find_kind(DeckKind::Pattern).is_none());
+    app.press_keys(["1"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 37,
+    })
+    .unwrap();
+    app.press_keys(["2"]).unwrap();
+    let focus = app.focus_context();
+    assert_eq!(
+        (focus.placement, focus.visit, focus.step),
+        (Some(101), Some(41), Some(37))
+    );
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    assert_eq!(
+        app.layout().deck(score).unwrap().state.score.inline_focus,
+        cadence_app::ScoreInlineFocus::Placement(101)
+    );
+}
+
+#[test]
+fn empty_sample_lens_has_no_midi_destination() {
+    let mut app = two_visit_app();
+    app.press_keys(["5"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
+    assert!(app.learn_target_from_focus().is_none());
+    let tile = app.layout().focus();
+    app.press_keys(["1", "g", "5"]).unwrap();
+    assert_eq!(app.layout().focus(), tile);
+}
+
 #[test]
 fn pinned_orbit_respects_section_instance() {
     let mut app = two_visit_app();
@@ -1165,4 +1238,120 @@ fn orbit_hover_retains_the_pinned_visit_while_score_points_to_another_repeat() {
     app.press_keys(["s"]).unwrap();
     assert!(app.flags().lane_solo(21));
     assert_eq!(app.arrange_ui().step, 32);
+}
+
+#[test]
+fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
+    use cadence_app::layout::{DropZone, SplitAxis};
+    use cadence_app::pointer::{ScoreOp, WorkspaceOp};
+    let mut project = shared_chord_two_visit_project();
+    project.lanes.push(Lane::new(22, "Pad doubles", 10));
+    let mut app = App::new_in_memory(project, "positions.json".into()).unwrap();
+    let first = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+    app.set_arrange_cursor(Some(20), 0);
+    app.toggle_fold_shared_lanes().unwrap();
+    let select = |app: &mut App, row, step| {
+        app.apply_pointer_op(ScoreOp::MarqueeSelectArrange {
+            start_row: row,
+            end_row: row,
+            start_step: step,
+            end_step: step,
+        })
+        .unwrap();
+    };
+    select(&mut app, 0, 0);
+    app.apply_pointer_op(WorkspaceOp::SplitTile {
+        tile: first,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Arrange),
+    })
+    .unwrap();
+    let second = app.layout().focus();
+    assert_ne!(first, second);
+    assert!(!app.has_arrange_multi_selection());
+    select(&mut app, 1, 53);
+    let inspect = |app: &App, id| {
+        let frame = app.frame_view(&AudioSnapshot::default(), "");
+        let DeckView::Arrange(score) = &frame.decks.iter().find(|d| d.id == id).unwrap().view
+        else {
+            panic!("Score expected")
+        };
+        (
+            score.cursor_step,
+            score.selected_lane,
+            score.lanes.len(),
+            score.selected_placements.clone(),
+        )
+    };
+    let pad = (0, Some(20), 2, vec![(100, 0, 0)]);
+    let arp = (52, Some(21), 3, vec![(101, 1, 32)]);
+    assert_eq!(inspect(&app, first), pad);
+    assert_eq!(inspect(&app, second), arp);
+    assert_eq!(app.block(101).unwrap().start_step(), 32);
+    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+    assert_eq!(app.selected_lane(), Some(20));
+    assert_eq!(app.block(100).unwrap().start_step(), 0);
+    app.apply_pointer_op(WorkspaceOp::DockTile {
+        src: first,
+        dst: second,
+        zone: DropZone::Swap,
+    })
+    .unwrap();
+    assert_eq!(inspect(&app, first), arp);
+    assert_eq!(inspect(&app, second), pad);
+    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
+    assert_eq!(app.block(101).unwrap().start_step(), 32);
+    assert_eq!(app.selected_placement(), Some(101));
+    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 49,
+    })
+    .unwrap();
+    assert_eq!(
+        inspect(&app, first),
+        arp,
+        "a hit masked by Silence is stale"
+    );
+    assert_eq!(app.revision(), 0);
+}
+
+#[test]
+fn a_marquee_on_a_resumed_section_phrase_copies_its_whole_occurrence() {
+    use cadence_app::pointer::ScoreOp;
+    let mut app = two_visit_app();
+    app.apply_pointer_op(ScoreOp::MarqueeSelectArrange {
+        start_row: 1,
+        end_row: 1,
+        start_step: 53,
+        end_step: 54,
+    })
+    .unwrap();
+    let frame = app.frame_view(&AudioSnapshot::default(), "");
+    let score = frame
+        .decks
+        .iter()
+        .find_map(|slot| match &slot.view {
+            DeckView::Arrange(s) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    let spans: Vec<_> = score
+        .lanes
+        .iter()
+        .flat_map(|lane| &lane.placements)
+        .filter(|p| p.id == 101)
+        .map(|p| (p.start_step, p.selected))
+        .collect();
+    assert_eq!(spans, vec![(0, false), (32, true), (52, true)]);
+    assert_eq!(score.selected_placements, vec![(101, 1, 32)]);
+    app.press_keys(["Ctrl+c"]).unwrap();
+    assert_eq!(app.revision(), 0);
+    let before = app.project().clone();
+    app.press_keys(["Ctrl+v"]).unwrap();
+    let block = app.block(app.selected_placement().unwrap()).unwrap();
+    assert_eq!(block.length_steps(), 24);
+    app.apply(cadence_app::Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
 }

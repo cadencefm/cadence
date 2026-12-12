@@ -1,4 +1,5 @@
 //! Sound Rack, effect, lane, and placement control descriptors and edits.
+mod focus;
 use super::*;
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
@@ -84,129 +85,20 @@ impl App {
         self.doc.project().rack_name(rack).unwrap_or("Missing")
     }
 
-    /// Sound Racks in canonical console order: `Voice → Bus → Return → Master`.
     pub fn all_racks(&self) -> Vec<RackRef> {
-        let racks = &self.doc.project().racks;
-        let mut out = Vec::with_capacity(racks.len() + 1);
-        for role in [RackRole::Voice, RackRole::Bus, RackRole::Return] {
-            out.extend(
-                racks
-                    .iter()
-                    .filter(|r| r.role() == role)
-                    .map(|r| RackRef::Rack(r.id)),
-            );
-        }
-        out.push(RackRef::Master);
-        out
+        workspace::mixer::racks(self.project())
     }
 
-    /// Single point of truth for all active/linked send targets on `rack_id` in canonical order:
-    /// explicit `rack.out.sends` first (`Some(amount)`), followed by synthetic Macro-bound and
-    /// Modulation-only sends targeting existing Return Racks (`None` → implicit `0%` base).
-    pub(crate) fn rack_send_targets(&self, rack_id: Id) -> Vec<(Id, Option<f32>)> {
-        let Some(r) = self.rack(rack_id) else {
-            return Vec::new();
-        };
-        if !r.role().can_send() {
-            return Vec::new();
-        }
-        let rack_ref = RackRef::Rack(rack_id);
-        let project = self.doc.project();
-        let mut out: Vec<(Id, Option<f32>)> = r
-            .out
-            .sends
-            .iter()
-            .map(|s| (s.target, Some(s.amount)))
-            .collect();
-        for mac in &project.macros {
-            for binding in &mac.bindings {
-                if let ParamRef::Send { rack, target } = binding.target {
-                    if rack == rack_ref
-                        && !out.iter().any(|&(t, _)| t == target)
-                        && self
-                            .rack(target)
-                            .is_some_and(|dst| dst.role() == RackRole::Return)
-                    {
-                        out.push((target, None));
-                    }
-                }
-            }
-        }
-        for m in &project.modulations {
-            if let ParamRef::Send { rack, target } = m.target {
-                if rack == rack_ref
-                    && !out.iter().any(|&(t, _)| t == target)
-                    && self
-                        .rack(target)
-                        .is_some_and(|dst| dst.role() == RackRole::Return)
-                {
-                    out.push((target, None));
-                }
-            }
-        }
-        out
+    pub(crate) fn rack_send_targets(&self, id: Id) -> Vec<(Id, Option<f32>)> {
+        workspace::mixer::send_targets(self.project(), id)
     }
 
-    /// Available interactive vertical strip rows for `rack` in top-to-bottom visual order:
-    /// `Chain FX → Sends → Output → Ducks → Fader → Pan` (with `MixerSlot::Fader` as default).
     pub fn mixer_slots_for(&self, rack: RackRef) -> Vec<MixerSlot> {
-        let mut slots = Vec::new();
-        let chain_len = self.rack_chain(rack).len();
-        for i in 0..chain_len {
-            slots.push(MixerSlot::Insert(i));
-        }
-        if let RackRef::Rack(id) = rack {
-            if let Some(r) = self.rack(id) {
-                for i in 0..self.rack_send_targets(id).len() {
-                    slots.push(MixerSlot::Send(i));
-                }
-                if r.role().can_route_to_bus() {
-                    slots.push(MixerSlot::Output);
-                }
-            }
-        }
-        let duck_count = self
-            .doc
-            .project()
-            .ducks
-            .iter()
-            .filter(|d| d.target == rack)
-            .count();
-        for i in 0..duck_count {
-            slots.push(MixerSlot::Duck(i));
-        }
-        slots.push(MixerSlot::Fader);
-        slots.push(MixerSlot::Pan);
-        slots
+        workspace::mixer::slots(self.project(), rack)
     }
 
-    /// Clamp `self.workspace.view().mixer_slot` cleanly to `self.selected_rack()`'s available rows.
     pub(crate) fn clamp_mixer_slot(&mut self) {
-        let slots = self.mixer_slots_for(self.selected_rack());
-        if slots.contains(&self.workspace.view().mixer_slot) {
-            return;
-        }
-        self.workspace.view_mut().mixer_slot = match self.workspace.view().mixer_slot {
-            MixerSlot::Insert(_) => slots
-                .iter()
-                .rev()
-                .copied()
-                .find(|s| matches!(s, MixerSlot::Insert(_)))
-                .unwrap_or(MixerSlot::Fader),
-            MixerSlot::Send(_) => slots
-                .iter()
-                .rev()
-                .copied()
-                .find(|s| matches!(s, MixerSlot::Send(_)))
-                .unwrap_or(MixerSlot::Fader),
-            MixerSlot::Duck(_) => slots
-                .iter()
-                .rev()
-                .copied()
-                .find(|s| matches!(s, MixerSlot::Duck(_)))
-                .unwrap_or(MixerSlot::Fader),
-            _ => MixerSlot::Fader,
-        };
+        self.workspace.repair_mixer_slot(self.doc.project());
     }
 
     /// Human-readable status readout for the currently focused Mixer strip row.
@@ -920,15 +812,15 @@ impl App {
                                             );
                                         }
                                     }
-                                    if let Some(mod_id) =
-                                        self.focused_patchbay_module_in_for(zone, rack_ui)
-                                    {
+                                    if let Some(mod_id) = rack_ui.patchbay_module(zone) {
                                         push_module_controls(&mut result, zone, mod_id);
                                     }
                                 }
                             }
                             RackTab::Zones => {
-                                result.extend(self.zone_control_descriptors(id, patch));
+                                if let Some(zone) = patch.zones.get(zone_idx) {
+                                    result.extend(self.zone_control_descriptors(id, zone));
+                                }
                                 for param in RackParam::ALL {
                                     push_param(
                                         &mut result,
@@ -1298,8 +1190,8 @@ impl App {
 
     pub(crate) fn selected_control(&self) -> Option<Control> {
         self.control_descriptors()
-            .get(self.workspace.control_cursor())
-            .cloned()
+            .into_iter()
+            .nth(self.workspace.control_cursor())
     }
     pub(crate) fn nudge_control(
         &mut self,
@@ -1435,11 +1327,11 @@ impl App {
         let max_idx = chain.len().saturating_sub(1) as isize;
         let next = (pos as isize + delta).clamp(0, max_idx) as usize;
         if next == pos {
-            self.status = if delta < 0 {
+            self.feedback.show(if delta < 0 {
                 "Effect is already first in chain".into()
             } else {
                 "Effect is already last in chain".into()
-            };
+            });
             return Ok(Outcome::default());
         }
         let out = self.apply_move_effect(device, owner, next)?;
@@ -1449,11 +1341,11 @@ impl App {
                 .iter()
                 .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device))
             {
-                self.workspace.set_control_cursor(new_idx);
+                self.set_control_cursor(new_idx);
             }
         }
         if self.mixer_canvas_focused() && self.selected_rack() == owner {
-            self.workspace.view_mut().mixer_slot = MixerSlot::Insert(next);
+            self.set_mixer_slot(MixerSlot::Insert(next));
         }
         Ok(out)
     }
@@ -1561,7 +1453,7 @@ impl App {
                 if voice.zones.is_empty() {
                     return Ok(Outcome::default());
                 }
-                let zone_idx = voice.clamp_zone_index(self.workspace.rack_ui().zone_cursor);
+                let zone_idx = self.active_zone_index(rack, &voice);
                 let zone = &mut voice.zones[zone_idx];
                 let label = match field {
                     ZoneControl::LowMidi => {

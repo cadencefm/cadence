@@ -60,22 +60,14 @@ impl App {
         &self,
         rack_id: Id,
         zone: &RackZone,
-        rack_ui: &crate::state::RackUiState,
+        rack_ui: &crate::RackUiState,
         live_waveform: Vec<f32>,
         snapshot: &AudioSnapshot,
         query_time: f64,
         live_cache: &mut LiveParamCache,
     ) -> PatchbayDeckView {
         let cols_ids = patchbay_columns(zone);
-        let mut sel_col = rack_ui.patchbay_col.min(cols_ids.len().saturating_sub(1));
-        if cols_ids[sel_col].is_empty() {
-            sel_col = cols_ids.iter().position(|c| !c.is_empty()).unwrap_or(0);
-        }
-        let sel_row = if cols_ids[sel_col].is_empty() {
-            0
-        } else {
-            rack_ui.patchbay_row.min(cols_ids[sel_col].len() - 1)
-        };
+        let (sel_col, sel_row) = rack_ui.patchbay_position(&cols_ids);
         let selected_module = cols_ids[sel_col].get(sel_row).copied();
         let selected_cable = rack_ui
             .patchbay_cable_id

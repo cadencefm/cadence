@@ -107,7 +107,8 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         };
         let slice2_frame = (44_100 * 2) / 4;
 
-        app.open_sample_deck_view().unwrap();
+        app.open_deck(cadence_app::layout::DeckKind::Sample)
+            .unwrap();
         app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor {
             frame: slice2_frame,
         })
@@ -181,7 +182,8 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-        app.open_sample_deck_view().unwrap();
+        app.open_deck(cadence_app::layout::DeckKind::Sample)
+            .unwrap();
         let fv_empty = app.frame_view(&snap, STATUS);
         let sv_empty = fv_empty
             .decks
@@ -223,7 +225,8 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             }),
         })
         .unwrap();
-        app.open_sample_deck_view().unwrap();
+        app.open_deck(cadence_app::layout::DeckKind::Sample)
+            .unwrap();
         app.set_zoomed(true);
 
         let dark = Theme::cadence_dark();

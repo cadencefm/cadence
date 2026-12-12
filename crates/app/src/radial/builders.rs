@@ -276,7 +276,7 @@ impl App {
                     .or_else(|| self.selected_voice_rack_id());
                 if let Some(rack_id) = rack_id {
                     if let Some(patch) = self.voice_patch(rack_id) {
-                        let z_idx = self.active_zone_index(patch);
+                        let z_idx = self.active_zone_index(rack_id, patch);
                         if let Some(zone) = patch.zones.get(z_idx) {
                             let zone_id = zone.id;
                             match self.workspace.rack_ui().tab {
@@ -328,7 +328,8 @@ impl App {
                                         }
                                     }
                                     if let Some(module_id) = self
-                                        .focused_rack_module_id(patch)
+                                        .rack_ui_for(rack_id)
+                                        .focused_module(zone)
                                         .or_else(|| zone.modules.first().map(|m| m.id))
                                     {
                                         return RadialTarget::RackModule {
@@ -412,10 +413,7 @@ impl App {
                 RadialTarget::MixerRack { rack }
             }
             NormalScope::Sample => {
-                if let Some((rack_id, zone_id, module_id)) = self
-                    .focused_sample_target()
-                    .or_else(|| self.resolve_sample_deck_target())
-                {
+                if let Some((rack_id, zone_id, module_id)) = self.focused_sample_target() {
                     let slice_index = self
                         .sampler_module_at(rack_id, zone_id, module_id)
                         .and_then(|smp| {
@@ -424,7 +422,7 @@ impl App {
                             let regions = cadence_core::dsp::slice_regions(&smp.slices, start, end);
                             active_slice_index_for_cursor(
                                 &regions,
-                                self.workspace.sample().cursor_frame,
+                                self.workspace.sample().cursor_frame(),
                             )
                         });
                     return RadialTarget::Sample {
@@ -446,14 +444,14 @@ impl App {
                         RadialTarget::MaterialNode { node_id }
                     } else {
                         RadialTarget::Bank {
-                            lane_idx: self.workspace.view().bank_lane_idx,
+                            lane_idx: self.bank_ui().lane_index(),
                             slot_idx: None,
                         }
                     }
                 } else {
                     RadialTarget::Bank {
-                        lane_idx: self.workspace.view().bank_lane_idx,
-                        slot_idx: Some(self.workspace.view().bank_launch_idx),
+                        lane_idx: self.bank_ui().lane_index(),
+                        slot_idx: Some(self.bank_ui().slot_index()),
                     }
                 }
             }
@@ -468,11 +466,7 @@ impl App {
                 row: self.workspace.graph().composition().position().1,
             },
             NormalScope::Macros => RadialTarget::MacroSlot {
-                index: self
-                    .workspace
-                    .view()
-                    .macro_cursor
-                    .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
+                index: self.macro_ui().slot(),
             },
             NormalScope::Take => RadialTarget::DeckGeneric {
                 deck: DeckKind::Take,
@@ -488,94 +482,6 @@ impl App {
                 RadialTarget::DeckGeneric { deck }
             }
         }
-    }
-
-    pub fn focused_automatable_control_param(&self) -> Option<ParamRef> {
-        if self.deck_focused() {
-            if let Some(rack_id) = self.detail_voice_rack_id() {
-                if self.workspace.rack_ui().tab == RackTab::Patchbay {
-                    return self
-                        .active_rack_zone(rack_id)
-                        .zip(self.workspace.rack_ui().patchbay_cable_id)
-                        .filter(|(zone, cid)| zone.cable(*cid).is_some())
-                        .map(|(zone, cable)| ParamRef::Cable {
-                            rack: rack_id,
-                            zone: zone.id,
-                            cable,
-                        });
-                }
-            }
-            let controls = self.control_descriptors();
-            return controls
-                .get(self.workspace.control_cursor())
-                .and_then(|c| c.target.parameter())
-                .filter(|address| address.is_automatable());
-        }
-        if self.mixer_canvas_focused() {
-            let rack = self.selected_rack();
-            return match self.workspace.view().mixer_slot {
-                MixerSlot::Fader => Some(ParamRef::Out {
-                    rack,
-                    param: OutParam::Gain,
-                }),
-                MixerSlot::Pan => Some(ParamRef::Out {
-                    rack,
-                    param: OutParam::Pan,
-                }),
-                MixerSlot::Send(idx) => {
-                    self.mixer_focused_send(idx)
-                        .map(|(rack_id, target)| ParamRef::Send {
-                            rack: RackRef::Rack(rack_id),
-                            target,
-                        })
-                }
-                MixerSlot::Insert(_) | MixerSlot::Output | MixerSlot::Duck(_) => None,
-            };
-        }
-        if self.sample_deck_focused() {
-            if self.workspace.sample().toolbar_field == crate::state::SampleToolbarField::LoopXfade
-            {
-                if let Some((rack, zone, module)) = self
-                    .focused_sample_target()
-                    .or_else(|| self.resolve_sample_deck_target())
-                {
-                    return Some(ParamRef::Module {
-                        rack,
-                        zone,
-                        module,
-                        param: ModuleParam::LoopXfade,
-                    });
-                }
-            }
-            return None;
-        }
-        if self.pattern_canvas_focused()
-            && self.workspace.pattern_scope() == EditScope::Definition
-            && !self.value_canvas()
-            && !self.can_edit_current_node_notes()
-        {
-            if let Some(node) = self.selected_node_object() {
-                if let Some(param) = node.body.primary_node_param() {
-                    return Some(ParamRef::Node {
-                        node: node.id,
-                        param,
-                    });
-                }
-            }
-        }
-        if self.graph_focused() && self.workspace.graph().mode() == crate::GraphMode::Composition {
-            if let Some(crate::view::CompositionTarget::Node(node_id)) =
-                self.selected_composition_target()
-            {
-                if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
-                    return Some(ParamRef::Node {
-                        node: node_id,
-                        param,
-                    });
-                }
-            }
-        }
-        None
     }
 
     pub(crate) fn param_is_disabled_in_ui(&self, address: ParamRef) -> bool {
@@ -1859,7 +1765,7 @@ impl App {
                     "Ghost Notes",
                     RadialCommand::TogglePatternGhosts,
                     Some(
-                        if self.workspace.view().pattern_compose.ghosts_visible {
+                        if self.workspace.bloom().ghosts_visible() {
                             "ON"
                         } else {
                             "OFF"
@@ -2022,7 +1928,7 @@ impl App {
                 "Ghost Notes",
                 RadialCommand::TogglePatternGhosts,
                 Some(
-                    if self.workspace.view().pattern_compose.ghosts_visible {
+                    if self.workspace.bloom().ghosts_visible() {
                         "ON"
                     } else {
                         "OFF"
@@ -3414,7 +3320,7 @@ impl App {
                         zone_id,
                         module_id,
                     },
-                    Some(format!("{}×", self.workspace.sample().grid_divisions)),
+                    Some(format!("{}×", self.workspace.sample().grid_divisions())),
                     false,
                 ),
                 RadialPetal::subring('e', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
@@ -3473,8 +3379,7 @@ impl App {
     fn build_graph_ring(&self, is_composition: bool, col: usize, row: usize) -> RadialRing {
         let mut toggle_petal: Option<RadialPetal> = None;
         let (title, subtitle) = if is_composition {
-            let target = self
-                .composition_columns()
+            let target = CompositionTarget::columns(self.project())
                 .get(col)
                 .and_then(|c| c.get(row))
                 .copied();
@@ -3531,8 +3436,7 @@ impl App {
                 None => ("COMPOSITION NODE".into(), Some("Composition Graph".into())),
             }
         } else {
-            let target = self
-                .graph_target_columns()
+            let target = GraphTarget::columns(self.project())
                 .get(col)
                 .and_then(|c| c.get(row))
                 .copied();
@@ -3659,7 +3563,7 @@ impl App {
                 false,
             ),
         ];
-        if let Some(binding) = self.workspace.view().macro_binding_cursor {
+        if let Some(binding) = self.macro_ui().binding() {
             let has_binding = self
                 .doc
                 .project()
@@ -3704,7 +3608,7 @@ impl App {
                 RadialPetal::action(
                     'w',
                     "Hide Output Monitor",
-                    RadialCommand::GoDeck(DeckKind::Output),
+                    RadialCommand::ToggleOutputMonitor,
                     Some("G".into()),
                     false,
                 ),

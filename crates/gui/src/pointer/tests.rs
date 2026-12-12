@@ -1513,7 +1513,13 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
         &frame0,
         dl0.hits(),
     );
-    ctrl.begin_key_pie('g', &mut app, &frame0, dl0.hits(), [720.0, 450.0]);
+    ctrl.begin_key_pie(
+        app.workspace_pie_for_key('g').unwrap(),
+        &mut app,
+        &frame0,
+        dl0.hits(),
+        [720.0, 450.0],
+    );
     assert_eq!(ctrl.active_pie_key(), Some('g'));
     assert!(app.radial().is_some());
 
@@ -1532,7 +1538,13 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     app.open_deck(DeckKind::Mixer).unwrap();
     let mix_frame = snapshot_frame(&app);
     let mix_dl = build_display_list(&mix_frame, 1440.0, 900.0, 1.0, &theme);
-    ctrl.begin_key_pie('g', &mut app, &mix_frame, mix_dl.hits(), [720.0, 450.0]);
+    ctrl.begin_key_pie(
+        app.workspace_pie_for_key('g').unwrap(),
+        &mut app,
+        &mix_frame,
+        mix_dl.hits(),
+        [720.0, 450.0],
+    );
     let go_frame = snapshot_frame(&app);
     let go_dl = build_display_list(&go_frame, 1440.0, 900.0, 1.0, &theme);
     ctrl.handle_event(
@@ -1933,7 +1945,13 @@ fn pie_key_ray_ignores_stray_right_release_and_macro_dial_hover_q_matches_right_
         dl0.hits(),
     );
     ctrl.sync_hover_with_app(&mut app, &f0, dl0.hits());
-    ctrl.begin_key_pie('g', &mut app, &f0, dl0.hits(), [720.0, 450.0]);
+    ctrl.begin_key_pie(
+        app.workspace_pie_for_key('g').unwrap(),
+        &mut app,
+        &f0,
+        dl0.hits(),
+        [720.0, 450.0],
+    );
     assert_eq!(ctrl.active_pie_key(), Some('g'));
     assert!(app.radial().is_some());
 

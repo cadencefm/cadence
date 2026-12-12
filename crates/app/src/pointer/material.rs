@@ -215,7 +215,8 @@ impl MaterialOp {
             Self::SetMaterialRackTab { tile, tab } => {
                 app.focus_material_tile(tile)?;
                 app.workspace.set_material_tab(tab);
-                app.status = format!("Material Rack → {}", tab.label());
+                app.feedback
+                    .show(format!("Material Rack → {}", tab.label()));
                 Ok(Outcome::default())
             }
             Self::SelectMaterialStage {
@@ -232,7 +233,7 @@ impl MaterialOp {
             }
             Self::SetMaterialEditScope { tile, scope } => {
                 app.select_material_scope(tile, scope)?;
-                app.status = match scope {
+                app.feedback.show(match scope {
                     crate::layout::MaterialEditScope::SharedSource => {
                         "Scope → Shared source".into()
                     }
@@ -243,16 +244,16 @@ impl MaterialOp {
                     crate::layout::MaterialEditScope::PlacementLocal(_) => {
                         "Scope → Local steps".into()
                     }
-                };
+                });
                 Ok(Outcome::default())
             }
             Self::ToggleMaterialTrace { tile } => {
                 app.focus_material_tile(tile)?;
-                app.status = if app.workspace.toggle_material_trace() {
+                app.feedback.show(if app.workspace.toggle_material_trace() {
                     "Trace step ribbon shown".into()
                 } else {
                     "Trace step ribbon hidden".into()
-                };
+                });
                 Ok(Outcome::default())
             }
             Self::ForkMaterialNode { tile, node_id } => {
@@ -300,8 +301,8 @@ impl MaterialOp {
                 match divisor {
                     Some(d @ 2..=5) => app.apply_phrase_tuplet_split(d),
                     _ => {
-                        app.workspace.view_mut().pattern_compose.tuplet_split_prompt = false;
-                        app.status = "Cancelled tuplet split".into();
+                        app.workspace.cancel_tuplet();
+                        app.feedback.show("Cancelled tuplet split".into());
                         Ok(Outcome::default())
                     }
                 }

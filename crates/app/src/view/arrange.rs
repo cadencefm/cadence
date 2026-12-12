@@ -60,7 +60,8 @@ pub struct ArrangeDeckView {
     pub pending_edit_bars: Vec<u64>,
     pub lanes: Vec<ArrangeLaneRow>,
     pub selected_box: Option<((usize, usize), (u32, u32))>,
-    pub selected_placements: Vec<Id>,
+    /// Group drag origins, one per authored block in this tile's selected visits.
+    pub selected_placements: Vec<(Id, usize, u32)>,
     pub evaluated: Option<ArrangeEvaluatedView>,
     /// True when the active/hovered Material stage is a Transform/Variation that Score can compare.
     pub compare_available: bool,
@@ -72,6 +73,23 @@ pub struct ArrangeDeckView {
     pub compare_overlay: Option<Box<ScoreCompareOverlay>>,
     /// Inline contextual bar (`Placement` | `Section` | `Lane`) anchored along Score's bottom edge.
     pub inline_bar: Option<Box<ScoreInlineBarView>>,
+}
+
+impl ArrangeDeckView {
+    pub fn drag_group(&self, placement: Id, start: u32) -> Option<&[(Id, usize, u32)]> {
+        let items = &self.selected_placements;
+        let group = items.len() > 1
+            && items
+                .binary_search_by_key(&placement, |item| item.0)
+                .is_ok();
+        (group
+            && self
+                .lanes
+                .iter()
+                .flat_map(|l| &l.placements)
+                .any(|block| block.id == placement && block.start_step == start && block.selected))
+        .then_some(items.as_slice())
+    }
 }
 
 /// Transform input-vs-output comparison overlay rendered directly on the Score timeline.
@@ -306,6 +324,7 @@ impl App {
         focused: bool,
         snapshot: &AudioSnapshot,
     ) -> ArrangeDeckView {
+        let position = &score.position;
         let project = self.project();
         let song_bars = project.bars.get();
         let bar_map = project.bar_map();
@@ -367,7 +386,7 @@ impl App {
         let form_entries = project.form();
         let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
             (instance.start_step..instance.start_step + s.length_steps)
-                .contains(&self.workspace.arrange().step)
+                .contains(&position.step)
                 .then_some(s.id)
         });
         let sp_bar_default = project.time_signature.steps_per_bar().max(1);
@@ -388,8 +407,7 @@ impl App {
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
                 let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
                 let active = (start..start + len).contains(&heard_step);
-                let under_cursor =
-                    (start..start + s.length_steps).contains(&self.workspace.arrange().step);
+                let under_cursor = (start..start + s.length_steps).contains(&position.step);
                 let has_inst_override = !instance.overrides.is_empty()
                     || !instance.values.is_empty()
                     || instance.conductor != ConductorSlots::default();
@@ -462,13 +480,13 @@ impl App {
             .active_material_highlight_node()
             .map(|node| crate::workspace::MaterialUses::new(self.project(), node));
         // The section block under the cursor: its other instances are drawn as linked.
-        let item_under_cursor = self.selected_lane().and_then(|lane| {
+        let item_under_cursor = position.lane().and_then(|lane| {
             sheets
-                .at(lane, u64::from(self.workspace.arrange().step))
+                .at(lane, u64::from(position.step))
                 .filter(|played| played.instance.is_some())
                 .map(cadence_core::material::Played::id)
         });
-        let groups = self.arrange_visible_groups();
+        let groups = position.visible_groups(project);
         let mut lane_to_row: std::collections::HashMap<Id, (Id, usize)> =
             std::collections::HashMap::with_capacity(project.lanes.len());
         for group in &groups {
@@ -526,15 +544,12 @@ impl App {
                             continue;
                         };
                         for played in sheets.lane(lane.id) {
-                            let under_cursor = Some(lane.id) == self.selected_lane()
-                                && played.covers(u64::from(self.workspace.arrange().step));
+                            let under_cursor = Some(lane.id) == position.lane()
+                                && played.covers(u64::from(position.step));
                             let played_id = played.id();
-                            let in_multi = self
-                                .workspace
-                                .view()
-                                .arrange_selection
-                                .selected_placements
-                                .contains(&played_id);
+                            let in_multi = position
+                                .selection()
+                                .contains(played_id, played.instance.map(|i| i.id));
                             let cursor_item = item_under_cursor == Some(played_id);
                             let section = played
                                 .instance
@@ -560,7 +575,7 @@ impl App {
                                     is_silence: false,
                                     selected: in_multi
                                         || match played.instance {
-                                            None => Some(p.id) == self.selected_placement(),
+                                            None => Some(p.id) == position.placement(),
                                             Some(_) => under_cursor,
                                         },
                                     linked: played.sheet == Sheet::Section
@@ -569,7 +584,8 @@ impl App {
                                     material_ranges: uses
                                         .as_mut()
                                         .map_or_else(Vec::new, |index| index.ranges(played)),
-                                    density_bins: self.cached_placement_density_bins(
+                                    density_bins: self.workspace.cached_placement_density_bins(
+                                        &self.doc,
                                         p.node,
                                         played.until - played.from,
                                     ),
@@ -606,7 +622,7 @@ impl App {
                                 end_step: override_end,
                             })
                         });
-                        if self.config.show_arrange_lane_meters {
+                        if self.config().show_arrange_lane_meters {
                             let (pk, hot, clipped) = self.lane_meter_state(lane, snapshot);
                             if let Some(p) = pk {
                                 meter_observed = true;
@@ -671,8 +687,8 @@ impl App {
                             .get(g_idx + 1)
                             .is_some_and(|next| group_shares(group, next)),
                         folded_count,
-                        selected: self
-                            .selected_lane()
+                        selected: position
+                            .lane()
                             .is_some_and(|sel| group.lane_ids.contains(&sel)),
                         muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
                         solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
@@ -696,11 +712,11 @@ impl App {
                 })
                 .collect();
 
-        let evaluated = if self.workspace.arrange().view != ArrangeView::Placements {
-            let lane_filter = (self.workspace.arrange().view == ArrangeView::Roll)
-                .then_some(self.selected_lane())
+        let evaluated = if position.view != ArrangeView::Placements {
+            let lane_filter = (position.view == ArrangeView::Roll)
+                .then_some(position.lane())
                 .flatten();
-            let selected_event = self.selected_arrangement_event().map(|n| n.key);
+            let selected_event = position.selected_event(&self.doc).map(|n| n.key);
             let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
             let (key_root, key_scale) = project.key_at(key_step);
             let prefers_flats = key_prefers_flats(key_root, key_scale);
@@ -719,24 +735,23 @@ impl App {
                 self.arrangement_projection(page_start_step as u32, page_steps, lane_filter)
             {
                 for n in proj.notes {
-                    let (lane_id, lane_index) =
-                        if self.workspace.arrange().view == ArrangeView::Overview {
-                            lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
-                                let idx = project
-                                    .lanes
-                                    .iter()
-                                    .position(|l| l.id == n.lane)
-                                    .unwrap_or(0);
-                                (n.lane, idx)
-                            })
-                        } else {
+                    let (lane_id, lane_index) = if position.view == ArrangeView::Overview {
+                        lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
                             let idx = project
                                 .lanes
                                 .iter()
                                 .position(|l| l.id == n.lane)
                                 .unwrap_or(0);
                             (n.lane, idx)
-                        };
+                        })
+                    } else {
+                        let idx = project
+                            .lanes
+                            .iter()
+                            .position(|l| l.id == n.lane)
+                            .unwrap_or(0);
+                        (n.lane, idx)
+                    };
                     min_midi = min_midi.min(n.midi);
                     max_midi = max_midi.max(n.midi);
                     let is_selected = !marked_selected && Some(n.key) == selected_event;
@@ -780,15 +795,14 @@ impl App {
                 if project.rack(orig_lane.rack).is_none() {
                     continue;
                 }
-                let (row_lane_id, row_lane_index) =
-                    if self.workspace.arrange().view == ArrangeView::Overview {
-                        lane_to_row
-                            .get(&orig_lane.id)
-                            .copied()
-                            .unwrap_or((orig_lane.id, orig_idx))
-                    } else {
-                        (orig_lane.id, orig_idx)
-                    };
+                let (row_lane_id, row_lane_index) = if position.view == ArrangeView::Overview {
+                    lane_to_row
+                        .get(&orig_lane.id)
+                        .copied()
+                        .unwrap_or((orig_lane.id, orig_idx))
+                } else {
+                    (orig_lane.id, orig_idx)
+                };
                 let rack_muted = self.flags().rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
@@ -849,23 +863,18 @@ impl App {
                     max_midi.saturating_add(2).min(127),
                 )
             } else {
-                let kit_center = self
-                    .selected_lane_object()
+                let kit_center = position
+                    .lane()
+                    .and_then(|id| project.lane(id))
                     .and_then(|l| crate::navigation::kit_zone_layout(project, l.rack))
                     .map(|k| k.center_midi);
-                let center = self
-                    .workspace
-                    .arrange()
-                    .pitch_anchor
-                    .or(kit_center)
-                    .unwrap_or(key_root);
+                let center = position.pitch_anchor.or(kit_center).unwrap_or(key_root);
                 (
                     center.saturating_sub(12),
                     center.saturating_add(12).min(127),
                 )
             };
-            let provenance = self
-                .is_arrangement_inspection()
+            let provenance = (focused && self.is_arrangement_inspection())
                 .then(|| self.arrangement_inspection())
                 .flatten();
             Some(ArrangeEvaluatedView {
@@ -880,19 +889,14 @@ impl App {
             None
         };
 
-        let selected_box = self
-            .workspace
-            .view()
-            .arrange_selection
-            .box_rows
-            .zip(self.workspace.view().arrange_selection.box_steps);
-        let selected_placements: Vec<Id> = self
-            .workspace
-            .view()
-            .arrange_selection
-            .selected_placements
-            .iter()
-            .copied()
+        let selected_box = position.selection().bounds();
+        let selected_placements = position
+            .selection()
+            .blocks(project)
+            .filter_map(|b| {
+                let row = project.lanes.iter().position(|l| l.id == b.lane)?;
+                Some((b.id(), row, b.start_step().max(0) as u32))
+            })
             .collect();
 
         let playhead_clock = playhead_step.map(|pos| {
@@ -905,15 +909,16 @@ impl App {
 
         let (compare_available, compare_active, compare_label, compare_overlay) = self
             .build_score_compare(
+                position,
                 score.compare_transform,
                 &lanes,
                 &sheets,
                 page_start_step as u32..(page_start_step + page_steps) as u32,
             );
-        let inline_bar = self.build_score_inline_bar(&bar_map, score.inline_focus);
+        let inline_bar = self.build_score_inline_bar(position, &bar_map, score.inline_focus);
 
         ArrangeDeckView {
-            mode: self.workspace.arrange().view,
+            mode: position.view,
             zoom: crate::layout::ScoreLensState::effective_zoom(song_bars, visible_bars),
             vertical_zoom: crate::state::sanitize_zoom(
                 score.v_zoom,
@@ -927,15 +932,15 @@ impl App {
             default_steps_per_bar: project.time_signature.steps_per_bar() as u8,
             default_steps_per_beat: project.time_signature.steps_per_beat() as u8,
             bars,
-            cursor_step: self.workspace.arrange().step,
-            selected_lane: self.selected_lane(),
+            cursor_step: position.step,
+            selected_lane: position.lane(),
             playhead_step,
             playhead_clock,
             solo_audition: self.is_solo_auditioning(),
             playing: snapshot.playing,
             focused,
             jam_active: self.is_jam(),
-            show_lane_meters: self.config.show_arrange_lane_meters,
+            show_lane_meters: self.config().show_arrange_lane_meters,
             playing_loop: self.playing_loop(),
             loop_region: self.loop_region(),
             staging_active: self.staging().is_some(),
@@ -958,6 +963,7 @@ impl App {
 
     fn build_score_compare(
         &self,
+        position: &crate::ArrangeUiState,
         compare_active: bool,
         lanes: &[ArrangeLaneRow],
         sheets: &cadence_core::material::Sheets<'_>,
@@ -1001,11 +1007,11 @@ impl App {
                     && pl.start_step.saturating_add(pl.length_steps) > visible.start
             })
             .max_by_key(|(lane, pl)| {
-                let cursor_here = Some(*lane) == self.selected_lane()
+                let cursor_here = Some(*lane) == position.lane()
                     && pl
                         .material_ranges
                         .iter()
-                        .any(|span| span.contains(&self.workspace.arrange().step));
+                        .any(|span| span.contains(&position.step));
                 (cursor_here, pl.selected, std::cmp::Reverse(pl.start_step))
             });
 
@@ -1090,6 +1096,7 @@ impl App {
 
     fn build_score_inline_bar(
         &self,
+        position: &crate::ArrangeUiState,
         bar_map: &cadence_core::material::BarMap,
         requested: crate::layout::ScoreInlineFocus,
     ) -> Option<ScoreInlineBarView> {
@@ -1100,23 +1107,23 @@ impl App {
         if project.lanes.is_empty() {
             return None;
         }
-        let cursor_step = self.workspace.arrange().step;
-        let sel_lane = self
-            .selected_lane()
+        let cursor_step = position.step;
+        let sel_lane = position
+            .lane()
             .and_then(|id| project.lane(id))
             .or_else(|| project.lanes.first());
-        let sel_block = self
-            .selected_placement()
-            .and_then(|pid| self.block(pid))
+        let sel_block = position
+            .placement()
+            .and_then(|pid| position.block(project, pid))
             .or_else(|| {
                 let lid = sel_lane?.id;
                 let sheets = project.sheets();
                 let played = sheets.at(lid, u64::from(cursor_step))?;
                 let id = played.id();
-                self.block(id)
+                position.block(project, id)
             });
         let sel_section = self
-            .section_at_cursor()
+            .placed_section_at(cursor_step)
             .and_then(|ps| {
                 let sec = project.section(ps.section)?;
                 Some((sec, ps.instance))
@@ -1333,28 +1340,6 @@ impl App {
             return (None, false, false);
         };
         (Some(m.output_peak), m.hot, m.clipped)
-    }
-
-    fn cached_placement_density_bins(
-        &self,
-        node_id: Id,
-        length_steps: u32,
-    ) -> PlacementDensityBins {
-        let rev = self.revision();
-        if let Ok(mut cache) = self.workspace.arrange().density_cache.try_borrow_mut() {
-            if cache.revision != Some(rev) {
-                cache.entries.clear();
-                cache.revision = Some(rev);
-            }
-            *cache
-                .entries
-                .entry((node_id, length_steps))
-                .or_insert_with(|| {
-                    compute_placement_density_bins(self.project(), node_id, length_steps)
-                })
-        } else {
-            compute_placement_density_bins(self.project(), node_id, length_steps)
-        }
     }
 }
 
@@ -1714,8 +1699,9 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.workspace.arrange_mut().view = mode;
-            app.workspace.score_state_mut().zoom = zoom;
+            app.workspace.set_score_view(mode, None);
+            app.reset_deck_zoom(crate::DeckKind::Arrange);
+            app.zoom_deck_horizontal(crate::DeckKind::Arrange, zoom);
             let view = app.build_arrange_view(app.score_viewport(), true, &snap);
             let eval = view.evaluated.expect("evaluated view");
             assert!(
@@ -1769,7 +1755,7 @@ mod tests {
         })
         .unwrap();
         app.observe_transport(4, 5, true, false);
-        app.workspace.arrange_mut().view = ArrangeView::Roll;
+        app.workspace.set_score_view(ArrangeView::Roll, None);
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 4,

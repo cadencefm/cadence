@@ -509,7 +509,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         profile: "minilab3_daw".into(),
     })
     .unwrap();
-    assert_eq!(app.config.midi_profile, "minilab3_daw");
+    assert_eq!(app.config().midi_profile, "minilab3_daw");
     assert!(app
         .apply(Action::SetMidiProfile {
             profile: "not_a_profile".into(),
@@ -520,10 +520,10 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         mode: MidiPadMode::Mutes,
     })
     .unwrap();
-    assert_eq!(app.config.midi_pad_mode, MidiPadMode::Mutes);
+    assert_eq!(app.config().midi_pad_mode, MidiPadMode::Mutes);
 
     app.apply(Action::SetMidiPickup { enabled: false }).unwrap();
-    assert!(!app.config.midi_pickup);
+    assert!(!app.config().midi_pickup);
 
     let out = app
         .apply(Action::ConfigureAudioInput {
@@ -533,10 +533,13 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
             monitor: Some(InputMonitorMode::Auto),
         })
         .unwrap();
-    assert_eq!(app.config.audio_input_device.as_deref(), Some("Studio Mic"));
-    assert_eq!(app.config.audio_input_mode, AudioInputMode::MonoRight);
-    assert!((app.config.audio_input_latency_ms - 12.5).abs() < 1e-4);
-    assert_eq!(app.config.audio_input_monitor, InputMonitorMode::Auto);
+    assert_eq!(
+        app.config().audio_input_device.as_deref(),
+        Some("Studio Mic")
+    );
+    assert_eq!(app.config().audio_input_mode, AudioInputMode::MonoRight);
+    assert!((app.config().audio_input_latency_ms - 12.5).abs() < 1e-4);
+    assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Auto);
     assert!(out.audio_input_reconfigure.is_some());
 
     app.apply(Action::ConfigureAudioInput {
@@ -546,7 +549,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         monitor: None,
     })
     .unwrap();
-    assert_eq!(app.config.audio_input_device, None);
+    assert_eq!(app.config().audio_input_device, None);
     assert!(app
         .apply(Action::ConfigureAudioInput {
             device: None,
@@ -615,7 +618,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert_eq!(app.workspace.view().mixer_slot, MixerSlot::Pan);
     app.open_deck(DeckKind::Macros).unwrap();
     app.set_macro_slot(3);
-    assert_eq!(app.workspace.view().macro_cursor, 3);
+    assert_eq!(app.macro_ui().slot(), 3);
 
     let lane0 = app.project().lanes[0].id;
     app.open_deck(DeckKind::Arrange).unwrap();
@@ -645,7 +648,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(1);
     assert_eq!(app.workspace.rack_ui().panel_slot, 1);
-    app.select_control(1);
+    app.set_control_cursor(1);
     assert!(app.workspace.control_cursor() <= 1);
 
     app.open_lane(lane0).unwrap();
@@ -733,7 +736,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
         sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    app.open_sample_deck_view().unwrap();
+    app.open_deck(crate::DeckKind::Sample).unwrap();
     assert!(app.sample_deck_focused());
     // Without a loaded audio file, open_sample_edit_picker_view errors cleanly instead of panicking.
     assert!(app.open_sample_edit_picker_view().is_err());

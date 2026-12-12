@@ -23,22 +23,11 @@ impl App {
             EntityRef::Rack(RackRef::Rack(id)) => self.request_delete_rack(id),
             EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be deleted"),
             EntityRef::Effect(id) => self.request_delete_effect(id),
-            EntityRef::Zone { rack, zone } => {
-                if let Some(idx) = self
-                    .voice_patch(rack)
-                    .and_then(|p| p.zones.iter().position(|z| z.id == zone))
-                {
-                    self.workspace.rack_ui_mut().zone_cursor = idx;
-                }
-                self.delete_active_rack_zone(rack)
-            }
+            EntityRef::Zone { rack, zone } => self.remove_rack_zone(rack, zone),
             EntityRef::Module { rack, zone, module } => {
                 self.apply_rack_remove_module(rack, zone, module)
             }
             EntityRef::Cable { rack, zone, cable } => {
-                if self.workspace.rack_ui().patchbay_cable_id == Some(cable) {
-                    self.workspace.rack_ui_mut().patchbay_cable_id = None;
-                }
                 self.apply_rack_disconnect_cable(rack, zone, cable)
             }
             EntityRef::RackMod { rack, modulator } => {
@@ -157,7 +146,8 @@ impl App {
         let node_obj = self.node(node)?;
         if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
             if !op.can_bypass() {
-                self.status = format!("{} cannot be bypassed", op.label());
+                self.feedback
+                    .show(format!("{} cannot be bypassed", op.label()));
                 return Some(Ok(Outcome::default()));
             }
             return Some(self.apply_set_node_bypass(node, !bypassed));
@@ -224,7 +214,8 @@ impl App {
     pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         if placement.exceptions.is_empty() {
-            self.status = "Placement has no local exceptions to clear".into();
+            self.feedback
+                .show("Placement has no local exceptions to clear".into());
             return Ok(Outcome::default());
         }
         let lane_id = lane.id;
@@ -234,7 +225,7 @@ impl App {
         self.commit(
             vec![self.put_placement(lane_id, updated)?],
             format!(
-                "Cleared {count} local exception{} · Cmd/Ctrl+Z undoes",
+                "Cleared {count} local exception{}",
                 if count == 1 { "" } else { "s" }
             ),
         )
@@ -244,7 +235,7 @@ impl App {
     pub(super) fn replace_lane_rack(&mut self, lane_id: Id, rack_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         if lane.rack == rack_id {
-            self.status = "Lane already uses that rack".into();
+            self.feedback.show("Lane already uses that rack".into());
             return Ok(Outcome::default());
         }
         let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
@@ -398,16 +389,13 @@ impl App {
         let out = self.commit_coalesced(edits, label, key, coalesce)?;
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
-        if moved_start {
-            self.workspace.arrange_mut().step = audible_start;
+        let step = if moved_start {
+            audible_start
         } else {
-            self.workspace.arrange_mut().step = self
-                .workspace
-                .arrange()
-                .step
-                .clamp(audible_start, audible_last);
-        }
-        self.workspace.focus_block(lane, id, None);
+            self.arrange_ui().step.clamp(audible_start, audible_last)
+        };
+        self.workspace
+            .focus_score_block(self.doc.project(), id, step)?;
         Ok(out)
     }
 
@@ -435,25 +423,22 @@ impl App {
         };
         let status = match (block.home, self.placed_section_of(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
-                "Removed this {}'s own {subject} · the section's plays here again · Cmd/Ctrl+Z undoes",
+                "Removed this {}'s own {subject} · the section's plays here again",
                 placed.name
             ),
-            (_, Some(placed)) => format!(
-                "Removed {subject} from every {} · Cmd/Ctrl+Z undoes",
-                placed.name
-            ),
-            (_, None) => "Deleted the placement · Cmd/Ctrl+Z undoes".into(),
+            (_, Some(placed)) => format!("Removed {subject} from every {}", placed.name),
+            (_, None) => "Deleted the placement".into(),
         };
         let out = self.commit_edit(Edit::RemovePlacement { id })?;
         self.select_at_cursor();
-        self.status = status;
+        self.feedback.show(status);
         Ok(out)
     }
 
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
     pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
         let Some(id) = self.selected_placement() else {
-            self.status = "No placement under cursor · press C to place material".into();
+            self.feedback.show("No placement under cursor".into());
             return Ok(Outcome::default());
         };
         self.duplicate_placement_to(id, None, None)
@@ -536,10 +521,9 @@ impl App {
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
-        self.workspace.arrange_mut().step = start_step;
-        self.workspace.select_lane(Some(lane_id));
-        self.select_at_cursor();
-        self.workspace.select_placement(Some(new_id));
+        self.move_score_cursor(Some(lane_id), start_step);
+        self.workspace
+            .focus_score_block(self.doc.project(), new_id, start_step)?;
         Ok(out)
     }
 
@@ -555,7 +539,7 @@ impl App {
         match what {
             Replace::Node => {
                 if placement.node == with {
-                    self.status = "Already playing that".into();
+                    self.feedback.show("Already playing that".into());
                     return Ok(Outcome::default());
                 }
                 let node_name = self.node_name(with);

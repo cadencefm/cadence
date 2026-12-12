@@ -58,13 +58,13 @@ impl App {
                 let raw_norm = f32::from(raw_u8) / 127.0;
                 let mapped = mapping.map_normalized(raw_norm);
                 if mapping.pickup
-                    && self.config.midi_pickup
+                    && self.config().midi_pickup
                     && !self.capture.midi_pickup_ready(mapping.id, mapped, current)
                 {
                     let arrow = if mapped < current { "->" } else { "<-" };
                     let hint =
                         format!("Pickup {pickup_hint_label} {arrow} {:.0}%", current * 100.0);
-                    self.status = hint.clone();
+                    self.feedback.show(hint.clone());
                     let fb = MidiFeedback::Display {
                         line1: format!("Pickup {pickup_display_label}"),
                         line2: format!("{arrow} {:.0}%", current * 100.0),
@@ -340,18 +340,20 @@ impl App {
             let mut line1 = "Navigate".to_string();
             let mut line2 = String::new();
             if self.macros_focused() {
-                let max = cadence_core::macros::MAX_PROJECT_MACROS - 1;
-                self.workspace.view_mut().macro_cursor = if down {
-                    (self.workspace.view().macro_cursor + steps).min(max)
-                } else {
-                    self.workspace.view().macro_cursor.saturating_sub(steps)
-                };
-                let slot = self.workspace.view().macro_cursor as u8;
+                self.workspace.step_macro(
+                    self.doc.project(),
+                    if down {
+                        steps as isize
+                    } else {
+                        -(steps as isize)
+                    },
+                );
+                let slot = self.macro_ui().slot();
                 let (name, val) = self.doc.project().macro_control(slot).map_or_else(
                     || (cadence_core::macros::MacroControl::default_name(slot), 0.0),
                     |m| (m.name.clone(), m.value),
                 );
-                line1 = format!("M{} {name}", self.workspace.view().macro_cursor + 1);
+                line1 = format!("M{} {name}", slot + 1);
                 line2 = format!("{:.0}%", val * 100.0);
             } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Audio {
                 let row = self.capture.step_audio_row(down, steps);
@@ -381,11 +383,16 @@ impl App {
                     }
                     Some(super::MidiDeckRow::Pads) => {
                         line1 = "Pad Mode".into();
-                        line2 = self.config.midi_pad_mode.label().into();
+                        line2 = self.config().midi_pad_mode.label().into();
                     }
                     Some(super::MidiDeckRow::Pickup) => {
                         line1 = "Soft Pickup".into();
-                        line2 = if self.config.midi_pickup { "On" } else { "Off" }.into();
+                        line2 = if self.config().midi_pickup {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                        .into();
                     }
                     None => {
                         if let Some((m, _)) =
@@ -399,11 +406,15 @@ impl App {
             } else if self.deck_focused() {
                 let controls = self.control_descriptors();
                 if !controls.is_empty() {
-                    self.workspace.set_control_cursor(if down {
-                        (self.workspace.control_cursor() + steps).min(controls.len() - 1)
+                    let delta = if down {
+                        steps as isize
                     } else {
-                        self.workspace.control_cursor().saturating_sub(steps)
-                    });
+                        -(steps as isize)
+                    };
+                    self.workspace.focus_control(
+                        &controls,
+                        self.control_cursor().saturating_add_signed(delta),
+                    );
                     if let Some(c) = controls.get(self.workspace.control_cursor()) {
                         line1 = c.label.clone();
                         line2 = c.display.clone();
@@ -420,7 +431,7 @@ impl App {
                         .focused()
                         .unwrap_or(&layout::Deck::song(layout::DeckKind::Arrange)),
                 );
-                line2 = self.status.clone();
+                line2 = self.status().to_owned();
             }
             let mut out = Outcome::default();
             out.midi_feedback.push(MidiFeedback::Display {
@@ -485,7 +496,7 @@ impl App {
         if out.midi_feedback.is_empty() {
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: label.clone(),
-                line2: self.status.clone(),
+                line2: self.status().to_owned(),
                 value_bar: None,
             });
         }
@@ -495,7 +506,7 @@ impl App {
     fn handle_tap_tempo(&mut self) -> Result<Outcome> {
         let taps = self.capture.tap_tempo(Instant::now());
         if taps.len() < 2 {
-            self.status = "Tap Tempo: tap again…".into();
+            self.feedback.show("Tap Tempo: tap again…".into());
             return Ok(Outcome {
                 midi_feedback: vec![MidiFeedback::Display {
                     line1: "Tap Tempo".into(),
@@ -521,7 +532,7 @@ impl App {
         let bpm = ((60.0 / avg_dt) * 2.0).round() / 2.0;
         let bpm = bpm.clamp(20.0, 300.0);
         let mut out = self.commit_edit(Edit::SetTempo { bpm })?;
-        self.status = format!("Tap Tempo → {bpm:.1} BPM");
+        self.feedback.show(format!("Tap Tempo → {bpm:.1} BPM"));
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "Tap Tempo".into(),
             line2: format!("{bpm:.1} BPM"),
