@@ -6,7 +6,7 @@ use crate::mixer::{
     validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
     MixerParamTarget, MixerState, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
 };
-use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
+use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 use anyhow::{ensure, Context, Result};
@@ -523,7 +523,8 @@ impl ScoreWindow {
         }
         self.time_signature.validate()?;
         ensure!(
-            !self.step_ranges.is_empty() && self.step_ranges.len() <= MAX_BARS * MAX_STEPS_PER_BAR,
+            !self.step_ranges.is_empty()
+                && self.step_ranges.len() <= crate::material::MAX_SONG_STEPS,
             "Score step_ranges length {} out of bounds",
             self.step_ranges.len()
         );

@@ -198,11 +198,11 @@ pub fn draw_pattern_with_zoom_and_scroll(
             String::new()
         };
         format!(
-            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {:.0}%{v_tag} · {}",
+            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {}{v_tag} · {}",
             view.kind_label,
             view.scope_label,
             view.period,
-            view.zoom * 100.0,
+            view.zoom_label(),
             view.playback_status
         )
     };
@@ -716,6 +716,231 @@ pub(super) fn draw_playheads(
     }
 }
 
+/// Fractional step widths are shared by rendering, picking, and drag distances.
+/// Only painted marks have a minimum width.
+pub(crate) fn pattern_step_width(bounds: Rect, view: &PatternDeckView) -> f32 {
+    bounds.w / view.page_steps.max(1) as f32
+}
+
+/// Time positions use the visible page, while grid and label multiples stay
+/// anchored to the material's first step as the user pans.
+struct StepAxis<'a> {
+    view: &'a PatternDeckView,
+    bounds: Rect,
+    step_w: f32,
+    grid_stride: usize,
+    label_stride: usize,
+    label_w: f32,
+    font: f32,
+}
+
+impl<'a> StepAxis<'a> {
+    fn new(view: &'a PatternDeckView, bounds: Rect, font: f32, theme: &Theme) -> Self {
+        let step_w = pattern_step_width(bounds, view);
+        let beat = view.steps_per_beat.max(1);
+        let bar = view.steps_per_bar.max(1);
+        let stride = |min_w: f32| {
+            let steps = (min_w / step_w).ceil() as usize;
+            if steps <= 1 {
+                1
+            } else if steps <= beat {
+                (steps..=beat)
+                    .find(|&n| beat.is_multiple_of(n))
+                    .unwrap_or(beat)
+            } else {
+                // Keep equally spaced whole bars even in an odd meter.
+                let bars = steps.div_ceil(bar).min(view.page_steps.max(1));
+                bar * bars.next_power_of_two()
+            }
+        };
+        let end = view.page_start + view.page_steps;
+        let digits = (end.max(1).ilog10() + 1).max(2);
+        let label_w = digits as f32 * theme.char_width(font) + theme.space.xs;
+        Self {
+            view,
+            bounds,
+            step_w,
+            grid_stride: stride(theme.space.sm),
+            label_stride: stride(label_w + theme.space.sm),
+            label_w,
+            font,
+        }
+    }
+
+    fn x(&self, step: usize) -> f32 {
+        self.bounds.x + (step - self.view.page_start) as f32 * self.step_w
+    }
+
+    fn draw_grid(&self, dl: &mut DisplayList, theme: &Theme) {
+        let first = self.view.page_start;
+        let end = first + self.view.page_steps;
+        let bar = self.view.steps_per_bar.max(1);
+        let beat = self.view.steps_per_beat.max(1);
+        for step in (first.next_multiple_of(self.grid_stride)..end).step_by(self.grid_stride) {
+            let color = if step.is_multiple_of(bar.max(self.label_stride)) {
+                theme.grid_line(true)
+            } else if step.is_multiple_of(beat) {
+                theme.border.grid_beat
+            } else {
+                theme.grid_line(false)
+            };
+            dl.fill(
+                Rect::new(
+                    self.x(step),
+                    self.bounds.y,
+                    theme.stroke.hairline,
+                    self.bounds.h,
+                ),
+                color,
+            );
+        }
+    }
+
+    fn draw_ruler(&self, dl: &mut DisplayList, row: Rect, focus: Color, theme: &Theme) {
+        let row = Rect::new(self.bounds.x, row.y, self.bounds.w, row.h);
+        if row.is_empty() || self.view.page_steps == 0 {
+            return;
+        }
+        dl.push_hit_rect(row, HitTarget::Pattern(PatternHit::StepRuler));
+        let first = self.view.page_start;
+        let last = first + self.view.page_steps - 1;
+        let cursor = self.view.cursor;
+        if (first..=last).contains(&cursor) {
+            let w = self.step_w.max(theme.stroke.accent).min(row.w);
+            let cell = Rect::new(self.x(cursor).min(row.right() - w), row.y, w, row.h);
+            dl.fill(cell, theme.translucent_tint(focus, theme.opacity.strong));
+            dl.fill(
+                Rect::new(
+                    cell.x,
+                    cell.bottom() - theme.stroke.accent,
+                    w,
+                    theme.stroke.accent,
+                ),
+                focus,
+            );
+        }
+        if self.label_w > row.w {
+            return;
+        }
+
+        // Keep both ends legible. An off-grid cursor gets its own label only
+        // where it fits, and always retains its exact position marker above.
+        let label_x = |step| {
+            (self.x(step) + (self.step_w - self.label_w) * 0.5)
+                .clamp(row.x, (row.right() - self.label_w).max(row.x))
+        };
+        let separated = |a, b| (label_x(a) - label_x(b)).abs() >= self.label_w + theme.space.xs;
+        let show_last = separated(first, last);
+        let show_cursor =
+            (first..=last).contains(&cursor) && separated(first, cursor) && separated(last, cursor);
+        let label = |dl: &mut DisplayList, step: usize| {
+            let is_bar = step.is_multiple_of(self.view.steps_per_bar.max(1));
+            let is_beat = step.is_multiple_of(self.view.steps_per_beat.max(1));
+            let overridden = matches!(&self.view.content, PatternContentView::Notes { steps, .. }
+                if steps.get(step - first).is_some_and(|s| s.overridden));
+            let color = if step == cursor {
+                focus
+            } else if overridden {
+                override_accent(self.view, theme)
+            } else if is_bar {
+                theme.text.primary
+            } else if is_beat || step == first || step == last {
+                theme.text.secondary
+            } else {
+                theme.text.muted
+            };
+            dl.text(
+                Rect::new(label_x(step), row.y, self.label_w, row.h),
+                format!("{:02}", step + 1),
+                self.font,
+                step == cursor || is_bar || is_beat,
+                color,
+                TextAlign::Center,
+            );
+        };
+        label(dl, first);
+        for step in (first.next_multiple_of(self.label_stride)..last).step_by(self.label_stride) {
+            if separated(first, step)
+                && separated(last, step)
+                && (!show_cursor || separated(cursor, step))
+            {
+                label(dl, step);
+            }
+        }
+        if show_last {
+            label(dl, last);
+        }
+        if show_cursor {
+            label(dl, cursor);
+        }
+    }
+}
+
+/// The note's hit region follows the authored gate, including fractions of
+/// a pixel. Only the ink gets a minimum width so a narrow note stays visible.
+struct NoteGeometry {
+    span: Rect,
+    ink: Rect,
+}
+
+impl NoteGeometry {
+    fn new(sx: f32, ny: f32, width: f32, row_h: f32, theme: &Theme) -> Self {
+        let span = Rect::new(sx, ny, width, (row_h - 2.0).max(1.0));
+        let ink = if width >= theme.space.sm {
+            span.inset(theme.stroke.hairline, 0.0)
+        } else {
+            Rect {
+                w: width.max(theme.stroke.hairline),
+                ..span
+            }
+        };
+        Self { span, ink }
+    }
+
+    fn draw_body(&self, dl: &mut DisplayList, style: QuadStyle, theme: &Theme) {
+        let r = self.ink;
+        if r.w <= theme.space.xs || r.h <= style.border_width * 2.0 {
+            // Rounded ends and outlines would occupy the entire note.
+            let color = if style.border_width >= theme.stroke.accent {
+                style.border_color
+            } else {
+                style.color_top
+            };
+            dl.fill(r, color);
+            return;
+        }
+        dl.quad_full(r, style);
+        if r.w >= theme.scale_px(10.0) && r.h >= theme.scale_px(7.0) {
+            draw_glass_top_sheen(dl, r, style.radius, theme.glass.highlight);
+        }
+        if r.w >= theme.scale_px(14.0) && r.h >= theme.scale_px(7.0) {
+            let dot_r = (r.h * 0.18).clamp(1.8, 2.6);
+            let dx = r.right() - dot_r - 2.5;
+            let dy = r.y + r.h * 0.5;
+            dl.rounded(
+                Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
+                theme.dimmed(theme.text.primary, theme.opacity.strong),
+                dot_r,
+            );
+        }
+    }
+
+    fn emit_hits(&self, dl: &mut DisplayList, step: usize, voice: usize, midi: u8, theme: &Theme) {
+        dl.push_hit_rect(
+            self.span,
+            HitTarget::Pattern(PatternHit::NoteBar { step, voice, midi }),
+        );
+        let handle = theme.scale_px(6.0);
+        let visible = self.span.intersect(dl.current_clip());
+        if visible.w >= handle * 3.0 && self.span.right() <= dl.current_clip().right() {
+            dl.push_hit_rect(
+                Rect::new(self.span.right() - handle, self.span.y, handle, self.span.h),
+                HitTarget::Pattern(PatternHit::NoteResizeRight { step, voice, midi }),
+            );
+        }
+    }
+}
+
 struct NotesRollData<'a> {
     steps: &'a [cadence_app::view::PatternNoteStep],
     sub_notes: &'a [cadence_app::view::SubStepNoteView],
@@ -1017,15 +1242,10 @@ fn draw_notes_roll(
         (roll_body.w - gutter_w).max(1.0),
         roll_body.h,
     );
-    let n_steps = steps.len().max(1);
-    let step_w = grid.w / n_steps as f32;
+    let axis = StepAxis::new(view, grid, theme.font.caption, theme);
+    let step_w = axis.step_w;
 
-    // Step numbers header.
     dl.fill(step_hdr, theme.surface.recessed);
-    dl.push_hit_rect(
-        Rect::new(grid.x, step_hdr.y, grid.w, step_hdr.h),
-        HitTarget::Pattern(PatternHit::StepRuler),
-    );
     let hdr_clip = Rect::new(
         step_hdr.x,
         step_hdr.y,
@@ -1079,39 +1299,7 @@ fn draw_notes_roll(
     } else {
         theme.accent.focus
     };
-    let bar_steps = view.steps_per_bar.max(1);
-    let beat_steps = view.steps_per_beat.max(1);
-    for (i, st) in steps.iter().enumerate() {
-        let sx = grid.x + i as f32 * step_w;
-        if st.selected {
-            dl.fill(
-                Rect::new(sx, step_hdr.y, step_w, step_hdr.h),
-                theme.translucent_tint(active_cur_col, 0.85),
-            );
-        }
-        let is_bar = st.step_index % bar_steps == 0;
-        let is_beat = st.step_index % beat_steps == 0;
-        if is_beat || step_w >= 26.0 || st.selected {
-            dl.text(
-                Rect::new(sx, step_hdr.y, step_w.max(22.0), step_hdr.h),
-                format!("{:02}", st.step_index + 1),
-                theme.font.caption,
-                st.selected || is_bar || is_beat,
-                if st.selected {
-                    active_cur_col
-                } else if st.overridden {
-                    override_accent(view, theme)
-                } else if is_bar {
-                    theme.text.primary
-                } else if is_beat {
-                    theme.text.secondary
-                } else {
-                    theme.text.muted
-                },
-                TextAlign::Center,
-            );
-        }
-    }
+    axis.draw_ruler(dl, step_hdr, active_cur_col, theme);
 
     // Optional compact sparse event / Variation delta badge strip (`×N`, `?P%`, `rK`, `Δ`).
     if badge_strip_h >= 12.0 {
@@ -1196,10 +1384,22 @@ fn draw_notes_roll(
                         (None, false, None) => None,
                     };
                 if let Some((lbl, col)) = badge_spec {
+                    if step_w < bcw + theme.space.sm {
+                        dl.fill(
+                            Rect::new(
+                                sx,
+                                badge_strip.y + theme.space.xs,
+                                step_w.max(theme.stroke.hairline),
+                                badge_strip.h - theme.space.sm,
+                            ),
+                            col,
+                        );
+                        continue;
+                    }
                     let pr = Rect::new(
                         sx + 1.0,
                         badge_strip.y + 1.5,
-                        (step_w - 2.0).max(10.0),
+                        step_w - 2.0,
                         (badge_strip.h - 3.5).max(10.0),
                     );
                     let (pbg, pborder, pfg) = theme.pill_colors(col, false);
@@ -1371,25 +1571,18 @@ fn draw_notes_roll(
         let sx = grid.x + i as f32 * step_w;
         if st.overridden {
             dl.fill(
-                Rect::new(sx, grid.y, step_w, grid.h),
+                Rect::new(sx, grid.y, step_w.max(theme.stroke.hairline), grid.h),
                 theme.translucent_tint(override_accent(view, theme), 0.25),
             );
         }
         if st.selected {
             dl.fill(
-                Rect::new(sx, grid.y, step_w, grid.h),
+                Rect::new(sx, grid.y, step_w.max(theme.stroke.accent), grid.h),
                 theme.translucent_tint(active_cur_col, 0.28),
             );
         }
-        let line_col = if st.step_index % bar_steps == 0 {
-            theme.grid_line(true)
-        } else if st.step_index % beat_steps == 0 {
-            theme.border.grid_beat
-        } else {
-            theme.grid_line(false)
-        };
-        dl.fill(Rect::new(sx, grid.y, 1.0, grid.h), line_col);
     }
+    axis.draw_grid(dl, theme);
 
     // Sibling-lane ghost notes, voice-leading splines, chord pillars, note pills, and Phrase Bloom Compose Halo.
     let mut compose_anchor_pt: Option<[f32; 2]> = None;
@@ -1407,8 +1600,9 @@ fn draw_notes_roll(
                 let bx1 = grid.x + (cs1 + 1) as f32 * step_w;
                 let by0 = pitch_layout.y_for_midi(m1.clamp(lo, hi)).max(grid.y);
                 let by1 = (pitch_layout.y_for_midi(m0.clamp(lo, hi)) + row_h).min(grid.bottom());
-                if bx1 > bx0 + 1.0 && by1 > by0 + 1.0 {
-                    let box_r = Rect::new(bx0, by0, bx1 - bx0, by1 - by0);
+                if bx1 > bx0 && by1 > by0 + 1.0 {
+                    let box_r =
+                        Rect::new(bx0, by0, (bx1 - bx0).max(theme.stroke.accent), by1 - by0);
                     dl.fill(box_r, theme.translucent_tint(theme.accent.focus, 0.14));
                     draw_dashed_rect_outline(
                         dl,
@@ -1424,8 +1618,12 @@ fn draw_notes_roll(
 
         // 1. Pitched sibling-lane ghost capsules softly behind foreground notes.
         if ghosts_visible && !has_zones {
-            let ghost_fill = theme.translucent_tint(theme.badges.pointer, 0.30);
-            let ghost_border = theme.dimmed(theme.badges.pointer, theme.opacity.muted);
+            // As onsets converge, long ghost chords must stay behind short
+            // foreground notes, even when each note is a single pixel.
+            let detail = (step_w / theme.space.sm).clamp(theme.opacity.ghost, 1.0);
+            let ghost_fill =
+                theme.translucent_tint(theme.badges.pointer, theme.opacity.ghost * detail);
+            let ghost_border = theme.dimmed(theme.badges.pointer, theme.opacity.muted * detail);
             for gs in ghost_notes {
                 if gs.midi < lo || gs.midi > hi {
                     continue;
@@ -1434,15 +1632,17 @@ fn draw_notes_roll(
                 if gx >= grid.right() {
                     continue;
                 }
-                let gw = (step_w * gs.gate.max(0.2) - 2.0)
-                    .max(5.0)
-                    .min(grid.right() - gx);
+                let gw = (step_w * gs.gate).max(theme.stroke.hairline);
                 let gy = pitch_layout.y_for_midi(gs.midi) + 2.0;
                 if gy + row_h < grid.y || gy > grid.bottom() {
                     continue;
                 }
                 let gh = (row_h - 4.0).max(3.5);
-                let grect = Rect::new(gx, gy, gw, gh);
+                if gw < theme.space.sm {
+                    dl.fill(Rect::new(gx, gy, gw, gh), ghost_border);
+                    continue;
+                }
+                let grect = Rect::new(gx, gy, gw, gh).inset(theme.stroke.hairline, 0.0);
                 dl.quad(
                     grect,
                     QuadStyle::solid(ghost_fill).with_radius((gh * 0.45).min(theme.radii.note)),
@@ -1452,7 +1652,7 @@ fn draw_notes_roll(
         }
 
         // 2. Smooth cubic-Bézier voice-leading splines & vertical chord pillars on melodic rolls.
-        if !has_zones {
+        if !has_zones && step_w >= theme.space.sm {
             let mut active_heads: Vec<(f32, f32, f32)> = Vec::new();
             for (i, st) in steps.iter().enumerate() {
                 if !st.active || st.voices.is_empty() {
@@ -1519,8 +1719,8 @@ fn draw_notes_roll(
                     if ny + row_h < grid.y || ny > grid.bottom() {
                         continue;
                     }
-                    let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
-                    let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
+                    let geometry = NoteGeometry::new(sx, ny, step_w * ev.gate, row_h, theme);
+                    let nr = geometry.ink;
                     let base_col = if is_overridden {
                         override_accent(view, theme)
                     } else if is_inherited {
@@ -1582,11 +1782,11 @@ fn draw_notes_roll(
                     }
                     let note_r = (nr.h * 0.46).min(6.0);
                     if ev.gate < 0.96 && ev.offset < 0.001 && step_w >= 10.0 {
-                        let slot_r = Rect::new(sx + 0.5, ny, (step_w - 1.5).max(nr.w), nr.h);
+                        let slot_r = Rect::new(sx + 1.0, ny, (step_w - 2.0).max(nr.w), nr.h);
                         dl.rounded(slot_r, theme.translucent_tint(base_col, 0.14), note_r);
                     }
-                    dl.quad_full(
-                        nr,
+                    geometry.draw_body(
+                        dl,
                         QuadStyle::gradient(fill_top, fill_bot)
                             .with_radius(note_r)
                             .with_border(border_col, border_w)
@@ -1595,20 +1795,8 @@ fn draw_notes_roll(
                             } else {
                                 glow
                             }),
+                        theme,
                     );
-                    if nr.w >= 10.0 && nr.h >= 7.0 {
-                        draw_glass_top_sheen(dl, nr, note_r, theme.glass.highlight);
-                    }
-                    if nr.w >= 14.0 && nr.h >= 7.0 {
-                        let dot_r = (nr.h * 0.18).clamp(1.8, 2.6);
-                        let dx = nr.right() - dot_r - 2.5;
-                        let dy = nr.y + nr.h * 0.5;
-                        dl.rounded(
-                            Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
-                            theme.dimmed(theme.text.primary, theme.opacity.strong),
-                            dot_r,
-                        );
-                    }
                     if ev.primary && !occluded[ev_idx] && nr.w >= 24.0 && nr.h >= 12.0 {
                         dl.text(
                             nr.inset(3.0, 0.0),
@@ -1622,25 +1810,7 @@ fn draw_notes_roll(
                     if ev.focused_voice {
                         compose_anchor_pt = Some(compose_note_anchor(nr, grid, step_w));
                     }
-                    let voice = ev.voice;
-                    dl.push_hit_rect(
-                        nr,
-                        HitTarget::Pattern(PatternHit::NoteBar {
-                            step: ev.step_index,
-                            voice,
-                            midi: ev.midi,
-                        }),
-                    );
-                    if nr.w >= 18.0 {
-                        dl.push_hit_rect(
-                            Rect::new(nr.right() - 6.0, nr.y, 6.0, nr.h),
-                            HitTarget::Pattern(PatternHit::NoteResizeRight {
-                                step: ev.step_index,
-                                voice,
-                                midi: ev.midi,
-                            }),
-                        );
-                    }
+                    geometry.emit_hits(dl, ev.step_index, ev.voice, ev.midi, theme);
                 }
             }
         } else {
@@ -1670,8 +1840,8 @@ fn draw_notes_roll(
                         if ny + row_h < grid.y || ny > grid.bottom() {
                             continue;
                         }
-                        let nw = (step_w * v.gate.max(0.25) - 2.0).max(5.0);
-                        let nr = Rect::new(sx + 1.0, ny, nw, (row_h - 2.0).max(4.0));
+                        let geometry = NoteGeometry::new(sx, ny, step_w * v.gate, row_h, theme);
+                        let nr = geometry.ink;
                         let sibling_on_cursor = st.selected && multi_voice && !v.selected;
                         let hit = is_step_sounding(&view.playheads, st.step_index, v.gate);
                         let (mut fill_top, mut fill_bot, hit_border_col, label_col) =
@@ -1719,8 +1889,8 @@ fn draw_notes_roll(
                             let slot_r = Rect::new(sx + 1.0, ny, (step_w - 2.0).max(nr.w), nr.h);
                             dl.rounded(slot_r, theme.translucent_tint(base_col, 0.14), note_r);
                         }
-                        dl.quad_full(
-                            nr,
+                        geometry.draw_body(
+                            dl,
                             QuadStyle::gradient(fill_top, fill_bot)
                                 .with_radius(note_r)
                                 .with_border(border_col, border_w)
@@ -1729,20 +1899,8 @@ fn draw_notes_roll(
                                 } else {
                                     glow
                                 }),
+                            theme,
                         );
-                        if nr.w >= 10.0 && nr.h >= 7.0 {
-                            draw_glass_top_sheen(dl, nr, note_r, theme.glass.highlight);
-                        }
-                        if nr.w >= 14.0 && nr.h >= 7.0 {
-                            let dot_r = (nr.h * 0.18).clamp(1.8, 2.6);
-                            let dx = nr.right() - dot_r - 2.5;
-                            let dy = nr.y + nr.h * 0.5;
-                            dl.rounded(
-                                Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
-                                theme.dimmed(theme.text.primary, theme.opacity.strong),
-                                dot_r,
-                            );
-                        }
                         if nr.w >= 24.0 && nr.h >= 11.0 {
                             let lbl = if v.is_root && st.conditional {
                                 format!("{} {}", v.note_name, st.condition_label)
@@ -1761,24 +1919,7 @@ fn draw_notes_roll(
                         if v.selected {
                             compose_anchor_pt = Some(compose_note_anchor(nr, grid, step_w));
                         }
-                        dl.push_hit_rect(
-                            nr,
-                            HitTarget::Pattern(PatternHit::NoteBar {
-                                step: st.step_index,
-                                voice: voice_idx,
-                                midi: v.midi,
-                            }),
-                        );
-                        if nr.w >= 18.0 {
-                            dl.push_hit_rect(
-                                Rect::new(nr.right() - 6.0, nr.y, 6.0, nr.h),
-                                HitTarget::Pattern(PatternHit::NoteResizeRight {
-                                    step: st.step_index,
-                                    voice: voice_idx,
-                                    midi: v.midi,
-                                }),
-                            );
-                        }
+                        geometry.emit_hits(dl, st.step_index, voice_idx, v.midi, theme);
                     }
                 }
             }
@@ -1832,66 +1973,95 @@ fn draw_notes_roll(
                     ref_col,
                 );
             }
-            for (i, st) in steps.iter().enumerate() {
-                if st.step_index % bar_steps == 0 {
-                    let gx = vgrid.x + i as f32 * step_w;
-                    dl.fill(
-                        Rect::new(gx, vgrid.y, 1.0, vgrid.h),
-                        theme.dimmed(theme.grid_line(true), theme.opacity.secondary),
-                    );
-                }
+            StepAxis {
+                bounds: vgrid,
+                ..axis
             }
-            let draw_lollipop =
-                |dl: &mut DisplayList, cx: f32, vel: f32, col: Color, focused: bool, glow: f32| {
-                    let head_r = if focused { 4.8 } else { 3.8 };
-                    let usable_h = (vgrid.h - head_r - 4.0).max(4.0);
-                    let stem_h = usable_h * vel.clamp(0.05, 1.0);
-                    let head_y = vgrid.bottom() - 2.0 - stem_h;
-                    dl.rounded(
-                        Rect::new(cx - 1.0, head_y, 2.0, stem_h),
+            .draw_grid(dl, theme);
+            let draw_velocity = |dl: &mut DisplayList,
+                                 cell: Rect,
+                                 vel: f32,
+                                 col: Color,
+                                 focused: bool,
+                                 glow: f32| {
+                let cx = cell.center()[0];
+                let head_r = if focused {
+                    theme.scale_px(4.8)
+                } else {
+                    theme.scale_px(3.8)
+                };
+                if cell.w < head_r * 2.0 + theme.stroke.hairline {
+                    let h = (vgrid.h * vel.clamp(0.05, 1.0)).max(theme.stroke.hairline);
+                    let w = (cell.w - theme.stroke.hairline).max(theme.stroke.hairline);
+                    let bar = Rect::new(cx - w * 0.5, vgrid.bottom() - h, w, h);
+                    dl.fill(
+                        bar,
                         if focused {
                             col
                         } else {
                             theme.dimmed(col, theme.opacity.prominent)
                         },
-                        1.0,
                     );
-                    let glow_r = head_r * 2.0;
-                    dl.quad(
-                        Rect::new(cx - glow_r, head_y - glow_r, glow_r * 2.0, glow_r * 2.0),
-                        QuadStyle::radial_glow(
-                            theme.dimmed(
-                                col,
-                                if focused {
-                                    theme.opacity.ghost
-                                } else {
-                                    theme.opacity.trace
-                                },
-                            ),
-                            glow_r,
-                            0.0,
+                    dl.fill(Rect::new(bar.x, bar.y, w, theme.stroke.accent), col);
+                    return;
+                }
+                let usable_h = (vgrid.h - head_r - 4.0).max(4.0);
+                let stem_h = usable_h * vel.clamp(0.05, 1.0);
+                let head_y = vgrid.bottom() - 2.0 - stem_h;
+                dl.rounded(
+                    Rect::new(cx - 1.0, head_y, 2.0, stem_h),
+                    if focused {
+                        col
+                    } else {
+                        theme.dimmed(col, theme.opacity.prominent)
+                    },
+                    1.0,
+                );
+                let glow_r = head_r * 2.0;
+                dl.quad(
+                    Rect::new(cx - glow_r, head_y - glow_r, glow_r * 2.0, glow_r * 2.0),
+                    QuadStyle::radial_glow(
+                        theme.dimmed(
+                            col,
+                            if focused {
+                                theme.opacity.ghost
+                            } else {
+                                theme.opacity.trace
+                            },
                         ),
-                    );
-                    dl.quad(
-                        Rect::new(cx - head_r, head_y - head_r, head_r * 2.0, head_r * 2.0),
-                        QuadStyle::solid(col)
-                            .with_radius(head_r)
-                            .with_border(
-                                if focused {
-                                    theme.text.primary
-                                } else {
-                                    theme.lit_accent(col, 0.25)
-                                },
-                                theme.stroke.hairline,
-                            )
-                            .with_emissive(glow),
-                    );
-                };
+                        glow_r,
+                        0.0,
+                    ),
+                );
+                dl.quad(
+                    Rect::new(cx - head_r, head_y - head_r, head_r * 2.0, head_r * 2.0),
+                    QuadStyle::solid(col)
+                        .with_radius(head_r)
+                        .with_border(
+                            if focused {
+                                theme.text.primary
+                            } else {
+                                theme.lit_accent(col, 0.25)
+                            },
+                            theme.stroke.hairline,
+                        )
+                        .with_emissive(glow),
+                );
+            };
 
             if !sub_notes.is_empty() {
-                for ev in sub_notes.iter().filter(|e| e.primary) {
+                // Projection orders the step's events by offset. A stem owns
+                // its onset through the next onset or the end of this step.
+                let mut events = sub_notes.iter().filter(|e| e.primary).peekable();
+                while let Some(ev) = events.next() {
                     let sx = vgrid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-                    let cx = sx + (step_w * 0.20).clamp(3.0, 10.0);
+                    let end = events
+                        .peek()
+                        .filter(|next| next.step_rel == ev.step_rel)
+                        .map_or(1.0, |next| next.offset);
+                    let span = (end - ev.offset) * step_w;
+                    let width = span.min((step_w * 0.4).max(theme.space.md));
+                    let cell = Rect::new(sx, vgrid.y, width, vgrid.h);
                     let hit = view.playheads.iter().any(|ph| {
                         let start = ev.step_index as f64 + f64::from(ev.offset);
                         let end = start + f64::from(ev.gate.max(0.12));
@@ -1914,18 +2084,12 @@ fn draw_notes_roll(
                     } else {
                         (accent, 0.10)
                     };
-                    draw_lollipop(dl, cx, ev.velocity, col, ev.focused_voice, glow);
-                    let voice = steps
-                        .get(ev.step_rel)
-                        .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
-                        .unwrap_or(0);
-                    let col_w = (step_w * 0.36).max(10.0);
-                    let col_x = (cx - col_w * 0.5).max(vgrid.x);
+                    draw_velocity(dl, cell, ev.velocity, col, ev.focused_voice, glow);
                     dl.push_hit_rect(
-                        Rect::new(col_x, vgrid.y, col_w, vgrid.h),
+                        cell,
                         HitTarget::Pattern(PatternHit::VelocityStem {
                             step: ev.step_index,
-                            voice,
+                            voice: ev.voice,
                         }),
                     );
                 }
@@ -1935,7 +2099,7 @@ fn draw_notes_roll(
                         continue;
                     }
                     let sx = vgrid.x + i as f32 * step_w;
-                    let cx = sx + step_w * 0.5;
+                    let cell = Rect::new(sx, vgrid.y, step_w, vgrid.h);
                     let (voice_idx, voice_vel) = if st.selected {
                         st.voices
                             .iter()
@@ -1960,9 +2124,9 @@ fn draw_notes_roll(
                     } else {
                         0.10
                     };
-                    draw_lollipop(dl, cx, voice_vel, col, st.selected, glow);
+                    draw_velocity(dl, cell, voice_vel, col, st.selected, glow);
                     dl.push_hit_rect(
-                        Rect::new(sx, vgrid.y, step_w, vgrid.h),
+                        cell,
                         HitTarget::Pattern(PatternHit::VelocityStem {
                             step: st.step_index,
                             voice: voice_idx,
@@ -2440,7 +2604,7 @@ fn compute_sub_note_label_occlusion(
 
     let note_x_span = |ev: &cadence_app::view::SubStepNoteView| -> (f32, f32) {
         let sx = grid_x + (ev.step_rel as f32 + ev.offset) * step_w;
-        let w = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
+        let w = step_w * ev.gate;
         (sx, sx + w)
     };
     let mut focused_intervals: Vec<(f32, f32)> = Vec::new();
@@ -2602,22 +2766,41 @@ fn draw_rhythm_pads(
         );
     }
 
-    let grid = pads_area.inset(4.0, 10.0);
-    let n = steps.len().max(1);
-    let step_w = grid.w / n as f32;
-    let pad_h = (grid.h * 0.52).clamp(28.0, 72.0);
-    let pad_y = grid.y + (grid.h - pad_h) * 0.45;
-
-    let beat_steps = view.steps_per_beat.max(1);
+    let grid = pads_area.inset(theme.space.xs, 0.0);
+    if grid.is_empty() {
+        return;
+    }
+    let ruler_h = theme.line_height(theme.font.caption);
+    let pad_h = (grid.h * 0.52)
+        .clamp(theme.scale_px(28.0), theme.scale_px(72.0))
+        .min((grid.h - ruler_h - theme.space.xs).max(0.0));
+    let pad_y = grid.y + (grid.h - pad_h - ruler_h - theme.space.xs) * 0.5;
+    let pads = Rect::new(grid.x, pad_y, grid.w, pad_h);
+    let axis = StepAxis::new(view, pads, theme.font.caption, theme);
+    let ruler = Rect::new(grid.x, pads.bottom() + theme.space.xs, grid.w, ruler_h);
+    axis.draw_ruler(dl, ruler, theme.accent.focus, theme);
+    if pads.is_empty() {
+        return;
+    }
+    let step_w = axis.step_w;
+    let compact = step_w < theme.space.md;
+    let rows = pads.expand(theme.space.xs);
+    let guides = Rect::new(pads.x, rows.y, pads.w, rows.h);
+    dl.fill(pads, theme.surface.recessed);
+    StepAxis {
+        bounds: guides,
+        ..axis
+    }
+    .draw_grid(dl, theme);
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
-        let is_beat = st.step_index % beat_steps == 0;
-        let pad_gap = if is_beat && i > 0 { 4.0 } else { 2.0 };
-        let r = Rect::new(
-            sx + pad_gap,
-            pad_y,
-            (step_w - pad_gap - 2.0).max(6.0),
-            pad_h,
+        let is_beat = st.step_index.is_multiple_of(view.steps_per_beat.max(1));
+        let cell = Rect::new(sx, pad_y, step_w, pad_h);
+        dl.push_hit_rect(
+            cell,
+            HitTarget::Pattern(PatternHit::RhythmPad {
+                step: st.step_index,
+            }),
         );
         let hit = is_step_sounding(&view.playheads, st.step_index, 1.0);
         let in_span = view
@@ -2625,6 +2808,45 @@ fn draw_rhythm_pads(
             .is_some_and(|(s0, s1)| st.step_index >= s0 && st.step_index <= s1);
         let pad_sel = st.selected || in_span;
         let sel_col = theme.focus_ring(theme.accent.focus);
+        if compact {
+            // Rest cells leave the grid visible. A hit occupies only its own
+            // column, with a one-pixel ink minimum even at subpixel widths.
+            let w = (step_w - theme.stroke.hairline).max(theme.stroke.hairline);
+            let mark = Rect::new(
+                (sx + (step_w - w) * 0.5).clamp(pads.x, (pads.right() - w).max(pads.x)),
+                pad_y,
+                w,
+                pad_h,
+            );
+            if st.active {
+                dl.fill(
+                    mark,
+                    if hit || pad_sel {
+                        theme.lit_accent(accent, 0.26)
+                    } else {
+                        accent
+                    },
+                );
+            }
+            if pad_sel {
+                dl.fill(
+                    Rect::new(mark.x, mark.y - theme.space.xs, mark.w, theme.space.xs),
+                    sel_col,
+                );
+                dl.fill(
+                    Rect::new(mark.x, mark.bottom(), mark.w, theme.space.xs),
+                    sel_col,
+                );
+            }
+            continue;
+        }
+        let gap = theme.space.xs * 0.5;
+        let left = if is_beat && i > 0 {
+            theme.space.xs
+        } else {
+            gap
+        };
+        let r = Rect::new(sx + left, pad_y, step_w - left - gap, pad_h);
         let (fill_top, fill_bot, border, glow) = if st.active {
             let base = if hit {
                 theme.lit_accent(accent, 0.26)
@@ -2682,31 +2904,8 @@ fn draw_rhythm_pads(
         if st.active {
             draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
         }
-        dl.push_hit_rect(
-            r,
-            HitTarget::Pattern(PatternHit::RhythmPad {
-                step: st.step_index,
-            }),
-        );
-        dl.text(
-            Rect::new(r.x, r.bottom() + 4.0, r.w, 16.0),
-            format!("{:02}", st.step_index + 1),
-            theme.font.caption,
-            st.selected || is_beat,
-            if st.selected {
-                sel_col
-            } else {
-                theme.text.muted
-            },
-            TextAlign::Center,
-        );
     }
-    draw_playheads(
-        dl,
-        Rect::new(grid.x, pad_y - 6.0, grid.w, pad_h + 12.0),
-        view,
-        theme,
-    );
+    draw_playheads(dl, guides, view, theme);
 }
 
 struct ValueCurveData<'a> {
@@ -2873,62 +3072,11 @@ fn draw_value_curve(
         }
     }
 
-    // Top step ruler (`01..16` with adaptive stride so labels stay legible across zoom levels).
+    let time_bounds = Rect::new(inner_x0, plot.y, inner_w, plot.h);
+    let axis = StepAxis::new(view, time_bounds, theme.font.micro, theme);
     if ruler_h > 0.0 {
-        let ruler_rect = Rect::new(plot.x, plot_frame.y, plot.w, ruler_h);
-        dl.with_clip(ruler_rect, |dl| {
-            dl.push_hit_rect(
-                Rect::new(inner_x0, ruler_rect.y, inner_w, ruler_rect.h),
-                HitTarget::Pattern(PatternHit::StepRuler),
-            );
-            let step_w = inner_w / view.page_steps.max(1) as f32;
-            let bar_steps = view.steps_per_bar.max(1);
-            let beat_steps = view.steps_per_beat.max(1);
-            let ruler_font = theme.font.micro;
-            let min_lbl_w = theme.char_width(ruler_font) * 2.4 + 4.0;
-            let stride = if step_w >= min_lbl_w {
-                1
-            } else if step_w * 2.0 >= min_lbl_w {
-                2
-            } else if step_w * beat_steps as f32 >= min_lbl_w {
-                beat_steps
-            } else {
-                bar_steps
-            };
-            for step in 0..view.page_steps {
-                let abs_step = view.page_start + step;
-                let is_cur = abs_step == view.cursor;
-                let is_bar = abs_step.is_multiple_of(bar_steps);
-                let is_beat = abs_step.is_multiple_of(beat_steps);
-                if !is_cur && !step.is_multiple_of(stride) && !is_bar {
-                    continue;
-                }
-                let sx = map_x(step as f64);
-                let lbl_w = (step_w * stride as f32).max(min_lbl_w);
-                let col = if is_cur {
-                    theme.accent.focus
-                } else if is_bar {
-                    theme.text.secondary
-                } else if is_beat {
-                    theme.text.muted
-                } else {
-                    theme.dimmed(theme.text.muted, theme.opacity.prominent)
-                };
-                dl.text(
-                    Rect::new(
-                        sx,
-                        ruler_rect.y,
-                        lbl_w.min(ruler_rect.right() - sx),
-                        ruler_h,
-                    ),
-                    format!("{:02}", abs_step + 1),
-                    ruler_font,
-                    is_cur || is_bar,
-                    col,
-                    TextAlign::Left,
-                );
-            }
-        });
+        let ruler = Rect::new(plot.x, plot_frame.y, plot.w, ruler_h);
+        axis.draw_ruler(dl, ruler, theme.accent.focus, theme);
     }
 
     dl.quad_full(
@@ -2955,21 +3103,7 @@ fn draw_value_curve(
             theme.dimmed(theme.grid_line(false), theme.opacity.muted),
         );
 
-        // Beat & bar vertical lines & zero line.
-        let bar_steps = view.steps_per_bar.max(1);
-        let beat_steps = view.steps_per_beat.max(1);
-        for step in (0..=view.page_steps).step_by(beat_steps) {
-            let abs_step = view.page_start + step;
-            let x = map_x(step as f64);
-            dl.fill(
-                Rect::new(x, plot.y, 1.0, plot.h),
-                if abs_step.is_multiple_of(bar_steps) {
-                    theme.grid_line(true)
-                } else {
-                    theme.border.grid_beat
-                },
-            );
-        }
+        axis.draw_grid(dl, theme);
         if lo < 0.0 && hi > 0.0 {
             dl.fill(
                 Rect::new(plot.x, map_y(0.0), plot.w, 1.0),
@@ -2984,9 +3118,14 @@ fn draw_value_curve(
                 let cs1 = s1.min(page_end.saturating_sub(1)) - view.page_start;
                 let sx0 = map_x(cs0 as f64);
                 let sx1 = map_x((cs1 + 1) as f64);
-                if sx1 > sx0 + 1.0 {
+                if sx1 > sx0 {
                     dl.panel(
-                        Rect::new(sx0, plot.y + 2.0, sx1 - sx0, (plot.h - 4.0).max(2.0)),
+                        Rect::new(
+                            sx0,
+                            plot.y + 2.0,
+                            (sx1 - sx0).max(theme.stroke.accent),
+                            (plot.h - 4.0).max(2.0),
+                        ),
                         theme.translucent_tint(theme.accent.focus, 0.14),
                         theme.subtle_border(theme.accent.focus),
                         2.0,
@@ -3111,7 +3250,7 @@ fn draw_value_curve(
             );
         }
 
-        draw_playheads(dl, plot, view, theme);
+        draw_playheads(dl, time_bounds, view, theme);
 
         // Live playhead intersection beads riding along the value curve.
         if curve.len() >= 2 {
@@ -3158,7 +3297,7 @@ fn sample_curve_linear(curve: &[(f64, f32)], rel: f64) -> Option<f32> {
     if rel >= last.0 {
         return Some(last.1);
     }
-    let idx = curve.partition_point(|&(x, _)| x < rel);
+    let idx = curve.partition_point(|&(x, _)| x <= rel);
     let (x0, y0) = curve[idx.saturating_sub(1)];
     let (x1, y1) = curve[idx.min(curve.len() - 1)];
     let dx = x1 - x0;
@@ -3758,7 +3897,7 @@ mod tests {
                             return false;
                         }
                         let other_sx = grid_x + (other.step_rel as f32 + other.offset) * step_w;
-                        let other_w = (step_w * other.gate.max(0.18) - 1.5).max(4.0);
+                        let other_w = step_w * other.gate;
                         let covers = other_sx < sx + 22.0 && other_sx + other_w > sx;
                         covers
                             && (other.focused_voice

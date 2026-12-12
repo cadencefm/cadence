@@ -8,7 +8,7 @@ use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
 use cadence_core::dsp::{MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS, MAX_DERIVED_OFFSET};
-use cadence_core::music::{note_name, TimeSignature, MAX_STEPS_PER_BAR};
+use cadence_core::music::{note_name, TimeSignature};
 use cadence_core::params::parse_midi_note;
 
 fn parse_transient_gap(raw: &str) -> Result<f32> {
@@ -1264,7 +1264,7 @@ impl App {
         if let Some(placed) = &placed {
             let local = start - i64::from(placed.start_step);
             ensure!(
-                local.unsigned_abs() <= (MAX_BARS * MAX_STEPS_PER_BAR) as u64,
+                local.unsigned_abs() <= cadence_core::material::MAX_SONG_STEPS as u64,
                 "Placement start exceeds arrangement bounds"
             );
         }

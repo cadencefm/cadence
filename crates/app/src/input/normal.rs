@@ -1109,41 +1109,10 @@ impl App {
     }
 
     fn execute_hover_fit_frame_zoom(&mut self) {
-        self.sync_hovered_selection_for_action();
+        self.focus_hovered_spot_for_action();
         match self.focused_deck_kind() {
-            Some(layout::DeckKind::Arrange) => {
-                let song_bars = self.doc.project().bars.get();
-                let max_visible_bars = self.arrange_max_visible_bars();
-                let default_bars = song_bars.min(16).min(max_visible_bars);
-                let fit_zoom = default_bars as f32 / max_visible_bars as f32;
-                if (self.workspace.score_state().zoom - fit_zoom).abs() > 0.02
-                    && song_bars > default_bars
-                {
-                    self.workspace.score_state_mut().zoom = fit_zoom;
-                    self.workspace.score_state_mut().page_steps = None;
-                    self.sync_arrange_viewport();
-                    self.status = format!("Arrange fit · full song ({song_bars} bars)");
-                } else {
-                    self.reset_deck_zoom(layout::DeckKind::Arrange);
-                }
-            }
-            Some(layout::DeckKind::Pattern) => {
-                let length = self.current_length().max(1);
-                let default_steps = length.clamp(1, 16);
-                if length > default_steps
-                    && (self.workspace.pattern_state().pattern_zoom() - 1.0).abs() <= 0.02
-                {
-                    let fit_steps = length.min(64);
-                    self.workspace
-                        .pattern_state_mut()
-                        .set_pattern_zoom(default_steps as f32 / fit_steps as f32);
-                    self.workspace.pattern_state_mut().set_pattern_v_zoom(1.0);
-                    self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-                    self.workspace.view_mut().pattern_pitch_range_lock = None;
-                    self.status = format!("Pattern fit · {fit_steps} steps");
-                } else {
-                    self.reset_deck_zoom(layout::DeckKind::Pattern);
-                }
+            Some(deck @ (layout::DeckKind::Arrange | layout::DeckKind::Pattern)) => {
+                self.fit_time_view(deck)
             }
             Some(
                 deck

@@ -343,9 +343,7 @@ impl App {
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
             ensure!(
-                local.unsigned_abs()
-                    <= (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR)
-                        as u64,
+                local.unsigned_abs() <= cadence_core::material::MAX_SONG_STEPS as u64,
                 "Placement start exceeds arrangement bounds"
             );
         }

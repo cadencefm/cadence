@@ -4165,6 +4165,7 @@ fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
     })
     .unwrap();
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        anchor: None,
         deck: DeckKind::Pattern,
         factor: 2.0,
     })

@@ -72,8 +72,7 @@ impl App {
         norm: f32,
         direct_edit: Option<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
-        let max_steps =
-            (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR) as u32;
+        let max_steps = cadence_core::material::MAX_SONG_STEPS as u32;
         let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
         let existing_mod = self.doc.project().driver(mod_target).cloned();

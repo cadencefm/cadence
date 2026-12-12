@@ -1307,24 +1307,39 @@ impl App {
         };
 
         let live_vals = self.session.performance().live_values();
+        // The document score already resolves the sheets, conductor, conditions and
+        // swing. A live value can change that result, and a solo-suppressed or
+        // pending-unmute sibling can be missing from the compiled score entirely.
+        let score = self.doc.compiled();
+        let siblings: Vec<_> = project
+            .lanes
+            .iter()
+            .filter(|lane| {
+                Some(lane.id) != active_lane_id
+                    && !self.effective_lane_muted(lane.id)
+                    && !project
+                        .voice_patch(lane.rack)
+                        .is_some_and(cadence_core::rack::RackPatch::is_kit)
+            })
+            .map(|lane| {
+                (
+                    lane,
+                    live_vals.is_empty() && self.flags().lane_enabled(lane.id),
+                )
+            })
+            .collect();
+        if siblings.is_empty() {
+            return Vec::new();
+        }
         let mut ghosts = Vec::new();
         let mut sounding = Vec::new();
-
-        for lane in &project.lanes {
-            if Some(lane.id) == active_lane_id || self.effective_lane_muted(lane.id) {
-                continue;
-            }
-            if project
-                .voice_patch(lane.rack)
-                .is_some_and(cadence_core::rack::RackPatch::is_kit)
-            {
-                continue;
-            }
-            for rel in 0..page_steps {
-                let song_step = anchor_song_step + (page_start + rel) as u64;
-                let Ok(song_step_u32) = u32::try_from(song_step) else {
-                    continue;
-                };
+        let start = anchor_song_step.saturating_add(page_start as u64);
+        let end = start
+            .saturating_add(page_steps as u64)
+            .min(score.arrangement_steps() as u64);
+        for (rel, song_step) in (start..end).enumerate() {
+            let events = score.step_events(song_step);
+            for &(lane, compiled) in &siblings {
                 let Some(played) = sheets.at(lane.id, song_step) else {
                     continue;
                 };
@@ -1334,6 +1349,26 @@ impl App {
                 if pl.node == node_id {
                     continue;
                 }
+                let mut push = |offset: f32, midi: u8, gate: f32| {
+                    *min_midi = (*min_midi).min(midi);
+                    *max_midi = (*max_midi).max(midi);
+                    ghosts.push(GhostNoteView {
+                        step_rel: rel,
+                        offset: offset.clamp(0.0, 0.9999),
+                        midi,
+                        gate: gate.clamp(0.15, MAX_GATE_STEPS),
+                        lane_id: lane.id,
+                    });
+                };
+                if compiled {
+                    for event in events.iter().filter(|e| e.lane_id == Some(lane.id)) {
+                        push(event.offset, event.midi, event.gate);
+                        for tone in event.chord_tones() {
+                            push(event.offset, tone.midi, tone.gate);
+                        }
+                    }
+                    continue;
+                }
                 sounding.clear();
                 if project
                     .placement_notes_at(
@@ -1341,7 +1376,7 @@ impl App {
                         pl,
                         played.instance,
                         played.from,
-                        song_step_u32,
+                        song_step as u32,
                         live_vals,
                         &mut sounding,
                     )
@@ -1350,15 +1385,7 @@ impl App {
                     continue;
                 }
                 for sn in &sounding {
-                    *min_midi = (*min_midi).min(sn.midi);
-                    *max_midi = (*max_midi).max(sn.midi);
-                    ghosts.push(GhostNoteView {
-                        step_rel: rel,
-                        offset: sn.offset.clamp(0.0, 0.9999),
-                        midi: sn.midi,
-                        gate: sn.gate.clamp(0.15, MAX_GATE_STEPS),
-                        lane_id: lane.id,
-                    });
+                    push(sn.offset, sn.midi, sn.gate);
                 }
             }
         }

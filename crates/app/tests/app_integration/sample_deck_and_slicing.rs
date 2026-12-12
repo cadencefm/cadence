@@ -141,6 +141,7 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     let before = app.project().clone();
     let rev = app.revision();
     app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
+        anchor: None,
         deck: DeckKind::Sample,
         factor: 2.0,
     })

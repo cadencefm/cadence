@@ -335,7 +335,7 @@ pub enum PatternContentView {
         unit: ValueUnit,
         mode: ValueMode,
         range: (f32, f32),
-        /// Dense sampled curve `(relative_step, value)` across `0..=page_steps`.
+        /// Curve vertices across `0..=page_steps`. Holds include both sides of each discontinuity.
         curve: Vec<(f64, f32)>,
         /// Authored breakpoint diamonds `(relative_step, value)` inside the visible page.
         points: Vec<(f64, f32)>,
@@ -590,7 +590,7 @@ impl App {
             let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
             scale_pcs[pc] = true;
         }
-        let meter = self.editing_time_signature();
+        let meter = self.material_meter(material.occurrence);
         let steps_per_bar = meter.steps_per_bar();
         let steps_per_beat = meter.steps_per_beat();
         let Some(node) = node_id.and_then(|id| self.node(id)) else {
@@ -637,7 +637,7 @@ impl App {
         };
 
         let length = self.length_of(Some(node.id), scope).max(1);
-        let visible_steps = self.pattern_visible_steps_for_zoom(length, zoom);
+        let (visible_steps, effective_zoom) = Self::pattern_window(length, steps_per_bar, zoom);
         let observed_step = self.observed_transport_step(snapshot);
         let request = self.playback_request_of(Some(node.id), scope, observed_step);
         let projection = request.and_then(|req| {
@@ -743,7 +743,10 @@ impl App {
 
         let content = match &node.body {
             NodeBody::Values {
-                unit, mode, points, ..
+                unit,
+                mode,
+                points,
+                period,
             } => {
                 let (low, high) = if *unit == ValueUnit::Degrees {
                     let mut lo = -7.0_f32;
@@ -756,8 +759,7 @@ impl App {
                 } else {
                     (0.0_f32, 1.0_f32)
                 };
-                let curve = sample_value_curve(project, node.id, page_start, page_steps);
-                let visible_points = points
+                let visible_points: Vec<_> = points
                     .iter()
                     .filter(|p| {
                         let s = p.step as usize;
@@ -765,7 +767,18 @@ impl App {
                     })
                     .map(|p| ((p.step as usize - page_start) as f64, p.value))
                     .collect();
-                let cursor_value = project.value_at(node.id, cursor as f64).unwrap_or(0.0);
+                let at = |step: usize| {
+                    cadence_core::material::eval_value_points(*period, *mode, points, step as f64)
+                        .unwrap_or_default()
+                };
+                let curve = authored_curve(
+                    *mode,
+                    &visible_points,
+                    page_steps,
+                    at(page_start),
+                    at(page_start + page_steps),
+                );
+                let cursor_value = at(cursor);
                 let cursor_authored = points.iter().any(|p| p.step as usize == cursor);
                 PatternContentView::Values {
                     unit: *unit,
@@ -1153,11 +1166,7 @@ impl App {
             bypassed,
             pointer_count,
             is_placement_scope,
-            zoom: {
-                let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
-                let default_steps = length.clamp(1, bar_steps) as f32;
-                default_steps / visible_steps.max(1) as f32
-            },
+            zoom: effective_zoom,
             period: length,
             steps_per_bar,
             steps_per_beat,
@@ -1519,7 +1528,7 @@ impl App {
             && (material.occurrence.is_some() || output_node_id != focused_id)
         {
             if let Some(at) = material.occurrence {
-                if let Some(strip) = self.placement_output_monitor(at) {
+                if let Some(strip) = self.placement_output_monitor(at, page_steps) {
                     monitors.push(strip);
                 }
             } else if let Some(m) = self.build_material_monitor_strip(
@@ -1593,6 +1602,7 @@ impl App {
     fn placement_output_monitor(
         &self,
         at: crate::layout::MaterialOccurrence,
+        visible_steps: usize,
     ) -> Option<MaterialMonitorStripView> {
         let project = self.project();
         let lane = project.lane(at.lane)?;
@@ -1600,11 +1610,15 @@ impl App {
         let placement = block.as_play()?;
         let start = placement.start_step.max(0) as u32;
         let end = placement.end_step()?.max(0) as u32;
-        let page = start + at.song_step.saturating_sub(start) / 64 * 64;
+        // The output is on the occurrence clock. Keep four bars of surrounding
+        // context at close zoom, and widen the window with the inspected stage.
+        let meter = self.material_meter(Some(at));
+        let width = visible_steps.max(meter.steps_per_bar() * 4) as u32;
+        let page = start + at.song_step.saturating_sub(start) / width * width;
         let sheets = project.sheets();
         let mut notes = Vec::new();
         let mut pitches = Vec::new();
-        for step in page..end.min(page.saturating_add(64)) {
+        for step in page..end.min(page.saturating_add(width)) {
             notes.clear();
             if let Some(played) = sheets
                 .at(lane.id, u64::from(step))
@@ -1689,7 +1703,7 @@ impl App {
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> Option<SourcePreviewKind> {
         let project = self.project();
-        let steps = page_steps.clamp(1, 64);
+        let steps = page_steps.max(1);
         match project
             .node_type_in(node_id, eval_ctx.override_scope)
             .ok()?
@@ -2016,7 +2030,7 @@ impl App {
             |src| (src.display_name(), src.body.summary()),
         );
 
-        let steps = page_steps.clamp(1, 64);
+        let steps = page_steps.max(1);
         let upstream_preview = match project.node_type(source_node_id).ok() {
             Some(NodeType::Rhythm) => {
                 let hits = (0..steps)
@@ -2368,13 +2382,43 @@ fn resolve_notes_pitch_range(
     }
 }
 
+/// A literal curve is piecewise linear or held. Exact breakpoints preserve
+/// even single-step excursions across a full song, including the loop seam.
+fn authored_curve(
+    mode: ValueMode,
+    visible: &[(f64, f32)],
+    page_steps: usize,
+    first: f32,
+    last: f32,
+) -> Vec<(f64, f32)> {
+    let mut curve = Vec::with_capacity(visible.len() + 2);
+    curve.push((0.0, first));
+    let mut previous = first;
+    for &(step, value) in visible
+        .iter()
+        .chain(std::iter::once(&(page_steps as f64, last)))
+    {
+        if step == 0.0 {
+            continue;
+        }
+        if mode == ValueMode::Hold && value != previous {
+            curve.push((step, previous));
+        }
+        curve.push((step, value));
+        previous = value;
+    }
+    curve
+}
+
 fn sample_value_curve(
     project: &Project,
     node_id: Id,
     page_start: usize,
     page_steps: usize,
 ) -> Vec<(f64, f32)> {
-    let samples = (page_steps * 4).clamp(32, 256);
+    // Include each integer step even when the page spans an entire phrase.
+    let subdivisions = (256 / page_steps.max(1)).clamp(1, 4);
+    let samples = (page_steps * subdivisions).max(32);
     let mut curve = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let rel = page_steps as f64 * (i as f64 / samples as f64);

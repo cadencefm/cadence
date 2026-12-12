@@ -3,7 +3,7 @@
 
 use super::{
     ContextMode, Edit, Id, LiveFlags, MacroControl, Node, NodeBody, NodeType, Project, ValuePoint,
-    MAX_BARS, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_STEPS_PER_BAR, MAX_TRANSACTION_EDITS,
+    MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_TRANSACTION_EDITS,
 };
 use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{StepChange, StepCondition};
@@ -433,7 +433,7 @@ impl Project {
                 let target = self.node_mut(*node).context("Node is missing")?;
                 let max_len = match target.body {
                     NodeBody::Values { .. } | NodeBody::SeededValues { .. } => {
-                        MAX_BARS * MAX_STEPS_PER_BAR
+                        crate::material::MAX_SONG_STEPS
                     }
                     _ => MAX_LITERAL_STEPS,
                 };

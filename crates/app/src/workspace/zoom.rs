@@ -1,6 +1,7 @@
 //! Shared scale and framing policy for keyboard, pointer and palette navigation.
 use crate::{
     layout::{self, DeckKind, TileId},
+    pointer::TimeAnchor,
     state, App, EditScope,
 };
 use cadence_core::material::Id;
@@ -14,7 +15,8 @@ const ZOOM_TARGETS: &str = "Zoom applies to Arrange, Pattern, Sample, Graph, or 
 enum Zoom {
     In,
     Out,
-    Scale(f32),
+    Scale(f32, Option<TimeAnchor>),
+    Fit,
     Reset,
 }
 
@@ -23,8 +25,8 @@ impl Zoom {
         match self {
             Self::In => step,
             Self::Out => step.recip(),
-            Self::Scale(factor) => factor,
-            Self::Reset => 1.0,
+            Self::Scale(factor, _) => factor,
+            Self::Fit | Self::Reset => 1.0,
         }
     }
 }
@@ -47,9 +49,10 @@ impl Span {
     }
 
     fn pattern(length: usize, bar_steps: usize) -> Self {
-        let max = length.clamp(1, 64);
+        // Combining periods can produce a repeat longer than any possible song.
+        let max = length.clamp(1, cadence_core::material::MAX_SONG_STEPS);
         Self {
-            min: max.min(4),
+            min: 1,
             base: max.min(bar_steps.max(16)),
             max,
         }
@@ -74,19 +77,35 @@ impl Span {
             Zoom::Out => ((visible as f32 * KEYBOARD_ZOOM_FACTOR).round() as usize)
                 .max(visible.saturating_add(1))
                 .min(self.max),
-            Zoom::Scale(f) => {
+            Zoom::Scale(f, _) => {
                 return state::scaled_zoom(scale, f, base / self.max as f32, base / self.min as f32)
             }
-            Zoom::Reset => return 1.0,
+            Zoom::Fit if visible < self.max => self.max,
+            Zoom::Fit | Zoom::Reset => return 1.0,
         };
         base / target as f32
     }
 }
 
+fn zoom_percent(percent: f32) -> String {
+    if percent >= 10.0 || percent.fract() == 0.0 {
+        format!("{percent:.0}%")
+    } else {
+        format!("{percent:.2}%")
+    }
+}
+
+impl crate::view::PatternDeckView {
+    pub fn zoom_label(&self) -> String {
+        zoom_percent(self.zoom * 100.0)
+    }
+}
+
 fn zoom_label(lens: &str, percent: f32, visible: usize, unit: &str, full: Option<&str>) -> String {
+    let percent = zoom_percent(percent);
     match full {
-        Some(name) => format!("{lens} zoom {percent:.0}% · full {name} ({visible} {unit})"),
-        None => format!("{lens} zoom {percent:.0}% · {visible} {unit}"),
+        Some(name) => format!("{lens} zoom {percent} · full {name} ({visible} {unit})"),
+        None => format!("{lens} zoom {percent} · {visible} {unit}"),
     }
 }
 
@@ -124,14 +143,43 @@ impl App {
         )
     }
 
-    /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
-    /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
+    /// The Material Rack can display one step through the full authored span.
+    /// The default viewport shows one bar with at least 16 steps when available.
     pub fn pattern_visible_steps(&self, length: usize) -> usize {
         self.pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom())
     }
 
+    pub(crate) fn material_meter(
+        &self,
+        occurrence: Option<layout::MaterialOccurrence>,
+    ) -> cadence_core::music::TimeSignature {
+        let Some(at) = occurrence else {
+            return self.editing_time_signature();
+        };
+        let project = self.project();
+        let step = u64::from(at.song_step);
+        if let Some(block) = project.block(at.placement, at.visit) {
+            if let Some(placement) = block.as_play() {
+                let owner = project.conductor_owner(step, placement.context, block.home.instance());
+                return project.time_signature_for(step, owner);
+            }
+        }
+        project.time_signature_at(step)
+    }
+
     fn pattern_span(&self, length: usize) -> Span {
-        Span::pattern(length, self.editing_time_signature().steps_per_bar())
+        let meter = self.material_meter(self.workspace.material_state().occurrence);
+        Span::pattern(length, meter.steps_per_bar())
+    }
+
+    pub(crate) fn pattern_window(length: usize, bar_steps: usize, zoom: f32) -> (usize, f32) {
+        let span = Span::pattern(length, bar_steps);
+        let visible = span.visible(zoom);
+        (visible, span.base as f32 / visible as f32)
+    }
+
+    pub(crate) fn fit_time_view(&mut self, deck: DeckKind) {
+        self.change_zoom(deck, None, Zoom::Fit);
     }
 
     pub fn pattern_visible_steps_for_zoom(&self, length: usize, raw_zoom: f32) -> usize {
@@ -196,7 +244,7 @@ impl App {
     /// Multiply horizontal zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`)
     /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
     pub fn zoom_deck_horizontal(&mut self, deck: DeckKind, factor: f32) {
-        self.zoom_horizontal_at(deck, None, factor);
+        self.zoom_horizontal_at(deck, None, factor, None);
     }
 
     pub(crate) fn zoom_horizontal_at(
@@ -204,15 +252,16 @@ impl App {
         deck: DeckKind,
         tile: Option<layout::TileId>,
         factor: f32,
+        anchor: Option<TimeAnchor>,
     ) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        self.change_zoom(deck, tile, Zoom::Scale(factor));
+        self.change_zoom(deck, tile, Zoom::Scale(factor, anchor));
     }
 
     fn change_zoom(&mut self, deck: DeckKind, tile: Option<TileId>, change: Zoom) {
-        let reset = matches!(change, Zoom::Reset);
+        let reset = matches!(change, Zoom::Fit | Zoom::Reset);
         match deck {
             DeckKind::Arrange => {
                 let song_bars = self.project().bars.get();
@@ -242,16 +291,31 @@ impl App {
             }
             DeckKind::Pattern => {
                 let length = self.pattern_viewport_context(tile).2;
-                let span = self.pattern_span(length);
+                let occurrence = self.workspace.pattern_at(tile).material.occurrence;
+                let meter = self.material_meter(occurrence);
+                let span = Span::pattern(length, meter.steps_per_bar());
+                let following = self.session.follow().active();
                 let viewport = self.workspace.pattern_at_mut(tile);
                 let zoom = span.apply(viewport.pattern_zoom(), change);
+                let visible = span.visible(zoom);
                 viewport.set_pattern_zoom(zoom);
                 if reset {
                     viewport.set_pattern_v_zoom(1.0);
                     viewport.pattern_pitch_scroll = 0;
+                    viewport.pattern_free_pan = false;
+                    viewport.pattern_step_scroll =
+                        (viewport.cursor / visible * visible).min(length.saturating_sub(visible));
                     self.workspace.view_mut().pattern_pitch_range_lock = None;
+                } else if let Zoom::Scale(_, Some(anchor)) = change {
+                    if !following {
+                        viewport.pattern_step_scroll = anchor.origin(visible, length);
+                        viewport.pattern_free_pan = true;
+                    }
+                } else {
+                    viewport.pattern_step_scroll = viewport
+                        .pattern_step_scroll
+                        .min(length.saturating_sub(visible));
                 }
-                let visible = span.visible(zoom);
                 let pct = 100.0 * span.base as f32 / visible as f32;
                 let unit = if visible == 1 { "step" } else { "steps" };
                 self.status = zoom_label(

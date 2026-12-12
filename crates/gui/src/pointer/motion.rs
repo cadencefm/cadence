@@ -189,6 +189,8 @@ pub(super) fn step_active_drag(
         ActiveDrag::PatternNote {
             tile,
             source,
+            grab_step,
+            origin_step,
             cur_step,
             cur_midi,
             duplicate_on_drop,
@@ -196,7 +198,11 @@ pub(super) fn step_active_drag(
             ..
         } => {
             if let Some(pat) = find_pattern_view_for_tile(frame, *tile) {
-                let to_step = pattern_step_at_x(*body_bounds, pos[0], pat);
+                // A long gate or late onset can put the grab in a later cell.
+                let step = pattern_unclamped_step_at_x(*body_bounds, pos[0], pat);
+                let to_step = origin_step
+                    .saturating_add_signed(step.saturating_sub(*grab_step))
+                    .min(pat.period.saturating_sub(1));
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, *tile);
                 let to_midi = pattern_midi_at_y(*body_bounds, pos[1], pat, v_zoom, pitch_scroll)
                     .unwrap_or(*cur_midi);
@@ -229,8 +235,12 @@ pub(super) fn step_active_drag(
                 }
             }
         }
-        ActiveDrag::PatternRulerScrub { bounds, last_step } => {
-            if let Some(pat) = find_pattern_view(frame) {
+        ActiveDrag::PatternRulerScrub {
+            tile,
+            bounds,
+            last_step,
+        } => {
+            if let Some(pat) = find_pattern_view_for_tile(frame, *tile) {
                 let step = pattern_step_at_x(*bounds, pos[0], pat);
                 if *last_step != Some(step) {
                     *last_step = Some(step);
@@ -251,8 +261,7 @@ pub(super) fn step_active_drag(
             if dx.abs() < MOTION_EPSILON {
                 return;
             }
-            *raw_gate =
-                NoteGate::clamped(*raw_gate + (dx * scale) / (*px_per_step).max(1.0)).as_f32();
+            *raw_gate = NoteGate::clamped(*raw_gate + (dx * scale) / *px_per_step).as_f32();
             let next = if mods.alt || mods.shift {
                 *raw_gate
             } else {
@@ -342,10 +351,11 @@ pub(super) fn step_active_drag(
             );
         }
         ActiveDrag::PatternValueCanvas {
+            tile,
             bounds,
             last_painted,
         } => {
-            if let Some(pat) = find_pattern_view(frame) {
+            if let Some(pat) = find_pattern_view_for_tile(frame, *tile) {
                 if let PatternContentView::Values { unit, range, .. } = &pat.content {
                     let step = pattern_step_at_x(*bounds, pos[0], pat);
                     let value = pattern_value_at_y(*bounds, pos[1], *unit, *range);
@@ -499,7 +509,7 @@ pub(super) fn step_active_drag(
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, *tile);
                 let to_midi = pattern_midi_at_y(*body_bounds, pos[1], pat, v_zoom, pitch_scroll)
                     .unwrap_or(cur_eff_midi);
-                let raw_ds = raw_step - *origin_step;
+                let raw_ds = raw_step.saturating_sub(*origin_step);
                 let min_ds = -(*min_s as isize);
                 let max_ds = (*period).saturating_sub(1) as isize - *max_s as isize;
                 let target_ds = raw_ds.clamp(min_ds, max_ds.max(min_ds));
@@ -606,7 +616,7 @@ pub(super) fn step_active_drag(
             step_w,
             last_gate,
         } => {
-            let raw_steps = ((pos[0] - *origin_x) / (*step_w).max(2.0)).max(0.0) + 1.0;
+            let raw_steps = ((pos[0] - *origin_x) / *step_w).max(0.0) + 1.0;
             let gate = if mods.shift {
                 ((raw_steps * 20.0).round() / 20.0).clamp(0.25, NoteGate::MAX.as_f32())
             } else if raw_steps <= 1.15 {

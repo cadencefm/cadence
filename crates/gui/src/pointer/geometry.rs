@@ -1,5 +1,6 @@
 //! Hit-target cursor hints, deck/control coordinate resolution, and port snapping.
 use super::*;
+use crate::decks::pattern::pattern_step_width;
 
 pub(super) fn should_highlight_hover(target: HitTarget) -> bool {
     !matches!(
@@ -726,17 +727,21 @@ pub(super) fn arrange_px_per_step(
 }
 
 pub(super) fn pattern_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) -> usize {
-    let steps = view.page_steps.max(1);
-    let nx = ((x - bounds.x) / bounds.w.max(1.0)).clamp(0.0, 0.999_999);
-    let rel = (nx * steps as f32).floor() as usize;
-    (view.page_start + rel.min(steps - 1)).min(view.period.saturating_sub(1))
+    let last = view.page_start + view.page_steps.saturating_sub(1);
+    let step = pattern_unclamped_step_at_x(bounds, x, view);
+    (step.max(view.page_start as isize) as usize)
+        .min(last)
+        .min(view.period.saturating_sub(1))
 }
 
 pub(super) fn pattern_unclamped_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) -> isize {
-    let steps = view.page_steps.max(1) as f32;
-    let nx = (x - bounds.x) / bounds.w.max(1.0);
-    let rel = (nx * steps).floor() as isize;
-    view.page_start as isize + rel
+    let step_w = pattern_step_width(bounds, view);
+    let rel = if step_w > 0.0 {
+        ((x - bounds.x) / step_w).floor() as isize
+    } else {
+        0
+    };
+    (view.page_start as isize).saturating_add(rel)
 }
 
 pub(super) fn pattern_midi_at_y(
@@ -769,7 +774,13 @@ pub(super) fn pattern_canvas_at(
         .iter()
         .rev()
         .find(|entry| {
-            entry.target == HitTarget::Pattern(canvas) && entry.contains(origin[0], origin[1])
+            entry.target == HitTarget::Pattern(canvas)
+                && if canvas == PatternHit::ValueCanvas {
+                    // The handle can extend outside the inset plot and into its clip.
+                    HitShape::Rect(entry.clip).contains(origin[0], origin[1])
+                } else {
+                    entry.contains(origin[0], origin[1])
+                }
         })
         .map(|entry| entry.bounds)
 }

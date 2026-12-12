@@ -115,7 +115,9 @@ impl App {
                 let tile = self.hovered_context().and_then(|h| h.tile);
                 let (node, scope, len) = self.pattern_viewport_context(tile);
                 let state = self.workspace.pattern_at(tile);
-                let vis = self.pattern_visible_steps_for_zoom(len, state.pattern_zoom());
+                let meter = self.material_meter(state.material.occurrence);
+                let (vis, _) =
+                    Self::pattern_window(len, meter.steps_per_bar(), state.pattern_zoom());
                 let max_start = len.saturating_sub(vis);
                 let pre_follow_start = if self.follow_mode() == FollowMode::Active {
                     let observed = self.session.transport().step;

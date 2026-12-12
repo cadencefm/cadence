@@ -17,6 +17,8 @@ pub const VERSION: u32 = 2;
 /// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.
 pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
 pub const MAX_BARS: usize = 2048;
+/// Largest authored time span, using the widest bar in every position.
+pub const MAX_SONG_STEPS: usize = MAX_BARS * crate::music::MAX_STEPS_PER_BAR;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_LITERAL_STEPS: usize = 1024;
 pub const MAX_LANES: usize = 32;

@@ -719,6 +719,78 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
 }
 
 #[test]
+fn full_length_value_curve_keeps_short_pulses_and_pinch_position() {
+    let mut app = demo_app("automation");
+    let period = 1024;
+    app.apply(Action::CreateNode {
+        name: Some("Filter envelope".into()),
+        body: NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            mode: ValueMode::Hold,
+            period,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.15,
+                },
+                ValuePoint {
+                    step: 769,
+                    value: 0.9,
+                },
+                ValuePoint {
+                    step: 770,
+                    value: 0.15,
+                },
+                ValuePoint {
+                    step: 1023,
+                    value: 0.35,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    let revision = app.revision();
+    app.press_keys(["Ctrl+-", "f"]).unwrap();
+    let (frame, dl) = render_frame(&app);
+    let view = find_pattern_view(&frame);
+    assert_eq!((view.page_start, view.page_steps), (0, 1024));
+    assert_eq!(view.zoom_label(), "1.56%");
+    let PatternContentView::Values { curve, points, .. } = &view.content else {
+        panic!("expected Values")
+    };
+    assert_eq!(points.len(), 4);
+    assert!(curve
+        .windows(4)
+        .any(|w| w == [(769., 0.15), (769., 0.9), (770., 0.9), (770., 0.15)]));
+    let axis = dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::ValueCanvas))
+        .unwrap()
+        .bounds;
+    let mut ctrl = PointerController::new();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Pinch {
+            x: axis.x + axis.w * 0.75,
+            y: axis.center()[1],
+            delta: 1.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let (zoomed, _) = render_frame(&app);
+    let view = find_pattern_view(&zoomed);
+    assert_eq!(view.page_start + view.page_steps * 3 / 4, 768);
+    assert!(view.page_steps < 1024);
+    app.press_keys(["f"]).unwrap();
+    assert_eq!(find_pattern_view(&render_frame(&app).0).page_steps, 1024);
+    app.press_keys(["f"]).unwrap();
+    assert_eq!(find_pattern_view(&render_frame(&app).0).page_steps, 16);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
 fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
     let mut app = demo_app("pattern_dispatch");
     app.set_zoomed(true);

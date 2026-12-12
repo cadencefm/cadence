@@ -2,9 +2,7 @@
 //!
 //! A frontend may observe clocks to retain the last active Song use through a gap.
 //! The immutable query also works for a one-shot/headless snapshot with no history.
-use crate::material::{
-    BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
-};
+use crate::material::{BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS};
 use crate::mixer::LiveFlags;
 use crate::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
@@ -350,7 +348,7 @@ fn validate_clock(clock: PlaybackClock) -> Result<()> {
         PlaybackClock::Song { step } => step,
         PlaybackClock::Audition { step, length, .. } => {
             ensure!(
-                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
+                length > 0 && length <= crate::material::MAX_SONG_STEPS,
                 "Invalid audition length"
             );
             step

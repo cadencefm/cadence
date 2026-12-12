@@ -79,9 +79,18 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
             }),
         },
         HitTarget::Pattern(h) => {
-            let node_id = find_pattern_view_for_tile(frame, tile)
+            let pattern = find_pattern_view_for_tile(frame, tile);
+            let node_id = pattern
                 .and_then(|p| p.node_id)
                 .or(frame.interaction.selected_node);
+            let at_step = |step| {
+                Some(node_id.map_or(
+                    RadialTarget::DeckGeneric {
+                        deck: DeckKind::Pattern,
+                    },
+                    |node_id| RadialTarget::PatternStep { node_id, step },
+                ))
+            };
             match h {
                 PatternHit::SourceChip { node_id }
                 | PatternHit::StageChip { node_id, .. }
@@ -112,15 +121,11 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 | PatternHit::NoteResizeRight { step, .. }
                 | PatternHit::VelocityStem { step, .. }
                 | PatternHit::RhythmPad { step }
-                | PatternHit::ValuePoint { index: step } => node_id
-                    .map(|id| RadialTarget::PatternStep { node_id: id, step })
-                    .or(Some(RadialTarget::DeckGeneric {
-                        deck: DeckKind::Pattern,
-                    })),
-                PatternHit::StepRuler
-                | PatternHit::PianoRollBody
-                | PatternHit::ValueCanvas
-                | PatternHit::MaterialTab { .. }
+                | PatternHit::ValuePoint { index: step } => at_step(step),
+                PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
+                    at_step(pattern.map_or(0, |p| pattern_step_at_x(bounds, pos[0], p)))
+                }
+                PatternHit::MaterialTab { .. }
                 | PatternHit::StageBypass { .. }
                 | PatternHit::StageMonitorPin { .. }
                 | PatternHit::SideInputSwap { .. }
@@ -137,14 +142,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 | PatternHit::GhostsToggle
                 | PatternHit::ComposePetal(_)
                 | PatternHit::TupletOption(_)
-                | PatternHit::TupletBackdrop => node_id
-                    .map(|id| RadialTarget::PatternStep {
-                        node_id: id,
-                        step: find_pattern_view_for_tile(frame, tile).map_or(0, |p| p.cursor),
-                    })
-                    .or(Some(RadialTarget::DeckGeneric {
-                        deck: DeckKind::Pattern,
-                    })),
+                | PatternHit::TupletBackdrop => at_step(pattern.map_or(0, |p| p.cursor)),
             }
         }
         HitTarget::Rack(h) => {

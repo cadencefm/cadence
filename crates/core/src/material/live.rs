@@ -7,7 +7,7 @@
 //! mix on the launch boundary.
 use super::{
     ContextMode, EventOrigin, Id, Launchable, LiveFlags, MacroControl, Modulation, PhaseMode,
-    Project, VoiceSlots, MAX_BARS, MAX_STEPS_PER_BAR,
+    Project, VoiceSlots, MAX_BARS,
 };
 use crate::mixer::{Rack, MAX_VOICE_RACKS};
 use crate::params::{AddressClass, ConductorSlotParam, ParamRef};
@@ -390,7 +390,7 @@ impl Project {
         audition_patch: Option<RackPatch>,
         filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        let max_ring = (MAX_BARS * MAX_STEPS_PER_BAR) as u64;
+        let max_ring = crate::material::MAX_SONG_STEPS as u64;
         ensure!(
             (1..=max_ring).contains(&ring_steps),
             "Live window must be 1..={max_ring} steps"

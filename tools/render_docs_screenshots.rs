@@ -411,6 +411,7 @@ fn main() {
         app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
             .unwrap();
         app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
+            anchor: None,
             deck: DeckKind::Pattern,
             factor: 0.5,
         })

@@ -167,6 +167,7 @@ mod sample;
 mod score;
 mod sound;
 mod viewport;
+pub use viewport::TimeAnchor;
 mod workspace;
 
 // One declaration connects each typed command to the shared dispatch

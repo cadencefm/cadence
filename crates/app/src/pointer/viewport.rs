@@ -1,5 +1,30 @@
 use super::*;
 
+/// Position on a displayed time axis. The editor owns step rounding and clipping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeAnchor {
+    step: f64,
+    fraction: f64,
+}
+
+impl TimeAnchor {
+    pub fn on_page(start: usize, steps: usize, fraction: f32) -> Option<Self> {
+        if steps == 0 || !fraction.is_finite() {
+            return None;
+        }
+        let fraction = f64::from(fraction.clamp(0.0, 1.0));
+        Some(Self {
+            step: start as f64 + fraction * steps as f64,
+            fraction,
+        })
+    }
+
+    pub(crate) fn origin(self, visible: usize, length: usize) -> usize {
+        ((self.step - self.fraction * visible as f64).round() as usize)
+            .min(length.saturating_sub(visible))
+    }
+}
+
 /// Viewport commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportOp {
@@ -11,6 +36,7 @@ pub enum ViewportOp {
     ZoomDeckHorizontal {
         deck: DeckKind,
         factor: f32,
+        anchor: Option<TimeAnchor>,
     },
     ZoomDeckVertical {
         deck: DeckKind,
@@ -31,7 +57,11 @@ impl ViewportOp {
                 delta_y,
             } => app.scroll_deck(deck, delta_x, delta_y),
             _ if app.has_blocking_overlay() => {}
-            Self::ZoomDeckHorizontal { deck, factor } => app.zoom_horizontal_at(deck, tile, factor),
+            Self::ZoomDeckHorizontal {
+                deck,
+                factor,
+                anchor,
+            } => app.zoom_horizontal_at(deck, tile, factor, anchor),
             Self::ZoomDeckVertical { deck, factor } => app.zoom_vertical_at(deck, tile, factor),
             Self::ResetDeckZoom { deck } => app.reset_zoom_at(deck, tile),
         }

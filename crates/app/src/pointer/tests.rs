@@ -1115,6 +1115,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     app.workspace.score_state_mut().zoom = 1.0;
     let step_before = app.workspace.arrange().step;
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        anchor: None,
         deck: DeckKind::Arrange,
         factor: 1.5,
     })

@@ -4,8 +4,8 @@
 //! from note-on events. The UI supplies the engine's observed position; this module
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
 use crate::material::{
-    Audition, Id, NodeBody, Override, PhaseMode, Project, TransformOp, MAX_BARS, MAX_DEPTH,
-    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
+    Audition, Id, NodeBody, Override, PhaseMode, Project, TransformOp, MAX_DEPTH,
+    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
 };
 use crate::mixer::{EffectKind, LiveFlags};
 use crate::timeline::Segment;
@@ -153,7 +153,7 @@ pub fn pattern_playback_live(
                 "Invalid observed audition position"
             );
             ensure!(
-                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
+                length > 0 && length <= crate::material::MAX_SONG_STEPS,
                 "Invalid audition length"
             );
             project.node(node).context("Audition node missing")?;

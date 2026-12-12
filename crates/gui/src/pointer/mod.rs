@@ -464,8 +464,10 @@ enum SteppedControlKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarqueeKind {
     PatternNotes(Option<TileId>),
-    PatternRhythm,
-    PatternValues(Option<TileId>),
+    PatternSteps {
+        tile: Option<TileId>,
+        origin_step: usize,
+    },
     Arrange,
     Take,
 }
@@ -525,6 +527,7 @@ enum ActiveDrag {
     },
     /// Pattern step ruler scrub.
     PatternRulerScrub {
+        tile: Option<TileId>,
         bounds: Rect,
         last_step: Option<usize>,
     },
@@ -532,6 +535,7 @@ enum ActiveDrag {
     PatternNote {
         tile: Option<TileId>,
         source: PatternNoteSource,
+        grab_step: isize,
         cur_step: usize,
         cur_midi: u8,
         origin_step: usize,
@@ -577,6 +581,7 @@ enum ActiveDrag {
     },
     /// Pattern freehand value curve paint (`ValueCanvas`).
     PatternValueCanvas {
+        tile: Option<TileId>,
         bounds: Rect,
         last_painted: Option<(usize, u32)>,
     },
@@ -1037,7 +1042,7 @@ impl PointerController {
             }) => Some((*source, *origin, *current, drop_target.clone())),
             _ => None,
         };
-        let ghost_state = self.active_duplicate_ghost_rects(dl);
+        let ghost_state = self.active_duplicate_ghost_rects(dl, theme);
         let is_promoted_drag = self
             .active_drag
             .as_ref()
@@ -1208,7 +1213,20 @@ impl PointerController {
         }
     }
 
-    fn active_duplicate_ghost_rects(&self, dl: &DisplayList) -> Option<(Rect, Vec<Rect>)> {
+    fn active_duplicate_ghost_rects(
+        &self,
+        dl: &DisplayList,
+        theme: &Theme,
+    ) -> Option<(Rect, Vec<Rect>)> {
+        let note_ghost = |note: Rect, dx: f32, dy: f32| {
+            let width = note.w.max(theme.stroke.hairline);
+            Rect::new(
+                note.x + dx + (note.w - width) * 0.5,
+                note.y + dy,
+                width,
+                note.h,
+            )
+        };
         match &self.active_drag {
             Some(ActiveDrag::PatternNote {
                 source:
@@ -1236,14 +1254,9 @@ impl PointerController {
                         if step == *origin_step
                             && midi == *origin_midi
                             && voice == *origin_voice
-                            && !entry.bounds.intersect(*body_bounds).is_empty()
+                            && !HitShape::Rect(entry.bounds.intersect(*body_bounds)).is_empty()
                         {
-                            rects.push(Rect::new(
-                                entry.bounds.x + dx,
-                                entry.bounds.y + dy,
-                                entry.bounds.w,
-                                entry.bounds.h,
-                            ));
+                            rects.push(note_ghost(entry.bounds, dx, dy));
                             break;
                         }
                     }
@@ -1266,14 +1279,9 @@ impl PointerController {
                     if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
                     {
                         if selected_notes.binary_search(&(step, midi)).is_ok()
-                            && !entry.bounds.intersect(*body_bounds).is_empty()
+                            && !HitShape::Rect(entry.bounds.intersect(*body_bounds)).is_empty()
                         {
-                            rects.push(Rect::new(
-                                entry.bounds.x + dx,
-                                entry.bounds.y + dy,
-                                entry.bounds.w,
-                                entry.bounds.h,
-                            ));
+                            rects.push(note_ghost(entry.bounds, dx, dy));
                         }
                     }
                 }

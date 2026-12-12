@@ -35,24 +35,35 @@ pub(super) fn promote_marquee_drag(
                     (MarqueeKind::PatternNotes(tile), b)
                 }
                 PatternContentView::Rhythm { .. } => {
-                    let mut union = None;
-                    for entry in hits.entries() {
-                        if matches!(
-                            entry.target,
-                            HitTarget::Pattern(PatternHit::RhythmPad { .. })
-                        ) {
-                            union = union_rect_opt(union, entry.bounds);
-                        }
-                    }
+                    let HitTarget::Pattern(PatternHit::RhythmPad { step }) = target else {
+                        return None;
+                    };
+                    // Each pad spans exactly one step of its tile's strip, even
+                    // where the painted mark is wider than its hit rectangle.
+                    let relative = step.checked_sub(pat.page_start)?;
+                    let strip = Rect::new(
+                        bounds.x - relative as f32 * bounds.w,
+                        bounds.y,
+                        pat.page_steps as f32 * bounds.w,
+                        bounds.h,
+                    );
                     (
-                        MarqueeKind::PatternRhythm,
-                        union.unwrap_or(bounds).expand(6.0),
+                        MarqueeKind::PatternSteps {
+                            tile,
+                            origin_step: step,
+                        },
+                        strip,
                     )
                 }
                 PatternContentView::Values { .. } => {
-                    let b =
-                        pattern_canvas_at(hits, origin, PatternHit::ValueCanvas).unwrap_or(bounds);
-                    (MarqueeKind::PatternValues(tile), b)
+                    let (origin_step, canvas) = match target {
+                        HitTarget::Pattern(PatternHit::ValuePoint { index }) => (
+                            index,
+                            pattern_canvas_at(hits, bounds.center(), PatternHit::ValueCanvas)?,
+                        ),
+                        _ => (pattern_step_at_x(bounds, origin[0], pat), bounds),
+                    };
+                    (MarqueeKind::PatternSteps { tile, origin_step }, canvas)
                 }
                 PatternContentView::Empty => return None,
             };
@@ -174,13 +185,19 @@ pub(super) fn step_marquee_drag(
                 );
             }
         }
-        MarqueeKind::PatternValues(tile) => {
+        MarqueeKind::PatternSteps { tile, origin_step } => {
             let Some(pat) = find_pattern_view_for_tile(frame, tile) else {
                 return;
             };
-            let s0 = pattern_step_at_x(canvas_bounds, min_x, pat);
-            let s1 = pattern_step_at_x(canvas_bounds, max_x, pat);
-            let key = (s0.min(s1), s0.max(s1), 0, 0);
+            let end_step = match hits.hit_test(pos[0], pos[1]).map(|hit| hit.target) {
+                Some(
+                    target @ HitTarget::Pattern(
+                        PatternHit::ValuePoint { index } | PatternHit::RhythmPad { step: index },
+                    ),
+                ) if resolve_tile_at(pos[0], pos[1], target, frame, hits) == tile => index,
+                _ => pattern_step_at_x(canvas_bounds, pos[0], pat),
+            };
+            let key = (origin_step.min(end_step), origin_step.max(end_step), 0, 0);
             if *last_box != Some(key) {
                 *last_box = Some(key);
                 apply_op(
@@ -192,48 +209,6 @@ pub(super) fn step_marquee_drag(
                     outcome,
                     redraw,
                 );
-            }
-        }
-        MarqueeKind::PatternRhythm => {
-            let mut min_step = usize::MAX;
-            let mut max_step = 0usize;
-            let mut nearest_origin = (f32::INFINITY, 0usize);
-            let mut nearest_pos = (f32::INFINITY, 0usize);
-            for entry in hits.entries() {
-                if let HitTarget::Pattern(PatternHit::RhythmPad { step }) = entry.target {
-                    if !entry.bounds.intersect(box_rect).is_empty() {
-                        min_step = min_step.min(step);
-                        max_step = max_step.max(step);
-                    }
-                    let c = entry.bounds.center();
-                    let d0 = (c[0] - origin[0]).hypot(c[1] - origin[1]);
-                    if d0 < nearest_origin.0 {
-                        nearest_origin = (d0, step);
-                    }
-                    let d1 = (c[0] - pos[0]).hypot(c[1] - pos[1]);
-                    if d1 < nearest_pos.0 {
-                        nearest_pos = (d1, step);
-                    }
-                }
-            }
-            if min_step == usize::MAX && nearest_origin.0.is_finite() {
-                min_step = nearest_origin.1.min(nearest_pos.1);
-                max_step = nearest_origin.1.max(nearest_pos.1);
-            }
-            if min_step <= max_step {
-                let key = (min_step, max_step, 0, 0);
-                if *last_box != Some(key) {
-                    *last_box = Some(key);
-                    apply_op(
-                        app,
-                        MaterialOp::MarqueeSelectPatternSteps {
-                            start_step: min_step,
-                            end_step: max_step,
-                        },
-                        outcome,
-                        redraw,
-                    );
-                }
             }
         }
         MarqueeKind::Arrange => {

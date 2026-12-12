@@ -521,7 +521,8 @@ impl HitShape {
     /// True when this shape has non-finite coordinates or non-positive extent and can never hit.
     pub fn is_empty(&self) -> bool {
         match *self {
-            HitShape::Rect(r) => !rect_is_finite(r) || r.is_empty(),
+            // Input is continuous even when a painted mark covers a single pixel.
+            HitShape::Rect(r) => !rect_is_finite(r) || r.w <= 0.0 || r.h <= 0.0,
             HitShape::Circle { center, radius } => {
                 !pt_is_finite(center) || !radius.is_finite() || radius <= 0.0
             }
@@ -793,6 +794,33 @@ pub struct HitEntry {
 }
 
 impl HitEntry {
+    fn prefers_nearest(&self) -> bool {
+        matches!(
+            self.target,
+            HitTarget::Pattern(PatternHit::ValuePoint { .. })
+        )
+    }
+
+    fn same_value_canvas(&self, other: &Self) -> bool {
+        self.prefers_nearest()
+            && other.prefers_nearest()
+            && self.layer == other.layer
+            && self.clip == other.clip
+    }
+
+    fn center_distance_squared(&self, x: f32, y: f32) -> f32 {
+        let [cx, cy] = match self.shape {
+            HitShape::Circle { center, .. } => center,
+            _ => self.bounds.center(),
+        };
+        (cx - x).powi(2) + (cy - y).powi(2)
+    }
+
+    fn compare_distance(&self, other: &Self, x: f32, y: f32) -> std::cmp::Ordering {
+        self.center_distance_squared(x, y)
+            .total_cmp(&other.center_distance_squared(x, y))
+    }
+
     /// True when logical point `(x, y)` passes both scissor clipping and the analytical shape test.
     #[inline]
     pub fn contains(&self, x: f32, y: f32) -> bool {
@@ -893,37 +921,41 @@ impl HitMap {
         });
     }
 
-    /// Deterministic topmost hit entry query at logical coordinates `(x, y)`.
-    ///
-    /// Layers resolve strictly `Overlay > BaseFloat > Base`; within the same layer,
-    /// later recorded entries (topmost painter's order) win cleanly.
+    fn hits_at(&self, x: f32, y: f32) -> impl Iterator<Item = &HitEntry> {
+        [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base]
+            .into_iter()
+            .flat_map(move |layer| {
+                self.entries
+                    .iter()
+                    .rev()
+                    .filter(move |entry| entry.layer == layer && entry.contains(x, y))
+            })
+    }
+
+    /// Topmost hit in painter's order. Overlapping handles on the same Values
+    /// canvas prefer the closest breakpoint, with paint order breaking ties.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitEntry> {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
-            for entry in self.entries.iter().rev() {
-                if entry.layer == layer && entry.contains(x, y) {
-                    return Some(entry);
-                }
-            }
+        let mut hits = self.hits_at(x, y);
+        let top = hits.next()?;
+        if !top.prefers_nearest() {
+            return Some(top);
         }
-        None
+        std::iter::once(top)
+            .chain(hits.take_while(|hit| top.same_value_canvas(hit)))
+            .min_by(|a, b| a.compare_distance(b, x, y))
     }
 
-    /// Return all matching hit entries at `(x, y)` ordered strictly top-to-bottom
-    /// (`Overlay > BaseFloat > Base`, reverse insertion order within each layer).
+    /// All matching hits, using the same top-to-bottom priority as [`Self::hit_test`].
     pub fn hit_test_all(&self, x: f32, y: f32) -> Vec<&HitEntry> {
         if !x.is_finite() || !y.is_finite() {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        for layer in [HitLayer::Overlay, HitLayer::BaseFloat, HitLayer::Base] {
-            for entry in self.entries.iter().rev() {
-                if entry.layer == layer && entry.contains(x, y) {
-                    out.push(entry);
-                }
-            }
+        let mut out: Vec<_> = self.hits_at(x, y).collect();
+        for points in out.chunk_by_mut(|a, b| a.same_value_canvas(b)) {
+            points.sort_by(|a, b| a.compare_distance(b, x, y));
         }
         out
     }
@@ -1225,6 +1257,49 @@ mod tests {
         assert!(map.hit_test(f32::NAN, 70.0).is_none());
         assert!(map.hit_test(100.0, f32::INFINITY).is_none());
         assert!(map.hit_test_all(f32::NAN, 70.0).is_empty());
+    }
+
+    #[test]
+    fn dense_material_hits_keep_fractional_cells_and_choose_the_nearest_breakpoint() {
+        let mut map = HitMap::default();
+        let clip = Rect::new(0.0, 0.0, 100.0, 100.0);
+        for step in 0..4 {
+            let x = 16.0 + step as f32 * 0.25;
+            map.push(
+                HitLayer::Base,
+                HitShape::Rect(Rect::new(x, 10.0, 0.25, 10.0)),
+                clip,
+                HitTarget::Pattern(PatternHit::RhythmPad { step }),
+            );
+            map.push(
+                HitLayer::Base,
+                HitShape::Circle {
+                    center: [x, 50.0],
+                    radius: 9.0,
+                },
+                clip,
+                HitTarget::Pattern(PatternHit::ValuePoint { index: 128 + step }),
+            );
+        }
+        for step in 0..4 {
+            let x = 16.0 + step as f32 * 0.25;
+            let pad = map.hit_test(x + 0.125, 15.0).unwrap();
+            assert_eq!(
+                pad.target,
+                HitTarget::Pattern(PatternHit::RhythmPad { step })
+            );
+            let point = HitTarget::Pattern(PatternHit::ValuePoint { index: 128 + step });
+            assert_eq!(map.hit_test(x, 50.0).unwrap().target, point);
+            assert_eq!(map.hit_test_all(x, 50.0)[0].target, point);
+        }
+        // Exact midpoint favors the later handle. A higher layer still wins.
+        assert_eq!(
+            map.hit_test(16.125, 50.0).unwrap().target,
+            HitTarget::Pattern(PatternHit::ValuePoint { index: 129 })
+        );
+        let overlay = HitTarget::Overlay(OverlayHit::Backdrop);
+        map.push(HitLayer::Overlay, HitShape::Rect(clip), clip, overlay);
+        assert_eq!(map.hit_test(16.0, 50.0).unwrap().target, overlay);
     }
 
     #[test]

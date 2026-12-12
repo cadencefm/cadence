@@ -2,6 +2,22 @@
 use super::drag::resolve_tile_drop_target;
 use super::marquee::promote_marquee_drag;
 use super::*;
+use crate::decks::pattern::pattern_step_width;
+
+fn pattern_voice(
+    view: &PatternDeckView,
+    step: usize,
+    voice: usize,
+) -> Option<&cadence_app::view::PatternVoiceView> {
+    let PatternContentView::Notes { steps, .. } = &view.content else {
+        return None;
+    };
+    steps
+        .get(step.checked_sub(view.page_start)?)?
+        .voices
+        .get(voice)
+}
+
 pub(super) struct DragStart<'a> {
     pub target: HitTarget,
     pub bounds: Rect,
@@ -757,7 +773,6 @@ impl DragStart<'_> {
                 })
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
-                let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
                 let pat = find_pattern_view_for_tile(frame, tile)?;
                 if !pattern_view_can_edit_notes(pat) {
                     return None;
@@ -765,42 +780,35 @@ impl DragStart<'_> {
                 let step = pattern_step_at_x(bounds, origin[0], pat);
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
                 let midi = pattern_midi_at_y(bounds, origin[1], pat, v_zoom, pitch_scroll)?;
-                let step_w = (bounds.w / pat.page_steps.max(1) as f32).max(2.0);
                 Some(ActiveDrag::PatternPaintNote {
                     step,
                     midi,
                     origin_x: origin[0],
-                    step_w,
+                    step_w: pattern_step_width(bounds, pat),
                     last_gate: f32::NAN,
                 })
             }
             HitTarget::Pattern(PatternHit::StepRuler) => Some(ActiveDrag::PatternRulerScrub {
+                tile,
                 bounds,
                 last_step: None,
             }),
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice }) => {
-                let body_bounds =
-                    pattern_canvas_at(hits, origin, PatternHit::PianoRollBody).unwrap_or(bounds);
-                let pat_opt = find_pattern_view_for_tile(frame, tile);
+                let body_bounds = pattern_canvas_at(hits, origin, PatternHit::PianoRollBody)?;
+                let pat = find_pattern_view_for_tile(frame, tile)?;
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
-                let step_w = pat_opt.map_or(bounds.w.max(4.0), |p| {
-                    (body_bounds.w / p.page_steps.max(1) as f32).max(2.0)
-                });
-                let row_h = pat_opt
-                    .and_then(|p| {
-                        crate::decks::pattern::PianoRollPitchLayout::from_view(
-                            body_bounds,
-                            p,
-                            v_zoom,
-                            pitch_scroll,
-                        )
-                    })
-                    .map_or(bounds.h.max(8.0), |l| l.row_h);
-                if let Some(pat) = pat_opt.filter(|p| {
-                    p.selected_notes.len() > 1
-                        && p.selected_notes.binary_search(&(step, midi)).is_ok()
-                }) {
-                    let grab_step = pattern_unclamped_step_at_x(body_bounds, origin[0], pat);
+                let step_w = pattern_step_width(body_bounds, pat);
+                let row_h = crate::decks::pattern::PianoRollPitchLayout::from_view(
+                    body_bounds,
+                    pat,
+                    v_zoom,
+                    pitch_scroll,
+                )?
+                .row_h;
+                let grab_step = pattern_unclamped_step_at_x(body_bounds, origin[0], pat);
+                if pat.selected_notes.len() > 1
+                    && pat.selected_notes.binary_search(&(step, midi)).is_ok()
+                {
                     let min_s = pat
                         .selected_notes
                         .iter()
@@ -843,6 +851,7 @@ impl DragStart<'_> {
                 Some(ActiveDrag::PatternNote {
                     tile,
                     source: PatternNoteSource::Hit { step, midi, voice },
+                    grab_step,
                     cur_step: step,
                     cur_midi: midi,
                     origin_step: step,
@@ -855,35 +864,20 @@ impl DragStart<'_> {
             }
             HitTarget::Pattern(PatternHit::NoteResizeRight { step, voice, .. }) => {
                 let pattern = find_pattern_view_for_tile(frame, tile)?;
-                let start_gate = match &pattern.content {
-                    PatternContentView::Notes { steps, .. } => steps
-                        .iter()
-                        .find(|s| s.step_index == step)
-                        .and_then(|s| s.voices.get(voice).map(|v| v.gate).or(Some(s.gate))),
-                    _ => None,
-                }
-                .unwrap_or(cadence_app::view::NoteGate::DEFAULT.as_f32());
+                let start_gate = pattern_voice(pattern, step, voice)?.gate;
                 let body = pattern_canvas_at(hits, origin, PatternHit::PianoRollBody)?;
                 Some(ActiveDrag::PatternNoteGate {
                     step,
                     voice,
-                    px_per_step: (body.w / pattern.page_steps.max(1) as f32).max(2.0),
+                    px_per_step: pattern_step_width(body, pattern),
                     last_pos: origin,
                     raw_gate: start_gate,
                     last_emitted_gate: start_gate,
                 })
             }
             HitTarget::Pattern(PatternHit::VelocityStem { step, voice }) => {
-                let start_vel = find_pattern_view_for_tile(frame, tile)
-                    .and_then(|p| match &p.content {
-                        PatternContentView::Notes { steps, .. } => {
-                            steps.iter().find(|s| s.step_index == step).and_then(|s| {
-                                s.voices.get(voice).map(|v| v.velocity).or(Some(s.velocity))
-                            })
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(0.8);
+                let pattern = find_pattern_view_for_tile(frame, tile)?;
+                let start_vel = pattern_voice(pattern, step, voice)?.velocity;
                 Some(ActiveDrag::PatternVelocity {
                     step,
                     voice,
@@ -898,28 +892,27 @@ impl DragStart<'_> {
                     unit,
                     range,
                     points,
-                    cursor_value,
                     ..
                 } = &pat.content
                 else {
                     return None;
                 };
-                let start_val = points
-                    .iter()
-                    .find(|(rel, _)| (pat.page_start as f64 + *rel).round() as usize == index)
-                    .map_or(*cursor_value, |(_, v)| *v);
-                let canvas_h = pattern_canvas_at(hits, origin, PatternHit::ValueCanvas)
-                    .map_or(140.0, |canvas| canvas.h.max(100.0));
+                let relative = index.checked_sub(pat.page_start)? as f64;
+                let point = points
+                    .binary_search_by(|(step, _)| step.total_cmp(&relative))
+                    .ok()?;
+                let canvas = pattern_canvas_at(hits, bounds.center(), PatternHit::ValueCanvas)?;
                 Some(ActiveDrag::PatternValuePoint {
                     index,
                     unit: *unit,
                     range: *range,
-                    span_px: canvas_h,
+                    span_px: canvas.h,
                     last_pos: origin,
-                    value: start_val,
+                    value: points[point].1,
                 })
             }
             HitTarget::Pattern(PatternHit::ValueCanvas) => Some(ActiveDrag::PatternValueCanvas {
+                tile,
                 bounds,
                 last_painted: None,
             }),

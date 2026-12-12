@@ -3,10 +3,10 @@
 use super::{
     ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
     NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
     MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
-    MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
-    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT, TIME_SCALE_FACTOR,
+    TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
 use crate::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::music::{self, StepChange, StepCondition};
@@ -610,7 +610,7 @@ impl Project {
         )?;
 
         // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
-        let max_value_period = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
+        let max_value_period = crate::material::MAX_SONG_STEPS as u32;
         for node in &self.nodes {
             match &node.body {
                 NodeBody::Notes {
@@ -1064,7 +1064,7 @@ impl Project {
         instance_ids: &HashSet<Id>,
         placement_ids: &mut HashSet<Id>,
     ) -> Result<()> {
-        let max_steps = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
+        let max_steps = crate::material::MAX_SONG_STEPS as u32;
         let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
         for item in items {
             let id = item.id();

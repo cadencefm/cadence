@@ -63,8 +63,9 @@ Use **Vary Node** to keep a base with a small set of step changes. **Fork Select
 
 ## Write notes and curves
 
-Shift-drag a box around notes in the piano roll. Drag the right edge of a selected note to lengthen or shorten the group by the same number of steps. Drag its velocity stem to adjust the selected velocities together. The group stops when the first note reaches a limit, preserving the differences between notes. Dragging an unselected handle changes only that note. One undo restores the entire gesture.
+In Studio, point at the Material Rack and press `F` to fit a whole source or the local placement. Press `F` again to return to 100%. Try **Filter Lift Arc** in Afterglow. All 1,024 steps fit on one ruler, including the short changes just before a drop. With Follow off, point to a change and pinch or use `Cmd/Ctrl` with the wheel to zoom in there. The smallest window is one step. Zoom in until the note body and its resize handle are distinct for precise gate edits.
 
+Shift-drag a box around notes in the piano roll. Drag the right edge of a selected note to lengthen or shorten the group by the same number of steps. Drag its velocity stem to adjust the selected velocities together. The group stops when the first note reaches a limit, preserving the differences between notes. Dragging an unselected handle changes only that note. One undo restores the entire gesture.
 
 ![A Material Rack showing note positions and sub-step timing](../screenshots/08-pattern-substeps.png)
 

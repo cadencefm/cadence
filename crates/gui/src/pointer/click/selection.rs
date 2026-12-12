@@ -168,17 +168,25 @@ impl Click<'_> {
                 true
             }
             HitTarget::Pattern(
-                PatternHit::NoteResizeRight { step, .. }
-                | PatternHit::VelocityStem { step, .. }
-                | PatternHit::ValuePoint { index: step },
+                PatternHit::NoteResizeRight { step, voice, .. }
+                | PatternHit::VelocityStem { step, voice },
             ) => {
+                apply_op(
+                    app,
+                    MaterialOp::SelectPatternNote { step, voice },
+                    outcome,
+                    redraw,
+                );
+                true
+            }
+            HitTarget::Pattern(PatternHit::ValuePoint { index: step }) => {
                 apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
                 true
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
                 if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
-                    let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, None);
+                    let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
                     if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
                     {
                         apply_op(

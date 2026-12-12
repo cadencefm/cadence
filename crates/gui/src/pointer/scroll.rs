@@ -1,6 +1,41 @@
 //! Wheel and trackpad pinch routing (`Wheel`, `Shift+Wheel`, `Cmd/Ctrl+Wheel`, `Alt+Wheel`, `Pinch`)
 //! with fractional delta accumulation and a `2.2:1` dominant-axis trackpad deadzone.
 use super::*;
+use cadence_app::pointer::{HoveredContext, TimeAnchor};
+
+fn horizontal_zoom(
+    deck: DeckKind,
+    factor: f32,
+    context: HoveredContext,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> ViewportOp {
+    let anchor = context.tile.and_then(|tile| {
+        let pattern = find_pattern_view_for_tile(frame, Some(tile))?;
+        let area = hits
+            .find_target(HitTarget::Chrome(ChromeHit::DeckBody { tile, kind: deck }))?
+            .bounds;
+        let axis = hits
+            .entries()
+            .iter()
+            .find(|entry| {
+                matches!(
+                    entry.target,
+                    HitTarget::Pattern(
+                        PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas
+                    )
+                ) && !area.intersect(entry.bounds).is_empty()
+            })?
+            .bounds;
+        let fraction = (context.cursor_pos[0] - axis.x) / axis.w;
+        TimeAnchor::on_page(pattern.page_start, pattern.page_steps, fraction)
+    });
+    ViewportOp::ZoomDeckHorizontal {
+        deck,
+        factor,
+        anchor,
+    }
+}
 
 /// Dominant-axis ratio deadzone (`|dx| > 2.2 * |dy|` zeroes `dy` micro-jitter and vice versa)
 /// so horizontal trackpad swipes stay locked on rails without accidental vertical bleed.
@@ -90,7 +125,7 @@ impl PointerController {
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             apply_wheel_op(
                 app,
-                ViewportOp::ZoomDeckHorizontal { deck, factor },
+                horizontal_zoom(deck, factor, wheel_ctx, frame, hits),
                 &mut outcome,
                 &mut redraw,
             );
@@ -236,14 +271,15 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
         self.last_click = None;
-        app.set_hovered_context(Some(self.viewport_context(pos, frame, hits)));
+        let context = self.viewport_context(pos, frame, hits);
+        app.set_hovered_context(Some(context));
         let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;
         let op = if mods.alt {
             ViewportOp::ZoomDeckVertical { deck, factor }
         } else {
-            ViewportOp::ZoomDeckHorizontal { deck, factor }
+            horizontal_zoom(deck, factor, context, frame, hits)
         };
         apply_op(app, op, &mut outcome, &mut redraw);
         PointerResult {

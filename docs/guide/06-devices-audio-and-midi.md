@@ -39,7 +39,7 @@ Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Sele
 
 - **Generic MIDI** gives you a starting point for your own bindings.
 - **Standard CC** maps a common set of knobs, faders and transport controls.
-- **MiniLab 3 DAW** provides focused encoders, faders and transport controls, with display and pad feedback through the DAW ports. Put the controller in its DAW mode and select the matching ports.
+- **MiniLab 3 DAW** provides focused encoders, faders and transport controls, with display and pad feedback through the DAW ports. On macOS, choose **Minilab3 MIDI** for both IN and OUT and use the **Arturia MiniLab 3 (DAW)** profile. In DAW mode, turn the knob below the screen to navigate rows. The display should follow the selection. In Afterglow, the first of the eight small knobs controls **Filter Lift**. With Pickup enabled, move the knob toward the displayed value to take control.
 
 A focused encoder follows the object currently in focus. For a control that should always affect the same parameter, learn it directly. Enable **Pickup** if moving a hardware knob causes an abrupt jump. Turn the knob through the current software value before expecting it to take control.
 

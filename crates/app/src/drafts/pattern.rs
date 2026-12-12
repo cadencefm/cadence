@@ -20,10 +20,9 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ArpMode, Id, NodeBody, NodeType, Project, TransformOp, ValuePoint, ValueUnit, ARP_RATE,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_LITERAL_STEPS, MAX_NODES, RATCHET_COUNT,
-    SHIFT_STEPS, SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_LITERAL_STEPS, MAX_NODES, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
-use cadence_core::music::MAX_STEPS_PER_BAR;
 use cadence_core::params::ValueMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +145,7 @@ impl GeneratorForm {
         let maximum = match self.kind {
             NewKind::Notes | NewKind::Rhythm | NewKind::Euclidean => MAX_LITERAL_STEPS,
             NewKind::Degrees | NewKind::Values | NewKind::Seed | NewKind::SeedDegrees => {
-                MAX_BARS * MAX_STEPS_PER_BAR
+                cadence_core::material::MAX_SONG_STEPS
             }
         };
         let steps = self

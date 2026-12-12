@@ -1615,9 +1615,7 @@ impl App {
             .checked_add(length_steps)
             .context("Silence range overflow")?;
         ensure!(
-            end_step
-                <= (cadence_core::material::MAX_BARS * cadence_core::material::MAX_STEPS_PER_BAR)
-                    as u32,
+            end_step <= cadence_core::material::MAX_SONG_STEPS as u32,
             "Silence range exceeds arrangement bounds"
         );
         let mut next_id = self.doc.fresh_ids(1)?[0];

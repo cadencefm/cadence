@@ -1989,7 +1989,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         );
     }
 
-    // 3. Short 8-step Pattern: `-` at full pattern stays 100%, `=` zooms in monotonically to 4 steps, `-` returns to 100%.
+    // 3. Short 8-step Pattern: `-` at full pattern stays 100%, `=` zooms in monotonically to one step, `-` returns to 100%.
     let mut pat_proj = Project::demo();
     let short_id = pat_proj.max_id() + 1;
     pat_proj.nodes.push(Node::named(
@@ -2015,7 +2015,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
     let mut prev_steps = 8;
     let mut prev_zoom = app.workspace.pattern_state().pattern_zoom();
-    while prev_steps > 4 {
+    while prev_steps > 1 {
         app.zoom_view(1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur < prev_steps);
@@ -2023,7 +2023,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         prev_steps = cur;
         prev_zoom = app.workspace.pattern_state().pattern_zoom();
     }
-    assert_eq!(prev_steps, 4);
+    assert_eq!(prev_steps, 1);
     while prev_steps < 8 {
         app.zoom_view(-1);
         let cur = app.pattern_visible_steps(8);
@@ -3156,6 +3156,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
         app.apply_pointer_op(SampleOp::SetSampleCursor { frame })
             .unwrap();
         app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            anchor: None,
             deck: DeckKind::Sample,
             factor: horizontal,
         })

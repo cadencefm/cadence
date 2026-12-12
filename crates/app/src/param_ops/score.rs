@@ -1,7 +1,7 @@
 //! Structural Score edits and scoped values. A pin changes a parameter for a section or
 //! visit, without rewriting the parameter's base value or riding its live modulation.
 use super::*;
-use cadence_core::material::{MAX_BARS, MAX_DERIVED_OFFSET, MAX_STEPS_PER_BAR};
+use cadence_core::material::MAX_DERIVED_OFFSET;
 use cadence_core::music::TimeSignature;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +181,7 @@ impl App {
                     .steps_per_bar() as i64;
                 let bars = if coarse { 4 } else { 1 } * i64::from(sign);
                 let next = (i64::from(sec.length_steps) + bars * steps)
-                    .clamp(steps, (MAX_BARS * MAX_STEPS_PER_BAR) as i64)
+                    .clamp(steps, cadence_core::material::MAX_SONG_STEPS as i64)
                     as u32;
                 self.apply_resize_section_with_coalesce(section, next, Some(coalesce))
             }
