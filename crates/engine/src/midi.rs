@@ -6,6 +6,11 @@
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, TransportLedKind};
 pub use cadence_core::runtime::MidiMessage;
 
+#[cfg(all(feature = "midi", unix))]
+mod controller;
+#[cfg(all(feature = "midi", unix))]
+pub use controller::VirtualController;
+
 #[cfg(any(feature = "midi", test))]
 mod ring {
     use super::MidiMessage;
@@ -292,7 +297,7 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 mod device {
     use super::ring::MidiRing;
     use super::{encode_feedback, MidiMessage};
-    use anyhow::{anyhow, Context, Result};
+    use anyhow::{anyhow, ensure, Context, Result};
     use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback};
     use std::sync::Arc;
 
@@ -308,47 +313,74 @@ mod device {
         pub port: String,
     }
 
+    /// A failed name lookup invalidates the scan. A partial list could make a
+    /// still-connected controller appear to have been unplugged.
+    fn port_names<M: midir::MidiIO>(device: &M, ports: &[M::Port]) -> Result<Vec<String>> {
+        ports
+            .iter()
+            .map(|port| device.port_name(port).context("Reading MIDI port name"))
+            .collect()
+    }
+
     pub fn list_ports() -> Result<Vec<String>> {
         let input = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
-        Ok(input
-            .ports()
-            .iter()
-            .filter_map(|port| input.port_name(port).ok())
-            .collect())
+        port_names(&input, &input.ports())
     }
 
     pub fn list_output_ports() -> Result<Vec<String>> {
         let output = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-        Ok(output
-            .ports()
-            .iter()
-            .filter_map(|port| output.port_name(port).ok())
-            .collect())
+        port_names(&output, &output.ports())
+    }
+
+    enum PortChoice<'a> {
+        FirstContaining(&'a str),
+        Exact(&'a str),
+    }
+
+    impl PortChoice<'_> {
+        fn select<M: midir::MidiIO>(self, device: &M) -> Result<(M::Port, String)> {
+            let ports = device.ports();
+            let names = port_names(device, &ports)?;
+            let mut candidates = ports.into_iter().zip(names);
+            match self {
+                Self::FirstContaining(filter) => {
+                    let wanted = filter.to_ascii_lowercase();
+                    candidates
+                        .find(|(_, name)| name.to_ascii_lowercase().contains(&wanted))
+                        .with_context(|| {
+                            format!("No MIDI port matches {filter:?}. See --list-midi")
+                        })
+                }
+                Self::Exact(name) => {
+                    let mut matches = candidates.filter(|(_, candidate)| candidate == name);
+                    let selected = matches
+                        .next()
+                        .with_context(|| format!("MIDI port {name:?} unavailable"))?;
+                    ensure!(
+                        matches.next().is_none(),
+                        "Multiple MIDI ports named {name:?}"
+                    );
+                    Ok(selected)
+                }
+            }
+        }
     }
 
     /// Connect to the first input port whose name contains `filter` (any port when empty).
     pub fn connect(filter: &str) -> Result<MidiInput> {
+        open_input(PortChoice::FirstContaining(filter))
+    }
+
+    /// Connect only if a single MIDI input port has the requested display name.
+    pub fn connect_exact(name: &str) -> Result<MidiInput> {
+        open_input(PortChoice::Exact(name))
+    }
+
+    fn open_input(choice: PortChoice<'_>) -> Result<MidiInput> {
         let mut input = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
         // Keep SysEx enabled so universal MMC transport messages arrive cleanly.
         input.ignore(midir::Ignore::Time | midir::Ignore::ActiveSense);
-        let wanted = filter.to_ascii_lowercase();
-        let ports = input.ports();
-        let port = ports
-            .iter()
-            .find(|port| {
-                input
-                    .port_name(port)
-                    .is_ok_and(|name| name.to_ascii_lowercase().contains(&wanted))
-            })
-            .ok_or_else(|| {
-                if ports.is_empty() {
-                    anyhow!("No MIDI input ports are available")
-                } else {
-                    anyhow!("No MIDI input port matches {filter:?}; see --list-midi")
-                }
-            })?
-            .clone();
-        let name = input.port_name(&port)?;
+        let (port, name) = choice.select(&input).context("Selecting MIDI input")?;
         let ring = Arc::new(MidiRing::new());
         let cb_ring = Arc::clone(&ring);
         let connection = input
@@ -372,25 +404,17 @@ mod device {
 
     /// Connect to the first output port whose name contains `filter` (any port when empty).
     pub fn connect_output(filter: &str) -> Result<MidiOutput> {
+        open_output(PortChoice::FirstContaining(filter))
+    }
+
+    /// Connect only if a single MIDI output port has the requested display name.
+    pub fn connect_output_exact(name: &str) -> Result<MidiOutput> {
+        open_output(PortChoice::Exact(name))
+    }
+
+    fn open_output(choice: PortChoice<'_>) -> Result<MidiOutput> {
         let output = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-        let wanted = filter.to_ascii_lowercase();
-        let ports = output.ports();
-        let port = ports
-            .iter()
-            .find(|port| {
-                output
-                    .port_name(port)
-                    .is_ok_and(|name| name.to_ascii_lowercase().contains(&wanted))
-            })
-            .ok_or_else(|| {
-                if ports.is_empty() {
-                    anyhow!("No MIDI output ports are available")
-                } else {
-                    anyhow!("No MIDI output port matches {filter:?}")
-                }
-            })?
-            .clone();
-        let name = output.port_name(&port)?;
+        let (port, name) = choice.select(&output).context("Selecting MIDI output")?;
         let connection = output
             .connect(&port, "cadence-out")
             .map_err(|error| anyhow!("Connecting to MIDI output {name}: {error}"))?;
@@ -440,10 +464,56 @@ mod device {
             self.last_error.as_deref()
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{port_names, PortChoice};
+        use midir::{MidiIO, PortInfoError};
+
+        struct Ports(&'static [Option<&'static str>]);
+
+        impl MidiIO for Ports {
+            type Port = usize;
+            fn ports(&self) -> Vec<Self::Port> {
+                (0..self.port_count()).collect()
+            }
+            fn port_count(&self) -> usize {
+                self.0.len()
+            }
+            fn port_name(&self, port: &Self::Port) -> Result<String, PortInfoError> {
+                self.0[*port]
+                    .map(str::to_owned)
+                    .ok_or(PortInfoError::InvalidPort)
+            }
+        }
+
+        #[test]
+        fn explicit_ports_require_unique_names_and_complete_scans() {
+            use PortChoice::{Exact, FirstContaining};
+            let ports = Ports(&[
+                Some("Keys MIDI 2"),
+                Some("Keys MIDI"),
+                Some("Pads"),
+                Some("Pads"),
+            ]);
+            assert_eq!(FirstContaining("keys midi").select(&ports).unwrap().0, 0);
+            assert_eq!(FirstContaining("").select(&ports).unwrap().0, 0);
+            assert_eq!(Exact("Keys MIDI").select(&ports).unwrap().0, 1);
+            assert!(Exact("Keys").select(&ports).is_err());
+            assert!(Exact("keys midi").select(&ports).is_err());
+            assert!(Exact("Pads").select(&ports).is_err());
+            let interrupted = Ports(&[Some("Keys MIDI"), None]);
+            assert!(port_names(&interrupted, &interrupted.ports()).is_err());
+            assert!(Exact("Keys MIDI").select(&interrupted).is_err());
+        }
+    }
 }
 
 #[cfg(feature = "midi")]
-pub use device::{connect, connect_output, list_output_ports, list_ports, MidiInput, MidiOutput};
+pub use device::{
+    connect, connect_exact, connect_output, connect_output_exact, list_output_ports, list_ports,
+    MidiInput, MidiOutput,
+};
 
 #[cfg(test)]
 mod tests {

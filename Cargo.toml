@@ -44,6 +44,7 @@ cadence-gui = { path = "crates/gui" }
 
 [package]
 name = "cadence"
+default-run = "cadence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -52,6 +53,11 @@ description = "A keyboard-driven live music workstation"
 [[bin]]
 name = "cadence"
 path = "src/main.rs"
+
+[[bin]]
+name = "cadence-midi"
+path = "src/bin/cadence-midi.rs"
+required-features = ["midi"]
 
 [[example]]
 name = "build-demo"
