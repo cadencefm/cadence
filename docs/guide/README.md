@@ -6,11 +6,13 @@ Start with the [Quick Tour](01-quick-tour.md) to hear a song, follow a phrase th
 
 ## Jump to a lens
 
-In Studio, press one number key directly. You can switch between these five editors without opening a menu.
+In Studio with menus closed, press one of the number keys below to change the focused lens. In Phrase Bloom the number keys set duration. In Jam they choose sections or launch slots. Press `Esc` until you return to Studio before using the lens keys.
 
 | `1` | `2` | `3` | `4` | `5` |
 |---|---|---|---|---|
 | Score | Material Rack | Sound Rack | Mixer | Sample |
+
+For reusable phrases and live launch slots, tap `G` → `W` to open **Bank**.
 
 To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then `1` for Compose, `2` for Sound Design, `3` for Mix or `4` for Song Map. You can also click **Palette** in the footer and search for “layout”.
 
@@ -49,7 +51,8 @@ From a source checkout, open a project under `examples/` using File Hub or the `
 
 | Project | Listen for |
 |---|---|
-| **Afterglow** · `demo/project.json` | The lead motif across the intro and drops, the arp derived from chords, and separate drum lanes feeding one kit. |
+| **[Meridian](../spec/arrangement-space-figure.html)** · `meridian/project.json` | One chord feeds a pad and an arp. [Keep three bars of the performance](07-performing-and-takes.md#keep-the-live-lead-in-meridian) to compare them with the written lead. |
+| **Afterglow** · `demo/project.json` | The masked lead in Hook Tease, the full hook in the first Drop, the arp derived from chords and separate drum lanes feeding one kit. |
 | **Shared Ground** · `shared-ground/project.json` | Reused verses and choruses with pickups and different local edits. |
 | **Iron Circuit** · `iron-circuit/project.json` | Drum zones, acid filtering, nested buses and rhythmic effects. |
 | **Glass Cathedral** · `glass-cathedral/project.json` | Unequal periods, Euclidean rhythms and seeded curves. |
@@ -57,4 +60,4 @@ From a source checkout, open a project under `examples/` using File Hub or the `
 | **Signal Garden** · `material-lab/project.json` | A compact composition you can rebuild from a script. |
 | **Midnight Pulse** · `midnight-pulse/project.json` | Song harmony and feel across recurring sections. |
 
-For a deeper explanation of the two graphs, see [Material Rack and Sound Rack](../material-and-sound-racks.md).
+For a worked example of two parts sharing one chord, see [Material Rack and Sound Rack](../spec/arrangement-space.md#material-rack-and-sound-rack).

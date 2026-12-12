@@ -2,7 +2,9 @@
 
 This specification defines Cadence's pure DSP library (`cadence-core::dsp`), the **Unified Rack-as-Channel** audio architecture (voice zones, modular voice graphs, rack-level stereo processors/modulators, terminal `Out` strips, acyclic Rack DAG routing, and chained Plugin Delay Compensation), the unclipped 32-bit float signal chain, pan and fader headroom laws, and the lock-free real-time execution contract (`cadence-engine`).
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [Protocols & Persistence](protocols.md)
+> **Target design.** See the [user guide](../guide/04-mixing-fx-and-routing.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
@@ -86,6 +88,7 @@ The audio router executes all active Racks inside fixed, bounded tables:
   - **`hot`** latches on any Rack `Out` strip (including Master) whenever `|sample| > 1.0` (`> 0 dBFS` informational float headroom).
   - **`clipped`** latches strictly when a non-finite (`NaN`/`±Inf`) sample occurs anywhere OR Master post-fader output exceeds `1.0` at the DAC/WAV boundary.
 - **Post-mute Cue / Preview bus:** Sample, preset, and voice audition audio sums onto a dedicated post-mute Cue bus so auditioning a muted or un-soloed Voice Rack always remains audible while still feeding its dry pre-strip scope and telemetry.
+- **In-context comparison.** A [musical trial](lenses-and-interaction.md#trying-a-change-in-the-mix) reaches the existing mix through the affected event stream. Preserve other lanes on the same voice rack, routing, compensation, sidechains and effect tails. Publish the prepared change at a musical boundary. Keep transport and unaffected voices running through each switch.
 
 ### 4.2 Dual Pan Laws & `+6 dB` Console Fader Taper
 1. **Mono constant-power pan (`pan_mono_equal_power`):** $[\cos\theta, \sin\theta]$ with $\theta = (p + 1)\pi/4$ (`-3.01 dB` center, `L² + R² = 1`). Used for mono voice sources and unison copies.
@@ -107,3 +110,9 @@ The audio router executes all active Racks inside fixed, bounded tables:
 | **Lock-free capture, monitoring & live tap** | CPAL input and live speaker tap (`cadence ctl listen --live`) stream through bounded lock-free SPSC rings; off-RT threads perform resampling (`dsp::resample_stereo`) and atomic 24-bit/16-bit WAV writes. |
 | **Per-step tempo map & deterministic offline parity** | Real-time playback, bounce resampling, live tap, parallel offline stem export, and `.take.jsonl` replay execute through one shared engine + per-step BPM clock. |
 | **Single `ParamSpec` sanitization** | Preview/audition builders and voice parameter updates derive bounds and safe defaults strictly from `cadence-core` `ParamSpec` / `dsp::math` helpers (never ad-hoc `.clamp` calls that leak `NaN` or drift from domain bounds). |
+
+## 6. Recorded audio in the Score
+
+A recorded performance can be edited on the song ruler or played as a sampler voice. Keep both uses linked to their source media. A timed region defines a source frame interval and its position on the Score. Trimming, slip edits, gain, fades, crossfades and selection among takes leave the source recordings intact. A composite passage identifies which source covers each interval. Undo can recover the previous choices without rewriting audio.
+
+Show the same frame-to-song mapping in the waveform, playback and export. Distinguish a recording that keeps its elapsed duration from a beat-aligned passage that follows tempo changes. The host prepares media off the audio thread. The engine consumes bounded buffers, reports unavailable data and uses the normal compensated mix path. Verify seek, loop wrap, tempo changes and stem export at edit boundaries with synthetic transients.

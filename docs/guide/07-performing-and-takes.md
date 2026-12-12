@@ -59,10 +59,12 @@ Use `T` → **Record & Bounce** → **Arm Take** before playback. Check the lowe
 
 ![Take timeline with a selected range of performance bars](../screenshots/15-take-deck.png)
 
-- **Review.** Click a bar, then Shift-click another bar to extend a range. Check the highlighted span. `Esc` clears the marks.
-- **Keep.** Press `Enter` on a selection or choose **Commit Take** from the Take menu. Check the resulting placements before continuing. Use Undo if you chose the wrong range.
+- **Review.** Click a bar, then Shift-click another bar to extend a range. Cards follow the recorded meter and loop restarts. A recording can begin or end with a partial bar. Check the highlighted span. `Esc` clears the marks.
+- **Keep.** Press `Enter` on a selection or choose **Commit Take** from the Take menu. Song passages keep their original positions. A loop unfolds its passes in order starting at the Score cursor’s bar. If the arrangement already matches, the editor leaves your undo history alone. Otherwise one Undo restores the previous arrangement.
 - **Save.** In **File Hub** → **Save & Bundle**, choose the take row. A `.take.jsonl` file stores the performance separately from the project. Keep the matching song and assets with it. When a confirmation appears, check whether it names the take or the project.
 - **Reopen.** Choose a saved take through File Hub. Use **Discard Take** only when you are done with the current performance.
+
+**What Keep writes.** A take can replay launches, edits and live control changes. Keep writes the selected musical passages as placements and visit overrides, including gaps and silences within a bar. If keeping the range would disconnect an automated placement, Cadence rejects the change. Save the take to preserve the full performance. For an editable curve, [record MIDI CC](06-devices-audio-and-midi.md) as you play. To keep a single adjustment, use [Keep Live Value](05-macros-and-modulation.md#ride-release-or-keep).
 
 If you see **Save failed**, keep Cadence open. Choose **Save Take…** in the Take lens, select a writable location in File Hub and save again. Your performance stays in memory while you retry. Closing File Hub leaves it there. You can also discard it deliberately. Save before starting another armed recording or quitting.
 
@@ -74,5 +76,12 @@ cargo run --release -- \
   --take examples/fivefold-live/takes/set.take.jsonl \
   --take-tail-bars 2 --render fivefold-set.wav
 ```
+
+## Keep the live lead in Meridian
+
+1. [Play the interactive score](../spec/arrangement-space-figure.html). Listen for the higher lead in bars 11–13. The recording includes a launch, so opening the written project alone gives you a different lead there.
+2. Open `examples/meridian/project.json` and save a working copy. In File Hub, browse to `examples/meridian/takes/lead.take.jsonl` and open it.
+3. In **Take**, select bar 11, then Shift-click bar 13. Press `Enter`. The lead now plays an octave higher for that span. The Silence on Hats in bar 14 remains in place.
+4. Play through the transition. Undo to hear the original and redo to bring back the launch. Saving the Score keeps the new placements. Keep the journal if you also want to replay the performance.
 
 [Next · CLI and remote control](08-cli-scripting-and-live-ctl.md)

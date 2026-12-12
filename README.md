@@ -1,8 +1,8 @@
 # Cadence
 
-**A modeless, bimanual musical studio in one native binary — where synths, drum kits, studio effects, audio recording, and stage performance share one linked musical graph.**
+**Cadence is a native music workstation for writing, reshaping and performing linked musical ideas.**
 
-Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) with textureless `Slug` vector typography and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one chord in a progression and your pads, stabs, arpeggios, and bassline follow in lockstep while you ride macros, shape modular racks, and launch lane overrides on bar boundaries.
+Let a pad hold a chord while an arp picks out its notes. Edit the chord and both parts follow. Change the arp rate for a single chorus and the pad keeps playing as written. The **Score** shows where each part plays, the **Material Rack** shows how the phrase is built, and the **Sound Rack** lets you shape the instrument.
 
 > Documentation & user guide: **[cadence.fm](https://cadence.fm)** (built directly from `docs/`).
 
@@ -20,20 +20,27 @@ Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) with texturele
 
 ## Quick Start
 
-Requires a current stable Rust toolchain. macOS uses `Metal` + `CoreAudio` + `CoreMIDI`; Linux uses `Vulkan` + `ALSA` (`libasound2-dev`). Pass `--silent` to run without an audio device, or `--no-default-features` for headless CLI builds.
+> **Upgrading?** Cadence v0.3.0 uses project format 3. Keep a backup and the original build for older projects and takes, including files from experimental builds. See [project compatibility](docs/guide/01-quick-tour.md#project-compatibility).
+
+Install stable Rust, Git and [Git LFS](https://git-lfs.com/). Linux also needs Vulkan and ALSA development headers (`libasound2-dev` and `pkg-config` on Debian or Ubuntu). macOS uses Metal, Core Audio and Core MIDI.
 
 ```sh
-# Play the flagship melodic EDM showcase ("Afterglow")
-cargo run --release -- --project examples/demo/project.json
-
-# Or start from a blank canvas
-cargo run --release -- --empty
+git clone https://github.com/cadencefm/cadence.git
+cd cadence
+git lfs install --local
+git lfs pull
+cargo run --release
 ```
+
+With no arguments, Cadence opens **Material Sketch**. Press `Space` to play. Try the [Quick Tour](docs/guide/01-quick-tour.md) to follow a phrase to its instrument or launch another part from Bank (`G` → `W`).
+
+To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/demo/project.json`. For a blank song use `cargo run --release -- --empty`. The factory audio in the showcases requires the Git LFS files.
 
 ### Included Showcases
 
 | Showcase | Style & Length | Highlights |
 | --- | --- | --- |
+| [**Meridian**](examples/meridian/README.md) | 16 bars · 124 / 128 BPM | [Explore the interactive score](https://cadence.fm/spec/arrangement-space-figure.html), trace two uses of a shared chord and keep a live octave change. |
 | [**Afterglow**](examples/demo/README.md) | 64 bars · 128 BPM · Modern EDM | Shared harmony driving supersaws, leads, arps, and bass; reusable sections; multi-lane `EDM Kit` with per-note `Control` locks; automated `FX Sweep`; 6 Macros; 5 sidechain ducks. |
 | [**Shared Ground**](examples/shared-ground/README.md) | 32 bars · 122 / 126 BPM · Verse / Chorus | Flagship arrangement-space song: shared song harmony & swing, reusable `Chorus` overriding key/harmony/tempo/feel & pinning values, multi-lane `TR-909` kit, inline transform chains, `Variation`, and lane-triggered ducking. |
 | [**Midnight Pulse**](examples/midnight-pulse/project.json) | 32 bars · 124 BPM · D Harmonic Minor | Four-section arrangement (`Verse`, `Chorus` with harmony override, `Break`), instance-level lane silence, multi-lane kit, `Acid Sweep` Macro, and `Kick Duck`. |
@@ -55,7 +62,7 @@ A freely tiled BSP workspace of pinnable **Lenses** (**`Score`**, **`Material Ra
 - **Direct manipulation & zero-modal creation:** Drag dials, faders, clips, piano-roll notes, quantized gate handles, 2D curves, and patch cables directly (`Shift` `0.1×` fine, `Alt+Click` reset); double-click empty Score lanes to create and place material, click `+ Lane` / `+ Stage`, and press `R` for inline rename.
 - **Dwell-free Capsule Radials & Phrase Bloom:** `Right-Click` / `Q` opens contextual marking and sculpt pies (`G`/`T`/`V`/`Z` for navigation, transport, view, and layout); `Middle-Click` toggles on-canvas `Phrase Bloom` melodic continuation.
 - **Perform live (`Alt`) & search anywhere:** `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` / `Alt+Enter` for live performance, `Cmd/Ctrl+J` for Jam Mode, `` ` `` / `Cmd/Ctrl+K` for the Action Palette, and `?` for searchable Help.
-- Full reference: [Material Rack and Sound Rack](docs/material-and-sound-racks.md) · [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
+- Full reference: [Material Rack and Sound Rack](docs/spec/arrangement-space.md#material-rack-and-sound-rack) · [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
 
 ### Modular Rack & Preset Library
 
@@ -148,6 +155,7 @@ Press **`?`** in Studio or Jam for the tabbed, `/` searchable reference (or see 
 | Input | Action |
 | --- | --- |
 | `1` · `2` · `3` · `4` · `5` in Studio | Score · Material Rack · Sound Rack · Mixer · Sample |
+| `G` → `W` · `Esc` | Open Bank for launch slots and reusable material · go back |
 | `Drag` · `Shift+Drag` · `Alt+Click` | Direct sculpt on dials, faders, notes, gate handles, clips, and curves · `0.1×` fine precision · reset / release live value |
 | `Right-Click` / `Q` · `G` · `T` · `V` · `Z` | Dwell-free contextual, Go/Lens, Transport, View, and Layout capsule radials |
 | `` ` `` or `Cmd/Ctrl+K` | Fuzzy Action Palette |
@@ -163,7 +171,7 @@ Press **`?`** in Studio or Jam for the tabbed, `/` searchable reference (or see 
 
 ## Headless CLI, Remote Control & MCP
 
-Cadence runs headlessly for CI validation, deterministic WAV and parallel stem export, kit baking, `.rbs` import, live remote control over a local Unix `--ctl` socket (`cadence ctl`), and AI co-production over stdio JSON-RPC 2.0 MCP (`cadence mcp`):
+Use `target/release/cadence` in place of `cadence` below if the binary is outside your path. For a headless CLI without the default audio, MIDI, GUI or ReBirth features, build with `cargo build --release --no-default-features`. The following examples assume the default build.
 
 ```sh
 # Validate score integrity, mixed-meter length, control warnings, and sample readiness
@@ -174,7 +182,7 @@ cadence --project examples/demo/project.json --render afterglow.wav --render-rep
 cadence --project examples/demo/project.json --stems afterglow-stems/
 
 # Clean-room import a ReBirth RB-338 .rbs song
-cadence --import-rbs song.rbs
+cadence --import song.rbs --output song.cadence.json
 
 # Launch GUI with --ctl socket and control/inspect it from another terminal
 cadence --project examples/iron-circuit/project.json --ctl
@@ -195,5 +203,5 @@ See [CLI, Scripting & Remote Control](docs/guide/08-cli-scripting-and-live-ctl.m
 ## Documentation & Contributing
 
 - **User Guide ([cadence.fm](https://cadence.fm)):** [Overview](docs/guide/README.md) · [Quick Tour](docs/guide/01-quick-tour.md) · [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Instruments & Assets](docs/guide/03-instruments-and-assets.md) · [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md) · [Audio & MIDI](docs/guide/06-devices-audio-and-midi.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md) · [CLI & `--ctl`](docs/guide/08-cli-scripting-and-live-ctl.md)
-- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Material & Sound Racks](docs/material-and-sound-racks.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
+- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
 - **Development:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Verification & Testing](docs/verification.md) · [Issues & Roadmap](https://github.com/cadencefm/cadence/issues) · [MIT License](LICENSE)

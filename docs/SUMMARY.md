@@ -14,13 +14,9 @@
   - [Performance and takes](guide/07-performing-and-takes.md)
   - [CLI and remote control](guide/08-cli-scripting-and-live-ctl.md)
 
-# Design Notes
-
-- [Material Rack and Sound Rack](material-and-sound-racks.md)
-
 # Specifications
 
-- [Arrangement Space](spec/arrangement-space.md)
+- [Arrangement Space and the Two Racks](spec/arrangement-space.md)
 - [Material & Timing](spec/material-and-timing.md)
 - [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
 - [Lenses & Interaction](spec/lenses-and-interaction.md)

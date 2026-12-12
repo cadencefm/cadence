@@ -7,13 +7,23 @@ In accordance with [Architecture](https://github.com/cadencefm/cadence/blob/main
 - **`src/host/protocol`** owns all wire RPC `serde` DTOs (`--script`, `--stdio`, `--ctl`, `cadence mcp`), translating strictly onto pure Rust `cadence-app` / `cadence-core` operations.
 - Every DTO enforces `#[serde(deny_unknown_fields)]`, converts once through `TryFrom<Dto> -> Result<Domain>` at load/ingress, and carries zero legacy schema converters or fallback aliases.
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md)
+> **Target design.** See the [user guide](../guide/08-cli-scripting-and-live-ctl.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md)
 
 ---
 
 ## 1. On-Disk Persistence Codecs (`cadence-formats`)
 
 All file I/O enforces bounded reads (`store::read_bounded` verifying both file metadata size and `Read::take(max + 1)` before allocation) and atomic writes (unique sibling temp file + `sync_all()` + atomic `rename` + parent dir `fsync`).
+
+### Format identity and rejection
+
+The application release, project schema, take envelope and wire protocol have independent identities. Assign a distinct schema identifier when the required document structure or interpretation changes. The same project identifier must have one meaning in standalone files, bundles, recovery snapshots, take headers and embedded project edits.
+
+The formats crate checks the bounded input's format identity before interpreting its payload. Diagnose an unsupported schema with the artifact type and observed and accepted versions. Diagnose malformed current documents separately. Do not infer a schema from field names or silently convert it. A failed load leaves the source bytes, current session, recovery data and any unsaved take intact. The GUI, CLI and remote clients report the same reason. An unreadable preferences file survives startup with defaults and a visible diagnostic.
+
+### Stored artifacts
 
 | Artifact | Size Cap | Format & Contract |
 | :--- | :--- | :--- |
@@ -40,6 +50,10 @@ Settings activation prepares layout and monitor visibility before changing take 
 
 External song formats register through a format-agnostic façade (`supported_import_formats`, header peek for File Hub previews, bounded byte/file import) constructing strictly validated public `cadence-core::Project` values with zero format-specific enums leaking into `core`, `engine`, `app`, or `gui`.
 
+### Standard MIDI Files
+
+Export a selected performance interval or phrase through the same evaluated events used for playback. Preserve the chosen occurrence, tempo and meter changes, fractional timing, note lengths and channel assignments within the file's time resolution. Name the exported range and report quantization and omitted controls. Import builds editable material and placements from supported messages. Report unmapped events. A round trip compares musical events within the stated resolution. Native graph identity, synth patches and audio routing belong to the project file.
+
 ### Clean-Room ReBirth RB-338 `.rbs` Importer (`feature = "rbs"`)
 - **Bounded inputs:** `MAX_RBS_BYTES = 16 MiB`, `TICKS_PER_BAR = 768`, `POS_PER_BAR = 32`, `MAX_RBS_POS = 32_000`.
 - **Supported containers:** ReBirth 1.x (`MThd` + 7-bit-packed `TinY` SysEx: `TB-303 A/B`, `TR-808`) and ReBirth 2.0 (`CAT .... RB40` versions `4.0`/`4.1`/`4.2`, adding `TR-909` with BPM-calibrated sub-step flams).
@@ -55,7 +69,7 @@ All four external machine-control surfaces share one edge request envelope and d
   - Newline-delimited UTF-8 JSON with `MAX_REQUEST_BYTES = 64 KiB` per line (MCP JSON-RPC 2.0 bounded to `MAX_MCP_REQUEST_BYTES = 1 MiB`), plus total script/drain caps so `--script`, `--stdio`, `--ctl`, and MCP never read or drain unbounded input streams indefinitely.
 - **Request envelope (`#[serde(deny_unknown_fields)]`):**
   - Optional `id`, `expected_revision` (optimistic concurrency — rejects mismatched revisions without side effects), `compact` response toggle, and **exactly one** operation:
-    - **`command` / `action`** — edge wire DTO translating into pure Rust domain edits (`EditTx`), transport/live operations, or session operations.
+    - **`action`** — edge wire DTO translating into pure Rust domain edits (`EditTx`), transport/live operations, or session operations.
       - `cue_bar` takes a zero-based bar index. The editor's cue prompt uses the displayed bar number. To play the first bar of the Drop in Afterglow, send `{"op":"cue_bar","bar":24}`. To hear just that bar, request Listen bars 25 through 26 with the end excluded. To bounce it, use `start_bar: 25` and `end_bar: 25` with the end included.
       - **Bounce and audio recording targets** use `{"kind":"new_sampler"}`, `{"kind":"replace_zone","rack":7,"zone_id":3}` or `{"kind":"new_zone","rack":7,"midi":60}`. Both zone targets accept an optional `zone_name`. Read `zone_id` from the rack in the project response. The visible row number can differ. A replacement follows the original zone across a rename or reorder. Removing the zone or replacing its voice patch expires the request even when undo restores the number. Appending a zone requires the original rack. Creating a sampler requires the original document.
       - The host publishes a generated recording or bounce only under an unused filename. An intervening file creation fails the write and preserves the existing file. If the WAV was written but its destination expired, the host reports the path for recovery. A cancelled recording cannot finish a subsequent capture.

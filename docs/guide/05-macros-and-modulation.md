@@ -2,7 +2,17 @@
 
 [Mixing and effects](04-mixing-fx-and-routing.md) · [Devices and settings](06-devices-audio-and-midi.md)
 
-Choose the clock that should drive the change. A delay throw might happen once in a song. A cutoff accent might follow every note of a reusable phrase. A slow pan might keep moving even when the pitches change. These need different connections.
+## Choose what the control follows
+
+Suppose you want to open a filter. Move the phrase two bars later in your mind. Should the change move with the phrase, stay in place or start over with each note?
+
+| Musical intention | Where to author it | What follows the edit |
+| --- | --- | --- |
+| Brighten selected hits of a motif | A [Control stage](#make-an-accent-travel-with-a-phrase) in Material Rack | The accents travel with the notes. Each destination resolves the named control. |
+| Sweep the filter across the build | A song-time Values curve bound to cutoff | The sweep stays at the same bars even when you move the motif. |
+| Let the brightness decay after each attack | A voice envelope patched to cutoff in Sound Rack | Each new voice in the zone triggers its own envelope. |
+
+Velocity and fader gain differ in the same way. Velocity belongs to a note and can change the way a synth responds. A fader controls the level of audio the instrument has already produced.
 
 ## Connect a source
 
@@ -23,14 +33,14 @@ You can also open the control’s context menu and inspect its binding choices. 
 
 ## Build a performance macro
 
-Open **Macros** from `G` → `E` or search for it in the Action Palette. A project provides eight slots, **M1** through **M8**, each with up to sixteen bindings. A project macro can span several racks.
+Open **Macros** with `G` → `E` → `1` or search for it in the Action Palette. A project provides eight slots, **M1** through **M8**, each with up to sixteen bindings. A project macro can span several racks.
 
 ![Project macros and their target ranges](../screenshots/07-macros-deck.png)
 
 1. Pick an unused slot and name it “Lift”.
 2. Drag its assignment handle to a filter cutoff. Add a second binding to a reverb send.
 3. Adjust the ends of each range. Keep the cutoff within the useful range of the sound. Set a small send range so the tail does not wash out the mix.
-4. Try **Invert Binding** on the send. As the sound gets brighter it now gets drier.
+4. Select the send binding, open the macro menu with `Q` and choose **Invert Binding**. As the sound gets brighter it now gets drier.
 5. Sweep the macro across its whole range. Check both extremes as well as the middle. A MIDI control can learn **Lift** as a single destination.
 
 A macro can also drive musical decisions such as lane dynamics or transform velocity. Sound changes can be heard immediately. A change that alters the event stream follows the project’s live edit timing.
@@ -43,7 +53,7 @@ A named Quick Panel pin is a useful target. Cadence also recognizes rack paramet
 
 ## Pin a value to a section
 
-Search the palette for “pin parameter” and the section name. Choose the shared section entry for every chorus or the instance entry with the appropriate bar number for one visit. Pick a target and set its value. This is a musical override. A tile’s **Pin** button only keeps a view in place.
+In a song with sections, search the palette for “pin parameter” and the section name. Choose the shared section entry for every chorus or the instance entry with the appropriate bar number for one visit. Pick a target and set its value. This is a musical override. A tile’s **Pin** button only keeps a view in place.
 
 If a written value seems to have no effect, check the higher-priority sources in order.
 

@@ -2,7 +2,9 @@
 
 Canonical visual language, theme token contract, typography and scaling rules, chrome budget, and core widget anatomy for `cadence-gui`. Every Lens, chrome bar, widget, overlay, and theme token must conform to this specification.
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+> **Target design.** See the [user guide](../guide/01-quick-tour.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
 
 ---
 
@@ -51,6 +53,8 @@ All colors derive strictly from `&Theme`, preserving WCAG contrast and visual hi
 - Embedded dual-monospace families (`Intel One Mono`, `JetBrains Mono`) provide natural tabular alignment for timecodes (`009.1.1`), BPM (`128.0`), dB (`-4.2`), Hz (`2.3k`), and ms (`280ms`), with programming ligatures disabled so operators always render literally.
 
 ### 2.2 Micro-Copy & Discoverability Discipline
+- Give notes, waveforms, audible changes and the active edit scope priority over secondary metadata. In a narrow tile keep the subject and scope distinguishable. A trial names the version being heard and shows the affected uses before acceptance. Reserve the footer for navigation and brief feedback.
+- A short dwell or explicit keyboard inspection reveals the full label, owner, value and units. Passive details leave the target visible, accept no clicks and disappear when a gesture begins or the subject changes. An explicitly opened [relationship inspector](lenses-and-interaction.md#following-a-relationship) can take focus and stay pinned. An essential action must remain discoverable without hover or knowledge of a radial shortcut.
 - **Zero inline shortcut walls inside Lens bodies or chrome.** Never spend rows inside Arrange, Pattern, Rack, Mixer, Bank, Sample, Take, or Devices listing static keyboard instructions. Discoverability belongs in visual affordances (knob arcs, white gate-handle dots, `+`/`▸`/`×` glyphs, cursor shapes), the footer’s contextual status area, and the `?` Help overlay.
 - **Zero cryptic bare-letter badges.** Every visible pill or toggle must be immediately self-explanatory. Group harmonic/transform operations (`P / L / R`, chords, quantize, subdivide) inside contextual radials with full labels rather than unexplained single-letter buttons.
 
@@ -122,8 +126,9 @@ Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Pat
   - **`[PINS Quick]` (Macro Circuit overview):** L2 pinned module cards (`6px` radius, neutral `1px` `border.hairline`, `2px` colored top accent stripe, clear header click zone for Drill-In) showing clean L0 2D plot wells (waveform/Bode/ADSR/transfer curves with white interactive handles and **zero floating scope insets**) and each module's curated pinned dials grouped directly on its own card, plus the terminal `OUT` card. Multi-zone Voice Racks display their 2D `Zones` / voice-card grid cleanly.
   - **Focused module editor (Drill-In):** Clicking any module chip (or card header from `[PINS Quick]`) opens that module's full-width editor directly beneath the chip strip — matching Material Rack's `Panel` layout 1:1 — with amber pin dots marking controls pinned onto `[PINS Quick]` and `Pin Quick Panel` in the module radial.
 - **Material Rack `Panel` (Section Input, Stage Chip Strip, Focused Stage Editor & Pinned Stage Monitors):**
+  - Group [playable controls](arrangement-space.md#musical-controls-on-an-output) by output. Show when the selected use supplies a different value and let the musician follow each control to its stage. Label direct graph references separately from placed uses. A stage feeding two outputs can have a different number of audible occurrences.
   - No separate knob-pinning `PINS Quick` tab is required: the top clickable stage strip opens each stage's full-width editor directly beneath it.
-  - **Collapsible `Trace step` provenance ribbon:** Horizontal stage-by-stage readout chips (`Chord Cell F3 A♭3 C4 F4` → `Harmony -1°` → `Pulse Mask Off` → `Rhythm Gate Rest`) clarifying why any step sounded or rested (`Rest from material` vs. `Explicit Silence`) for the active Section/visit input context.
+  - **Collapsible `Trace step` provenance ribbon.** Show the main input, side inputs and result for the held occurrence. Distinguish a rest produced by a stage from a placement covered by Silence. Use the [Afterglow examples](../guide/02-patterns-and-algebra.md#trace-a-missing-note) to verify both cases.
   - **Horizontal stage strip + `Side Inputs` pills:** Left-to-right chain cards (`NOTES`, `FOLLOW`, `ARP`, `SHAPE`, `MASK`, `VELOCITY`, etc.) displaying live miniature sparklines, bypass state, and `+ Stage` insertion, with typed `Side Inputs` pills (`Harmony Degrees`, `Accent Normalized`, `Pulse Mask Rhythm`) directly beneath.
   - **Full-width focused stage editor:** Clicking any stage card or side-input pill opens its native editor immediately below:
     - `Notes`: **Pill-rounded piano roll (`radius = min(h/2, 6px)`)** with translucent step silhouette (`~16%`) + velocity-modulated filled gate capsule (`~88%`) + crisp **right-edge white gate-handle dot (`r = 2.5px` at `1.0×`)**, scale-degree row tinting, melodic contour filament, tuplet brackets, synced `VEL` strip, and opt-in **`Phrase Bloom`** 10-petal continuation halo.
@@ -137,6 +142,7 @@ Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Pat
 ### 4.3 Mixer `Out` Strip & Routing Gutter
 - **Uniform Sound Rack `Out` strip:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.
 - **Selective routing cables:** Bottom routing gutter draws Bezier cables strictly for the selected or hovered strip (avoiding permanent visual spaghetti across large projects).
+- A compact route preview distinguishes direct connections from paths through hidden stages. Indicate omitted inputs and destinations with a count or named endpoint. A clipped wire must never imply that a connection ends at the tile edge. Preserve the selected path while exploring a neighbor.
 
 ### 4.4 Score Clips, Lane Gutter, `Compare` & Inline `Placement` Bar
 - **Lane headers:** `3px` lane color stripe, lane title, target Voice Sound Rack subtitle, rounded `[M]` / `[S]` micro-buttons (neutral when off; amber `M` / cyan `S` when active), compact stereo meter bar, and an inline **`+ Lane`** button docked below the last lane row.

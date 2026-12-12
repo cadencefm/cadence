@@ -2,7 +2,9 @@
 
 This specification defines Cadence's workspace model, two-axis **Score / Material Rack / Sound Rack** interaction architecture, pointer and keyboard contracts, composable overlay tiers, and the strict boundary between `cadence-app` (session controller) and `cadence-gui` (GPU renderer and pointer input). Visual styling, elevation, scaling, and widget anatomy live in [Design System](design-system.md).
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Design System](design-system.md) · [Arrangement Space](arrangement-space.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+> **Target design.** See the [user guide](../guide/01-quick-tour.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Design System](design-system.md) · [Arrangement Space](arrangement-space.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
 
 ---
 
@@ -48,7 +50,7 @@ Ask the command owner for the label of an action. Display only a shortcut that w
 - **Global navigation.** The header’s device name opens **Devices → Audio**. `+ Tile` adds a tile, `Follow` controls playhead tracking and `?` opens Help. The footer keeps navigation breadcrumbs clickable while the status changes. Its **Palette** button opens the Action Palette.
 - **Tile actions.** Split, drag to a docking target (left, right, top, bottom or swap), resize shared edges, maximize, pin or close a tile. Click the body to focus a tile. Double-click its header to maximize or restore it. `Tab` and `Shift+Tab` cycle through every tile, including Output. A monitor observes the signal and still participates in all workspace gestures. Opening Output from Settings or the Go radial adds a pinned monitor without stealing focus. Closing a tile targets its identity. The global monitor switch applies to every Output tile and respects the tile limit and last-tile guard.
 - **`Follow` vs. `Pin` govern inspection; `Edit scope` governs authorship:**
-  - **`Follow` (default):** Automatically retargets to the active `(visit/occurrence, lane, material/sound, step)` context selected in sibling Lenses (e.g., selecting Build II's Arp Shimmer on the Score updates a following Material Rack and Sound Rack; clicking `Pad Chords` highlights all consuming placements on the Score).
+  - **`Follow` (default):** Automatically retargets to the active `(visit/occurrence, lane, material/sound, step)` context selected in sibling Lenses (e.g., selecting Build II's Arp 32nd Lift on the Score updates a following Material Rack and Sound Rack; clicking `Pad Chords` highlights all consuming placements on the Score).
   - **`Pin`:** Locks a Lens to its current occurrence/entity so you can compare visits (e.g., pin Build II in Material Rack while clicking Build I in Score) or edit side by side.
   - **Edit scope** determines which authored object changes. **Source** edits the shared definition. **Section** applies to its visits unless a visit has a more specific override. **Visit** affects this occurrence, including any branches using the changed stage within it. **Local** writes only step exceptions on an authored placement. A shared placement can recur. Selecting Local must never let a bypass, side input or properties edit mutate shared material.
 - **Self-contained Lens state:** Each open tile owns its own typed viewport, scroll offset, zoom factors, active tab (`Panel | Patchbay | Zones`), edit scope, and local selection. Focusing a different tile never unpacks state into global controller fields.
@@ -65,6 +67,7 @@ Ask the command owner for the label of an action. Display only a shortcut that w
 | **Map** (`Composition Graph` / `Signal Graph`) | Project-wide zoom-out graph | Interactive multi-column graph toggling between **Composition Graph** (shared sources, inline/expanded transform chains, branches, and target Voice Racks with `Open rack ↗`) and **Signal Graph** (Rack audio, send, duck, and modulation routing). |
 
 ### 2.2 Focused Utility Lenses
+- **Orbit:** Compare [musical phase](#orbit-and-musical-phase) across selected parts and source stages while retaining the inspected Score position.
 - **Sample:** Cached multi-resolution peak/RMS waveform for any `Sampler` module, draggable crop/loop/slice handles, transient/grid slicing, slice-to-kit, live audio input monitor, and undoable offline WAV edits (`Trim`, `Normalize`, `Reverse`, `Fade In`, `Fade Out`).
 - **Macros:** Song Macros `M1..M8` hero rotary dials with binding lists, inverted-range bars, and drag-to-bind wire authoring.
 - **Launchpad (Bank):** Live quantized lane clip launching, Section switcher, Staging (`S`), and `Keep` into Song/Instance sheets.
@@ -124,6 +127,35 @@ A placement references a playable Material output. The editor distinguishes its 
 `+ Stage` processes the current output. In Source scope it redirects shared consumers and keeps existing parameter identities on the upstream input. Section and Visit scopes use the effective material in that context. The first scoped edit preserves the parameter pins, Macro bindings and curves that already affect its input. Creation, connection and scope change belong to the same transaction. A standalone branch opens as a new source with no inherited placement cursor.
 
 For a long placement following the conductor, compute uses at each section boundary. Keep the placement intact and highlight just the affected time ranges. Trace the sounding inputs at their actual clocks, including held chord onsets and fractional samples on per-note controls. Explicit Silence has no output events and retains inspection of the obscured material.
+
+#### Trying a change in the mix
+
+**Audition** plays a definition or sound on its own terms. **Compare** shows what a stage does to its input. **Original / Trial** lets the musician hear a proposed edit in the surrounding song. These answer different questions and have separate commands.
+
+1. Start from a placement or a stage held at an occurrence. An unanchored definition with several uses offers a choice of occurrence. Preserve the initiating lens, output, visit, phase, pickup, section context, downstream stages and destination.
+2. Preview the change at that occurrence. Switch between Original and Trial on the same transport, with the same deterministic choices for unaffected material. Other lanes feeding the same rack continue to play. A mask or Silence can still suppress the edited event. Trace explains the result.
+3. Show which uses would inherit each valid scope. **Local** changes placement steps and can recur on a shared placement. **Visit** can reach several readers in one visit. **Section** reaches the section's visits. **Source** changes the shared definition wherever it is inherited. A branch edit requires an explicit choice of connection. Recompute and let the musician hear the intended scope before Keep.
+4. **Keep** accepts one edit. **Cancel** returns to the original mix without moving the playhead or changing another lens. A stale trial cannot overwrite a later edit. While recording, distinguish the sound of a trial from what the take can replay before allowing a switch.
+
+For example, change an arp voicing in the second Build, compare both Builds and inspect the pad that reads the same chord. Changing the shared chord for this visit can alter the pad too. Show that consequence and offer the arp branch when the intent is to change only the arp.
+
+#### Following a relationship
+
+Inspection is a read operation. Show the immediate neighbors of the selected object with named ports and direction. Following a row, opening the full Patchbay and changing a binding are distinct actions. Give keyboard focus and pointer selection the same destinations. Back restores the previous subject, visit, step, selection and viewport.
+
+| Starting point | What the musician can inspect and follow |
+| --- | --- |
+| Note, rest or ghost | Source lane and stage, placement, local exception, mask or Silence. Offer a choice when several readers contribute. |
+| Material stage | Main and side inputs in port order, aligned to the inspected song interval, and the downstream outputs that use them. |
+| Sound module | Audio sums, CV sources and amounts, and destinations. Identify paths through hidden modules and stop at feedback edges. |
+| Mixer strip | Main output, sends, incoming sources and sidechains, including offscreen destinations. |
+| Driven parameter | Written and effective values, active driver and shadowed bindings. Identify the owning chain even when labels match. |
+
+#### Orbit and musical phase
+
+Choose a reference such as bar, section or source cycle. A ring can follow a played part or hold a contributing stage in its placement context. Label the source period, phase and offset separately from the evaluated interval. Show the next alignment and any intervening restart, exit or loop boundary. A display limit can shorten a preview but cannot redefine a period. A phase edit identifies the affected use and leaves the source intact.
+
+For a 14-step motif in 16-step bars, the motif and bar starts coincide after 112 steps, at bar eight if both start on the first downbeat. A 128-step harmony brings the combined period to 896 steps. If the song restarts after 128 steps, distinguish that restart from the theoretical full cycle. Select, filter and pin rings independently of lane order. Indicate hidden parts and retain Score position when following a ring.
 
 ### 3.2 Trackpad, Scroll & Zoom Ergonomics
 - **Mixer, Bank and Macros.** The hovered tile owns both zoom axes. Horizontal zoom changes strip or card density. Vertical zoom changes the space for mixer chips, Bank rows or Macro bindings. The chosen text scale remains stable. Reset affects only the addressed tile. A pinned Mixer keeps its selected rack while following siblings track the shared subject. A Bank filter stays with its tile.
@@ -185,6 +217,10 @@ All overlays live on one ordered **`OverlayStack`** (depth `1..=3`) composed fro
 ---
 
 ## 6. Live Performance, MIDI & Audio Capture Surfaces
+
+**Review and keep.** Let the musician choose lanes and time ranges, audition the recorded passage and compare it with [what Keep will write](material-and-timing.md#keeping-a-performance). Show where notes, launches and rides will land and which events cannot be represented. Preserve the take for another pass.
+
+**Retrospective MIDI.** For enabled inputs, Capture retains a bounded recent history of notes and controls with their original timing and destinations. Expose the available interval and any input gaps. Review is read-only until the musician chooses what to retain. Changing projects retires the history. This buffer is independent of microphone recording, MIDI overdub and take arming.
 
 - **Live performance layer:** Universal `Alt` live performance bindings (`Alt+1..0` sections, `Alt+q..p` lanes, `Alt+m/s/x/c` mute/solo/release/keep, `Alt+Enter` stage/fire) operate consistently in Base Modes without preempting text input inside open overlays.
 - **Unified `Audition` state machine:** One mutually exclusive controller owns both `ScoreAudition` (solo or live-join material/stage/placement audition) and `VoiceAudition` (Sound Rack pad, sample slice, preset/file preview), guaranteeing consistent `Space` stop, `A` toggle/retrigger, `Esc` cancel, generation-matched telemetry, and post-mute Cue bus routing.

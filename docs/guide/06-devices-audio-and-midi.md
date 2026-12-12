@@ -2,7 +2,7 @@
 
 [Modulation and live values](05-macros-and-modulation.md) · [Performance and takes](07-performing-and-takes.md)
 
-Click the active audio device in the upper header row to open **Devices → Audio**. You can also tap `G` → `E` → `4` or search the Action Palette for “Devices”. The **Audio** and **MIDI** tabs share one lens. Choose a tab at the top or use `V`. Click a row or select it and press `Enter` to see the available choices.
+Click the active audio device in the upper header row to open **Devices → Audio**. You can also tap `G` → `E` → `4` for Devices or search the Action Palette for **Devices · Audio** or **Devices · MIDI**. With Devices focused, `V` → `W` opens Audio and `V` → `E` opens MIDI. Click a row or select it and press `Enter` to activate it.
 
 ## Set up playback
 
@@ -10,26 +10,28 @@ Click the active audio device in the upper header row to open **Devices → Audi
 
 1. Choose **Output**. Start with the system default or select your interface. Play a song and check the Master and device meters.
 2. Start with the device’s preferred **Sample Rate**. Choose a **Buffer Size** the interface supports. A smaller buffer reduces delay. If playback crackles or the overload indicator appears, increase it and play the same passage again.
-3. If you connected hardware after launching Cadence, use **Rescan Devices**. Use **Restart Audio** after changing devices if the stream has stopped. **Audio Panic** clears sounding voices and effect tails.
+3. The device list refreshes in the background. Choose **Rescan Devices** to check immediately, or **Restart Audio** if the stream has stopped. **Audio Panic** clears sounding voices and effect tails.
 
 For playback troubleshooting, watch the DSP load and audio alerts in the upper row while the loudest section plays. Check the xrun count in Devices if audio breaks up. If the Master meter moves but nothing reaches your headphones, check the output device. If a particular part is missing, check its lane, rack and sample readiness.
 
 ## Record audio
 
-Select **Input** and the correct **Input Mode**. Choose stereo for a pair of channels or mono for a single microphone or instrument input. Check the incoming meters. Leave monitoring off if your interface already sends the input directly to your headphones. **Input Monitor** cycles between Off, Auto and On.
+Select **Input** and choose **Stereo (1+2)**, **Mono (Ch 1)** or **Mono (Ch 2)** under **Input Mode**. Check for activity on the incoming meters. Leave **Input Monitor** off if your interface already feeds the input to your headphones. **Auto (Armed)** monitors while the recorder is armed or recording. **On** monitors continuously.
 
-Use `T` → **Record & Bounce**. **Record Audio** starts or stops capture with current settings. **Record Dialog…** offers more control. You can also search for **Record Audio Input Dialog**.
+Start with `T` → `R` → `E` for **Record Dialog…** or search for **Record Audio Input Dialog**. Check **Change target** first. Opening the dialog from a focused sampler or a multi-zone rack can preselect an existing zone. Choose **New Sampler** for an independent recording.
 
 | Choice | When to use it |
 |---|---|
-| **Synced** | Record against the song’s bar boundaries |
-| **Count In** | Leave a lead-in before recording begins |
-| **Free** | Start and stop without waiting for a bar |
-| **Length** | Choose a fixed number of bars or stop manually |
-| **Destination** | Create a sampler, replace material in a target zone or add a zone where offered |
-| **Arrange** | Place the result on a lane when you want it scheduled on the Score |
+| **Quantized (Transport)** | Start at the loop start or cursor bar when stopped. During playback, punch in on the launch boundary or the next loop start for an open-length loop recording. |
+| **1-Bar Count-in** | Leave one bar of lead-in before the punch. Check the displayed punch position. |
+| **Free (No Transport)** | Start immediately without starting transport. Stop manually. |
+| **Length (bars)** | For transport recording, choose 1–64 bars or clear the field for **Open / Loop**. A loop supplies the duration. Without a loop, stop manually. |
+| **Change target** | Create a sampler, replace the selected zone’s sample or add a zone where offered. |
+| **Place in Arrange** | Add a trigger on the Score when creating a new sampler. |
 
-Check the target before starting, particularly when an existing sampler is focused. When you stop, allow the capture to finish. Cadence compensates for latency and writes a 24-bit WAV. Open the result in **Sample** to inspect the attack against the beat. Use **Latency Trim** to correct a consistent offset on subsequent recordings. Include the recording when you bundle the project.
+Choose **Record now**. The shortcut `T` → `R` → `R` toggles **Record Audio**. From idle it uses the current target and quantized defaults. While waiting for the punch it cancels the arm. During recording it stops and finalizes the WAV.
+
+Wait for the 24-bit WAV to finish writing. Transport recording compensates for estimated round-trip latency. Free recording leaves the start untrimmed. Inspect the attack against the beat in **Sample**. Use **Latency Trim** to correct a consistent offset on subsequent transport recordings. Keep the audio with the project using **File Hub → Save & Bundle**.
 
 ## Connect a MIDI controller
 
@@ -40,10 +42,10 @@ Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Sele
 The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
 
 - **Generic MIDI** gives you a starting point for your own bindings.
-- **Standard CC** maps a common set of knobs, faders and transport controls.
-- **MiniLab 3 DAW** provides focused encoders, faders and transport controls, with display and pad feedback through the DAW ports. On macOS, choose **Minilab3 MIDI** for both IN and OUT and use the **Arturia MiniLab 3 (DAW)** profile. In DAW mode, turn the knob below the screen to navigate rows. The display should follow the selection. In Afterglow, the first of the eight small knobs controls **Filter Lift**. With Pickup enabled, move the knob toward the displayed value to take control.
+- **Standard CC** maps eight focused controls, three lane outputs and Master gain. CC 74 is the first focused control. CCs 105–109 toggle the loop, stop, play or pause, toggle MIDI recording and tap tempo, respectively.
+- **Arturia MiniLab 3 (DAW)** adds display and pad feedback. In DAW mode, choose the controller’s input and feedback output. On the tested macOS setup both ports were named **Minilab3 MIDI**. Turn the knob below the display to navigate controls and press it to confirm. The four faders control the racks playing the first three lanes and Master. Lanes sharing a rack share its fader.
 
-A focused encoder follows the object currently in focus. For a control that should always affect the same parameter, learn it directly. Enable **Pickup** if moving a hardware knob causes an abrupt jump. Turn the knob through the current software value before expecting it to take control.
+Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first of the eight knobs controls **Filter Lift**. Focus a Sound Rack or effect and the same knobs can address its controls instead. Learn a target directly to keep a knob on one parameter. With **Pickup** enabled, move an absolute knob slowly toward the displayed software value to take control without a jump.
 
 ### Learn a knob or pad
 
@@ -56,10 +58,11 @@ Use **Save Active MIDI Profile** in File Hub or the palette to export the active
 
 ### Record MIDI notes and automation
 
-Select an editable Notes stage and choose **Toggle MIDI Note + CC Recording** in the Action Palette. Check the recording indicator before playing.
+Focus an editable **Notes** or **Variation** stage in Material Rack. Check which phrases use that stage before recording into it. Choose **Toggle MIDI Note + CC Recording** in the Action Palette. Check the recording indicator before playing.
 
-- With playback stopped, play individual notes or a chord for step entry.
-- During playback, play along to overdub notes. Move a mapped continuous control to record automation. Check the resulting curve and listen through the pass.
+- With playback stopped, each note writes the current step and advances the cursor.
+- During playback, notes land on the current step of the pattern. The first attack replaces the step’s contents. Further pitches played on that same step form a chord.
+- Move a mapped continuous control during playback to record automation. Cadence writes into an existing normalized Values curve when possible, or creates one for the target. Other readers of a shared curve hear the edits too. Check the resulting curve and listen through the pass.
 - Run **Toggle MIDI Note + CC Recording** again when finished. Verify that playing the controller no longer writes notes.
 
 This switch is independent of **Record Audio**, which writes a WAV, and **Arm Take**, which captures a performance over the song.
@@ -68,7 +71,7 @@ This switch is independent of **Record Audio**, which writes a WAV, and **Arm Ta
 
 On macOS or Linux, run `cadence-midi --name CadenceTest` in a terminal. From the repository, use `cargo run --bin cadence-midi -- --name CadenceTest`. Leave the terminal open. When it prints `READY CadenceTest`, open **Devices → MIDI** and choose **CadenceTest** for both input and output. You can also start the editor with `cadence --midi-in CadenceTest --midi-out CadenceTest`.
 
-Select an instrument lane and choose **Standard CC**. Paste these commands into the controller terminal to play middle C for half a second and move the first macro control.
+Open Afterglow, choose **Standard CC**, then select the Lead lane in Score. Leave MIDI recording off to audition without writing notes. Paste these commands into the controller terminal to play middle C for half a second and send a midpoint value to the first focused control.
 
 ```text
 on 1 60 96
@@ -84,6 +87,8 @@ For automation, keep standard input open, wait for the editor to connect, then s
 ## Set studio defaults
 
 Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `Cmd/Ctrl+S` in Settings saves the configuration.
+
+Preferences are shared across projects. Launch with a separate [configuration path](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor) for a test setup. If Cadence reports an unreadable configuration, it starts with defaults and suppresses automatic writes. Copy the original file before saving replacement settings.
 
 ![Settings with the Midnight Neon theme](../screenshots/17-settings-neon.png)
 

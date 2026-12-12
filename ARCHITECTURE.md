@@ -1,11 +1,23 @@
 # Cadence Architecture
 
-This document is Cadence's authoritative architectural baseline. It defines the overall system topology, crate and subsystem ownership boundaries, target domain and UI abstractions, and the idiomatic Rust mechanisms used to enforce encapsulation, Single Point of Truth (SPOT), and real-time safety at compile time.
+This document and the specifications describe the target design. The [user guide](docs/guide/README.md) describes the workflows available in the editor.
+
+## Musical intent
+
+Cadence lets a musician develop one idea into a family of related parts, play variations against the song and decide what to keep. A musician can draw notes on an empty lane without first building a graph. That phrase can later supply a pad, an arpeggio and an answering voice without losing its identity.
+
+Keep the Score as the stable time axis. The Material Rack explains how an event was composed. The Sound Rack and Mixer explain how it sounds. Orbit compares cycles. Map exposes project-wide relationships. Each is a projection of the same music, independently pinnable beside the others. No layout, graph position or open editor determines musical ownership.
+
+Use four questions to evaluate a workflow across pointer, keyboard, controller and remote operations.
+
+1. **What am I hearing here?** Identify the exact visit, lane, placement, clock and destination, including the cause of a rest.
+2. **What else would change?** Resolve affected uses and controls before committing. Let the musician compare a trial against the original in the same passage.
+3. **Can I get there and back?** Follow a cause or destination and restore the initiating lens, musical position and view. Keep pinned comparisons intact.
+4. **Can I keep what I played?** Preserve the heard timing and editable relationships. Identify any part the chosen edit cannot reproduce before writing it.
 
 All subsystem specifications under [`docs/spec/`](docs/spec/) align to this baseline:
 
-- **[Material Rack and Sound Rack](docs/material-and-sound-racks.md)** — Design note on the two-axis composition/signal duality, control ownership, and Score/Rack synergy.
-- **[Arrangement Space](docs/spec/arrangement-space.md)** — Musical mental model: addressable nodes, layered sheets, and conductor/voice context.
+- **[Arrangement Space](docs/spec/arrangement-space.md)** — Musical model of shared definitions, timed uses, conductor and voice context, and the two racks.
 - **[Material & Timing](docs/spec/material-and-timing.md)** — Authoritative domain model, bounds, single-clock timeline, parameter addressing, and score compilation.
 - **[DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md)** — Pure DSP library, unified Rack-as-Channel audio architecture, studio processors, PDC, 32-bit float headroom, and RT execution contract.
 - **[Lenses & Interaction](docs/spec/lenses-and-interaction.md)** — Modeless Studio + Jam interaction, BSP tiled Lenses, hover/pointer direct manipulation, dwell-free radials, Phrase Bloom, composable overlays, and MIDI/recording workflows.
@@ -77,7 +89,7 @@ flowchart LR
 ## 2. Core Architectural Pillars
 
 ### 2.1 Two-Axis Material Rack & Sound Rack Architecture
-Cadence unifies musical composition and sound design around a symmetric two-axis model over the **Score** (see [Material Rack and Sound Rack](docs/material-and-sound-racks.md)):
+The [Material Rack and Sound Rack](docs/spec/arrangement-space.md#material-rack-and-sound-rack) meet on the Score. A placement determines when the musical output plays and its lane determines which instrument receives it.
 
 A material output is the unit of reuse. A placement specifies one use of that output in the Score. Its heard result is a projection of the graph in context. It binds a time interval, phase and destination lane. Evaluation supplies the transport clock, conductor, section visit, lane values and placement exceptions to produce the event stream heard there. Literal notes and a computed phrase obey the same placement contract. Choosing an upstream editor changes the inspected stage without changing the placed output or its occurrence.
 
@@ -93,6 +105,10 @@ The clock and ownership of a parameter determine what happens when the phrase mo
     - **Bus, Return, and Master Racks** hold `0` voice zones: routed or sent stereo audio feeds straight into the same rack-level processor/modulator graph and terminates in `Out`.
   - **The Mixer Lens is a view, not a separate domain engine:** It projects every Sound Rack's terminal `Out` strip, sends, meters, quick processor summary, and selective routing wires side by side.
 - **Keep pure composition and stateful DSP distinct in `core`/`engine`:** Material Racks and Sound Racks share one UX/controller vocabulary (`Panel | Patchbay`, clickable stage strip + full-width focused editor, `Bypass`, `Uses`, terminal `Out`, `Follow | Pin`) and one typed-port `CableGraph` renderer, while remaining strictly separate Rust types in `cadence-core` and `cadence-engine` connected at three explicit bridges: `Lane → Voice Rack` (compiled note events), `TransformOp::Control` (per-note control locks traveling with the motif), and song-clock `Modulation` (`Values` driving any `ParamRef`).
+
+Expose [musical controls](docs/spec/arrangement-space.md#musical-controls-on-an-output) on a reusable output through typed bindings. A placement can vary the inputs of one use. Its context travels down that evaluation path, leaving other readers of a shared upstream node independent. Keep stored definitions, supplied inputs and evaluated events distinct.
+
+Recorded audio follows the same distinction between reusable source and timed use. The document owns references and edits. The host owns files and decoding. The engine renders prepared media through the same routing and timing as the rest of the Score. See [recorded audio](docs/spec/dsp-and-audio-engine.md#6-recorded-audio-in-the-score).
 
 ### 2.2 Edge Quarantine of `serde` & Pure Rust Internal Operations
 - **`serde` lives strictly in System 6 (`cadence-formats` for disk files; `src/host/protocol` for wire RPC/CTL/MCP).**
@@ -157,6 +173,12 @@ Each operation has one decision point. The input layer identifies the gesture an
 - Name a single operation for each musical action. A pointer gesture, radial command, MIDI binding, palette entry and host action that promise the same result converge before validation, identity allocation and history. Distinct intentions such as a globally addressed host edit and a visit-local editor gesture carry explicit scope.
 - The document checks references and resolves inherited edits. The live session prepares its matching playback window before publication. History advances only after both preparations succeed. The take records accepted changes at their audible boundary. One accepted gesture produces one history entry, including generated identities, rewiring and linked controls. Rejection leaves the original graph and history intact. Derived projections and controller selection never become a second persistence model.
 
+#### Hearing a change before committing
+
+An [in-context trial](docs/spec/lenses-and-interaction.md#trying-a-change-in-the-mix) and a [take selection](docs/spec/material-and-timing.md#keeping-a-performance) both lead to a candidate edit. The workspace supplies the musical subject. The live session owns the take, its recorded timeline and the prepared playback window. The document resolves the legal scope and affected references. The renderer and wire interface consume the resulting projections. Neither reconstructs an edit from displayed labels or a list of sounding notes.
+
+Preview leaves the authored project, history and saved takes intact. A change of scope recomputes the candidate and its consequences. Accept publishes the checked edit through the normal transaction path as one undo step. Cancel releases only the preview. If the source document, referenced objects or captured interval change, invalidate the candidate before acceptance. Never apply it to the new selection or restore an old snapshot over intervening edits.
+
 #### Identity across deferred work
 
 An authored ID locates an object within its owner. A delayed operation must also establish that the same owner and object have been present continuously. Names, list positions and matching field values cannot establish continuity. The owner supplies an opaque handle when accepting the intent and checks it again before applying the result. These handles stay in memory.
@@ -180,7 +202,7 @@ Capture tracks each keyboard key or MIDI channel and note separately. Every pres
 The host enumerates hardware away from the GUI and audio callback. Capture owns the distinction between an intentionally disabled MIDI port, a connected port and a missing port that may return. A lost input releases its held notes against their original racks. Feedback reflects the active output connection. The standalone `cadence-midi` controller exercises this contract through the operating system with the same messages a physical controller can send.
 
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
-- The workspace centers on **five primary Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) plus focused utility Lenses (`Sample`, `Macros`, `Launchpad`, `Take`, `Devices`, `Output`).
+- The workspace centers on **five primary Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) plus focused utility Lenses (`Orbit`, `Sample`, `Macros`, `Launchpad`, `Take`, `Devices`, `Output`).
 - Each open tiled **Lens** **owns its own typed viewport, scroll, zoom, tab, edit scope, and selection state**. Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
 - Lenses expose a uniform **`FocusContext` / `HoverContext`** query carrying `(visit/occurrence, lane, entity: Option<EntityRef>, param: Option<ParamRef>, step, musical_scope)` so `Follow`/`Pin`, cross-highlighting (`Uses N`, `Compare`, `Trace step`), and global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`) compose cleanly without deck-specific switch ladders.
 

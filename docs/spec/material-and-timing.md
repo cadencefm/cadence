@@ -2,7 +2,9 @@
 
 This specification defines Cadence's pure in-memory song domain (`cadence-core`), authoritative capacity bounds, parse-don't-validate domain invariants, Unified Rack-as-Channel ownership, universal `EntityRef` / `ParamRef` addressing, single-clock timeline and performance overlay semantics, and flat executable score compilation (`ScoreWindow`). On-disk `serde` DTOs and wire schemas live strictly at the edge (see [Protocols & Persistence](protocols.md)).
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
+> **Target design.** See the [user guide](../guide/02-patterns-and-algebra.md) for available workflows.
+>
+> [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
@@ -20,7 +22,8 @@ Project (pure in-memory domain value)
 ├── harmony: Option<Id>                (Values(Degrees) node followed by context)
 ├── feel: Option<SwingAmount>          (0.0..=0.45)
 ├── nodes: Vec<Node>                   (flat shared DAG: { id, name?: EntityName, body: NodeBody })
-├── racks: Vec<Rack>                   (Unified Rack-as-Channel: Voice, Bus, Return, and singular Master)
+├── racks: Vec<Rack>                   (Voice, Bus and Return)
+├── master: Rack                       (one mandatory terminal Master)
 ├── lanes: Vec<Lane>                   (targets a Voice Rack, owns VoiceSlots, launch slots, song placements)
 ├── sections: Vec<Section>             (reusable bar spans with ConductorSlots, pinned values, node_overrides, items)
 ├── instances: Vec<SectionInstance>    (disjoint timeline placements of Sections with local values, node_overrides, overrides)
@@ -46,8 +49,8 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 
 ### 1.2 Universal `EntityRef` & `ParamRef` / `ParamSpec`
 - **One `EntityRef`:** Closed enum identifying any addressable object (`Song`, `Section`, `Instance`, `Node`, `Lane`, `Placement`, `Rack`, `Zone`, `Module`, `Cable`, `Pin`, `Send`, `Duck`, `Macro`) so structural verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) share one implementation.
-- **One `ParamRef` + `ParamSpec` contract:** Every controllable parameter across Racks, Zones, Modules (voice & rack-chain FX), Cables, Out strips, Sends, Nodes, Lanes, Placements, Song, Sections, and Macros exposes one authoritative `ParamSpec` describing bounds, law/taper, unit, default, parse, format, normalize/denormalize, nudge, reset, and capability class:
-  - **`AddressClass::Sound`:** Automatable Rack, Zone, Module, Cable, Out strip, Send, and sound-only Macros (heard immediately via fast sound-only updates).
+- **One `ParamRef` + `ParamSpec` contract:** Every controllable parameter across Racks, Zones, voice Modules, Cables, Out strips, Sends, Effects, Rack Modulators and their Links, Nodes, Lanes, Placements, Song, Sections, and Macros exposes one authoritative `ParamSpec` describing bounds, law/taper, unit, default, parse, format, normalize/denormalize, nudge, reset, and capability class:
+  - **`AddressClass::Sound`:** Automatable Rack, Zone, Module, Cable, Out strip, Send, Effect, Rack Modulator, modulation link and sound-only Macro parameters (heard immediately via fast sound-only updates).
   - **`AddressClass::Score`:** `Node`, `Lane`, `Placement`, `Song`, `Section`, and score-bound Macros (recompiles score window and lands on edit boundary).
   - **`AddressClass::Structural`:** Topology/discrete voice or node settings (`VoiceMode`, `Legato`, `LoopMode`, `LoopXfade`, `OneShot`, `TimeScale` ratio, `Every` interval, `Euclidean` steps, `Concat`/`Stack` inputs) — edit-only, rejected by modulation/automation binders by type/capability check.
 - **Per-note `TransformOp::Control` 4-tier deterministic resolution:** Resolves control names against the target Voice Rack strictly in order: (1) matching automatable `panel_pins` label, (2) Rack-level parameter or unambiguous cable ID, (3) unique automatable `ModuleParam` across zones/modules (flagging ambiguity if >1), (4) explicit qualified path (`Module.param`, `Zone.param`, `zN.Module.param`, `rack.param`). Unresolved, ambiguous, duplicate, or over-limit links surface structured `ControlWarning` diagnostics.
@@ -61,7 +64,7 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 | `MAX_NODES` | `4096` | Maximum nodes in `Project.nodes` |
 | `MAX_LITERAL_STEPS` | `1024` | Maximum stored steps for literal `Notes`, `Rhythm`, `Euclidean`, and frozen snapshots |
 | `MAX_DEPTH` | `32` | Maximum root-to-leaf DAG depth |
-| `MAX_VOICE_RACKS` / `MAX_BUS_RACKS` / `MAX_RETURN_RACKS` | `16` / `4` / `4` | Bounded Rack counts per role (`MAX_RACKS = 25` including singular `Master`) |
+| `MAX_VOICE_RACKS` / `MAX_BUS_RACKS` / `MAX_RETURN_RACKS` | `16` / `4` / `4` | Bounded Rack counts per role (`MAX_RACKS = 24` user racks, `MAX_RACK_SLOTS = 25` including Master) |
 | `MAX_LANES` | `32` | Maximum arrangement lanes |
 | `MAX_LANE_LAUNCHABLES` / `MAX_LAUNCHABLES` | `32` / `512` | Launchable slots per lane and project-wide |
 | `MAX_PLACEMENTS` | `4096` | Maximum total items across Song, Section, and Instance sheets |
@@ -153,6 +156,17 @@ All persistent document edits execute as atomic transactions (`EditTx`, up to `M
 - **Quantized `Boundary` & late tolerance:** Live changes (`Song`, `Flags`, `Launch`, `Timeline`, `Release`, `ReleaseAll`) land on `Now`, `Beat`, `Bar`, `Bars(1..=64)`, or `Cycle(node)` using `BarMap` meters. When playing, late-tolerance snapping (`0..=4` steps) catches just-late presses onto the preceding boundary; `LiveValue` rides take effect immediately.
 - **Staging & sliding ring:** `StagedChange` batches launches, releases, mutes/solos, and section jumps onto one boundary. Live playback compiles a rolling `LIVE_RING_STEPS` (`1024`) horizon and extends smoothly ahead of playback or on rewind.
 - **Explicit `CompileContext`:** Compilation takes explicit `(Project, PerformanceState, &CompileContext)` (carrying the active external `FilterGrooveCatalog` — zero global state or empty fallback stubs).
+
+### Keeping a performance
+
+A bar selection identifies a transport interval. Use the recorded meter and timeline to find its boundaries. A bar can contain several different phrases or a gap. The unit of reconstruction is the interval for which a particular lane has the same effective source and clock.
+
+1. Replay the recorded state up to the selection. Split the selected half-open interval at timeline jumps and wraps, effective changes to the performance, and each selected lane's resolved placement, sheet and silence edges. Use the same sheet resolution as playback, including pickups that start before their owning section.
+2. Map the audible pieces to the destination. Song passages retain their song positions. A loop captured across repetitions unfolds from the chosen Score position in performance order. Preserve phase, offsets, fractional onsets, local exceptions and the effective conductor. Preserve sharing where the heard definition still matches. If it changed during the take, preserve the distinct versions needed for replay.
+3. Project the selected launches, notes and parameter rides separately. A retained ride over time needs editable automation, including the return to its underlying driver on release. Keeping a single live value at the cursor is a separate operation. Identify unsupported events, conflicting destinations and any loss of timing before the musician accepts the edit.
+4. Compare replay and the proposed result at the corresponding musical positions. Acceptance changes only the selected content in one transaction. Failure or cancellation leaves the take and document available. Undo restores the previous Score.
+
+**Example.** A 16-step bar plays A for eight steps and B for eight steps. With no performance changes, keeping that bar preserves A then B, even though there is no journal event at step eight. Repeat with a gap, then with explicit Silence over a sustained lower sheet. The latter must continue to block that sheet.
 
 ---
 

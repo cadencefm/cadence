@@ -4,23 +4,23 @@
 
 A lane chooses **which Voice Rack plays its notes**. A Voice Rack can live on its own, serve several lanes or handle a whole drum kit. Each note triggers the zones whose key and velocity ranges match. Their signals come together at the rack, then travel through the insert chain and output stage.
 
-To hear the difference between lane and rack changes, open Afterglow, solo a drum lane, then solo its rack instead. The first choice isolates a line of events. The second can include several lines playing the same kit.
+Try this in Afterglow during the first Drop, starting at bar 25. Solo the **Snare** lane on the Score and listen to its rhythm. Clear the lane solo, press `4` for the Mixer and solo **EDM Kit**. Now you hear the snare together with the hats, rim and crash sharing that kit. Clear the rack solo when you finish.
 
 ## Choose a starting sound
 
-1. Select a lane on the Score and press `3` to focus its Sound Rack. To keep the Material Rack alongside it, choose **Sound Design** with `Z` → `D` → `2`. For a new synth and lane, click **+ Lane**. For a standalone instrument use **New Voice Rack** in the palette.
+1. Select a lane on the Score. Click its named **Sound Rack** link or press `3`. To keep the Material Rack alongside it, choose **Sound Design** with `Z` → `D` → `2`.
 2. Press `Cmd/Ctrl+K` and choose **Browse Rack Presets**. Check the destination rack name before auditioning.
-3. Choose All, Synth, Sampler, Drums, Kit or Modular. Use `/` to filter. The up and down arrows select sounds and preview each one through the current song. Scroll the list to look farther down without changing the selected sound.
-4. Use **Audition** to hear a test note or the focused zone. **Load** keeps the selected preset in one undo step. `Esc` first leaves an active filter, then cancels the preview. The original patch and its connections return.
+3. Use the left and right arrows to switch categories. Press `/`, type a filter and press `Enter` to finish searching. The up and down arrows select sounds and preview each one through the current song. Scroll the list to look farther down without changing the selected sound.
+4. Use **Audition** to hear a test note or the focused zone. **Load** keeps a replacement in one undo step. To cancel, press `Esc` to leave text entry, again to clear any applied filter, then once with the search clear to close. The original patch and its connections return.
 5. **Save** opens the preset form for the rack you had before previewing. Load a replacement before saving it as your starting patch.
 
 ![Preset browser showing categories, selected sound and patch details](../screenshots/14-preset-browser.png)
 
-Changing the sound of a shared rack affects every lane feeding it. Create a separate Voice Rack and route a lane to it when only that line should change sound.
+Changing a shared rack affects every lane feeding it. To give an existing lane a sound of its own, create a standalone instrument with **New Voice Rack** in the palette. Return to the Score, select the lane and choose **Lane** → **Swap…** in the bar beneath the Score. Choose the new rack and check the name on the Sound Rack link. For a fresh lane with a starter synth, click **+ Lane**.
 
 ## Panel
 
-The **Quick** panel gathers the controls you have pinned for performance. Select a module in the strip to see its own controls and display. Right-click a module to pin it to Quick, bypass it, rename it or add another. Press `C` over a panel to open the module picker.
+The **Quick** panel gathers controls for performance. Select a module in the strip to see its controls and display. Right-click its name and choose **Patch & Routing** → **Pin Quick Panel** or **Rename Module**. Use **Bypass Module** to compare the sound with and without the module. The zone’s mandatory **Out** stays active. Press `C` over the Panel or Patchbay to open the module picker.
 
 ![Sound Rack panel for Anthem Lead with module controls and signal displays](../screenshots/05-rack-panel.png)
 
@@ -50,7 +50,7 @@ An LFO or envelope **module** works inside its voice zone. A rack-level modulato
 
 ## Zones
 
-A zone has its own modules, output and playable range. Use the **Zones** tab to see the key and velocity map and the zone inspector. Select a zone in the map or strip. Adjust the low and high notes and velocity bounds. Set the root note for pitched samples. Use the zone menu to rename, duplicate, mute, solo or add a zone.
+A zone has its own modules, output and playable range. Use the **Zones** tab to see the key and velocity map and the zone inspector. Select a zone in the map or strip. Adjust the low and high notes and velocity bounds. Set the root note for pitched samples. Use the zone menu to mute or solo a zone.
 
 ![A drum kit shown as key and velocity zones](../screenshots/04-rack-zones.png)
 
@@ -58,24 +58,31 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 - **Velocity switching.** Give two zones the same key range and separate velocity windows. Test both sides of the split.
 - **Layering.** Overlap key and velocity ranges to sound several zones at once. Solo each zone to balance it, then check the combined output.
 
-A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables. Use **R** over the zone or its Rename action to replace a name. The initial name is selected so the first character replaces it. `Esc` cancels.
+With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
+
+A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
 
 ## Load and slice a sample
 
-Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. The destination is shown in the browser. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.
+Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. Check the destination in the browser. When a zone holds several samplers, select the module you want first. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.
 
 Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 
 ![Sample lens with waveform, overview, crop, loop and slice markers](../screenshots/18-sample-deck.png)
 
 1. For a recorded break, try **Auto-Slice Sample Transients**. Adjust sensitivity and minimum gap to avoid double hits. For even divisions use **Grid-Slice Sample Regions**.
-2. Move a slice marker or use `C` at the cursor to split manually. Audition individual slices. Name the important hits before converting the set.
-3. Choose **Slice Sample to Rack Kit** to map regions to playable keys. Check the generated zones and root pitches.
-4. To produce a processed audio file, use the Sample context menu or search for Trim, Normalize, Reverse or Fade in the palette. **Write Sample RIFF Cue/Loop Metadata** writes markers into a WAV file. Keep a separate source copy if you need the original file unchanged.
+2. Move a slice marker or use `C` at the cursor to split manually. Select a slice, press `A` to audition it and `R` to name the cue.
+3. Choose **Slice Sample to Rack Kit**. The first 32 markers inside the crop map to keys starting at C2 (MIDI 36). Choose **New Rack Kit + Slice Notes Node** to create a playable sequence on a new lane, **New Rack Kit Only** to play the kit yourself, or **Replace Current Rack with Sliced Kit** to change every lane using that rack.
+
+### Editing a file
+
+Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. Undo restores the original file reference, crop, loop and cues. If you need only part of a recording, set the crop first and choose **Trim Sample Crop to New WAV** before processing the shorter file.
+
+**Write Sample RIFF Cue/Loop Metadata** updates the source WAV in place. The audio frames stay intact. This writes root, loop and cue information to disk, outside the project’s undo history. Work on a copy if you need the original metadata.
 
 ## Bounce and move a project
 
-Use `T` → **Record & Bounce** → **Bounce…** to render a lane, material or a range of bars. Choose a new sampler or a zone destination. Check whether to create a lane before committing. A bounce captures audio. [Freezing material](02-patterns-and-algebra.md#choose-the-scope-before-editing) captures the musical result for further note editing.
+Use `T` → **Record & Bounce** → **Bounce…**. Choose **Bar range** for a passage of the arrangement, **Lane** for an isolated line through its instrument and effects, or **Node** for a Notes output through the active instrument. Choose **New Sampler**, **Replace Zone** or **New Zone + MIDI** and check whether to create a lane before committing. A bounce captures audio. [Freezing material](02-patterns-and-algebra.md#choose-the-scope-before-editing) captures the musical result for further note editing.
 
 Add sample and preset directories in **Settings**. Use **Reload External Presets** or **Reload Project Samples** after adding files. When moving the project, open **File Hub** → **Save & Bundle**. Save a portable bundle to collect the project and its referenced samples. Check **Inspect Sample Assets & Readiness** after reopening the copy.
 

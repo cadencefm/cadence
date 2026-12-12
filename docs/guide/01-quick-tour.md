@@ -1,24 +1,39 @@
 # 1 · Quick Tour
 
-Open a song, trace one sound to its source, then make a phrase of your own. This tour uses **Afterglow**, included in the repository.
+Start with a short melody in **Material Sketch**. Follow it to the instrument, launch a variation and try the same steps in a complete song.
 
-```sh
-cargo run --release -- --project examples/demo/project.json
-```
+## Project compatibility
 
-For a blank song use `cargo run --release -- --empty`. If Cadence is already running, open **File Hub** with `Cmd/Ctrl+O`. Choose **Quick Open** for examples and recent projects or **Browse** to find a file.
+Cadence v0.3.0 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
 
-![Score and Material Rack with the Output monitor visible](../screenshots/01-arrange.png)
+Before changing builds, back up the original files, recordings and referenced samples together. Keep the executable or exact source revision that wrote them. Use that build to [render a mix or stems](08-cli-scripting-and-live-ctl.md#render-audio) or [render a take](07-performing-and-takes.md#capture-a-take). Changing the version number in a file does not update its contents.
+
+## Open a song
+
+From a source checkout, run `cargo run --release` to open **Material Sketch**. Press `Space` to play or pause. The song starts with a five-step phrase called **Motif**. In bar five, **Moving** plays the same notes through a harmony follower and a pan control.
+
+For a blank song use `cargo run --release -- --empty`. Before editing an example, choose **Save As** (`Cmd/Ctrl+Shift+S`) to work on a copy.
 
 ## Jump straight to an editor
 
-Press one of these keys in Studio, with no menu open. The shortcuts work in any layout. While Phrase Bloom or Jam is active, the number row plays its musical role. Press `Esc` to return to Studio.
+Press one of these keys in Studio, with no menu open. The shortcuts work in any layout. In Phrase Bloom the number row sets duration. In Jam it selects sections or launch slots. Press `Esc` until you return to Studio to use the lens shortcuts.
 
 | `1` | `2` | `3` | `4` | `5` |
 |---|---|---|---|---|
 | Score | Material Rack | Sound Rack | Mixer | Sample |
 
-For example, press `4` to focus the Mixer. To see it together with the Score, use the **Mix** layout with `Z` → `D` → `3`. These are three successive taps.
+For example, press `4` to focus the Mixer. To see it together with the Score, use the **Mix** layout with `Z` → `D` → `3`. These are three successive taps. Tap letters without Shift unless indicated.
+
+## Follow the lead and launch a variation
+
+Try this in **Material Sketch**. Tap `Z` → `D` → `1` to open **Compose**.
+
+1. Select **Moving** on the Lead lane in the Score. Follow its stages back to **Motif** in the Material Rack. The five notes are shared with the opening phrase.
+2. Click **Sound Rack · Saw** in the Material Rack to inspect the instrument that plays this part. Press `Esc` to return to the phrase.
+3. Tap `G` then `W` to open **Bank**. You can also search for **Open Bank** in the Action Palette (`Cmd/Ctrl+K`).
+4. During playback in the Motion section, click **1 Motif** in the Lead launch row. Listen for the original phrase at the next launch boundary. Press `Alt+X` (Option+X on macOS) to release the override and hear the Score resume at the current song position.
+
+To look up the route again, open Help with `?`, then press `/` and search for “Bank”. See [Performance and takes](07-performing-and-takes.md) to launch several changes together or keep a performance.
 
 ## Read the header and footer
 
@@ -29,6 +44,15 @@ The **lower row** contains Play/Pause, the current position, BPM and time signat
 Use **+ Tile** in the header to add another lens, **Follow** to track playback and **?** for Help. At the bottom of the window, click a breadcrumb to return to a recent destination. The status area gives feedback about the current action. **Palette** opens command search. All three share one footer row.
 
 ## Listen to one part
+
+Open **Afterglow** for this example. In **File Hub** (`Cmd/Ctrl+O`), choose **Quick Open** for examples and recent projects or **Browse** to find `examples/demo/project.json`. Alternatively, close the editor and run these commands from the repository root to fetch the audio and open the project.
+
+```sh
+git lfs pull
+cargo run --release -- --project examples/demo/project.json
+```
+
+![Score and Material Rack with the Output monitor visible](../screenshots/01-arrange.png)
 
 1. Tap `Z` → `D` → `1` to apply **Compose**, or click **Palette** and search for **Layout: Compose**. The **Score** shows the song over time. The **Material Rack** shows the music behind a selection.
 2. Press `Space` to play. Watch the position display and the playhead. Press `Home` to stop and return to the start.
@@ -69,9 +93,9 @@ Tap `Z` to open Layout, then `D` for **Layout Presets**. Pick a preset by number
 
 `G` → `W` opens Bank. `G` → `E` leads to Macros, the graph, Take, Devices and Output. Press `Tab` or `Shift+Tab` to cycle tile focus.
 
-Try `G` → `E` → `5` to show **Output**. Click its waveform to focus it. Double-click the title bar to maximize it, then double-click again to restore the split. Drag the title bar to dock the monitor beside the Mixer. Maximize the Mixer and watch the compact stereo meter return to the header in Auto mode.
+Choose **Mix**. If **Output** is hidden, tap `G` → `E` → `5` to show it. The same sequence hides it again. Click its waveform to focus it. Double-click the title bar to maximize it, then double-click again to restore the split. Drag the title bar to dock the monitor beside the Mixer. Maximize the Mixer and watch the compact stereo meter return to the header in Auto mode.
 
-- **Manage a tile.** Use `Z` → `Z` to maximize or restore the focused tile, `Z` → `W` to pin or unpin it, and `Z` → `X` to close it. `Z` → `S` keeps only the current tile.
+- **Manage a tile.** Focus the tile first. Use `Z` → `Z` to maximize or restore the focused tile, `Z` → `W` to pin or unpin it, and `Z` → `X` to close it. `Z` → `S` keeps only the current tile.
 - **Split and rearrange.** Use **+ Tile** or a tile’s add control. Drag its header to a docking target to place it beside a neighbor or swap positions. Drag a boundary to resize both tiles.
 - **Keep a reference.** Pin the first Material Rack on a phrase. Open another one that follows selection. Choose a different placement in the Score and compare the two. A pinned tile still edits the music it shows. [Edit scope](02-patterns-and-algebra.md#choose-the-scope-before-editing) determines which uses change.
 - **Change scale.** Scroll or use two fingers to pan the view under the pointer. `Shift` with the wheel pans sideways. Pinch or use `Cmd/Ctrl` with the wheel for horizontal zoom. Use `Alt` with the wheel or pinch for vertical zoom in lenses that support it. `F` fits or resets the current view. In Mixer, Bank and Macros, you can zoom or scroll one tile without disturbing another. Try pinning a Mixer to a bus while a second Mixer follows your selection.
@@ -82,9 +106,9 @@ Try `G` → `E` → `5` to show **Output**. Click its waveform to focus it. Doub
 Start a blank song with `Cmd/Ctrl+Shift+N`. Save any changes you want to keep when prompted. Open **Song Properties** with `Cmd/Ctrl+I` and set a tempo and key. Close the sheet with `Esc`, then choose **Compose** with `Z` → `D` → `1`.
 
 1. **Make one lane.** Click the create button in the empty Score or **+ Lane**. You get a lane and a playable synth in a single undo step.
-2. **Place a phrase.** Double-click an empty bar on the lane. This creates a Notes source and schedules it there. In the Material Rack, draw a short note on the first beat and another on the third. Drag the right edge of a note to lengthen it.
+2. **Place a phrase.** Double-click an empty bar on the lane. This creates a Notes source and schedules it there. In the Material Rack, double-click an empty cell on the first beat and another on the third beat to add two notes. Drag the right edge of a note to lengthen it.
 3. **Make it repeat.** Drag the placement’s right edge across several bars. Listen with `Space`. Change the pitch of the first note. Each repeat of the same source now plays the change.
-4. **Add a contrasting line.** Add another lane and double-click the same starting bar. Put short notes between the first lane’s hits. Use a different register. Tap `Z` → `D` → `2` for **Sound Design**, open **Browse Rack Presets** from the palette and use the arrows to preview sounds. Choose **Load** to keep one or `Esc` to go back.
+4. **Add a contrasting line.** Add another lane and double-click the same starting bar. Double-click between the first lane’s hits to add short notes. Use a different register. Tap `Z` → `D` → `2` for **Sound Design**, open **Browse Rack Presets** from the palette and use the arrows to preview sounds. Choose **Load** to keep one or `Esc` to go back.
 5. **Add a third part.** Return to **Compose** with `Z` → `D` → `1`. Add a lane, double-click its first bar and draw a held note. Try **+ Stage** on a Notes phrase, choose a velocity or transpose operation and adjust its control. Bypass the stage to compare.
 6. **Balance the parts.** Switch to **Mix** with `Z` → `D` → `3`. Select one strip, adjust its fader, then select another. The routing gutter follows the selected strip. Listen to the whole mix again after soloing a part.
 
